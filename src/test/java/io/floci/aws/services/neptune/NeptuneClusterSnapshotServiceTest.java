@@ -48,10 +48,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -125,6 +127,38 @@ class NeptuneClusterSnapshotServiceTest {
                 assertThrows(AwsException.class, () -> service.getDbClusterSnapshot("snap")).getErrorCode());
         verify(containers, never()).snapshotGraph(any());
         verify(containers, never()).restoreGraph(any(), anyString());
+    }
+
+    /** A delete sent again after a failure keeps the final snapshot it took, and no other. */
+    @Test
+    void aDeleteKeepsTheFinalSnapshotItTookAlone() {
+        service.createDbCluster("source", null, false);
+        service.createDbClusterSnapshot("older", "source", Map.of());
+        doThrow(new IllegalStateException("the container cannot be stopped")).when(containers).stop(any());
+        assertThrows(IllegalStateException.class, () -> service.deleteDbCluster("source", "last"));
+
+        assertEquals("DBClusterSnapshotAlreadyExistsFault", assertThrows(AwsException.class,
+                () -> service.deleteDbCluster("source", "older")).getErrorCode());
+        doNothing().when(containers).stop(any());
+        service.deleteDbCluster("source", "last");
+
+        verify(containers, times(2)).snapshotGraph(any());
+        assertFalse(service.hasCluster("source"));
+        assertTrue(service.hasClusterSnapshot("last"));
+    }
+
+    /** The final snapshot of a failed delete is gone, and its name is that of another cluster's by now. */
+    @Test
+    void aSnapshotOfAnotherClusterIsNotTakenForTheFinalOne() {
+        service.createDbCluster("source", null, false);
+        service.createDbCluster("other", null, false);
+        doThrow(new IllegalStateException("the container cannot be stopped")).when(containers).stop(any());
+        assertThrows(IllegalStateException.class, () -> service.deleteDbCluster("source", "last"));
+        service.deleteDbClusterSnapshot("last");
+        service.createDbClusterSnapshot("last", "other", Map.of());
+
+        assertEquals("DBClusterSnapshotAlreadyExistsFault", assertThrows(AwsException.class,
+                () -> service.deleteDbCluster("source", "last")).getErrorCode());
     }
 
     @Test

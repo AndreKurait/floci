@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -64,6 +65,20 @@ class CloudFormationGatewayRouteTableIntegrationTest {
         List<RouteTableAssociation> second = associations(made.get("Left"));
         assertEquals(List.of(made.get("Private")), second.stream().map(RouteTableAssociation::gatewayId).toList());
         assertEquals(replaced.get("Ref"), second.getFirst().routeTableAssociationId());
+    }
+
+    // Catches: the renamed one takes the gateway over, and the old one's removal takes it away again.
+    @Test
+    void anAssociationUnderAnotherLogicalIdIsRefusedAndStays() {
+        Stack created = stack.create(template("Left", "Internet", ""));
+        Map<String, String> made = outputs(created);
+        List<RouteTableAssociation> first = associations(made.get("Left"));
+
+        stack.update(template("Left", "Internet", "").replace("\"Link\"", "\"Renamed\""), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(made.get("Ref") + " already exists in stack " + created.stackId(),
+                CfnStackWaits.failedResourceReason(stack.name()));
+        assertEquals(first, associations(made.get("Left")));
     }
 
     private String physicalId() {

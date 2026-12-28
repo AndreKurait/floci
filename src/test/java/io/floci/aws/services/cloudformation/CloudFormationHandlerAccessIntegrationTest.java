@@ -674,6 +674,39 @@ class CloudFormationHandlerAccessIntegrationTest {
                 .extract().jsonPath().get("projects[0].webhook") == null);
     }
 
+    /** The request for the webhook is the one that is sent: to turn it off takes no right to make or change one. */
+    @Test
+    void aWebhookIsTurnedOffByWhoMayDeleteOneAlone() {
+        CfnStackWaits.createStack(root, stack, project(triggers(true, "GITHUB_ORGANIZATION")), "CREATE_COMPLETE");
+        grant("codebuild:UpdateProject", "codebuild:DeleteWebhook", "iam:PassRole");
+
+        CfnStackWaits.updateStack(deployer, stack, project(triggers(false, "GITHUB_ORGANIZATION")), "UPDATE_COMPLETE");
+
+        assertNull(CodeBuildRequests.of(ACCOUNT).call("BatchGetProjects", "{\"names\": [\"" + stack + "\"]}")
+                .statusCode(200).extract().jsonPath().get("projects[0].webhook"));
+    }
+
+    /** The rollback of a change changes the webhook back, which the right to make one does not allow. */
+    @ParameterizedTest
+    @CsvSource({"BUILD, UPDATE_ROLLBACK_COMPLETE", "BUILD_BATCH, UPDATE_ROLLBACK_FAILED"})
+    void aProjectGetsItsEarlierWebhookSettingsBackOnlyFromWhoMayGiveThem(String before, String status) {
+        String project = project(triggers(true, "GITHUB_ORGANIZATION").replace("\"Webhook\": true",
+                "\"Webhook\": true, \"BuildType\": \"VALUE\", \"FilterGroups\": [[{\"Type\": \"EVENT\", \"Pattern\": \"EVENTS\"}]]"));
+        grantStatements(statement("Allow", "*", "*") + """
+                ,{"Effect": "Deny", "Action": "codebuild:UpdateWebhook", "Resource": "*",
+                  "Condition": {"StringEquals": {"codebuild:buildType": "BUILD_BATCH"}}}""");
+        CfnStackWaits.createStack(root, stack, project.replace("VALUE", before).replace("EVENTS", "PUSH"),
+                "CREATE_COMPLETE");
+
+        CfnStackWaits.updateStack(deployer, stack, project.substring(0, project.length() - 2)
+                .replace("VALUE", "BUILD").replace("EVENTS", "PULL_REQUEST_MERGED")
+                + CfnStackWaits.failingResourceAfter("Set") + "}}", status);
+
+        if ("UPDATE_ROLLBACK_FAILED".equals(status)) {
+            assertReason("UPDATE_FAILED", "codebuild:UpdateWebhook");
+        }
+    }
+
     /** The rollback takes the webhook off again that the update made. */
     @Test
     void aWebhookThatAnUpdateMadeStaysWhereItsCallerMayNotDeleteIt() {

@@ -241,6 +241,7 @@ class RdsCatalogueReadIntegrationTest {
                 .body(containsString("<Code>DBInstanceNotFound</Code>"));
 
         query("DeleteDBInstance").formParam("DBInstanceIdentifier", "catalogue-db")
+                .formParam("SkipFinalSnapshot", "true")
         .when().post("/").then().statusCode(200);
     }
 }

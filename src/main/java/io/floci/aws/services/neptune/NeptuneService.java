@@ -608,13 +608,37 @@ public class NeptuneService implements Resettable, AccountPurgeable {
     }
 
     public void deleteDbCluster(String id) {
+        deleteDbCluster(id, null);
+    }
+
+    /** Deletes a cluster, after a snapshot {@code finalSnapshotId} of it unless that is null. */
+    public void deleteDbCluster(String id, String finalSnapshotId) {
         whileNoReset(() -> {
-            deleteDbClusterLocked(id);
+            if (finalSnapshotId == null) {
+                deleteDbClusterLocked(id, null);
+            } else {
+                // Taking a snapshot locks the service before the cluster, so its delete does too.
+                synchronized (this) {
+                    deleteDbClusterLocked(id, finalSnapshotId);
+                }
+            }
             return null;
         });
     }
 
-    private void deleteDbClusterLocked(String id) {
+    /**
+     * Whether a delete that failed after it had taken this final snapshot left the cluster deleting. Another cluster
+     * may have a snapshot of the name since, if this one's was deleted.
+     */
+    private boolean tookFinalSnapshot(NeptuneCluster cluster, String snapshotId) {
+        return "deleting".equals(cluster.getStatus()) && snapshotId.equals(cluster.getFinalSnapshotTaken())
+                && findSnapshot(snapshotId)
+                .filter(taken -> cluster.getDbClusterArn().equals(taken.dbClusterArn())
+                        && Objects.equals(cluster.getCreatedAt(), taken.clusterCreateTime()))
+                .isPresent();
+    }
+
+    private void deleteDbClusterLocked(String id, String finalSnapshotId) {
         String identity = resourceIdentity(currentAccount(), currentRegion(), id);
         synchronized (clusterLock(identity)) {
             NeptuneCluster cluster = getStoredCluster(id).orElseThrow(() ->
@@ -628,6 +652,11 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             if (cluster.getDbClusterMembers() != null && !cluster.getDbClusterMembers().isEmpty()) {
                 throw new AwsException("InvalidDBClusterStateFault",
                         "Cannot delete Neptune cluster " + id + ": it still has DB instances.", 400);
+            }
+            // Before the cluster changes, so one that cannot be taken leaves it as it was.
+            if (finalSnapshotId != null && !tookFinalSnapshot(cluster, finalSnapshotId)) {
+                takeDbClusterSnapshot(finalSnapshotId, id, null);
+                cluster.setFinalSnapshotTaken(finalSnapshotId);
             }
             if (restoringClusters.contains(identity)) {
                 // Its container is starting again after a restart: the restore removes the cluster once it has.

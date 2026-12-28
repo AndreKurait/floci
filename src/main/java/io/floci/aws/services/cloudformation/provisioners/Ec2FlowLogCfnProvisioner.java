@@ -90,7 +90,8 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
                 Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
                 CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                     snapshotTags(r, region, existingId, owned, desiredTags, priorTagKeys);
-                    Ec2Tags.reconcileOwned(ec2Service, region, existingId, owned, desiredTags);
+                    Ec2Tags.reconcileOwned(ec2Service, region, existingId, MovedTags.dropped(owned, desiredTags),
+                            ctx.givenTags(r, desiredTags));
                 });
                 Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
                 return;

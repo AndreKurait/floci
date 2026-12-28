@@ -60,7 +60,8 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         // A put leaves the tags of an existing alarm alone, as PutMetricAlarm does. An alarm that was deleted
         // outside the stack is made again, with its tags.
         if (put.made() || !ctx.leavesTags(r)) {
-            CfnRollback.reconcileTags(ownedTagKeys, put.tags(),
+            CfnRollback.reconcileTags(MovedTags.dropped(ownedTagKeys, put.tags()),
+                    put.made() ? put.tags() : ctx.givenTags(r, put.tags()),
                     dropped -> cloudWatchMetricsService.untagResource(put.arn(), dropped, ctx.region()),
                     desired -> cloudWatchMetricsService.tagResource(put.arn(), desired, ctx.region()));
         }

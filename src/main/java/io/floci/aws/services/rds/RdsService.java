@@ -39,6 +39,7 @@ import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.container.RdsServerOptions;
 import io.floci.aws.services.rds.export.SnapshotExportSource;
 import io.floci.aws.services.rds.model.BlueGreenDeployment;
+import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
@@ -47,6 +48,7 @@ import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
+import io.floci.aws.services.rds.model.DbClusterUpgrade;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
@@ -1823,7 +1825,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setOptionGroupName(instance.getOptionGroupName());
         snapshot.setStorageEncrypted(instance.isStorageEncrypted());
         snapshot.setKmsKeyId(instance.getKmsKeyId());
-        snapshot.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
+        snapshot.setTags(newSnapshotTags(tags, instance.isCopyTagsToSnapshot(), instance.getTags()));
         snapshot.setDbSnapshotArn(regionResolver.buildArn("rds", effectiveRegion, RdsResourceType.DB_SNAPSHOT.resource(snapshotId)));
 
         String sqlDump = "";
@@ -1842,6 +1844,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         putSnapshotForScope(accountId, effectiveRegion, snapshotId, snapshot);
 
         return snapshot;
+    }
+
+    /**
+     * The tags of a new snapshot: those its request gives, or else, with {@code CopyTagsToSnapshot}, those of its
+     * database. "you might supply at least one tag to the CreateDBSnapshot API operation. In these cases, RDS doesn't
+     * copy tags from the source DB instance to the new DB snapshot"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html).
+     */
+    private static Map<String, String> newSnapshotTags(Map<String, String> requested, boolean copies,
+                                                       Map<String, String> databaseTags) {
+        if (requested != null && !requested.isEmpty()) {
+            return new LinkedHashMap<>(requested);
+        }
+        return copies && databaseTags != null ? new LinkedHashMap<>(databaseTags) : new LinkedHashMap<>();
     }
 
     public DbSnapshot deleteDbSnapshot(String snapshotId) {
@@ -2992,21 +3008,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String sourceRegion = regionResolver.regionOf(source.getDbInstanceArn());
         boolean sameRegion = sourceRegion.equals(effectiveRegion);
         if (source.getDbClusterIdentifier() != null && !source.getDbClusterIdentifier().isBlank()) {
-            throw new AwsException("InvalidParameterValue",
-                    "Read replicas of a DB instance that belongs to a DB cluster are not supported. "
-                    + "Add a reader instance to DB cluster " + source.getDbClusterIdentifier()
-                    + " instead.", 400);
+            throw replicaOfClusterMember();
         }
-        if (source.getStatus() != DbInstanceStatus.AVAILABLE) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "DB instance " + sourceId + " is not in available state.", 400);
-        }
-        if (source.getBackupRetentionPeriod() <= 0) {
-            throw new AwsException("InvalidDBInstanceState",
-                    "Automated backups are not enabled for this database instance. To enable "
-                    + "automated backups, use ModifyDBInstance to set the backup retention period "
-                    + "to a non-zero value.", 400);
-        }
+        requireReplicableInstance(source);
         boolean mysqlFamily = source.getEngine() == DatabaseEngine.MYSQL
                 || source.getEngine() == DatabaseEngine.MARIADB;
         if (!READ_REPLICA_ENGINES.contains(source.getEngine().name().toLowerCase(Locale.ROOT))) {
@@ -3105,6 +3109,249 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return replica;
     }
 
+    private static AwsException replicaOfClusterMember() {
+        return new AwsException("InvalidParameterCombination",
+                "Cannot create a read replica for a DB Instance that belongs to a DB Cluster", 400);
+    }
+
+    private static void requireReplicableInstance(DbInstance source) {
+        if (source.getStatus() != DbInstanceStatus.AVAILABLE) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "DB instance " + source.getDbInstanceIdentifier() + " is not in available state.", 400);
+        }
+        if (source.getBackupRetentionPeriod() <= 0) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "Automated backups are not enabled for this database instance. To enable "
+                    + "automated backups, use ModifyDBInstance to set the backup retention period "
+                    + "to a non-zero value.", 400);
+        }
+    }
+
+    /**
+     * Creates the DB cluster that CreateDBCluster makes with a {@code ReplicationSourceIdentifier}: a read replica of
+     * an RDS DB instance, or of another DB cluster in the same or another Region. It has the source's credentials and
+     * database and gets the source's data as of its creation; as for {@link #createDbInstanceReadReplica}, nothing
+     * written to the source afterwards reaches it.
+     */
+    public DbCluster createDbClusterReadReplica(ClusterReadReplicaRequest request, String region, Caller caller) {
+        String effectiveRegion = effectiveRegion(region);
+        String id = request.dbClusterIdentifier();
+        String sourceArn = request.sourceArn();
+        requireOwnMembersOfClusterReplica(request);
+        validateSecretKeyNeedsManagement(request.manageMasterUserPassword(), request.masterUserSecretKmsKeyId(),
+                false);
+        DbCluster sourceCluster = namesResource(sourceArn, RdsResourceType.DB_CLUSTER)
+                ? findClusterByArn(currentAccountId(), sourceArn) : null;
+        if (sourceCluster == null && namesResource(sourceArn, RdsResourceType.DB_CLUSTER)) {
+            throw new AwsException("DBClusterNotFoundFault", "DB cluster " + sourceArn + " not found.", 404);
+        }
+        DbInstance source = sourceCluster != null ? replicaSource(sourceCluster)
+                : resolveReadReplicaSource(sourceArn, effectiveRegion);
+        if (!sourceArn.equals(source.getDbInstanceArn())) {
+            // The ARN is what the caller was allowed to replicate, so no other spelling of it finds the instance.
+            throw new AwsException("DBInstanceNotFound", "DB instance " + sourceArn + " not found.", 404);
+        }
+        boolean sameRegion = effectiveRegion.equals(regionResolver.regionOf(source.getDbInstanceArn()));
+        String version = isBlank(request.engineVersion())
+                ? RdsEngineCatalog.defaultVersion(request.engine()) : request.engineVersion();
+        requireReplicableByCluster(source, request.engine(), version);
+        if (sourceCluster != null) {
+            requireReplicableCluster(sourceCluster);
+        } else {
+            requireInstanceReplicableByCluster(source, sameRegion);
+        }
+        requireReplicaEncryption(request, source, sourceCluster != null, sameRegion);
+
+        DbCluster replica = createDbClusterWithPort(id, request.engine(), version, source.getMasterUsername(),
+                source.getMasterPassword(), source.getDbName(), request.iamDatabaseAuthenticationEnabled(),
+                request.dbClusterParameterGroupName(), request.dbSubnetGroupName(), request.availabilityZone(),
+                request.multiAz(), effectiveRegion, request.serverlessV2MinCapacity(),
+                request.serverlessV2MaxCapacity(), request.serverlessV2SecondsUntilAutoPause(), false, null,
+                request.engineMode(), request.storageEncrypted(), request.port(), request.deletionProtection(),
+                request.tags(), null, source.getEngineState().masterUserAuthenticationType());
+        try {
+            linkClusterReplica(replica, sourceArn, firstNonBlank(request.kmsKeyId(),
+                    sameRegion && source.isStorageEncrypted() ? source.getKmsKeyId() : null));
+            if (!config.services().rds().mock() && source.getContainerId() != null) {
+                copyInstanceData(source, replicaSource(replica));
+            }
+            if (request.manageMasterUserPassword()) {
+                replica = modifyDbCluster(id, null, null, null, null, null, true, request.masterUserSecretKmsKeyId(),
+                        null, false, false, effectiveRegion, caller);
+            }
+        } catch (RuntimeException e) {
+            discardCreatedCluster(effectiveRegion, id, request.deletionProtection(), e);
+            if (e instanceof AwsException refusal) {
+                throw refusal;
+            }
+            AwsException failure = new AwsException("InvalidDBClusterStateFault", "Failed to initialise read replica "
+                    + id + " from " + sourceArn + ": " + e.getMessage(), 400);
+            failure.initCause(e);
+            throw failure;
+        }
+        LOG.infov("DB cluster {0} created as a read replica of {1}", id, sourceArn);
+        return replica;
+    }
+
+    private static boolean namesResource(String arn, RdsResourceType type) {
+        return AwsArnUtils.isArn(arn) && "rds".equals(AwsArnUtils.parse(arn).service())
+                && AwsArnUtils.parse(arn).resource().startsWith(type.prefix());
+    }
+
+    /**
+     * "You can't specify the --master-username and --master-user-password parameters. Those values are taken from the
+     * source DB cluster."
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraMySQL.Replication.CrossRegion.Creating.html),
+     * and neither is the database name for a DB instance.
+     */
+    private static void requireOwnMembersOfClusterReplica(ClusterReadReplicaRequest request) {
+        if (!AwsArnUtils.looksLikeArn(request.sourceArn())) {
+            throw new AwsException("InvalidParameterValue", "ReplicationSourceIdentifier must be the Amazon Resource "
+                    + "Name (ARN) of a DB instance or a DB cluster.", 400);
+        }
+        if (hasText(request.globalClusterIdentifier())) {
+            throw new AwsException("InvalidParameterCombination",
+                    "GlobalClusterIdentifier and ReplicationSourceIdentifier can't be specified together.", 400);
+        }
+        if (hasText(request.masterUsername()) || hasText(request.masterUserPassword())) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Cannot specify user name for cross region replication cluster", 400);
+        }
+        if (hasText(request.databaseName())) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Cannot specify database name for cross region replication cluster", 400);
+        }
+    }
+
+    /** Aurora replicates its community engine from the same version on, and PostgreSQL within one major version. */
+    private void requireReplicableByCluster(DbInstance source, String engine, String version) {
+        if (resolveEngine(engine) != source.getEngine()) {
+            throw new AwsException("InvalidParameterCombination", "A DB cluster of engine " + engine
+                    + " can't be a read replica of engine " + engineName(source) + ".", 400);
+        }
+        String sourceVersion = versionOrDefault(source.getEngineVersion(), engineName(source));
+        if (version != null && sourceVersion != null
+                && !RdsEngineCatalog.replicates(communityVersion(version), communityVersion(sourceVersion),
+                        source.getEngine() == DatabaseEngine.POSTGRES)) {
+            throw new AwsException("InvalidParameterCombination", "A DB cluster of engine version " + version
+                    + " can't be a read replica of engine version " + sourceVersion + ".", 400);
+        }
+    }
+
+    /**
+     * What an Aurora MySQL cluster needs to be a source: a writer, whose binary log its replica reads
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraMySQL.Replication.CrossRegion.html).
+     */
+    private void requireReplicableCluster(DbCluster source) {
+        String sourceId = source.getDbClusterIdentifier();
+        requireAvailableCluster(source, sourceId);
+        if (!isAuroraEngine(engineName(source)) || source.getEngine() != DatabaseEngine.MYSQL) {
+            return;
+        }
+        if (source.resolveWriterIdentifier() == null) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + sourceId + " doesn't have a writer instance.", 400);
+        }
+        String format = clusterEngineParameters(accountIdFromArn(source.getDbClusterArn()),
+                regionResolver.regionOf(source.getDbClusterArn()), source.getParameterGroupName()).get("binlog_format");
+        if (isBlank(format) || "OFF".equalsIgnoreCase(format)) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + sourceId
+                    + " doesn't have binlogs enabled. Set binlog_format in its DB cluster parameter group.", 400);
+        }
+    }
+
+    /**
+     * What a DB instance needs to be the source of an Aurora read replica
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraMySQL.Migrating.RDSMySQL.Replica.html,
+     * https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Migrating.RDSPostgreSQL.Replica.html).
+     */
+    private void requireInstanceReplicableByCluster(DbInstance source, boolean sameRegion) {
+        String sourceId = source.getDbInstanceIdentifier();
+        if (isClusterMember(source)) {
+            throw replicaOfClusterMember();
+        }
+        requireReplicableInstance(source);
+        if (!sameRegion && source.getEngine() == DatabaseEngine.POSTGRES) {
+            throw new AwsException("InvalidParameterCombination", "DB instance " + sourceId
+                    + " is in another Region than the DB cluster that is to be its read replica.", 400);
+        }
+        if (source.getEngine() == DatabaseEngine.MYSQL && source.getMasterUserSecretArn() != null) {
+            throw new AwsException("InvalidDBInstanceState", "DB instance " + sourceId + " can't have an Aurora read "
+                    + "replica because Secrets Manager manages its master user password.", 400);
+        }
+        if (source.getReadReplicaDbInstanceIdentifiers().stream().anyMatch(AwsArnUtils::isArn)) {
+            throw new AwsException("InvalidDBInstanceState", "DB instance " + sourceId
+                    + " can't have an Aurora read replica because it has a cross-Region read replica.", 400);
+        }
+        if (!replicaClustersOf(source.getDbInstanceArn()).isEmpty()) {
+            throw new AwsException("InvalidDBInstanceState",
+                    "DB instance " + sourceId + " has an Aurora read replica already.", 400);
+        }
+    }
+
+    /** An encrypted source has encrypted replicas only, in another Region with a key of that Region. */
+    private static void requireReplicaEncryption(ClusterReadReplicaRequest request, DbInstance source,
+                                                 boolean ofCluster, boolean sameRegion) {
+        if (!source.isStorageEncrypted()) {
+            return;
+        }
+        if (!request.storageEncrypted()) {
+            throw new AwsException("InvalidParameterCombination", ofCluster
+                    ? "The read replica must be encrypted if the source DB cluster is encrypted."
+                    : "Migrating an encrypted instance to an unencrypted cluster is not supported", 400);
+        }
+        if (!sameRegion && isBlank(request.kmsKeyId())) {
+            throw new AwsException("InvalidParameterCombination", "KmsKeyId must be specified for a read replica of an "
+                    + "encrypted source in another Region.", 400);
+        }
+    }
+
+    private synchronized void linkClusterReplica(DbCluster replica, String sourceArn, String kmsKeyId) {
+        String accountId = accountIdFromArn(replica.getDbClusterArn());
+        String region = regionResolver.regionOf(replica.getDbClusterArn());
+        replica.setKmsKeyId(kmsKeyId);
+        // One deleted in the meantime has no replicas, and no data that could still be copied.
+        if (findClusterByArn(accountId, sourceArn) != null || allInstances().stream()
+                .anyMatch(instance -> sourceArn.equals(instance.getDbInstanceArn()))) {
+            replica.setReplicationSourceIdentifier(sourceArn);
+        }
+        putClusterForScope(accountId, region, replica.getDbClusterIdentifier(), replica);
+    }
+
+    /** The DB clusters that are read replicas of the DB instance or the DB cluster {@code sourceArn}, in any Region. */
+    private List<DbCluster> replicaClustersOf(String sourceArn) {
+        return allClusters().stream()
+                .filter(cluster -> sourceArn.equals(cluster.getReplicationSourceIdentifier())).toList();
+    }
+
+    private void unlinkClusterReplicasOf(String sourceArn) {
+        for (DbCluster replica : replicaClustersOf(sourceArn)) {
+            replica.setReplicationSourceIdentifier(null);
+            putClusterForScope(accountIdFromArn(replica.getDbClusterArn()),
+                    regionResolver.regionOf(replica.getDbClusterArn()), replica.getDbClusterIdentifier(), replica);
+        }
+    }
+
+    /** What DescribeDBClusters names as {@code ReadReplicaIdentifiers}: instances by identifier, clusters by ARN. */
+    public List<String> readReplicaIdentifiers(DbCluster cluster) {
+        List<String> replicas = new ArrayList<>(cluster.getReadReplicaIdentifiers());
+        replicaClustersOf(cluster.getDbClusterArn()).forEach(replica -> replicas.add(replica.getDbClusterArn()));
+        return replicas;
+    }
+
+    /** The {@code ReadReplicaDBClusterIdentifiers} of an instance, which are those in its own Region. */
+    public List<String> readReplicaClusterIdentifiers(DbInstance instance) {
+        String region = regionResolver.regionOf(instance.getDbInstanceArn());
+        return replicaClustersOf(instance.getDbInstanceArn()).stream()
+                .filter(replica -> region.equals(regionResolver.regionOf(replica.getDbClusterArn())))
+                .map(DbCluster::getDbClusterIdentifier).toList();
+    }
+
+    private boolean isReplicated(DbInstance instance) {
+        return !instance.getReadReplicaDbInstanceIdentifiers().isEmpty()
+                || !replicaClustersOf(instance.getDbInstanceArn()).isEmpty();
+    }
+
     /**
      * Detaches a replica from its source: both links are dropped and automated backups start
      * with the requested retention (one day when omitted, as on AWS). AWS then reboots the
@@ -3126,7 +3373,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "Invalid backup retention period: " + retention
                     + ". Retention period must be between 0 and 35.", 400);
         }
-        if (retention == 0 && !replica.getReadReplicaDbInstanceIdentifiers().isEmpty()) {
+        if (retention == 0 && isReplicated(replica)) {
             // The API reference: "Can't be set to 0 if the DB instance is a source to read replicas."
             throw new AwsException("InvalidParameterCombination",
                     "BackupRetentionPeriod can't be set to 0 because DB instance " + id
@@ -3167,15 +3414,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 + "DB instance " + id + " runs " + replica.getEngine().name().toLowerCase() + ".", 400);
     }
 
-    /**
-     * PromoteReadReplicaDBCluster applies to an Aurora cluster created as a replica of an RDS
-     * instance (ReplicationSourceIdentifier). No cluster here is created that way, so an existing
-     * cluster is refused the way AWS refuses a cluster that is not a replica.
-     */
+    /** Makes a DB cluster that is a read replica ({@link #createDbClusterReadReplica}) a cluster of its own. */
     public synchronized DbCluster promoteReadReplicaDbCluster(String id, String region) {
-        DbCluster cluster = getDbCluster(id, effectiveRegion(region));
-        throw new AwsException("InvalidDBClusterStateFault",
-                "DB cluster " + cluster.getDbClusterIdentifier() + " is not a read replica cluster.", 400);
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(id, effectiveRegion);
+        if (cluster.getReplicationSourceIdentifier() == null) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "You cannot promote a DB cluster that is not a read replica.", 400);
+        }
+        requireAvailableCluster(cluster, id);
+        String sourceArn = cluster.getReplicationSourceIdentifier();
+        cluster.setReplicationSourceIdentifier(null);
+        putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
+        LOG.infov("Read replica {0} of {1} promoted to a standalone DB cluster", id, sourceArn);
+        return cluster;
     }
 
     /**
@@ -3318,6 +3570,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         }
         cluster.getReadReplicaIdentifiers().clear();
+        unlinkClusterReplicasOf(cluster.getDbClusterArn());
     }
 
     /** Drops the replica's link to its source and the source's link back, if the source exists. */
@@ -3392,6 +3645,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     replica.getDbInstanceIdentifier(), replica);
         }
         instance.getReadReplicaDbInstanceIdentifiers().clear();
+        unlinkClusterReplicasOf(instance.getDbInstanceArn());
     }
 
     public Collection<DbSnapshot> describeDbSnapshots(String snapshotId, String instanceId) {
@@ -3498,7 +3752,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
 
         DbClusterSnapshot snapshot = clusterSnapshotOf(cluster, snapshotId, effectiveRegion);
-        snapshot.setTags(tags != null ? new LinkedHashMap<>(tags) : new LinkedHashMap<>());
+        snapshot.setTags(newSnapshotTags(tags, cluster.isCopyTagsToSnapshot(), cluster.getTags()));
 
         String sqlDump = "";
         if (!config.services().rds().mock()) {
@@ -3636,7 +3890,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                   String dbSubnetGroupName, String parameterGroupName,
                                                   List<String> availabilityZones, Boolean iamEnabled, String engineMode,
                                                   boolean deletionProtection, Map<String, String> tags,
-                                                  String region) {
+                                                  String region, String kmsKeyId) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         // SnapshotIdentifier takes the snapshot's name or its ARN (API reference).
@@ -3666,12 +3920,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 databaseName != null && !databaseName.isBlank() ? databaseName : snapshot.getDatabaseName(),
                 Boolean.TRUE.equals(iamEnabled),
                 parameterGroupName, dbSubnetGroupName, writerZone, false,
-                effectiveRegion, null, null, null, false, null, restoredMode, snapshot.isStorageEncrypted(),
-                restoredPort, deletionProtection, tags, null, snapshot.getMasterUserAuthenticationType());
+                effectiveRegion, null, null, null, false, null, restoredMode,
+                snapshot.isStorageEncrypted() || !isBlank(kmsKeyId), restoredPort, deletionProtection, tags, null,
+                snapshot.getMasterUserAuthenticationType());
         if (!zones.isEmpty()) {
             cluster.setAvailabilityZones(zones);
-            putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         }
+        // "is encrypted using the KMS key that was used to encrypt the DB snapshot" without one of its own
+        cluster.setKmsKeyId(firstNonBlank(kmsKeyId, snapshot.getKmsKeyId()));
+        putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         if (!config.services().rds().mock()) {
             try {
                 if (cluster.getEngine() == DatabaseEngine.POSTGRES) {
@@ -3704,7 +3961,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                    Instant restoreToTime, Boolean useLatestRestorableTime,
                                                    Integer port, String dbSubnetGroupName, String parameterGroupName,
                                                    Boolean iamEnabled, String engineMode, boolean deletionProtection,
-                                                   Map<String, String> tags, String region) {
+                                                   Map<String, String> tags, String region, String kmsKeyId) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         if (isBlank(clusterId)) {
@@ -3760,6 +4017,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     + source.getEngine() + ".", 400);
         }
 
+        if (!isBlank(kmsKeyId) && !source.isStorageEncrypted()) {
+            // "If DBClusterIdentifier refers to a DB cluster that isn't encrypted, then the restore request
+            // is rejected."
+            throw new AwsException("InvalidParameterCombination", "KmsKeyId can't be specified because DB cluster "
+                    + sourceId + " isn't encrypted.", 400);
+        }
+
         String engineParam = source.getEngineIdentifier() != null
                 ? source.getEngineIdentifier() : source.getEngine().name().toLowerCase(Locale.ROOT);
         DbCluster cluster = createDbClusterWithPort(clusterId, engineParam, source.getEngineVersion(),
@@ -3770,6 +4034,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 !isBlank(engineMode) ? engineMode : source.getEngineMode(),
                 source.isStorageEncrypted(), port, deletionProtection, tags, null,
                 source.getMasterUserAuthenticationType());
+        cluster.setKmsKeyId(firstNonBlank(kmsKeyId, source.getKmsKeyId()));
+        putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         if (!config.services().rds().mock()) {
             try {
                 if ((retained == null && source.getContainerId() == null) || cluster.getContainerId() == null) {
@@ -3969,6 +4235,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setLicenseModel(cluster.getEngine() == DatabaseEngine.POSTGRES
                 ? "postgresql-license" : "general-public-license");
         snapshot.setStorageEncrypted(cluster.isStorageEncrypted());
+        snapshot.setKmsKeyId(cluster.getKmsKeyId());
         snapshot.setIamDatabaseAuthenticationEnabled(cluster.isIamDatabaseAuthenticationEnabled());
         snapshot.setDbClusterResourceId(cluster.getDbClusterResourceId());
         return snapshot;
@@ -6206,7 +6473,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String accountId = currentAccountId();
         DbInstance instance = getDbInstance(id, effectiveRegion);
         refuseClusterMember(instance, id, "StopDBCluster");
-        if (instance.hasReadReplicaSource() || !instance.getReadReplicaDbInstanceIdentifiers().isEmpty()) {
+        if (instance.hasReadReplicaSource() || isReplicated(instance)) {
             throw new AwsException("InvalidDBInstanceState",
                     "DB instance " + id + " has a read replica or is a read replica and cannot be stopped.", 400);
         }
@@ -6375,6 +6642,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + id + " is not in available state.", 400);
         }
+        // "You can't stop and start a cluster that has a cross-Region read replica."
+        // https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-cluster-stop-start.html
+        if (replicaClustersOf(cluster.getDbClusterArn()).stream().anyMatch(replica ->
+                !effectiveRegion.equals(regionResolver.regionOf(replica.getDbClusterArn())))) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + id + " has a cross-Region read replica and cannot be stopped.", 400);
+        }
         cluster.setStatus(DbInstanceStatus.STOPPING);
         putClusterForScope(accountId, effectiveRegion, id, cluster);
         DbCluster response = RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
@@ -6503,6 +6777,187 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         restoreClusterMemberBackends(cluster, effectiveRegion, true);
         LOG.infov("DB cluster {0} rebooted", id);
         return response;
+    }
+
+    /**
+     * Refuses an engine version that a modification can't give the cluster, before the request changes anything.
+     *
+     * @return whether the request changes the engine version
+     */
+    public boolean requireClusterUpgrade(String region, String id, DbClusterUpgrade upgrade) {
+        String effectiveRegion = effectiveRegion(region);
+        return requireClusterUpgrade(getDbCluster(id, effectiveRegion), upgrade, false, effectiveRegion);
+    }
+
+    private boolean requireClusterUpgrade(DbCluster cluster, DbClusterUpgrade upgrade, boolean withGlobalCluster,
+                                          String region) {
+        String engine = engineName(cluster);
+        String current = versionOrDefault(cluster.getEngineVersion(), engine);
+        String target = upgrade.engineVersion();
+        if (isBlank(target) || RdsEngineCatalog.versionMatches(current, target)) {
+            return false;
+        }
+        String id = cluster.getDbClusterIdentifier();
+        String family = expectedClusterParameterGroupFamily(engine, target);
+        boolean major = !family.equals(expectedClusterParameterGroupFamily(engine, current));
+        if (RdsEngineCatalog.compareVersions(target, current) < 0) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Cannot upgrade " + engine + " from " + current + " to " + target + ".", 400);
+        }
+        if (major && !upgrade.allowMajorVersionUpgrade()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "The AllowMajorVersionUpgrade flag must be present when upgrading to a new major version.", 400);
+        }
+        if (major && !withGlobalCluster && cluster.getGlobalClusterIdentifier() != null) {
+            throw new AwsException("InvalidParameterCombination", "DB cluster " + id + " is upgraded to a new major "
+                    + "version with its global cluster " + cluster.getGlobalClusterIdentifier() + ".", 400);
+        }
+        if (cluster.getStatus() != null && cluster.getStatus() != DbInstanceStatus.AVAILABLE) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + id + " is not in available state.", 400);
+        }
+        if (!major) {
+            requireReplicasUpgradedFirst(cluster, target, region);
+        }
+        if (!upgradesInPlace(cluster, current, target, major)) {
+            throw new AwsException("InvalidParameterCombination", "Only minor engine upgrades with version-specific "
+                    + "images are supported for container-backed DB clusters.", 400);
+        }
+        validateClusterParameterGroup(upgrade.clusterParameterGroup(), engine, target, region);
+        if (major && isAuroraEngine(engine) && !isBlank(upgrade.instanceParameterGroup())
+                && !family.equalsIgnoreCase(getDbParameterGroup(upgrade.instanceParameterGroup(), region)
+                        .getDbParameterGroupFamily())) {
+            throw new AwsException("InvalidParameterCombination", invalidParameterCombinationMessage(), 400);
+        }
+        return true;
+    }
+
+    /** The version stored for a cluster or an instance, or the engine's default where its create named none. */
+    private static String versionOrDefault(String stored, String engine) {
+        return isBlank(stored) ? RdsEngineCatalog.defaultVersion(engine) : stored;
+    }
+
+    /**
+     * "All replicas must be running an engine version that's the same or later than the version you specify"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html). That holds for a minor
+     * version upgrade: a major one ends the replication instead
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-upgrading.html).
+     */
+    private void requireReplicasUpgradedFirst(DbCluster cluster, String target, String region) {
+        List<String> behind = new ArrayList<>(cluster.getReadReplicaIdentifiers().stream()
+                .map(replica -> findInstanceForScope(currentAccountId(), region, replica))
+                .filter(replica -> replica != null && RdsEngineCatalog.compareVersions(
+                        versionOrDefault(replica.getEngineVersion(), engineName(replica)), target) < 0)
+                .map(DbInstance::getDbInstanceIdentifier).toList());
+        replicaClustersOf(cluster.getDbClusterArn()).stream()
+                .filter(replica -> RdsEngineCatalog.compareVersions(
+                        versionOrDefault(replica.getEngineVersion(), engineName(replica)), target) < 0)
+                .map(DbCluster::getDbClusterArn).forEach(behind::add);
+        if (!behind.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination", "Read replicas of DB cluster "
+                    + cluster.getDbClusterIdentifier() + " need to be upgraded first: " + String.join(", ", behind),
+                    400);
+        }
+    }
+
+    /**
+     * Whether the cluster's data can be used with {@code target}: Floci starts the version's image on it and converts
+     * none for a new major version. A cluster whose backend is yet to start has no data.
+     */
+    private boolean upgradesInPlace(DbCluster cluster, String current, String target, boolean major) {
+        return config.services().rds().mock() || cluster.isBackendNeverStarted()
+                || !major && (upgradeChangesImage(cluster, current, target)
+                        || communityVersion(current).equals(communityVersion(target)));
+    }
+
+    private boolean upgradeChangesImage(DbCluster cluster, String current, String target) {
+        return !imageForEngine(cluster.getEngine(), current).equals(imageForEngine(cluster.getEngine(), target));
+    }
+
+    /**
+     * Gives the cluster and its instances the engine version that {@code upgrade} names, and nothing where they have
+     * it. After a major version upgrade a parameter group that {@code upgrade} doesn't name is the version's default.
+     */
+    public DbCluster upgradeDbCluster(String region, String id, DbClusterUpgrade upgrade) {
+        return upgradeDbCluster(effectiveRegion(region), id, upgrade, false);
+    }
+
+    private DbCluster upgradeDbCluster(String region, String id, DbClusterUpgrade upgrade, boolean withGlobalCluster) {
+        return withClusterPublication(id, region, () -> {
+            DbCluster cluster = getDbCluster(id, region);
+            if (requireClusterUpgrade(cluster, upgrade, withGlobalCluster, region)) {
+                doUpgradeDbCluster(cluster, upgrade, region);
+                if (!withGlobalCluster) {
+                    upgradeGlobalClusterOf(cluster);
+                }
+            }
+            return cluster;
+        });
+    }
+
+    private void doUpgradeDbCluster(DbCluster cluster, DbClusterUpgrade upgrade, String region) {
+        String accountId = currentAccountId();
+        String id = cluster.getDbClusterIdentifier();
+        String engine = engineName(cluster);
+        String storedVersion = cluster.getEngineVersion();
+        String storedGroup = cluster.getParameterGroupName();
+        String current = versionOrDefault(storedVersion, engine);
+        String target = upgrade.engineVersion();
+        boolean major = !expectedClusterParameterGroupFamily(engine, target)
+                .equals(expectedClusterParameterGroupFamily(engine, current));
+        boolean restarts = !config.services().rds().mock() && !cluster.isBackendNeverStarted()
+                && upgradeChangesImage(cluster, current, target);
+        cluster.setEngineVersion(target);
+        if (major || !isBlank(upgrade.clusterParameterGroup())) {
+            cluster.setParameterGroupName(blankToNull(upgrade.clusterParameterGroup()));
+        }
+        if (restarts) {
+            String previousContainerId = cluster.getContainerId();
+            try {
+                stopDbClusterRuntime(cluster, id, region, accountId);
+                startClusterBackend(cluster, id, region);
+                if (!hasBackend(cluster.getContainerHost(), cluster.getContainerPort())) {
+                    throw new AwsException("InvalidDBClusterStateFault",
+                            "The database backend could not be started for the engine version upgrade.", 400);
+                }
+            } catch (RuntimeException | Error failure) {
+                // Once the new image has started on the storage, no other version may use it any more.
+                boolean started = hasBackend(cluster.getContainerHost(), cluster.getContainerPort())
+                        && !Objects.equals(previousContainerId, cluster.getContainerId());
+                if (!started) {
+                    cluster.setEngineVersion(storedVersion);
+                    cluster.setParameterGroupName(storedGroup);
+                }
+                cluster.setStatus(DbInstanceStatus.FAILED);
+                try {
+                    putClusterForScope(accountId, region, id, cluster);
+                    if (started) {
+                        upgradeClusterMembers(cluster, upgrade, major, accountId, region);
+                    }
+                } catch (RuntimeException persistFailure) {
+                    failure.addSuppressed(persistFailure);
+                }
+                throw failure;
+            }
+        }
+        putClusterForScope(accountId, region, id, cluster);
+        upgradeClusterMembers(cluster, upgrade, major, accountId, region);
+        if (restarts) {
+            restoreClusterMemberBackends(cluster, region, true);
+        }
+        LOG.infov("DB cluster {0} upgraded from engine version {1} to {2}", id, current, target);
+    }
+
+    private void upgradeClusterMembers(DbCluster cluster, DbClusterUpgrade upgrade, boolean major, String accountId,
+                                       String region) {
+        for (DbInstance member : membersOf(cluster)) {
+            member.setEngineVersion(upgrade.engineVersion());
+            if (major) {
+                member.setParameterGroupName(isAuroraEngine(engineName(cluster))
+                        ? blankToNull(upgrade.instanceParameterGroup()) : null);
+            }
+            putInstanceForScope(accountId, region, member.getDbInstanceIdentifier(), member);
+        }
     }
 
     private void stopDbClusterRuntime(DbCluster cluster, String id, String effectiveRegion, String accountId) {
@@ -7383,6 +7838,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         () -> putInstance(replica));
             }
         }
+        renameClusterReplicaSource(rollback, oldArn, newArn);
         DbCluster replicated = instance.getReadReplicaSourceDbClusterIdentifier() == null ? null
                 : findClusterForScope(accountId, region, instance.getReadReplicaSourceDbClusterIdentifier());
         if (replicated != null) {
@@ -7519,6 +7975,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         () -> putInstance(replica));
             }
         }
+        renameClusterReplicaSource(rollback, oldArn, newArn);
         for (DbClusterEndpoint endpoint : clusterEndpointsOf(region, oldId)) {
             rollback.change(endpoint::setDbClusterIdentifier, oldId, name, () -> putClusterEndpoint(region, endpoint));
         }
@@ -7530,6 +7987,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         renameProxyTargets(rollback, accountId, region, "TRACKED_CLUSTER", oldId, name, newArn);
         renameTags(rollback, region, oldArn, newArn);
+    }
+
+    private void renameClusterReplicaSource(RenameRollback rollback, String oldArn, String newArn) {
+        for (DbCluster replica : replicaClustersOf(oldArn)) {
+            rollback.change(replica::setReplicationSourceIdentifier, oldArn, newArn, () -> putClusterForScope(
+                    accountIdFromArn(replica.getDbClusterArn()), regionResolver.regionOf(replica.getDbClusterArn()),
+                    replica.getDbClusterIdentifier(), replica));
+        }
     }
 
     /** At a start, finishes the renames that a stop of Floci cut short. */
@@ -7767,31 +8232,188 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * restore can still use; the default removes the backups with the instance, as in AWS.
      */
     public void deleteDbInstance(String id, String region, boolean deleteAutomatedBackups) {
+        deleteDbInstance(id, region, deleteAutomatedBackups, null);
+    }
+
+    /** As {@link #deleteDbInstance(String, String, boolean)}, after a snapshot {@code finalSnapshotId} unless null. */
+    public void deleteDbInstance(String id, String region, boolean deleteAutomatedBackups, String finalSnapshotId) {
         withInstancePublication(id, region, () -> {
-            doDeleteDbInstance(id, region, deleteAutomatedBackups);
+            doDeleteDbInstance(id, region, deleteAutomatedBackups, finalSnapshotId);
             return null;
         });
     }
 
-    private synchronized void doDeleteDbInstance(String id, String region, boolean deleteAutomatedBackups) {
-        String effectiveRegion = effectiveRegion(region);
-        DbInstance instance = Optional.ofNullable(
-                        findInstanceForScope(currentAccountId(), effectiveRegion, id))
-                .orElseThrow(() ->
-                new AwsException("DBInstanceNotFound", "DB instance " + id + " not found.", 404));
+    /**
+     * Takes the snapshot that the delete of an instance is to leave, before anything of the instance changes: one that
+     * cannot be taken leaves the instance as it was. A delete that failed after it had taken its snapshot leaves the
+     * instance deleting, and the next one keeps that snapshot.
+     */
+    private void takeFinalSnapshot(DbInstance instance, String snapshotId, String region) {
+        String id = instance.getDbInstanceIdentifier();
+        if (instance.getStatus() == DbInstanceStatus.DELETING && snapshotId.equals(instance.getFinalSnapshotTaken())) {
+            DbSnapshot taken = findSnapshotForScope(currentAccountId(), region, snapshotId);
+            // Another database may have a snapshot of the name since, if this one's was deleted.
+            if (taken != null && instance.getDbiResourceId() != null
+                    && instance.getDbiResourceId().equals(taken.getDbiResourceId())) {
+                return;
+            }
+        }
+        if (standaloneStarts.containsKey(instance) || instance.getStatus() == DbInstanceStatus.CREATING
+                || instance.getStatus() == DbInstanceStatus.FAILED) {
+            throw new AwsException("InvalidDBInstanceState", "Cannot create a snapshot because the database instance "
+                    + id + " is not currently in the available state.", 400);
+        }
+        String impossible = snapshotImpossibleReason(instance);
+        if (impossible == null && instance.getStatus() == DbInstanceStatus.STOPPED
+                && instance.getContainerId() == null && !config.services().rds().mock()) {
+            impossible = "its database is stopped, and Floci copies a running one only";
+        }
+        if (impossible != null) {
+            throw new AwsException("InvalidDBInstanceState", "Could not take the final snapshot " + snapshotId
+                    + " of DB instance " + id + ", so it was not deleted: " + impossible
+                    + ". SkipFinalSnapshot deletes it without one.", 400);
+        }
+        createDbSnapshot(snapshotId, id, null, region);
+    }
 
+    /** As {@link #takeFinalSnapshot(DbInstance, String, String)}, for a cluster. */
+    private void takeFinalSnapshot(DbCluster cluster, String snapshotId, String region) {
+        String id = cluster.getDbClusterIdentifier();
+        if (cluster.getStatus() == DbInstanceStatus.DELETING && snapshotId.equals(cluster.getFinalSnapshotTaken())) {
+            DbClusterSnapshot taken = findClusterSnapshotForScope(currentAccountId(), region, snapshotId);
+            if (taken != null && cluster.getDbClusterResourceId() != null
+                    && cluster.getDbClusterResourceId().equals(taken.getDbClusterResourceId())) {
+                return;
+            }
+        }
+        String impossible = snapshotImpossibleReason(cluster);
+        if (impossible != null) {
+            throw new AwsException("InvalidDBClusterStateFault", "Could not take the final snapshot " + snapshotId
+                    + " of DB cluster " + id + ", so it was not deleted: " + impossible
+                    + ". SkipFinalSnapshot deletes it without one.", 400);
+        }
+        createDbClusterSnapshot(snapshotId, id, null, region);
+    }
+
+    /**
+     * The only instance of a DB cluster that is "a read replica of another Amazon Aurora DB cluster" can't be deleted
+     * before the cluster is promoted
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBInstance.html).
+     */
+    private void requireNotLastOfClusterReplica(DbInstance instance, String region) {
+        DbCluster cluster = isClusterMember(instance)
+                ? findClusterForScope(currentAccountId(), region, instance.getDbClusterIdentifier()) : null;
+        if (cluster != null && isReplicaOfACluster(cluster)
+                && cluster.getDbClusterMembers().stream().allMatch(instance.getDbInstanceIdentifier()::equals)) {
+            throw lastOfClusterReplica();
+        }
+    }
+
+    private static boolean isReplicaOfACluster(DbCluster cluster) {
+        return isAuroraEngine(engineName(cluster))
+                && namesResource(cluster.getReplicationSourceIdentifier(), RdsResourceType.DB_CLUSTER);
+    }
+
+    private static AwsException lastOfClusterReplica() {
+        return new AwsException("InvalidDBClusterStateFault", "Cannot delete the last instance of the read replica "
+                + "DB cluster. Promote the DB cluster to a standalone DB cluster in order to delete it.", 400);
+    }
+
+    /**
+     * What keeps a DB cluster from being deleted together with its DB instances, before anything of it changes: the
+     * constraints of {@code DeleteDBInstances}
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBCluster.html), and whatever keeps one of
+     * the instances from being deleted by itself.
+     */
+    private void requireDeletableWithInstances(DbCluster cluster) {
+        String id = cluster.getDbClusterIdentifier();
+        if (!isAuroraEngine(engineName(cluster))) {
+            throw new AwsException("InvalidParameterCombination", "DeleteDBInstances is supported for Aurora DB "
+                    + "clusters only, and DB cluster " + id + " is none.", 400);
+        }
+        if (cluster.getGlobalClusterIdentifier() != null
+                && findGlobalCluster(currentAccountId(), cluster.getGlobalClusterIdentifier()) != null) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + id + " is a member of global cluster "
+                    + cluster.getGlobalClusterIdentifier() + "; remove it from the global cluster before deleting it "
+                    + "with its DB instances.", 400);
+        }
+        if (cluster.getStatus() == DbInstanceStatus.STOPPING) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + id + " is stopping.", 400);
+        }
+        if (isReplicaOfACluster(cluster)) {
+            throw lastOfClusterReplica();
+        }
+        if (!replicaClustersOf(cluster.getDbClusterArn()).isEmpty()) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + id + " is the source of a read "
+                    + "replica DB cluster and cannot be deleted with its DB instances.", 400);
+        }
+        for (DbInstance member : membersOf(cluster)) {
+            // One this cluster's own delete began to delete before it failed is taken up again.
+            if (member.getStatus() == DbInstanceStatus.DELETING && cluster.getStatus() != DbInstanceStatus.DELETING) {
+                throw new AwsException("InvalidDBInstanceState",
+                        "DB instance " + member.getDbInstanceIdentifier() + " is already being deleted.", 400);
+            }
+            requireDeletable(member);
+        }
+    }
+
+    /**
+     * Has a cluster and all its DB instances deleting and out of reach of clients before the first instance goes. When
+     * one then cannot be deleted, nothing is written that the final snapshot does not have, and a delete sent again
+     * goes on with what is left.
+     */
+    private void closeForDelete(DbCluster cluster, String region) {
+        String accountId = currentAccountId();
+        cluster.setStatus(DbInstanceStatus.DELETING);
+        putClusterForScope(accountId, region, cluster.getDbClusterIdentifier(), cluster);
+        List<DbInstance> members = membersOf(cluster);
+        for (DbInstance member : members) {
+            member.setStatus(DbInstanceStatus.DELETING);
+            putInstanceForScope(accountId, region, member.getDbInstanceIdentifier(), member);
+        }
+        if (!config.services().rds().mock() || cluster.isBackendCleanupRequired()) {
+            stopClusterRelays(cluster, members);
+        }
+    }
+
+    /** Deletes the DB instances of a cluster, the writer last, so that no reader is promoted on the way. */
+    private void deleteInstancesOf(DbCluster cluster, String region) {
+        String writer = cluster.resolveWriterIdentifier();
+        List<DbInstance> members = new ArrayList<>(membersOf(cluster));
+        members.sort(Comparator.comparing(member -> member.getDbInstanceIdentifier().equals(writer)));
+        for (DbInstance member : members) {
+            doDeleteDbInstance(member.getDbInstanceIdentifier(), region, true, null);
+        }
+    }
+
+    private void requireDeletable(DbInstance instance) {
+        String id = instance.getDbInstanceIdentifier();
         if (instance.isDeletionProtection()) {
             throw new AwsException("InvalidParameterCombination",
                     "Cannot delete protected DB Instance, please disable deletion protection and try again.", 400);
         }
-
         if (isRegisteredProxyTarget(
                 "RDS_INSTANCE", id, regionResolver.regionOf(instance.getDbInstanceArn()))) {
             throw new AwsException("InvalidDBInstanceState",
                     "DB instance " + id + " is registered with a DB proxy target group.", 400);
         }
         requireNoBlueGreenCreate(instance);
+    }
 
+    private synchronized void doDeleteDbInstance(String id, String region, boolean deleteAutomatedBackups,
+                                                 String finalSnapshotId) {
+        String effectiveRegion = effectiveRegion(region);
+        DbInstance instance = Optional.ofNullable(
+                        findInstanceForScope(currentAccountId(), effectiveRegion, id))
+                .orElseThrow(() ->
+                new AwsException("DBInstanceNotFound", "DB instance " + id + " not found.", 404));
+
+        requireDeletable(instance);
+        requireNotLastOfClusterReplica(instance, effectiveRegion);
+
+        if (finalSnapshotId != null) {
+            takeFinalSnapshot(instance, finalSnapshotId, effectiveRegion);
+        }
         if (deferDeleteWhileStarting(instance, effectiveRegion, deleteAutomatedBackups)) {
             return;
         }
@@ -7803,6 +8425,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         DbInstanceAutomatedBackup retained = !deleteAutomatedBackups && isBlank(clusterId)
                 && instance.getBackupRetentionPeriod() > 0
                 ? retainedInstanceBackupOf(instance, effectiveRegion) : null;
+        if (finalSnapshotId != null) {
+            instance.setFinalSnapshotTaken(finalSnapshotId);
+        }
         instance.setStatus(DbInstanceStatus.DELETING);
         putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
         detachReadReplicaLinksBeforeDelete(instance);
@@ -7815,6 +8440,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // relay's address until a retry removes it.
         forgetInVpc(instance);
 
+        DbCluster cluster = isBlank(clusterId) ? null
+                : findClusterForScope(currentAccountId(), effectiveRegion, clusterId);
+        List<String> membersBefore = cluster == null ? List.of() : List.copyOf(cluster.getDbClusterMembers());
+        String writerBefore = cluster == null ? null : cluster.getClusterWriterIdentifier();
         if (clusterId == null || clusterId.isBlank()) {
             // Standalone, so stop its container and clean up its Docker volume. Current mock mode
             // skips an ordinary backend, but a persisted cleanup flag still owns a prior backend.
@@ -7830,8 +8459,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
         } else {
             // Cluster member — remove from cluster's member list
-            DbCluster cluster = findClusterForScope(
-                    currentAccountId(), effectiveRegion, clusterId);
             if (cluster != null) {
                 cluster.getDbClusterMembers().remove(id);
                 // Losing the writer promotes a remaining member, as Aurora fails over on its own.
@@ -7847,6 +8474,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         } catch (RuntimeException | Error failure) {
             try {
                 putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
+                if (cluster != null) {
+                    // Still a member, or the next delete of the cluster would leave it behind.
+                    cluster.setDbClusterMembers(new ArrayList<>(membersBefore));
+                    cluster.setClusterWriterIdentifier(writerBefore);
+                    putClusterForScope(currentAccountId(), effectiveRegion, clusterId, cluster);
+                }
             } catch (RuntimeException | Error restoreFailure) {
                 addSuppressedUnlessSelf(failure, restoreFailure);
             }
@@ -9092,6 +9725,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * {@code retained} automated backup behind, which RestoreDBClusterToPointInTime can still use.
      */
     public void deleteDbCluster(String id, String region, boolean deleteAutomatedBackups) {
+        deleteDbCluster(id, region, deleteAutomatedBackups, null);
+    }
+
+    /** As {@link #deleteDbCluster(String, String, boolean)}, after a snapshot {@code finalSnapshotId} unless null. */
+    public void deleteDbCluster(String id, String region, boolean deleteAutomatedBackups, String finalSnapshotId) {
+        deleteDbCluster(id, region, deleteAutomatedBackups, finalSnapshotId, false);
+    }
+
+    /**
+     * As {@link #deleteDbCluster(String, String, boolean, String)}, with every DB instance of the cluster where
+     * {@code withInstances}, or none of it: "If RDS can't delete a DB instance in the DB cluster, the request fails and
+     * RDS doesn't delete the DB cluster or any of its DB instances."
+     */
+    public void deleteDbCluster(String id, String region, boolean deleteAutomatedBackups, String finalSnapshotId,
+                                boolean withInstances) {
         String effectiveRegion = effectiveRegion(region);
         while (true) {
             DbCluster cluster = getDbCluster(id, effectiveRegion);
@@ -9100,14 +9748,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     if (findClusterForScope(currentAccountId(), effectiveRegion, id) != cluster) {
                         continue;
                     }
-                    doDeleteDbCluster(id, region, deleteAutomatedBackups);
+                    doDeleteDbCluster(id, region, deleteAutomatedBackups, finalSnapshotId, withInstances);
                     return;
                 }
             }
         }
     }
 
-    private void doDeleteDbCluster(String id, String region, boolean deleteAutomatedBackups) {
+    private void doDeleteDbCluster(String id, String region, boolean deleteAutomatedBackups,
+                                   String finalSnapshotId, boolean withInstances) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = Optional.ofNullable(
                         findClusterForScope(currentAccountId(), effectiveRegion, id))
@@ -9119,18 +9768,36 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterCombination",
                     "Cannot delete protected Cluster, please disable deletion protection and try again.", 400);
         }
-        if (!cluster.getDbClusterMembers().isEmpty()) {
+        boolean hasInstances = !cluster.getDbClusterMembers().isEmpty();
+        if (hasInstances && !withInstances) {
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + id + " still has DB instances.", 400);
+        }
+        if (hasInstances) {
+            requireDeletableWithInstances(cluster);
         }
         if (isRegisteredProxyTarget(
                 "TRACKED_CLUSTER", id, regionResolver.regionOf(cluster.getDbClusterArn()))) {
             throw new AwsException("InvalidDBClusterStateFault",
                     "DB cluster " + id + " is registered with a DB proxy target group.", 400);
         }
+        requireNoSecondaryClusters(cluster);
+        if (finalSnapshotId != null) {
+            takeFinalSnapshot(cluster, finalSnapshotId, effectiveRegion);
+        }
         // Taken before the cluster changes, so a failed copy of its data leaves it as it was.
         DbClusterAutomatedBackup retained = deleteAutomatedBackups ? null
                 : retainedClusterBackupOf(cluster, effectiveRegion);
+        if (hasInstances) {
+            closeForDelete(cluster, effectiveRegion);
+        }
+        if (finalSnapshotId != null) {
+            cluster.setFinalSnapshotTaken(finalSnapshotId);
+        }
+        if (hasInstances) {
+            putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
+            deleteInstancesOf(cluster, effectiveRegion);
+        }
         detachFromGlobalClusterBeforeDelete(cluster);
         detachReadReplicasBeforeDelete(cluster);
 
@@ -9480,24 +10147,61 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * Renames the global cluster, toggles deletion protection or upgrades the engine version,
      * which member clusters follow. A rename is reflected on every member.
      */
-    public synchronized GlobalCluster modifyGlobalCluster(String id, String newGlobalClusterIdentifier,
-                                                          Boolean deletionProtection, String engineVersion,
-                                                          Boolean allowMajorVersionUpgrade) {
+    public GlobalCluster modifyGlobalCluster(String id, String newGlobalClusterIdentifier,
+                                             Boolean deletionProtection, String engineVersion,
+                                             Boolean allowMajorVersionUpgrade) {
+        DbClusterUpgrade upgrade = new DbClusterUpgrade(engineVersion, Boolean.TRUE.equals(allowMajorVersionUpgrade),
+                null, null);
+        for (DbCluster member : clustersToUpgrade(id, newGlobalClusterIdentifier, upgrade)) {
+            upgradeDbCluster(regionResolver.regionOf(member.getDbClusterArn()), member.getDbClusterIdentifier(),
+                    upgrade, true);
+        }
+        return changeGlobalCluster(id, newGlobalClusterIdentifier, deletionProtection, engineVersion);
+    }
+
+    /**
+     * The clusters that an upgrade of their global cluster is for, its primary last, once the modification has passed
+     * its checks. They are upgraded after this returns: the monitor of a cluster is entered before this service's.
+     */
+    private synchronized List<DbCluster> clustersToUpgrade(String id, String newGlobalClusterIdentifier,
+                                                           DbClusterUpgrade upgrade) {
         String accountId = currentAccountId();
         GlobalCluster global = requireGlobalCluster(accountId, id);
+        String engineVersion = upgrade.engineVersion();
         if (hasText(engineVersion) && !engineVersion.equals(global.getEngineVersion())
                 && !sameMajorVersion(global.getEngineVersion(), engineVersion)
-                && !Boolean.TRUE.equals(allowMajorVersionUpgrade)) {
+                && !upgrade.allowMajorVersionUpgrade()) {
             throw new AwsException("InvalidParameterCombination",
                     "The AllowMajorVersionUpgrade flag must be present when upgrading to a new major version.", 400);
         }
-        if (hasText(newGlobalClusterIdentifier)
-                && !newGlobalClusterIdentifier.equalsIgnoreCase(global.getGlobalClusterIdentifier())) {
-            String newId = newGlobalClusterIdentifier.toLowerCase(Locale.ROOT);
+        requireFreeGlobalClusterName(accountId, global, newGlobalClusterIdentifier);
+        if (!hasText(engineVersion)) {
+            return List.of();
+        }
+        return global.getMembers().stream().sorted(Comparator.comparing(GlobalClusterMember::isWriter))
+                .map(member -> findClusterByArn(accountId, member.getDbClusterArn())).filter(Objects::nonNull)
+                .filter(member -> requireClusterUpgrade(member, upgrade, true,
+                        regionResolver.regionOf(member.getDbClusterArn()))).toList();
+    }
+
+    private void requireFreeGlobalClusterName(String accountId, GlobalCluster global, String newIdentifier) {
+        if (hasText(newIdentifier) && !newIdentifier.equalsIgnoreCase(global.getGlobalClusterIdentifier())) {
+            String newId = newIdentifier.toLowerCase(Locale.ROOT);
             if (findGlobalCluster(accountId, newId) != null) {
                 throw new AwsException("GlobalClusterAlreadyExistsFault",
                         "Global cluster " + newId + " already exists.", 400);
             }
+        }
+    }
+
+    private synchronized GlobalCluster changeGlobalCluster(String id, String newGlobalClusterIdentifier,
+                                                           Boolean deletionProtection, String engineVersion) {
+        String accountId = currentAccountId();
+        GlobalCluster global = requireGlobalCluster(accountId, id);
+        requireFreeGlobalClusterName(accountId, global, newGlobalClusterIdentifier);
+        if (hasText(newGlobalClusterIdentifier)
+                && !newGlobalClusterIdentifier.equalsIgnoreCase(global.getGlobalClusterIdentifier())) {
+            String newId = newGlobalClusterIdentifier.toLowerCase(Locale.ROOT);
             deleteGlobalClusterRecord(accountId, global.getGlobalClusterIdentifier());
             global.setGlobalClusterIdentifier(newId);
             global.setGlobalClusterArn(globalClusterArn(regionResolver.getPartition(), accountId, newId));
@@ -9515,17 +10219,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         if (hasText(engineVersion)) {
             global.setEngineVersion(engineVersion);
-            for (GlobalClusterMember member : global.getMembers()) {
-                DbCluster cluster = findClusterByArn(accountId, member.getDbClusterArn());
-                if (cluster != null) {
-                    cluster.setEngineVersion(engineVersion);
-                    putClusterForScope(accountId, regionResolver.regionOf(cluster.getDbClusterArn()),
-                            cluster.getDbClusterIdentifier(), cluster);
-                }
-            }
         }
         putGlobalCluster(accountId, global);
         return global;
+    }
+
+    /** A global cluster has the engine version of its primary, which can get a minor version of its own. */
+    private void upgradeGlobalClusterOf(DbCluster cluster) {
+        String accountId = currentAccountId();
+        GlobalCluster global = cluster.getGlobalClusterIdentifier() == null ? null
+                : findGlobalCluster(accountId, cluster.getGlobalClusterIdentifier());
+        if (global != null && global.findMember(cluster.getDbClusterArn()).filter(GlobalClusterMember::isWriter)
+                .isPresent()) {
+            global.setEngineVersion(cluster.getEngineVersion());
+            putGlobalCluster(accountId, global);
+        }
     }
 
     /** Deletes an empty global cluster; one with members or deletion protection is refused. */
@@ -9700,10 +10408,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    /**
-     * A member cluster leaves its global cluster when deleted, except the primary while
-     * secondaries remain, which AWS refuses.
-     */
+    /** The primary cluster of a global cluster is deleted after its secondaries only. */
+    private void requireNoSecondaryClusters(DbCluster cluster) {
+        GlobalCluster global = cluster.getGlobalClusterIdentifier() == null ? null
+                : findGlobalCluster(currentAccountId(), cluster.getGlobalClusterIdentifier());
+        if (global != null && global.getMembers().size() > 1
+                && global.findMember(cluster.getDbClusterArn()).filter(GlobalClusterMember::isWriter).isPresent()) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + cluster.getDbClusterIdentifier() + " is the primary cluster of global "
+                    + "cluster " + global.getGlobalClusterIdentifier()
+                    + "; remove all secondary clusters before deleting it.", 400);
+        }
+    }
+
+    /** A member cluster leaves its global cluster when deleted; {@link #requireNoSecondaryClusters} comes before. */
     private void detachFromGlobalClusterBeforeDelete(DbCluster cluster) {
         if (cluster.getGlobalClusterIdentifier() == null) {
             return;
@@ -9718,12 +10436,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (member == null) {
             cluster.setGlobalClusterIdentifier(null);
             return;
-        }
-        if (member.isWriter() && global.getMembers().size() > 1) {
-            throw new AwsException("InvalidDBClusterStateFault",
-                    "DB cluster " + cluster.getDbClusterIdentifier() + " is the primary cluster of global "
-                    + "cluster " + global.getGlobalClusterIdentifier()
-                    + "; remove all secondary clusters before deleting it.", 400);
         }
         global.getMembers().remove(member);
         putGlobalCluster(accountId, global);
@@ -12144,17 +12856,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return "Parameters that must not be used together were used together. Remove one of the conflicting parameters and try again.";
     }
 
+    /** Aurora MySQL versions read {@code 8.0.mysql_aurora.3.08.0}. The MySQL image tag is the part in front. */
+    private static String communityVersion(String engineVersion) {
+        String version = engineVersion.trim();
+        int auroraSuffix = version.indexOf(".mysql_aurora.");
+        return auroraSuffix > 0 ? version.substring(0, auroraSuffix) : version;
+    }
+
     static String imageForRequestedVersion(String defaultImage, String engineVersion) {
         if (engineVersion == null || engineVersion.isBlank()) {
             return defaultImage;
         }
 
-        String requestedTag = engineVersion.trim();
-        // Aurora MySQL versions read 8.0.mysql_aurora.3.08.0. The MySQL image tag is the part in front.
-        int auroraSuffix = requestedTag.indexOf(".mysql_aurora.");
-        if (auroraSuffix > 0) {
-            requestedTag = requestedTag.substring(0, auroraSuffix);
-        }
+        String requestedTag = communityVersion(engineVersion);
         if (!SAFE_IMAGE_TAG_PATTERN.matcher(requestedTag).matches()) {
             throw new AwsException("InvalidParameterValue",
                     "Unsupported engine version tag: " + engineVersion, 400);
@@ -16140,7 +16854,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
     }
 
-    /** Stores the KmsKeyId a CreateDBCluster request carries, which {@code createDbCluster} has no argument for. */
+    /** Stores the KmsKeyId that a new cluster is given, which {@code createDbCluster} has no argument for. */
     public synchronized DbCluster setNewDbClusterKmsKeyId(String region, String clusterId, String kmsKeyId) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
@@ -17144,7 +17858,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "Blue/green deployments are not supported for engine "
                     + blue.getEngine().name().toLowerCase(Locale.ROOT) + ".", 400);
         }
-        if (blue.hasReadReplicaSource() || !blue.getReadReplicaDbInstanceIdentifiers().isEmpty()) {
+        if (blue.hasReadReplicaSource() || isReplicated(blue)) {
             throw new AwsException("SourceDatabaseNotSupportedFault",
                     "DB instance " + id + " is a read replica or has read replicas; Floci does not "
                     + "support blue/green deployments for replicated DB instances.", 400);

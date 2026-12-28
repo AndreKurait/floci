@@ -114,7 +114,7 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             settle(arn, wanted, region);
             if (!ctx.leavesTags(r)) {
-                retag(arn, region, owned, tags);
+                retag(arn, region, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
             }
         });
     }

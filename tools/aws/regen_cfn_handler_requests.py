@@ -762,6 +762,11 @@ REMOVED = {
     "AWS::ECR::Repository": published(
         "ecr", "6f18348c737eedc3770fd5a17ac1f7d0b58aef54", "aws-ecr-repository/src/main/java/software/amazon/ecr/"
         "repository/UpdateHandler.java#L61-L83", "LifecyclePolicy", "RepositoryPolicyText"),
+    # "if (modelDSEncryptionConfig != null) { ... EncryptionAction.START } else if (existingDSEncryptionConfig != null &&
+    # !DeliveryStreamEncryptionStatus.DISABLED...) { encryptionAction = EncryptionAction.STOP }"
+    "AWS::KinesisFirehose::DeliveryStream": published(
+        "kinesisfirehose", "2d4ba0e983ed50724cd4b93066c0186fea2e1c60", "deliverystream/src/main/java/com/amazonaws/"
+        "kinesisfirehose/deliverystream/UpdateHandler.java#L164-L178", "DeliveryStreamEncryptionConfigurationInput"),
     # "else if (wasEnabled && !shouldBeEnabled) { ... disableKeyRotation }"
     "AWS::KMS::Key": published(
         "kms", "074efa5e6127d5d384e40618c31e557942e2a248", "key/src/main/java/software/amazon/kms/key/"
@@ -800,8 +805,9 @@ REMOVED = {
 }
 # What Floci takes away when the template no longer has it, of a type whose handler AWS has not published. The request
 # that writes each has to have the member, so that one gives the property another value and does not take it away; None
-# where it has no value to give, as MonitorInstances only turns the monitoring on. A handler that leaves the property as
-# it is would need no action for that, so what Floci leaves is not here.
+# where it has no value to give, as MonitorInstances only turns the monitoring on, or where AWS does not say that the
+# request takes it away without the member, as PutResourcePolicy of CloudWatch Logs without a document. A handler that
+# leaves the property as it is would need no action for that, so what Floci leaves is not here.
 VALUED = {
     # UpdateApp gives the app a backend, whatever is in it.
     "AWS::AmplifyGen3::App": {"Backend": None} | {
@@ -811,13 +817,16 @@ VALUED = {
     "AWS::APS::Workspace": {"AlertManagerDefinition": "data", "LoggingConfiguration": "logGroupArn",
                             "QueryLoggingConfiguration": "destinations"},
     # PutBackupVaultLockConfiguration locks the vault, whatever it is given.
-    "AWS::Backup::BackupVault": {"LockConfiguration": None, "Notifications": "SNSTopicArn"},
-    "AWS::Backup::LogicallyAirGappedBackupVault": {"Notifications": "SNSTopicArn"},
+    "AWS::Backup::BackupVault": {"AccessPolicy": None, "LockConfiguration": None, "Notifications": "SNSTopicArn"},
+    "AWS::Backup::LogicallyAirGappedBackupVault": {"AccessPolicy": None, "Notifications": "SNSTopicArn"},
     "AWS::DSQL::Cluster": {"PolicyDocument": "policy"},
+    "AWS::DynamoDB::GlobalTable": {"Replicas[Region]/ReplicaStreamSpecification/ResourcePolicy": "Policy",
+                                   "Replicas[Region]/ResourcePolicy": "Policy"},
+    "AWS::DynamoDB::Table": {"ResourcePolicy": "Policy", "StreamSpecification/ResourcePolicy": "Policy"},
     "AWS::EC2::Instance": {"IamInstanceProfile": "IamInstanceProfile", "Monitoring": None},
     "AWS::EC2::VPCGatewayAttachment": {"InternetGatewayId": "InternetGatewayId", "VpnGatewayId": "VpnGatewayId"},
     "AWS::EFS::FileSystem": {"FileSystemPolicy": "Policy", "ReplicationConfiguration": "Destinations"},
-    "AWS::EMR::Cluster": {"ManagedScalingPolicy": "ManagedScalingPolicy"},
+    "AWS::EMR::Cluster": {"AutoTerminationPolicy": None, "ManagedScalingPolicy": "ManagedScalingPolicy"},
     "AWS::EMR::InstanceGroupConfig": {"AutoScalingPolicy": "AutoScalingPolicy"},
     "AWS::ElasticBeanstalk::Environment": {"OperationsRole": "OperationsRole"},
     # "The `update` handler must make multiple API calls during an update, including [...] `StartStreamEncryption` or
@@ -827,6 +836,8 @@ VALUED = {
     "AWS::Lambda::Alias": {"ProvisionedConcurrencyConfig": "ProvisionedConcurrentExecutions"},
     "AWS::Lambda::Function": {"CodeSigningConfigArn": "CodeSigningConfigArn",
                               "ReservedConcurrentExecutions": "ReservedConcurrentExecutions"},
+    # AWS published this handler before the group had a policy.
+    "AWS::Logs::LogGroup": {"ResourcePolicyDocument": None},
     "AWS::PaymentCryptography::Key": {"Policy": "Policy"},
     "AWS::S3::Bucket": {"WebsiteConfiguration": "WebsiteConfiguration"},
     "AWS::S3Tables::TableBucket": {"EncryptionConfiguration": "encryptionConfiguration"},
@@ -1831,7 +1842,8 @@ class Needs:
         told = {action: {each for each in self.properties[resource_type] if self.tells(resource_type, action, each)}
                 for action in actions}
         entry = self.permissions[resource_type]
-        aside = {*entry["identifier"], entry.get("tagging", {}).get("property", "").removeprefix("/properties/"),
+        tags = entry.get("tagging", {}).get("property", "") if "tag" in self.tagging(resource_type) else ""
+        aside = {*entry["identifier"], tags.removeprefix("/properties/"),
                  *(each for each, needs in granting.items() if {"give", "take"} & needs.keys())} \
             - {*self.beside(resource_type, granting)}
         known = {each: said[each] if each in said else self.writers(resource_type, each, told)

@@ -101,7 +101,9 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         }
         if (inPlace) {
             if (!ctx.leavesTags(resource)) {
-                reconcileTags(alarm.getAlarmArn(), tagKeys(priorAttributes.get(TAG_KEYS)), desiredTags, ctx.region());
+                reconcileTags(alarm.getAlarmArn(),
+                        MovedTags.dropped(tagKeys(priorAttributes.get(TAG_KEYS)), desiredTags),
+                        ctx.givenTags(resource, desiredTags), ctx.region());
             }
         } else {
             resource.getAttributes().remove(SNAPSHOT);

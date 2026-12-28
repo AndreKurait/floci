@@ -555,6 +555,11 @@ request naming its stack by no `StackName` (a change set by its ARN alone, `Desc
 `stackset-target` and `type` resources the reference also lists for the stack instance and stack set update calls are
 not checked: no member of those requests gives them.
 
+The tags of an `UpdateStackSet` replace those the stack set has, and an empty `Tags` takes all of them away. A request
+that leaves one out also needs `cloudformation:UntagResource` on the stack set, [as on
+AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html), with the keys of the
+tags it takes away as `aws:TagKeys`. The tags CloudFormation itself gave the stack set stay.
+
 A request is also checked with the condition keys it names by their own names, from the generated request condition
 keys: `cloudformation:ResourceTypes` holds each resource type `CreateStack`, `UpdateStack` and `CreateChangeSet` list
 in `ResourceTypes`, so a policy can allow only some types (`ForAllValues:StringLike`) or deny any of them
@@ -821,7 +826,7 @@ are all it may need, more than one request takes, so Floci asks for less:
 | Update that switches a property off or drops an entry of a list | the action that does, such as `kms:DisableKey` or `sns:Unsubscribe`, unless one that writes the property puts the list as a whole |
 | Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it, or for some, listed below, only the one that deletes it, and taking entries of a list away, such as rules of a security group, the one that takes one away |
 | Update of such a property that the update request of the service gives, such as `RepositoryPolicy` of an ECR repository creation template | the action of that request too: `ecr:UpdateRepositoryCreationTemplate` beside [`ecr:SetRepositoryPolicy`](https://docs.aws.amazon.com/AmazonECR/latest/userguide/repository-creation-templates-create.html) |
-| Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags |
+| Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags; where the update request itself has the tags, as `codebuild:UpdateProject` has, its action, also to take one away |
 | Update that takes a tag away | at least one of those that take tags away, such as `wafv2:UntagResource`, beside the one above where it gives a tag too; the tagging action where the service has none, as `route53:ChangeTagsForResource` |
 | Delete, also of a resource an update replaced or removed | the action that deletes the resource |
 
@@ -849,8 +854,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   an update that added it. These are `RetentionInDays` and `KmsKeyId` of a log group, `EnableKeyRotation` of a KMS key,
   `LifecyclePolicy` and `RepositoryPolicyText` of an ECR repository, `PermissionsPolicyDocument` of a CodeArtifact
   domain or repository, `Parameters` of an RDS DB or DB cluster parameter group, `AutomaticBackupReplicationRegion` of a
-  DB instance, `LoggingProperties` and `DestinationRegion` of a Redshift cluster, `InlinePolicy` of a permission set and
-  `ModelPackageGroupPolicy` of a SageMaker model package group. A log group's `RetentionInDays` needs
+  DB instance, `LoggingProperties` and `DestinationRegion` of a Redshift cluster, `InlinePolicy` of a permission set,
+  `ModelPackageGroupPolicy` of a SageMaker model package group and `DeliveryStreamEncryptionConfigurationInput` of a
+  Firehose stream. A log group's `RetentionInDays` needs
   `logs:DeleteRetentionPolicy`, for one.
 - An update that changes the tags of a resource leaves those given outside the stack. Eleven types take away every tag
   the template does not have, as their published handlers do ([that of the log
@@ -860,7 +866,10 @@ are all it may need, more than one request takes, so Floci asks for less:
   `AWS::EMRServerless::Application`, `AWS::Logs::LogGroup` and `AWS::Redshift::ClusterSubnetGroup`. Taking a tag that
   the stack did not give needs the action that takes tags away, and a rollback gives it back. An
   `AWS::CodeBuild::Project` and an `AWS::CloudFormation::StackSet` get their whole list of tags with the update, so a
-  tag given outside the stack goes there, too.
+  tag given outside the stack goes there, too; for a stack set that [needs
+  `cloudformation:UntagResource`](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html).
+- An update that only takes tags away gives none: another tag of the template that was changed or lost outside the stack
+  stays as it is until an update gives a tag. The eleven types put it back, and need the action that gives tags for it.
 - AWS has not published the handlers of other types. Where each request that writes a property has to have a value for
   it, as [`PutBucketWebsite`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketWebsite.html) has, and Floci
   takes the property away, the same holds: `WebsiteConfiguration` of a bucket needs `s3:DeleteBucketWebsite`. So do
@@ -869,9 +878,13 @@ are all it may need, more than one request takes, so Floci asks for less:
   `VPCGatewayAttachment`, `FileSystemPolicy` and `ReplicationConfiguration` of a file system, `ManagedScalingPolicy` of
   an EMR cluster and `AutoScalingPolicy` of its instance groups, `OperationsRole` of a Beanstalk environment,
   `EncryptionConfiguration` of a table bucket, `PermissionsBoundary` of a permission set, `Policy` of a Payment
-  Cryptography key, `PolicyDocument` of a DSQL cluster, `LockConfiguration` of a backup vault and `Notifications` of one
+  Cryptography key, `PolicyDocument` of a DSQL cluster, the `ResourcePolicy` of a DynamoDB table, of its stream and of
+  each replica of a global table, `LockConfiguration` of a backup vault and `Notifications` of one
   or of a logically air-gapped vault, the `ScraperLoggingConfiguration` of a Prometheus scraper, and
-  `AlertManagerDefinition`, `LoggingConfiguration` and `QueryLoggingConfiguration` of a workspace. For any other property either action will do.
+  `AlertManagerDefinition`, `LoggingConfiguration` and `QueryLoggingConfiguration` of a workspace. The request that
+  writes the `AccessPolicy` of either kind of vault, the `AutoTerminationPolicy` of an EMR cluster or the
+  `ResourcePolicyDocument` of a log group may come without one, but AWS does not say that this takes the policy away, so
+  these need the action that deletes it, too. For any other property either action will do.
 - A KMS key whose template says nothing of `Enabled`
   [is enabled](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-key.html), so
   taking `Enabled: false` away needs `kms:EnableKey`. A new key with `EnableKeyRotation` needs
@@ -903,6 +916,11 @@ are all it may need, more than one request takes, so Floci asks for less:
   needs `ssm:DeregisterPatchBaselineForPatchGroup`, since
   [`DeletePatchBaseline`](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DeletePatchBaseline.html)
   refuses such a one.
+- A hosted zone has one query logging configuration, so an update that names another log group in its
+  `QueryLoggingConfig` needs `route53:DeleteQueryLoggingConfig` beside `route53:CreateQueryLoggingConfig`, and the
+  rollback of one that gave the zone its first needs the former. An update that drops an entry of the
+  `ServiceAttributes` of a Cloud Map service needs `servicediscovery:DeleteServiceAttributes`, as does the rollback of
+  one that added an entry.
 - A setting of the template that the service's create request has no member for needs the action that sets it, unless it
   is the default: the attributes, the capacity and the PrivateLink rule of a load balancer, the retention of a log
   group, the flow logs of a Global Accelerator accelerator, the `AggregationConfigurations` of a trail, the
@@ -1010,7 +1028,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   Its rollback needs `sns:Unsubscribe` for these, and `sns:Subscribe` for each one that the update removed.
   The first webhook of a project needs `codebuild:CreateWebhook` in an update too, as
   [`UpdateWebhook`](https://docs.aws.amazon.com/codebuild/latest/APIReference/API_UpdateWebhook.html) changes one the
-  project has. So does a rollback that makes a removed webhook again.
+  project has. So does a rollback that makes a removed webhook again. A change of the webhook that the project has needs
+  `codebuild:UpdateWebhook`, and so does the rollback that changes it back. To turn it off takes `codebuild:DeleteWebhook`
+  alone.
 - A hosted zone is created with the first of its `VPCs`, and each other one is asked for as the
   [`AssociateVPCWithHostedZone`](https://docs.aws.amazon.com/Route53/latest/APIReference/API_AssociateVPCWithHostedZone.html)
   it takes, so `route53:VPCs` holds for each. So is one that an update adds, and one it takes away as
@@ -2368,8 +2388,9 @@ runs with.
 `PerformanceInsightsKMSKeyId`, `PubliclyAccessible` and `DeletionProtection`. `KmsKeyId` is create-only, so an update that
 changes it replaces the instance, as it does for `StorageEncrypted`. `ModifyDBInstance` does not change the managed password
 or its secret's key, so an update that changes `ManageMasterUserPassword` or `MasterUserSecret.KmsKeyId` fails before anything
-changes. `AWS::RDS::DBCluster` sends `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create and update. An
-update that drops `PubliclyAccessible`, `DeletionProtection` or `EnableIAMDatabaseAuthentication` sends nothing, so the
+changes. `AWS::RDS::DBCluster` sends `KmsKeyId` on create, and `ManageMasterUserPassword` and
+`MasterUserSecret.KmsKeyId` on create and update. An update that drops
+`PubliclyAccessible`, `DeletionProtection` or `EnableIAMDatabaseAuthentication` sends nothing, so the
 stored setting stays, as the cluster's does. An unchanged `PubliclyAccessible`, `DeletionProtection`,
 `EnableIAMDatabaseAuthentication`, `MasterUserPassword` or `VPCSecurityGroups` of an instance is not sent either, so one
 changed outside the stack stays until the template changes it. The source is AWS's public handler, archived since
@@ -2474,22 +2495,28 @@ one is refused, the new instance is deleted and the resource fails. A source tha
 - `ManageMasterUserPassword: true` is refused together with a source.
 - `ReplicaMode` is refused, as it is for the engines Floci runs.
 
-### Restored DB clusters
+### Restored DB clusters and read replica clusters
 
 A new `AWS::RDS::DBCluster` gets its data from what its template names, looked at in this order:
 
 1. A cluster at a point in time: `SourceDBClusterIdentifier` or `SourceDbClusterResourceId`, with `RestoreToTime` or
    `UseLatestRestorableTime: true`.
 2. A DB cluster snapshot of the same account and Region: `SnapshotIdentifier`.
+3. The source of a [read replica](rds.md#read-replica-clusters): `ReplicationSourceIdentifier`, the ARN of a DB instance
+   or a DB cluster.
 
-The checks and limits are those of [the direct requests](rds.md). Credentials, database and encryption come from the
-source, so `MasterUsername` and `GlobalClusterIdentifier` have no effect. The other settings the template declares are
+A read replica is made by `CreateDBCluster` with all settings of the template, and needs `rds:CreateDBCluster` on its
+source too. An update that names another source replaces the cluster. One that drops the source leaves the cluster a
+read replica, until `PromoteReadReplicaDBCluster` promotes it.
+
+The checks and limits are those of [the direct requests](rds.md). For the first two, credentials, database and
+encryption come from the source, so `MasterUsername` and `GlobalClusterIdentifier` have no effect. The other settings the template declares are
 then changed on the new cluster, as AWS's handler does, so the create needs `rds:ModifyDBCluster` beside the right to
 restore. When the password, the IAM authentication or the scaling is refused, the new cluster is deleted and the
 resource fails. A source or snapshot that does not exist fails the resource.
 
-- An update that names another source or snapshot replaces the cluster. One that drops it makes an empty cluster, as
-  AWS does.
+- An update that names another source or snapshot replaces the cluster. One that drops a snapshot or a cluster at a
+  point in time makes an empty cluster, as AWS does.
 - `RestoreDBClusterToPointInTime` copies PostgreSQL clusters only. A cluster of another engine with a source is created
   empty, which needs `rds:CreateDBCluster`, and the status reason names the source as one of the
   [properties Floci does not apply](#properties-floci-does-not-apply).
@@ -2565,14 +2592,15 @@ create-only.
   previous template, such as an option group of an engine version before the one that the instance keeps.
 - A failed update of a kept `AWS::RDS::DBCluster` puts back what the update changed in place, as AWS
   sends the previous template's declared values on rollback: the master password, IAM authentication,
-  backup and maintenance windows and `DeletionProtection` when that template declared them,
+  backup and maintenance windows, `DBClusterParameterGroupName` and `DeletionProtection` when that template declared them,
   and always the groups the cluster had (the VPC default if no template declared any),
   `EnableHttpEndpoint`, Serverless v2 scaling the cluster had, and its `AssociatedRoles`: roles the
   update added are removed and roles it removed are associated again. A role that cannot be put back
   leaves the stack in `UPDATE_ROLLBACK_FAILED`. The stack otherwise reaches `UPDATE_ROLLBACK_COMPLETE`. A property the
   previous template did not declare keeps the update's value, and so does scaling the cluster did not have, as AWS
   sends nothing for them. The retention period, the log exports, the local forwarding of writes and the management of
-  the master password are the exceptions that the [RDS](rds.md) page describes.
+  the master password are the exceptions that the [RDS](rds.md) page describes. A
+  [new engine version](rds.md#engine-version-of-a-db-cluster) stays, too.
   The rollback record, which is saved with the stack, holds no password: Floci holds the previous
   one in memory for the update, and the record keeps only the previous template's dynamic reference
   to it, when it gave one. Both go when the update commits or rolls back. After a restart during the

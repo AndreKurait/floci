@@ -479,7 +479,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             writeInPlacePrior(r, prior);
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desired);
-        Ec2Tags.reconcileOwned(ec2Service, ctx.region(), resourceId, owned, desired, current);
+        Ec2Tags.reconcileOwned(ec2Service, ctx.region(), resourceId, MovedTags.dropped(owned, desired),
+                reused ? ctx.givenTags(r, desired) : desired, current);
     }
 
     private static List<Tag> tagList(JsonNode props, ProvisionContext ctx) {

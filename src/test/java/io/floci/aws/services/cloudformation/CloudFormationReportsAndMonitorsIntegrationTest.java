@@ -123,6 +123,38 @@ class CloudFormationReportsAndMonitorsIntegrationTest {
         assertThrows(AwsException.class, () -> callIn(() -> exports.getExport(arn)));
     }
 
+    /** AWS cannot rename an export, so another name is another one. */
+    @Test
+    void aDataExportOfAnotherNameTakesThePlaceOfTheFirst() {
+        String export = """
+                "Export": {"Name": "%s", "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT"},
+                  "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {
+                    "S3Bucket": "reports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
+                      "Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM",
+                      "Overwrite": "OVERWRITE_REPORT"}}}}""";
+        String type = "AWS::BCMDataExports::Export";
+        String arn = "arn:aws:bcm-data-exports:us-east-1:" + ACCOUNT + ":export/" + stack;
+        try (CloudFormationClient cfn = cfn()) {
+            try {
+                CfnStackWaits.createStack(cfn, stack, stackOf(type, "ExportArn", export.formatted(stack), ""),
+                        "CREATE_COMPLETE");
+                String renamed = export.formatted(stack + "-b");
+                CfnStackWaits.updateStack(cfn, stack, stackOf(type, "ExportArn", renamed,
+                        failingResourceAfter("Made")), "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(stack, callIn(() -> exports.getExport(arn)).getName());
+                assertThrows(AwsException.class, () -> callIn(() -> exports.getExport(arn + "-b")));
+
+                Stack updated = CfnStackWaits.updateStack(cfn, stack, stackOf(type, "ExportArn", renamed, ""),
+                        "UPDATE_COMPLETE");
+                assertEquals(arn + "-b", output(updated, "Ref"));
+                assertEquals(stack + "-b", callIn(() -> exports.getExport(arn + "-b")).getName());
+                assertThrows(AwsException.class, () -> callIn(() -> exports.getExport(arn)));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
     /**
      * The table of an export stays what it was made with: a template that changes it is rolled back. So is any update
      * of an export stored with a table Floci refuses by now, and the rollback puts that export back as it was.

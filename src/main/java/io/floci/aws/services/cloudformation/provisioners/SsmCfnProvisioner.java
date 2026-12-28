@@ -108,7 +108,8 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
                         policies, dataType, null, ctx.region());
             }
             if (!ctx.leavesTags(r)) {
-                reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
+                reconcileTags(name, MovedTags.dropped(templateTagKeys(attributesBefore), tags),
+                        ctx.givenTags(r, tags), ctx.region());
             }
             // The stack's own tags are written again, so that a parameter which lacks one gets it back.
             if (!stackTags.isEmpty()) {

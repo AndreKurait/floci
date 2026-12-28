@@ -35,10 +35,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -107,6 +109,55 @@ class DocDbClusterSnapshotServiceTest {
 
         verify(containerManager).tryStart(eq("restored"), anyString(), eq("admin"), eq("source-password"), anyString(), any());
         verify(containerManager).restoreCluster("container-restored", ARCHIVE);
+    }
+
+    @Test
+    void aSnapshotsTagsAreReadAndChangedByItsArn() {
+        source(DocDbClusterSettings.defaults());
+        String arn = docDbService.createDbClusterSnapshot("snap", "source", Map.of("team", "data"))
+                .getDbClusterSnapshotArn();
+
+        docDbService.addTagsToResource(arn, Map.of("stage", "test"));
+        docDbService.removeTagsFromResource(arn, List.of("team"));
+
+        assertEquals(Map.of("stage", "test"), docDbService.listTagsForResource(arn));
+        assertEquals("DBClusterSnapshotNotFoundFault", assertThrows(AwsException.class,
+                () -> docDbService.listTagsForResource(arn + "-other")).getErrorCode());
+    }
+
+    /** A delete sent again after a failure keeps the final snapshot it took, and no other. */
+    @Test
+    void aDeleteKeepsTheFinalSnapshotItTookAlone() {
+        source(DocDbClusterSettings.defaults());
+        docDbService.createDbClusterSnapshot("older", "source", Map.of());
+        IllegalStateException failure = new IllegalStateException("the container cannot be stopped");
+        doThrow(failure).when(containerManager).stop(any());
+        assertThrows(IllegalStateException.class, () -> docDbService.deleteDbCluster("source", "last"));
+
+        assertEquals("DBClusterSnapshotAlreadyExistsFault", assertThrows(AwsException.class,
+                () -> docDbService.deleteDbCluster("source", "older")).getErrorCode());
+        doNothing().when(containerManager).stop(any());
+        docDbService.deleteDbCluster("source", "last");
+
+        verify(containerManager, times(2)).dumpCluster("container-source");
+        assertFalse(docDbService.hasCluster("source", "us-east-1"));
+        assertTrue(docDbService.hasClusterSnapshot("last", "us-east-1"));
+    }
+
+    /** The final snapshot of a failed delete is gone, and its name is that of another cluster's by now. */
+    @Test
+    void aSnapshotOfAnotherClusterIsNotTakenForTheFinalOne() {
+        source(DocDbClusterSettings.defaults());
+        when(containerManager.dumpCluster("container-other")).thenReturn(ARCHIVE);
+        docDbService.createDbCluster("other", "5.0.0", "admin", "other-password", false,
+                DocDbClusterSettings.defaults(), Map.of());
+        doThrow(new IllegalStateException("the container cannot be stopped")).when(containerManager).stop(any());
+        assertThrows(IllegalStateException.class, () -> docDbService.deleteDbCluster("source", "last"));
+        docDbService.deleteDbClusterSnapshot("last");
+        docDbService.createDbClusterSnapshot("last", "other", Map.of());
+
+        assertEquals("DBClusterSnapshotAlreadyExistsFault", assertThrows(AwsException.class,
+                () -> docDbService.deleteDbCluster("source", "last")).getErrorCode());
     }
 
     @Test

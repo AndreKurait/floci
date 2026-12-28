@@ -257,7 +257,7 @@ public class LogsDeliveryCfnProvisioner implements CfnResourceProvisioner {
                 write.run();
             }
             if (!ctx.leavesTags(r)) {
-                retag(arn, region, owned, tags);
+                retag(arn, region, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
             }
         });
     }

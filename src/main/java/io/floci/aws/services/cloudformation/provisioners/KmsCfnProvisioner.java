@@ -324,7 +324,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Integer finalRotationPeriod = rotationPeriod;
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () ->
                 converge(key, finalDescription, policy, finalEnabled, finalRotation, finalRotationPeriod,
-                        leavesTags ? Map.of() : desiredTags, leavesTags ? Set.of() : managedTagKeys, region, caller));
+                        leavesTags ? Map.of() : ctx.givenTags(r, desiredTags),
+                        leavesTags ? Set.of() : MovedTags.dropped(priorTagKeys, desiredTags), region, caller));
         recordPendingWindow(r, pendingWindow);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
     }

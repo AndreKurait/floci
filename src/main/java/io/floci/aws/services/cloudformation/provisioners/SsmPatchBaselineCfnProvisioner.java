@@ -91,7 +91,8 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
                 reconcileGroups(id, registered, groups, ctx.region());
             }
             if (!ctx.leavesTags(resource)) {
-                reconcileTags(id, tagKeys(before), tags, ctx.region());
+                reconcileTags(id, MovedTags.dropped(tagKeys(before), tags), ctx.givenTags(resource, tags),
+                        ctx.region());
             }
             // AWS's update handler registers only on false -> true. False never unregisters.
             if (desiredDefault && !previousDefault) {

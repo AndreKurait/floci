@@ -259,7 +259,7 @@ public class DocDbQueryHandler {
                     "DBClusterIdentifier is required.", AwsNamespaces.RDS, 400);
         }
         DocDbCluster cluster = service.getDbCluster(id);
-        service.deleteDbCluster(id);
+        service.deleteDbCluster(id, RdsFamilyQuerySupport.finalSnapshot(params));
         return Response.ok(AwsQueryResponse.envelope("DeleteDBCluster", AwsNamespaces.RDS,
                 clusterXml(cluster))).build();
     }

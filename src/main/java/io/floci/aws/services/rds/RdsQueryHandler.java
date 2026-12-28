@@ -22,6 +22,7 @@ import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.rds.model.AdditionalStorageVolume;
 import io.floci.aws.services.rds.model.BlueGreenDeployment;
+import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
@@ -30,6 +31,7 @@ import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
+import io.floci.aws.services.rds.model.DbClusterUpgrade;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
@@ -955,12 +957,31 @@ public class RdsQueryHandler {
         }
         try {
             DbInstance instance = service.getDbInstance(id, region);
-            service.deleteDbInstance(id, region, !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")));
+            service.deleteDbInstance(id, region,
+                    !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")),
+                    finalInstanceSnapshot(params, instance));
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("DeleteDBInstance", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
         }
+    }
+
+    /**
+     * The final snapshot the delete of an instance takes, or null for none. An instance of a cluster has none: the
+     * cluster keeps the data. A read replica has none either: "If you delete a read replica or an RDS Custom instance,
+     * you must enable this setting", SkipFinalSnapshot
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBInstance.html).
+     */
+    private static String finalInstanceSnapshot(MultivaluedMap<String, String> params, DbInstance instance) {
+        if (instance.getDbClusterIdentifier() != null && !instance.getDbClusterIdentifier().isBlank()) {
+            return null;
+        }
+        if (instance.hasReadReplicaSource() && !RdsFamilyQuerySupport.skipsFinalSnapshot(params)) {
+            throw new AwsException("InvalidParameterCombination", "SkipFinalSnapshot must be enabled to delete the "
+                    + "read replica " + instance.getDbInstanceIdentifier() + ", which leaves no snapshot.", 400);
+        }
+        return RdsFamilyQuerySupport.finalSnapshot(params);
     }
 
     private Response handleModifyDbInstance(
@@ -1656,8 +1677,19 @@ public class RdsQueryHandler {
             // authorization decision on the new cluster, finds them.
             Map<String, String> tags = parseTags(params);
             String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
+            String kmsKeyId = params.getFirst("KmsKeyId");
+            String replicationSource = params.getFirst("ReplicationSourceIdentifier");
+            boolean replica = replicationSource != null && !replicationSource.isBlank();
             DbCluster cluster;
-            if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
+            if (replica) {
+                RdsService.validateMasterAuthentication(masterAuthentication, engine);
+                cluster = service.createDbClusterReadReplica(new ClusterReadReplicaRequest(id, replicationSource,
+                        engine, params.getFirst("EngineVersion"), masterUsername, masterPassword, databaseName,
+                        globalClusterIdentifier, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
+                        multiAz, serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
+                        manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted, kmsKeyId,
+                        requestedPort, protectedCluster, tags), region, caller);
+            } else if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
                 cluster = service.createDbClusterInGlobalCluster(globalClusterIdentifier, id, engine,
                         params.getFirst("EngineVersion"), masterUsername, masterPassword, databaseName,
                         iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, region,
@@ -1672,12 +1704,15 @@ public class RdsQueryHandler {
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
                         requestedPort, protectedCluster, tags, caller, masterAuthentication);
             }
-            String kmsKeyId = params.getFirst("KmsKeyId");
             if (kmsKeyId != null && !kmsKeyId.isBlank()) {
                 cluster = service.setNewDbClusterKmsKeyId(region, id, kmsKeyId);
             }
             // Checks that need the stored cluster; a refusal deletes the cluster this request created.
             try {
+                if (replica && masterAuthentication != null) {
+                    // A read replica starts with the source's master user as it is.
+                    cluster = service.setClusterMasterAuthentication(region, id, masterAuthentication);
+                }
                 // the groups are checked against the VPC the new cluster was placed in
                 service.requireClusterSecurityGroups(region, id, securityGroupIds);
                 service.setClusterAvailabilityZones(region, id, availabilityZones);
@@ -1820,11 +1855,26 @@ public class RdsQueryHandler {
         }
         try {
             DbCluster cluster = service.getDbCluster(id, region);
-            service.deleteDbCluster(id, region, !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")));
+            boolean withInstances = Boolean.TRUE.equals(parseOptionalBoolean(params, "DeleteDBInstances"));
+            if (withInstances) {
+                requireNoIntegration(cluster);
+            }
+            service.deleteDbCluster(id, region,
+                    !Boolean.FALSE.equals(parseOptionalBoolean(params, "DeleteAutomatedBackups")),
+                    RdsFamilyQuerySupport.finalSnapshot(params), withInstances);
             String result = dbClusterXml(cluster);
             return Response.ok(AwsQueryResponse.envelope("DeleteDBCluster", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
+        }
+    }
+
+    /** A cluster with "an active zero-ETL integration" is not deleted together with its instances, if it has any. */
+    private void requireNoIntegration(DbCluster cluster) {
+        if (!cluster.getDbClusterMembers().isEmpty()
+                && integrationService.hasIntegrationOf(cluster.getDbClusterArn())) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + cluster.getDbClusterIdentifier()
+                    + " has a zero-ETL integration and cannot be deleted with its DB instances.", 400);
         }
     }
 
@@ -1884,10 +1934,15 @@ public class RdsQueryHandler {
             if (masterAuthentication != null) {
                 service.requireClusterMasterAuthentication(region, id, masterAuthentication);
             }
+            String parameterGroup = params.getFirst("DBClusterParameterGroupName");
+            DbClusterUpgrade upgrade = new DbClusterUpgrade(params.getFirst("EngineVersion"),
+                    Boolean.TRUE.equals(parseOptionalBoolean(params, "AllowMajorVersionUpgrade")), parameterGroup,
+                    params.getFirst("DBInstanceParameterGroupName"));
+            boolean upgrades = service.requireClusterUpgrade(region, id, upgrade);
             DbCluster cluster = service.modifyDbCluster(id, newPassword, iamEnabled,
                     serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                     manageMasterUserPassword, masterUserSecretKmsKeyId,
-                    params.getFirst("DBClusterParameterGroupName"),
+                    upgrades ? null : parameterGroup,
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "RotateMasterUserPassword")),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "ApplyImmediately")), region, caller);
             if (masterAuthentication != null) {
@@ -1909,6 +1964,9 @@ public class RdsQueryHandler {
             }
             if (!engineSettings.isEmpty()) {
                 cluster = service.setClusterEngineSettings(region, id, engineSettings);
+            }
+            if (upgrades) {
+                cluster = service.upgradeDbCluster(region, id, upgrade);
             }
             if (deletionProtection != null) {
                 cluster = service.setDeletionProtection(region, id, deletionProtection);
@@ -3461,7 +3519,7 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
-                    parseTags(params), region);
+                    parseTags(params), region, params.getFirst("KmsKeyId"));
             cluster = settings.applyTo(service, clusterId, region);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterToPointInTime", AwsNamespaces.RDS,
                     dbClusterXml(cluster))).build();
@@ -3491,7 +3549,7 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
-                    parseTags(params), region);
+                    parseTags(params), region, params.getFirst("KmsKeyId"));
             DbCluster cluster = settings.applyTo(service, clusterId, region);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterFromSnapshot", AwsNamespaces.RDS,
                     dbClusterXml(cluster))).build();
@@ -3976,7 +4034,7 @@ public class RdsQueryHandler {
      * on a replica. Message is blank unless the entry reports an error, and terminated (the
      * cross-Region source is gone) is the one non-normal state modelled.
      */
-    private static String readReplicaXml(DbInstance i) {
+    private String readReplicaXml(DbInstance i) {
         XmlBuilder xml = new XmlBuilder();
         if (i.getReadReplicaSourceDbClusterIdentifier() != null) {
             xml.elem("ReadReplicaSourceDBClusterIdentifier", i.getReadReplicaSourceDbClusterIdentifier());
@@ -3989,6 +4047,10 @@ public class RdsQueryHandler {
             xml.elem("ReadReplicaDBInstanceIdentifier", replicaId);
         }
         xml.end("ReadReplicaDBInstanceIdentifiers");
+        xml.start("ReadReplicaDBClusterIdentifiers");
+        service.readReplicaClusterIdentifiers(i)
+                .forEach(cluster -> xml.elem("ReadReplicaDBClusterIdentifier", cluster));
+        xml.end("ReadReplicaDBClusterIdentifiers");
         if (i.hasReadReplicaSource()) {
             String status = i.getReadReplicationStatus() != null
                     ? i.getReadReplicationStatus() : RdsService.READ_REPLICATION_REPLICATING;
@@ -4308,8 +4370,9 @@ public class RdsQueryHandler {
         }
         xml.end("DBClusterMembers");
         xml.start("ReadReplicaIdentifiers");
-        c.getReadReplicaIdentifiers().forEach(replica -> xml.elem("ReadReplicaIdentifier", replica));
+        service.readReplicaIdentifiers(c).forEach(replica -> xml.elem("ReadReplicaIdentifier", replica));
         xml.end("ReadReplicaIdentifiers");
+        xml.elem("ReplicationSourceIdentifier", c.getReplicationSourceIdentifier());
         writeAssociatedRoles(xml, c.getAssociatedRoles(), "DBClusterRole");
         xml.start("TagList");
         writeTags(xml, c.getTags());

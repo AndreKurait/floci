@@ -101,7 +101,7 @@ without authentication relays these commands to the engine as sent.
 | `IncreaseReplicaCount` | Raise a cluster-mode-disabled group's replicas to `NewReplicaCount` (up to 5), with `ApplyImmediately=true`. See [Replicas and failover](#replicas-and-failover) |
 | `DecreaseReplicaCount` | Lower a cluster-mode-disabled group's replicas to `NewReplicaCount`, with `ApplyImmediately=true`; `ReplicasToRemove` is not supported |
 | `TestFailover` | Promote the next member of node group `0001` of a cluster-mode-disabled group with automatic failover enabled |
-| `DeleteReplicationGroup` | Stop and remove a cluster |
+| `DeleteReplicationGroup` | Stop and remove a cluster, after a snapshot named `FinalSnapshotIdentifier` where the request gives one. `RetainPrimaryCluster=true` is refused |
 | `CreateUser` | Create a user with password, no-password-required or IAM authentication, set through `AuthenticationMode` or the top-level `Passwords` and `NoPasswordRequired` |
 | `DescribeUsers` | List ElastiCache users |
 | `ModifyUser` | Change a user's passwords and authentication mode, replace its access string with `AccessString` or add to it with `AppendAccessString` |
@@ -119,7 +119,7 @@ without authentication relays these commands to the engine as sent.
 | `DescribeServerlessCacheSnapshots` | List snapshots by `ServerlessCacheName`, `ServerlessCacheSnapshotName` and `SnapshotType`, paged by `MaxResults` (1 to 50) and `NextToken` |
 | `DeleteServerlessCacheSnapshot` | Delete a serverless cache snapshot and its data |
 | `DescribeCacheClusters` | List cache clusters: Memcached, single-node Redis/Valkey, and replication group members |
-| `DeleteCacheCluster` | Stop and remove a cache cluster |
+| `DeleteCacheCluster` | Stop and remove a cache cluster, after a snapshot named `FinalSnapshotIdentifier` where the request gives one |
 | `CreateCacheSubnetGroup` | Create a cache subnet group |
 | `DescribeCacheSubnetGroups` | List cache subnet groups |
 | `ModifyCacheSubnetGroup` | Replace a group's description or subnets |
@@ -569,8 +569,13 @@ enforcement off, which is the default, any file is read.
 Snapshots outlive the cache they were taken from, as on AWS. They are taken of cluster-mode-disabled
 replication groups and of standalone Redis and Valkey cache clusters. A cluster-mode-enabled group and
 a cache without a running backend are refused, as is seeding a cluster-mode-enabled group. A Memcached
-cluster is refused with `SnapshotFeatureNotSupportedFault`, as on AWS. Automatic snapshots,
-`CopySnapshot` and `FinalSnapshotIdentifier` are not modeled; a CloudFormation stack that deletes a
+cluster is refused with `SnapshotFeatureNotSupportedFault`, as on AWS. Automatic snapshots and
+`CopySnapshot` are not modeled.
+
+`DeleteReplicationGroup` and `DeleteCacheCluster` with `FinalSnapshotIdentifier` take that snapshot before they delete
+anything. One that cannot be taken fails the delete, and the cache stays as it was; a delete that fails later keeps the
+snapshot, and sending it again finishes it. `RetainPrimaryCluster=true` is refused, since Floci cannot make a cache cluster
+of the primary and would delete its data. A CloudFormation stack that deletes a
 cache under [`DeletionPolicy: Snapshot`](cloudformation.md#deletion-policies), or replaces one under
 `UpdateReplacePolicy: Snapshot`, takes a manual one first.
 

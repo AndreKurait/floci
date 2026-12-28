@@ -321,18 +321,31 @@ are evaluated as the identity whose long-term key signed the call, as on AWS:
   still bounded by the account's service control policies. Whatever those allow, they reach no IAM operation unless an
   MFA device minted the session, and no STS operation but `AssumeRole`, `GetCallerIdentity`, `GetScopedCredentials`,
   `GetWebIdentityToken` and `GetDelegatedAccessToken`; see [MFA](#mfa).
-- `GetFederationToken` credentials have no permissions without an inline or managed session policy. With one, they have the
-  intersection of that policy and the permissions of the IAM user that minted them, never those of a role that shares
-  the federated user's name. A resource policy naming the federated user's ARN can grant access on its own, but not
-  past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they cannot
-  call any IAM operation, nor any STS operation except `GetCallerIdentity`, `GetScopedCredentials` and
+- `GetFederationToken` credentials have no permissions without a session policy (`Policy` or `PolicyArns`). With one,
+  they have the intersection of that policy and the permissions of the IAM user that minted them, never those of a role
+  that shares the federated user's name. A resource policy naming the federated user's ARN can grant access on its own,
+  but not past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they
+  cannot call any IAM operation, nor any STS operation except `GetCallerIdentity`, `GetScopedCredentials` and
   `GetDelegatedAccessToken`. These limit API operations alone, the ones botocore's IAM and STS models define, so an
   action that is no operation, as `iam:PassRole` or the `sts:GetServiceBearerToken` a CodeArtifact token needs, is
   decided by the session's policies.
-  Managed session policies (`PolicyArns`) are resolved and evaluated alongside the inline policy, as described below.
 
 Both lists of STS operations come from the API reference pages of `GetSessionToken` and `GetFederationToken`, through
 `tools/aws/fetch_sts_session_limits.py` and `tools/aws/regen_sts_shapes.py` into `sts-request-shapes.json`.
+
+The managed policies that `AssumeRole`, `AssumeRoleWithSAML`, `AssumeRoleWithWebIdentity` and `GetFederationToken` name
+in `PolicyArns` restrict the session together with its inline `Policy`: "The resulting session's permissions are the
+intersection of the role's identity-based policy and the session policies"
+([AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)). One of the session policies
+has to allow a request, and a `Deny` in any of them refuses it. Each is a policy managed by AWS or one of the account
+of the role or user. An ARN of something else than a policy, and one that no such policy has, is refused with AWS's
+`ValidationError`. Requests permit at most ten ARNs and 2,048 combined characters of inline policy and ARN text.
+
+A policy is read at its default version when a request is made, so a change to it holds for a session made before, and
+one deleted since allows nothing, also once another policy is created under its ARN. A bounded AWS AssumeRole probe
+confirmed version updates and deletion affecting already-issued credentials. Propagation timing, delete-and-recreate
+identity behavior, other STS lifecycle paths on AWS, exact AWS error precedence, and packed-token size reporting remain
+outside that proof. Each document keeps its own policy-language version.
 
 A session minted with another session's temporary credentials, which AWS does not accept here, with an inactive access
 key or one that belongs to another account, or by an IAM user since deleted and recreated under the same name, is not
@@ -969,9 +982,3 @@ The response and issued session retain the source identity through the existing 
 ### SAML inline session policies
 
 `AssumeRoleWithSAML` retains the supplied inline `Policy` with the issued credentials. With IAM enforcement enabled, signed downstream requests must satisfy both the role policies and this session policy. A session policy can restrict the role's permissions, including through conditions, but cannot expand them. Omitting `Policy` preserves the role's existing permissions. Managed session policies (`PolicyArns`) are evaluated separately alongside the inline policy.
-
-### Managed session policies
-
-`AssumeRole`, `AssumeRoleWithSAML`, `AssumeRoleWithWebIdentity`, and `GetFederationToken` resolve `PolicyArns` before registering credentials. Customer-managed policies must belong to the session's account and partition; AWS-managed policies use the existing catalog. An ARN of something else than a policy, and one that no such policy has, is refused with AWS's `ValidationError`. Requests permit at most ten ARNs and 2,048 combined characters of inline policy and ARN text.
-
-The issued session retains the inline document and managed policy ARNs separately. Each authorization resolves the current default document for those ARNs, preserving each document's policy-language version. The shared IAM evaluator unions their statements and intersects that permission set with the issuing identity, while preserving explicit denies, permissions boundaries, and SCPs. Default-version changes affect existing sessions; a deleted policy contributes no permissions without removing the session restriction, also once another policy is created under its ARN. A bounded AWS AssumeRole probe confirmed version updates and deletion affecting already-issued credentials. Propagation timing, delete-and-recreate identity behavior, other STS lifecycle paths on AWS, exact AWS error precedence, and packed-token size reporting remain outside that proof.

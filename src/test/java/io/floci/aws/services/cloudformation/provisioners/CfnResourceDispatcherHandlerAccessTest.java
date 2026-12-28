@@ -42,6 +42,9 @@ class CfnResourceDispatcherHandlerAccessTest {
     private static final String DESCRIBED = "{\"Name\": \"one\", \"Scope\": \"REGIONAL\", \"Description\": \"d\"}";
     private static final String TAGGED =
             "{\"Name\": \"one\", \"Scope\": \"REGIONAL\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]}";
+    private static final String PROPAGATED =
+            "{\"Key\": \"team\", \"Value\": \"red\", \"PropagateAtLaunch\": true}";
+    private static final String OTHER_TAG = "{\"Key\": \"cost\", \"Value\": \"1\", \"PropagateAtLaunch\": true}";
     private static final String CREATE = "wafv2:CreateRuleGroup";
     private static final String UPDATE = "wafv2:UpdateRuleGroup";
     private static final String DELETE = "wafv2:DeleteRuleGroup";
@@ -58,6 +61,7 @@ class CfnResourceDispatcherHandlerAccessTest {
     private boolean finishes;
     private boolean requiresItsRequests;
     private boolean leavesName;
+    private Map<String, String> given;
 
     @Test
     void aCreateThatIsNotAllowedNeverReachesTheProvisioner() {
@@ -194,6 +198,63 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertThrows(AwsException.class, () -> rollback(allowed(TAG), changed));
         assertThrows(AwsException.class, () -> rollback(allowed(UNTAG), changed));
         rollback(allowed(TAG, UNTAG), changed);
+    }
+
+    /** It was asked for no right to give one, so a tag that was changed outside the stack stays as it is. */
+    @Test
+    void anUpdateThatOnlyTakesATagAwayGivesNoOther() {
+        type = "AWS::AutoScaling::AutoScalingGroup";
+        String both = tags(PROPAGATED, OTHER_TAG);
+
+        updateTags(both, tags(PROPAGATED));
+        assertEquals(Map.of(), given);
+        updateTags(tags(PROPAGATED), both);
+        assertEquals(Map.of("team", "red", "cost", "1"), given);
+        updateTags(both, tags(PROPAGATED.replace("true", "false")));
+        assertEquals(Map.of("team", "red"), given);
+    }
+
+    /** An update as of a stack, which says what it changes. */
+    private void updateTags(String prior, String properties) {
+        JsonNode before = mapper.readTree(prior);
+        JsonNode after = mapper.readTree(properties);
+        assertAllowed(dispatcher(allowed("autoscaling:CreateOrUpdateTags", "autoscaling:DeleteTags")).provision(
+                "Group", type, after, engine(), REGION, ACCOUNT, "stack", "one", Map.of("Name", "one"), event -> { },
+                before, PropertyChanges.between(type, true, before, after)));
+    }
+
+    /** Whether the instances of a group get a tag is part of the tag, which is given again to change it. */
+    @Test
+    void aTagThatSaysSomethingElseThanBeforeIsGivenBesideOneThatIsTaken() {
+        type = "AWS::AutoScaling::AutoScalingGroup";
+        String give = "autoscaling:CreateOrUpdateTags";
+        String take = "autoscaling:DeleteTags";
+        String both = tags(PROPAGATED, OTHER_TAG);
+        String kept = tags(PROPAGATED.replace("true", "false"));
+
+        assertRefused(update(allowed(take), both, kept), give);
+        assertRefused(update(allowed(give), both, kept), take);
+        assertAllowed(update(allowed(give, take), both, kept));
+        assertAllowed(update(allowed(take), both, tags(PROPAGATED)));
+    }
+
+    private static String tags(String... tags) {
+        return "{\"Name\": \"one\", \"Tags\": [" + String.join(",", tags) + "]}";
+    }
+
+    @Test
+    void tagsThatTheUpdateItselfWritesNeedItsAction() {
+        type = "AWS::CodeBuild::Project";
+        String update = "codebuild:UpdateProject";
+        CfnResourceAccess others = allowed("codebuild:UpdateProjectVisibility", "codebuild:UpdateWebhook",
+                "codebuild:CreateWebhook", "codebuild:DeleteWebhook");
+
+        assertRefused(update(others, PRIOR, TAGGED), update);
+        assertRefused(update(others, TAGGED, PRIOR), update);
+        StackResource tagged = update(allowed(update), PRIOR, TAGGED);
+        assertAllowed(tagged);
+        assertThrows(AwsException.class, () -> rollback(others, tagged));
+        rollback(allowed(update), tagged);
     }
 
     /** Any action an update may take would do for the rest of it, which says nothing of who may give access. */
@@ -375,14 +436,14 @@ class CfnResourceDispatcherHandlerAccessTest {
         String table = "dynamodb:UpdateTable";
 
         assertRefused(update(allowed(table, delete), plain, shared), put);
-        assertRefused(update(allowed(table), shared, plain), delete);
+        assertRefused(update(allowed(table, put), shared, plain), delete);
         assertRefused(update(allowed(put), plain, shared.replace("KEYS_ONLY", "NEW_IMAGE")), table);
         assertEquals(List.of(), done);
 
         StackResource given = update(allowed(put), plain, shared);
         assertAllowed(given);
-        assertThrows(AwsException.class, () -> rollback(allowed(table), given));
-        rollback(allowed(put), given);
+        assertThrows(AwsException.class, () -> rollback(allowed(table, put), given));
+        rollback(allowed(delete), given);
         assertAllowed(update(allowed(delete), shared, plain));
         assertAllowed(update(allowed(table), shared, shared.replace("KEYS_ONLY", "NEW_IMAGE")));
         // The policy goes with the stream it is of.
@@ -401,7 +462,10 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertRefused(update(allowed("dynamodb:UpdateTable", put), prior,
                 replicas("\"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}", policy)),
                 "dynamodb:UpdateContinuousBackups");
+        assertRefused(update(allowed("dynamodb:UpdateTable", put), prior, replicas("", "")),
+                "dynamodb:DeleteResourcePolicy");
         assertEquals(List.of(), done);
+        assertAllowed(update(allowed("dynamodb:DeleteResourcePolicy"), prior, replicas("", "")));
         assertAllowed(update(allowed(put), prior, replicas(policy, policy)));
         assertAllowed(update(allowed("dynamodb:UpdateTable"), prior, replicas("\"TableClass\": \"b\"", policy)));
     }
@@ -460,6 +524,7 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::CodeArtifact::Repository | PermissionsPolicyDocument | {"a": "b"} | codeartifact:PutRepositoryPermissionsPolicy | codeartifact:DeleteRepositoryPermissionsPolicy
             AWS::ECR::Repository | LifecyclePolicy | {"LifecyclePolicyText": "a"} | ecr:PutLifecyclePolicy | ecr:DeleteLifecyclePolicy
             AWS::ECR::Repository | RepositoryPolicyText | {"a": "b"} | ecr:SetRepositoryPolicy | ecr:DeleteRepositoryPolicy
+            AWS::KinesisFirehose::DeliveryStream | DeliveryStreamEncryptionConfigurationInput | {"KeyType": "AWS_OWNED_CMK"} | firehose:StartDeliveryStreamEncryption | firehose:StopDeliveryStreamEncryption
             AWS::KMS::Key | EnableKeyRotation | true | kms:EnableKeyRotation | kms:DisableKeyRotation
             AWS::Logs::LogGroup | KmsKeyId | "a" | logs:AssociateKmsKey | logs:DisassociateKmsKey
             AWS::Logs::LogGroup | RetentionInDays | 7 | logs:PutRetentionPolicy | logs:DeleteRetentionPolicy
@@ -474,16 +539,20 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::APS::Workspace | AlertManagerDefinition | "a" | aps:PutAlertManagerDefinition | aps:DeleteAlertManagerDefinition
             AWS::APS::Workspace | LoggingConfiguration | {"a": "b"} | aps:UpdateLoggingConfiguration | aps:DeleteLoggingConfiguration
             AWS::APS::Workspace | QueryLoggingConfiguration | {"a": "b"} | aps:UpdateQueryLoggingConfiguration | aps:DeleteQueryLoggingConfiguration
+            AWS::Backup::BackupVault | AccessPolicy | {"a": "b"} | backup:PutBackupVaultAccessPolicy | backup:DeleteBackupVaultAccessPolicy
             AWS::Backup::BackupVault | LockConfiguration | {"MinRetentionDays": 7} | backup:PutBackupVaultLockConfiguration | backup:DeleteBackupVaultLockConfiguration
             AWS::Backup::BackupVault | Notifications | {"a": "b"} | backup:PutBackupVaultNotifications | backup:DeleteBackupVaultNotifications
+            AWS::Backup::LogicallyAirGappedBackupVault | AccessPolicy | {"a": "b"} | backup:PutBackupVaultAccessPolicy | backup:DeleteBackupVaultAccessPolicy
             AWS::Backup::LogicallyAirGappedBackupVault | Notifications | {"a": "b"} | backup:PutBackupVaultNotifications | backup:DeleteBackupVaultNotifications
             AWS::DSQL::Cluster | PolicyDocument | "a" | dsql:PutClusterPolicy | dsql:DeleteClusterPolicy
+            AWS::DynamoDB::Table | ResourcePolicy | {"PolicyDocument": "a"} | dynamodb:PutResourcePolicy | dynamodb:DeleteResourcePolicy
             AWS::EC2::Instance | IamInstanceProfile | "a" | ec2:AssociateIamInstanceProfile | ec2:DisassociateIamInstanceProfile
             AWS::EC2::Instance | Monitoring | true | ec2:MonitorInstances | ec2:UnmonitorInstances
             AWS::EC2::VPCGatewayAttachment | InternetGatewayId | "a" | ec2:AttachInternetGateway | ec2:DetachInternetGateway
             AWS::EC2::VPCGatewayAttachment | VpnGatewayId | "a" | ec2:AttachVpnGateway | ec2:DetachVpnGateway
             AWS::EFS::FileSystem | FileSystemPolicy | {"a": "b"} | elasticfilesystem:PutFileSystemPolicy | elasticfilesystem:DeleteFileSystemPolicy
             AWS::EFS::FileSystem | ReplicationConfiguration | {"a": "b"} | elasticfilesystem:CreateReplicationConfiguration | elasticfilesystem:DeleteReplicationConfiguration
+            AWS::EMR::Cluster | AutoTerminationPolicy | {"IdleTimeout": 60} | elasticmapreduce:PutAutoTerminationPolicy | elasticmapreduce:RemoveAutoTerminationPolicy
             AWS::EMR::Cluster | ManagedScalingPolicy | {"a": "b"} | elasticmapreduce:PutManagedScalingPolicy | elasticmapreduce:RemoveManagedScalingPolicy
             AWS::EMR::InstanceGroupConfig | AutoScalingPolicy | {"a": "b"} | elasticmapreduce:PutAutoScalingPolicy | elasticmapreduce:RemoveAutoScalingPolicy
             AWS::ElasticBeanstalk::Environment | OperationsRole | "a" | elasticbeanstalk:AssociateEnvironmentOperationsRole | elasticbeanstalk:DisassociateEnvironmentOperationsRole
@@ -491,6 +560,7 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::Lambda::Alias | ProvisionedConcurrencyConfig | {"a": "b"} | lambda:PutProvisionedConcurrencyConfig | lambda:DeleteProvisionedConcurrencyConfig
             AWS::Lambda::Function | CodeSigningConfigArn | "a" | lambda:PutFunctionCodeSigningConfig | lambda:DeleteFunctionCodeSigningConfig
             AWS::Lambda::Function | ReservedConcurrentExecutions | 0 | lambda:PutFunctionConcurrency | lambda:DeleteFunctionConcurrency
+            AWS::Logs::LogGroup | ResourcePolicyDocument | {"a": "b"} | logs:PutResourcePolicy | logs:DeleteResourcePolicy
             AWS::PaymentCryptography::Key | Policy | "a" | payment-cryptography:PutResourcePolicy | payment-cryptography:DeleteResourcePolicy
             AWS::S3::Bucket | WebsiteConfiguration | {"a": "b"} | s3:PutBucketWebsite | s3:DeleteBucketWebsite
             AWS::S3Tables::TableBucket | EncryptionConfiguration | {"a": "b"} | s3tables:PutTableBucketEncryption | s3tables:DeleteTableBucketEncryption
@@ -825,7 +895,7 @@ class CfnResourceDispatcherHandlerAccessTest {
                 if (gone) {
                     ctx.requireCreate(resource, properties);
                 }
-                if (properties.has("Tags")) {
+                if (TYPE.equals(type) && properties.has("Tags")) {
                     ctx.requireCall(resource, "wafv2:TagResource", mapper.readTree("""
                             {"ResourceARN": "arn:aws:wafv2:us-east-1:000000000000:regional/rulegroup/one/a1",
                              "Tags": [{"Key": "team", "Value": "red"}]}"""));
@@ -837,6 +907,7 @@ class CfnResourceDispatcherHandlerAccessTest {
                 leavesName = ctx.leaves(type, properties, "Name");
                 resource.setPhysicalId(name);
                 resource.getAttributes().put("Name", name);
+                given = ctx.givenTags(resource, ctx.resolveTags(properties, "Tags"));
                 if (failing) {
                     throw new AwsException("WAFInternalErrorException", "Half way", 500);
                 }

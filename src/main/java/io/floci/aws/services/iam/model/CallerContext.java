@@ -52,6 +52,10 @@ public record CallerContext(
                 principalArn, null, managedSessionPolicyDocuments, verifiedIdentityContext);
     }
 
+    /**
+     * The session's inline policy and its managed ones, empty for a session made with none. A statement of any of them
+     * can allow, and one of them has to.
+     */
     public List<String> sessionPolicyDocuments() {
         List<String> documents = new ArrayList<>(managedSessionPolicyDocuments);
         if (sessionPolicyDocument != null) {
@@ -60,6 +64,7 @@ public record CallerContext(
         return List.copyOf(documents);
     }
 
+    /** Copy of this context with the documents of the session's managed policies. */
     public CallerContext withManagedSessionPolicies(List<String> documents) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument,
                 scpLevels, principalArn, identityPolicySources, documents, verifiedIdentityContext);

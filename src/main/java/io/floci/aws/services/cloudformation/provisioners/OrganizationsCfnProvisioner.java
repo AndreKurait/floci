@@ -803,7 +803,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
      */
     private void replaceTags(StackResource r, ProvisionContext ctx, String id, Map<String, String> tags) {
         if (tags != null) {
-            reconcileTags(ctx.accountId(), id, Ec2Tags.ownedKeys(r, TAG_KEYS, ctx), tags);
+            reconcileTags(ctx.accountId(), id, MovedTags.dropped(Ec2Tags.ownedKeys(r, TAG_KEYS, ctx), tags),
+                    ctx.givenTags(r, tags));
         }
     }
 

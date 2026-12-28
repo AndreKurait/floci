@@ -4412,15 +4412,13 @@ public class ApiGatewayExecuteController {
                         .entity(jsonMessage("Unauthorized"))
                         .type(MediaType.APPLICATION_JSON).build(), null);
             }
-
-            List<String> audiences = authorizer.getJwtConfiguration().audience();
-            if (audiences != null && !audiences.isEmpty()) {
-                if (!audienceMatches(audiences, claims)) {
-                    return new JwtAuthorizerResult(Response.status(401)
-                            .entity(jsonMessage("Unauthorized"))
-                            .type(MediaType.APPLICATION_JSON).build(), null);
-                }
-            }
+        }
+        List<String> audiences = authorizer.getJwtConfiguration() != null
+                ? authorizer.getJwtConfiguration().audience() : null;
+        if (!audienceMatches(audiences, claims)) {
+            return new JwtAuthorizerResult(Response.status(401)
+                    .entity(jsonMessage("Unauthorized"))
+                    .type(MediaType.APPLICATION_JSON).build(), null);
         }
 
         // Measured API Gateway behavior (2026-08, Cognito-backed HTTP API): a route with
@@ -4926,8 +4924,15 @@ public class ApiGatewayExecuteController {
      * {@code openid} scope is requested. Cognito access tokens omit {@code aud} and carry
      * {@code client_id} instead, so {@code client_id} is checked only when {@code aud} is absent;
      * when both are present, API Gateway evaluates {@code aud} alone.
+     *
+     * <p>No token matches an authorizer without an audience: the API reference of JWTConfiguration calls the list
+     * "Required for the JWT authorizer type" and says "A valid JWT must provide an aud that matches at least one
+     * entry in this list."
      */
     static boolean audienceMatches(List<String> configuredAudiences, JwtClaims claims) {
+        if (configuredAudiences == null || configuredAudiences.isEmpty()) {
+            return false;
+        }
         if (claims.audPresent()) {
             return configuredAudiences.stream().anyMatch(claims.audiences()::contains);
         }

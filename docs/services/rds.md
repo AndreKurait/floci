@@ -111,7 +111,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | --- | --- |
 | `CreateDBInstance` | Start a new database instance |
 | `DescribeDBInstances` | List instances and their connection info — the list form includes DocumentDB and Neptune instances and takes an `engine` filter |
-| `DeleteDBInstance` | Stop and remove an instance |
+| `DeleteDBInstance` | Stop and remove an instance, after its [final snapshot](#final-snapshots) unless `SkipFinalSnapshot` is `true` |
 | `ModifyDBInstance` | Update instance settings, or [rename](#renaming) the instance |
 | `RebootDBInstance` | Restart a database instance |
 | `StopDBInstance` | Stop a standalone instance temporarily: an optional `DBSnapshotIdentifier` first, then its container goes away while the record, endpoint and volume stay |
@@ -122,7 +122,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `CreateDBInstanceReadReplica` | Create a read replica of a PostgreSQL, MySQL or MariaDB instance or Multi-AZ DB cluster, initialised from a copy of the source; see [Read replicas](#read-replicas) |
 | `PromoteReadReplica` | Detach a read replica into a standalone instance and turn automated backups on |
 | `SwitchoverReadReplica` | Refused with `InvalidDBInstanceState`: AWS supports switchover only for Oracle and SQL Server replicas, neither of which is emulated |
-| `PromoteReadReplicaDBCluster` | Refused with `InvalidDBClusterStateFault`: no cluster is created as a replica of an instance |
+| `PromoteReadReplicaDBCluster` | Detach a read replica cluster into a standalone cluster; see [Read replica clusters](#read-replica-clusters) |
 | `DescribeDBEngineVersions` | List the engine catalogue's versions with their parameter group family, default flag and upgrade targets |
 | `DescribeEngineDefaultParameters` | Return a known family's default parameters (an empty list, as Floci's default groups hold none) |
 | `DescribeEngineDefaultClusterParameters` | Return a known family's default cluster parameters (an empty list, as for instances) |
@@ -153,10 +153,10 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DescribeDBSubnetGroups` | List DB subnet groups |
 | `ModifyDBSubnetGroup` | Update DB subnet group description and subnet list |
 | `DeleteDBSubnetGroup` | Delete a DB subnet group |
-| `CreateDBCluster` | Create an Aurora-compatible cluster |
+| `CreateDBCluster` | Create an Aurora-compatible cluster, with a `ReplicationSourceIdentifier` as a [read replica](#read-replica-clusters) |
 | `DescribeDBClusters` | List clusters — the list form covers the RDS family, DocumentDB and Neptune clusters included, and takes an `engine` filter |
-| `DeleteDBCluster` | Delete a cluster; refused with `InvalidParameterCombination` while deletion protection is on |
-| `ModifyDBCluster` | Update cluster settings, including deletion protection, or [rename](#renaming) the cluster |
+| `DeleteDBCluster` | Delete a cluster, after its [final snapshot](#final-snapshots) unless `SkipFinalSnapshot` is `true`; refused with `InvalidParameterCombination` while deletion protection is on. `DeleteDBInstances` deletes [its instances too](#deleting-a-cluster-with-its-instances) |
+| `ModifyDBCluster` | Update cluster settings, including deletion protection, [upgrade its engine](#engine-version-of-a-db-cluster) or [rename](#renaming) the cluster |
 | `CreateDBParameterGroup` | Create a parameter group |
 | `DescribeDBParameterGroups` | List parameter groups |
 | `DeleteDBParameterGroup` | Delete a parameter group |
@@ -259,6 +259,11 @@ usual default, a 30-minute window starting where the given one ends); a window g
 checked against the instance's other window. Modifications apply immediately —
 `PendingModifiedValues` is not modeled.
 
+The `KmsKeyId` of a DB cluster is stored and returned as the request gives it, and not looked up. A snapshot has the key
+of its cluster, and `RestoreDBClusterFromSnapshot` and `RestoreDBClusterToPointInTime` give the new cluster the key of
+its source or that of their own `KmsKeyId`. With one, a cluster from an unencrypted snapshot is encrypted, and the point
+in time of an unencrypted cluster is refused with `InvalidParameterCombination`.
+
 `CreateDBCluster` and `ModifyDBCluster` store `VpcSecurityGroupIds` (a cluster given none gets its
 VPC's default security group), `PreferredBackupWindow` and `PreferredMaintenanceWindow`. Windows are
 checked like an instance's and the maintenance window is returned with lowercase day names.
@@ -278,7 +283,8 @@ and one that drops `ManageMasterUserPassword` ends the management of the passwor
 `EnableIAMDatabaseAuthentication`, `EnableLocalWriteForwarding`, `MasterUserAuthenticationType`,
 `MasterUserPassword`, the two windows, `ServerlessV2ScalingConfiguration` and `VpcSecurityGroupIds` only when the template changes them, so one changed outside the stack stays until then, also when
 the update fails and rolls back. The other settings that Floci changes in an update are sent every time when the
-template declares them, and go back to its value. `Port` and `EngineVersion` count for a create alone.
+template declares them, and go back to its value. `Port` counts for a create alone, and a changed `EngineVersion`
+[upgrades the cluster](#engine-version-of-a-db-cluster).
 When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
 left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had,
 `EnableLocalWriteForwarding` goes off again, and `ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
@@ -425,6 +431,36 @@ Two differences from AWS remain. Floci models three zones per region, so the zon
 topping a list up are not the ones AWS would pick. AWS lists the zones in no stable order, while
 Floci lists the named zones first and then the added ones; Terraform compares them as a set, so
 this does not change a plan.
+
+### Engine version of a DB cluster
+
+`ModifyDBCluster` with another `EngineVersion` upgrades the cluster and all its instances at once, without waiting for
+the maintenance window. A new major version needs `AllowMajorVersionUpgrade`, else the request fails with
+`InvalidParameterCombination`, and so does an earlier version than the cluster has. A prefix of the current version,
+such as `16` for `16.3`, is no change.
+
+- The database is stopped and started again with the image of the new version, on the same storage and behind the same
+  endpoint. When that fails the cluster reports `failed`, and keeps the former version unless the new one had started.
+- A cluster with a database in a container gets minor versions only. Floci converts no data, so a new major version is
+  refused with `InvalidParameterCombination`, and so is a version that your own `FLOCI_SERVICES_RDS_DEFAULT_*_IMAGE`
+  can't follow. Aurora MySQL versions on the same MySQL version need no restart. In
+  [mock mode](#mock-mode-ci-tests), and before the database has started for the first time, any later version is taken.
+- A new major version puts the cluster and its instances on that version's default parameter groups, unless the request
+  names one with `DBClusterParameterGroupName` or, for Aurora, `DBInstanceParameterGroupName`. AWS
+  [asks to name one](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraMySQL.Upgrading.Procedure.html)
+  for a cluster with custom groups. A group of another family is refused. `DBInstanceParameterGroupName` counts
+  [for a major version upgrade only](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html).
+- A read replica of a Multi-AZ DB cluster gets a minor version
+  [before the cluster](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-upgrading.html).
+- A member of a global cluster can get a minor version on its own, and the global cluster has the version of its
+  primary. A new major version comes
+  [with the global cluster](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-upgrade.html):
+  `ModifyGlobalCluster` upgrades every member by the rules above, the primary last, with the default parameter groups.
+
+A CloudFormation update sends `EngineVersion` when the template changes it, allows a new major version, and sends a
+changed `DBInstanceParameterGroupName` with it. `DBClusterParameterGroupName` is sent with every change of a setting. A
+rollback leaves the new version, as AWS's handler sends none then, and puts the parameter group of the previous template
+back. The stack ends in `UPDATE_ROLLBACK_FAILED` when that is one of the former major version, which RDS refuses.
 
 ## Cluster parameter groups
 
@@ -876,7 +912,7 @@ PostgreSQL 10 and later use the leading component as the major version; older Po
 MySQL, and MariaDB use the first two components. Existing databases need a migration for a major
 upgrade, which Floci does not perform. `AllowMajorVersionUpgrade` does not bypass this limitation.
 Custom image overrides and SQL Server do not map `EngineVersion` to a new image, so their version
-changes are also refused. Cluster members must use cluster-level engine management. Repeating the
+changes are also refused. The members of a cluster are [upgraded with it](#engine-version-of-a-db-cluster). Repeating the
 current version is allowed alongside other changes without restarting the database.
 
 A standalone instance created while Docker is unavailable may change its version before its first
@@ -1171,6 +1207,32 @@ same-region replicas, a cluster's too; a cross-region replica keeps its link wit
 `terminated` until it is promoted or deleted, which is what AWS does for PostgreSQL. Deleting a
 replica drops it from its source's list.
 
+### Read replica clusters
+
+`CreateDBCluster` with a `ReplicationSourceIdentifier` makes the cluster a read replica of the DB instance or DB cluster
+of that ARN. It takes the credentials and the database of its source and starts with a dump of the source's data, taken
+when it is created. Writes made to the source afterwards are not streamed to it, and it accepts writes itself. The
+replica reports `ReplicationSourceIdentifier`. The source lists it, an instance under `ReadReplicaDBClusterIdentifiers`
+and a cluster under `ReadReplicaIdentifiers`.
+
+| Source | What it needs |
+|---|---|
+| RDS for MySQL instance | automated backups, a master password that Secrets Manager doesn't manage, and no Aurora replica or cross-Region replica yet |
+| RDS for PostgreSQL instance | the same but for the password, and the Region of the replica |
+| Aurora MySQL cluster | a writer instance, and `binlog_format` set in its DB cluster parameter group |
+| Aurora PostgreSQL cluster | to be available |
+
+- The engine of the replica is the Aurora edition of the source's. An Aurora MySQL replica has the MySQL version of
+  its source or a later one, an Aurora PostgreSQL replica one of the same major version.
+- `MasterUsername`, `MasterUserPassword`, `DatabaseName` and `GlobalClusterIdentifier` beside the source are refused
+  with `InvalidParameterCombination`. An encrypted source needs `StorageEncrypted`, and in another Region a `KmsKeyId`.
+- `PromoteReadReplicaDBCluster` clears the link on both ends. The data, the endpoints and the instances stay. A cluster
+  that is no read replica is refused with `InvalidDBClusterStateFault`.
+- The last instance of an Aurora cluster that is a read replica of another cluster is not deleted before the promotion.
+  Deleting the source leaves its replica clusters standalone.
+- An instance with a replica cluster is not stopped and keeps its automated backups. A cluster with a replica in another
+  Region is not stopped.
+
 ## Blue/Green deployments
 
 `CreateBlueGreenDeployment` takes a PostgreSQL, MySQL or MariaDB DB instance by ARN as `Source`
@@ -1432,6 +1494,36 @@ target is seeded from a `pg_dumpall` of the source taken when the request arrive
 replicas use, so the restored data is the source's latest state whatever time in the window is
 asked for; this is also why `LatestRestorableTime` is always the current time. Only PostgreSQL
 sources are accepted.
+
+## Final snapshots
+
+`DeleteDBInstance` and `DeleteDBCluster` take a manual snapshot named `FinalDBSnapshotIdentifier` before they delete
+anything. As on AWS, a request that names none has to set `SkipFinalSnapshot` to `true`, and one that does both is
+refused; either is an `InvalidParameterCombination`. The snapshot holds the data and restores as one of `CreateDBSnapshot`
+or `CreateDBClusterSnapshot` does. If it cannot be taken, the delete fails with the reason and nothing is deleted: when its
+name is taken, while the database is starting or has failed, and where Floci has nothing to copy, as for SQL Server, for a
+stopped database or for one that never started because no Docker daemon was reachable. `SkipFinalSnapshot` deletes such a
+database.
+
+A read replica can only be deleted with `SkipFinalSnapshot`. An instance of a cluster needs neither parameter, as the
+cluster keeps the data; Floci ignores a `FinalDBSnapshotIdentifier` given for one. DocumentDB and Neptune clusters are
+deleted by the same rules.
+
+A snapshot has the tags its request gives. Without any, it has those of its database if that has `CopyTagsToSnapshot`
+([AWS's guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Tagging.html)), a final snapshot included.
+
+## Deleting a cluster with its instances
+
+`DeleteDBCluster` is refused while the cluster has DB instances, unless `DeleteDBInstances` is `true`. Then Floci takes
+the final snapshot, deletes the instances, the writer last, and then the cluster. The caller needs
+`rds:DeleteDBInstance` on each instance. As on AWS, either everything is deleted or nothing: the request is refused for
+
+- a cluster of another engine than Aurora MySQL and Aurora PostgreSQL, one in a global cluster, one with a zero-ETL
+  integration, and one that is a read replica cluster of another cluster or the source of a replica cluster
+- an instance with deletion protection, one registered with a DB proxy, and one that is already being deleted
+
+If deleting fails halfway, the cluster stays `deleting`, and the same request goes on with what is left. For a cluster
+without instances `DeleteDBInstances` changes nothing.
 
 ## Automated backups
 

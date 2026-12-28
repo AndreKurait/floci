@@ -112,6 +112,41 @@ class RdsClusterEngineSettingsIntegrationTest {
         }
     }
 
+    /** The new version and its parameter group come in one request, and a refused one changes nothing. */
+    @Test
+    void anUpgradeComesWithTheParameterGroupOfItsVersion() {
+        String group = "engine-settings-seventeen";
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            rds.createDBCluster(request -> request.dbClusterIdentifier(CLUSTER).engine("aurora-postgresql")
+                    .engineVersion("16.3").masterUsername("dbadmin").masterUserPassword("password123"));
+            rds.createDBClusterParameterGroup(request -> request.dbClusterParameterGroupName(group)
+                    .dbParameterGroupFamily("aurora-postgresql17").description("test"));
+            try {
+                assertAwsError("InvalidParameterCombination", 400, () -> rds.modifyDBCluster(request -> request
+                        .dbClusterIdentifier(CLUSTER).engineVersion("17.4").storageType("aurora-iopt1")));
+                assertAwsError("InvalidParameterCombination", 400, () -> rds.modifyDBCluster(request -> request
+                        .dbClusterIdentifier(CLUSTER).engineVersion("16.14").dbClusterParameterGroupName(group)
+                        .storageType("aurora-iopt1")));
+                DBCluster unchanged = describe(rds, CLUSTER);
+                assertEquals("16.3", unchanged.engineVersion());
+                assertNull(unchanged.storageType());
+
+                DBCluster upgraded = rds.modifyDBCluster(request -> request.dbClusterIdentifier(CLUSTER)
+                        .engineVersion("17.4").allowMajorVersionUpgrade(true).dbClusterParameterGroupName(group)
+                        .storageType("aurora-iopt1")).dbCluster();
+                assertEquals("17.4", upgraded.engineVersion());
+                assertEquals(group, upgraded.dbClusterParameterGroup());
+                assertEquals("aurora-iopt1", upgraded.storageType());
+
+                rds.modifyDBCluster(request -> request.dbClusterIdentifier(CLUSTER).engineVersion("18.6")
+                        .allowMajorVersionUpgrade(true));
+                assertEquals("default.aurora-postgresql18", describe(rds, CLUSTER).dbClusterParameterGroup());
+            } finally {
+                rds.deleteDBClusterParameterGroup(request -> request.dbClusterParameterGroupName(group));
+            }
+        }
+    }
+
     @Test
     void theReadersOfAnAuroraClusterForwardWritesWhileThatIsOn() {
         try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {

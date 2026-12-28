@@ -282,6 +282,7 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-rds-sg-" + suffix;
         String clusterId = "cfn-sg-cluster-" + suffix;
+        String named = createDefaultVpcSecurityGroup("test", "us-east-1", "cfn-sg-named-" + suffix);
         String cluster = """
                 {"Resources": {"Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
                   "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
@@ -294,9 +295,9 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
             assertEquals(1, defaultGroup.size(), defaultGroup.toString());
 
             stack("UpdateStack", stackName, cluster.formatted(clusterId, "password123",
-                    ", \"VpcSecurityGroupIds\": [\"sg-named\"]"));
+                    ", \"VpcSecurityGroupIds\": [\"" + named + "\"]"));
             assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
-            assertEquals(List.of("sg-named"), clusterGroups(clusterId));
+            assertEquals(List.of(named), clusterGroups(clusterId));
 
             // A list the previous template declared and this one drops goes back to the VPC default.
             stack("UpdateStack", stackName, cluster.formatted(clusterId, "password456", ""));
@@ -305,6 +306,7 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
         } finally {
             stack("DeleteStack", stackName, null);
             CfnStackWaits.awaitStackDeleted(stackName);
+            ec2("DeleteSecurityGroup", "test", "us-east-1").formParam("GroupId", named).when().post("/");
         }
     }
 
@@ -352,6 +354,7 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-rds-sg-empty-" + suffix;
         String clusterId = "cfn-sg-empty-" + suffix;
+        String named = createDefaultVpcSecurityGroup("test", "us-east-1", "cfn-sg-named-" + suffix);
         String cluster = """
                 {"Resources": {"Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
                   "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
@@ -364,9 +367,9 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
             assertEquals(vpcDefault, clusterGroups(clusterId));
 
-            stack("UpdateStack", stackName, cluster.formatted(clusterId, "[\"sg-named\"]"));
+            stack("UpdateStack", stackName, cluster.formatted(clusterId, "[\"" + named + "\"]"));
             assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
-            assertEquals(List.of("sg-named"), clusterGroups(clusterId));
+            assertEquals(List.of(named), clusterGroups(clusterId));
 
             stack("UpdateStack", stackName, cluster.formatted(clusterId, "[]"));
             assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
@@ -374,16 +377,19 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
         } finally {
             stack("DeleteStack", stackName, null);
             CfnStackWaits.awaitStackDeleted(stackName);
+            ec2("DeleteSecurityGroup", "test", "us-east-1").formParam("GroupId", named).when().post("/");
         }
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {", \"VpcSecurityGroupIds\": [\"sg-second\"]", "", ", \"VpcSecurityGroupIds\": [\"sg-first\"]"})
+    @ValueSource(strings = {", \"VpcSecurityGroupIds\": [\"SECOND\"]", "", ", \"VpcSecurityGroupIds\": [\"FIRST\"]"})
     void aGroupChangeIsUndoneWhenALaterResourceFailsTheUpdate(String updatedGroups) {
         // The groups changed, were dropped, or were left alone.
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-rds-sg-undo-" + suffix;
         String clusterId = "cfn-sg-undo-" + suffix;
+        String first = createDefaultVpcSecurityGroup("test", "us-east-1", "cfn-sg-first-" + suffix);
+        String second = createDefaultVpcSecurityGroup("test", "us-east-1", "cfn-sg-second-" + suffix);
         String cluster = """
                 "Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
                   "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql",
@@ -396,17 +402,59 @@ class CloudFormationRdsAssociatedRolesIntegrationTest {
                   "AssociatedRoles": [{"RoleArn": "%s", "FeatureName": "s3Import"}]}}""".formatted(EXPORT_ROLE);
         try {
             stack("CreateStack", stackName, "{\"Resources\": {"
-                    + cluster.formatted(clusterId, ", \"VpcSecurityGroupIds\": [\"sg-first\"]") + "}}");
+                    + cluster.formatted(clusterId, ", \"VpcSecurityGroupIds\": [\"" + first + "\"]") + "}}");
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
 
             stack("UpdateStack", stackName, "{\"Resources\": {"
-                    + cluster.formatted(clusterId, updatedGroups) + failingMember + "}}");
+                    + cluster.formatted(clusterId, updatedGroups.replace("FIRST", first).replace("SECOND", second))
+                    + failingMember + "}}");
             assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
-            assertEquals(List.of("sg-first"), clusterGroups(clusterId));
+            assertEquals(List.of(first), clusterGroups(clusterId));
+        } finally {
+            stack("DeleteStack", stackName, null);
+            CfnStackWaits.awaitStackDeleted(stackName);
+            ec2("DeleteSecurityGroup", "test", "us-east-1").formParam("GroupId", first).when().post("/");
+            ec2("DeleteSecurityGroup", "test", "us-east-1").formParam("GroupId", second).when().post("/");
+        }
+    }
+
+    /** RDS takes only the groups of the cluster's VPC, so neither a new cluster nor a kept one has another. */
+    @Test
+    void aGroupThatDoesNotExistIsRefused() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-rds-sg-none-" + suffix;
+        String clusterId = "cfn-sg-none-" + suffix;
+        String cluster = """
+                {"Resources": {"Cluster": {"Type": "AWS::RDS::DBCluster", "Properties": {
+                  "DBClusterIdentifier": "%s", "Engine": "aurora-postgresql", "BackupRetentionPeriod": %d,
+                  "MasterUsername": "dbadmin", "MasterUserPassword": "password123"%s}}}}
+                """;
+        String missing = ", \"VpcSecurityGroupIds\": [\"sg-0123456789abcdef0\"]";
+        try {
+            stack("CreateStack", stackName, cluster.formatted(clusterId, 3, missing));
+            assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertRefusedGroup(stackName);
+            rds("DescribeDBClusters").formParam("DBClusterIdentifier", clusterId).when().post("/")
+                    .then().statusCode(404);
+            stack("DeleteStack", stackName, null);
+            CfnStackWaits.awaitStackDeleted(stackName);
+
+            stack("CreateStack", stackName, cluster.formatted(clusterId, 3, ""));
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            List<String> groups = clusterGroups(clusterId);
+            stack("UpdateStack", stackName, cluster.formatted(clusterId, 5, missing));
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+            assertRefusedGroup(stackName);
+            assertEquals(groups, clusterGroups(clusterId));
         } finally {
             stack("DeleteStack", stackName, null);
             CfnStackWaits.awaitStackDeleted(stackName);
         }
+    }
+
+    private static void assertRefusedGroup(String stackName) {
+        String reason = CfnStackWaits.failedResourceReason(stackName);
+        assertTrue(reason.contains("sg-0123456789abcdef0"), reason);
     }
 
     @Test

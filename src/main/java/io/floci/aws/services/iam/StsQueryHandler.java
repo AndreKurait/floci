@@ -489,12 +489,7 @@ public class StsQueryHandler {
             }
         }
         if (StsRequestShapes.hasMember(action, "PolicyArns")) {
-            for (AwsQueryLists.IndexedMember arn : AwsQueryLists.members(params, "PolicyArns", null)) {
-                String value = params.getFirst(arn.prefix() + ".arn");
-                if (value != null) {
-                    state.append(value);
-                }
-            }
+            managedSessionPolicyArns(params).forEach(state::append);
         }
         if (StsRequestShapes.hasMember(action, "Tags")) {
             requestTags(params).forEach((key, value) -> state.append(key).append(value));
@@ -2171,6 +2166,19 @@ public class StsQueryHandler {
                 .toList();
     }
 
+    /** The ARNs of the managed session policies the request names, whether or not a policy has them. */
+    static List<String> managedSessionPolicyArns(MultivaluedMap<String, String> params) {
+        return memberValues(params, "PolicyArns", ".arn");
+    }
+
+    /** What each member of {@code list} gives under {@code field}, "" for the member itself, in their order. */
+    private static List<String> memberValues(MultivaluedMap<String, String> params, String list, String field) {
+        return AwsQueryLists.members(params, list, null).stream()
+                .map(member -> params.getFirst(member.prefix() + field))
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
     /**
      * The tags the request's own {@code Tags} member carries, the last value winning for a key
      * sent twice, which is how a Query map's duplicate key resolves elsewhere in this package.
@@ -2199,10 +2207,7 @@ public class StsQueryHandler {
      * later session to inherit, and nothing published says AWS refuses it.
      */
     private static List<String> transitiveTagKeys(MultivaluedMap<String, String> params) {
-        return AwsQueryLists.members(params, "TransitiveTagKeys", null).stream()
-                .map(member -> params.getFirst(member.prefix()))
-                .filter(Objects::nonNull)
-                .toList();
+        return memberValues(params, "TransitiveTagKeys", "");
     }
 
     /**

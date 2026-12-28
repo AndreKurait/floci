@@ -1185,6 +1185,15 @@ def test_a_member_may_be_in_the_structure_of_the_type_or_among_its_options():
         "Size": ["UpdateThing"], "Speed": ["UpdateThing"]}
 
 
+def test_the_tags_of_a_type_without_actions_for_them_are_written_by_what_has_them():
+    tags = {"tagging": {"property": "/properties/Tags", "permissions": []}}
+    updates, request = ["UpdateThing", "PutThingCapacity"], {"UpdateThing": ("ThingName", "Size", "tags")}
+    assert writes(updates, ("Size", "Tags"), request, **tags) == {"Size": ["UpdateThing"], "Tags": ["UpdateThing"]}
+
+    tags["tagging"]["permissions"] = ["test:TagThing"]
+    assert writes([*updates, "TagThing"], ("Size", "Tags"), request, **tags) == {"Size": ["UpdateThing"]}
+
+
 def test_names_are_the_same_whatever_form_they_have_or_however_they_name_a_thing_but_not_both():
     assert writes(["UpdateThing", "PutOther"], ("StoreConfiguration", "VPCGroups", "NodeGroupConfiguration"),
                   {"UpdateThing": ("StoreUpdate", "VpcGroupIds", "NodeGroupId")}) == {

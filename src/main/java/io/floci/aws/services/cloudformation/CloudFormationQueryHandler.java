@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -36,6 +37,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -59,19 +61,22 @@ public class CloudFormationQueryHandler {
     private final IamService iamService;
     /** The caller this request signed as, which says whether a delegation caps what it creates. */
     private final RequestContext requestContext;
+    private final IamEnforcementFilter enforcement;
     private final StackSetService stackSetService;
 
     public CloudFormationQueryHandler(CloudFormationService cfnService, StackSetService stackSetService) {
-        this(cfnService, stackSetService, null, null);
+        this(cfnService, stackSetService, null, null, null);
     }
 
     @Inject
     public CloudFormationQueryHandler(CloudFormationService cfnService, StackSetService stackSetService,
-                                      IamService iamService, RequestContext requestContext) {
+                                      IamService iamService, RequestContext requestContext,
+                                      IamEnforcementFilter enforcement) {
         this.cfnService = cfnService;
         this.stackSetService = stackSetService;
         this.iamService = iamService;
         this.requestContext = requestContext;
+        this.enforcement = enforcement;
     }
 
     /**
@@ -1357,6 +1362,14 @@ public class CloudFormationQueryHandler {
         return Response.ok(xml.build()).type("text/xml").build();
     }
 
+    /** A tag that an update of a stack set leaves out goes, which needs the right to take tags away beside its own. */
+    private void requireUntag(StackSet stackSet, Set<String> keys, String region) {
+        enforcement.operationRefusal("cloudformation:UntagResource", stackSetService.stackSetArn(stackSet, region),
+                Map.of("aws:TagKeys", List.copyOf(keys))).ifPresent(refusal -> {
+                    throw new AwsException("AccessDenied", refusal, 403);
+                });
+    }
+
     private Response updateStackSet(MultivaluedMap<String, String> params, String region) {
         try {
             String stackSetName = params.getFirst("StackSetName");
@@ -1380,7 +1393,7 @@ public class CloudFormationQueryHandler {
                             ? Boolean.parseBoolean(params.getFirst("ManagedExecution.Active")) : null,
                     params.getFirst("AdministrationRoleARN"),
                     params.getFirst("ExecutionRoleName"),
-                    operationPreferences(params));
+                    operationPreferences(params), keys -> requireUntag(current, keys, region));
             return operationResponse("UpdateStackSet", op.getOperationId());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());

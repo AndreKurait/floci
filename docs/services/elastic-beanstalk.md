@@ -118,7 +118,11 @@ those it removes, as the
 [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticbeanstalk.html)
 says.
 
-Not checked yet: a direct request with an `OperationsRole` needs no `iam:PassRole`.
+A `CreateEnvironment` or an `AssociateEnvironmentOperationsRole` that names an `OperationsRole` needs `iam:PassRole` on
+that role for `elasticbeanstalk.amazonaws.com`. The
+[API reference](https://docs.aws.amazon.com/elasticbeanstalk/latest/api/API_CreateEnvironment.html) says "To specify an
+operations role, you must have the iam:PassRole permission for the role." Taking the role off needs none. Whether the
+role exists is not checked.
 
 ## CloudFormation
 

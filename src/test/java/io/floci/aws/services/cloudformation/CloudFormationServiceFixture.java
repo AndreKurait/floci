@@ -143,7 +143,7 @@ public final class CloudFormationServiceFixture {
 
     /** What the Query handler answers {@code action} with. */
     static Response query(CloudFormationService service, String action, Map<String, String> params, String region) {
-        return new CloudFormationQueryHandler(service, null, null, null)
+        return new CloudFormationQueryHandler(service, null, null, null, null)
                 .handle(action, new MultivaluedHashMap<>(params), region);
     }
 }

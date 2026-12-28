@@ -182,7 +182,7 @@ class RdsPointInTimeRestoreDockerNightlyIntegrationTest {
                 .formParam("ApplyImmediately", "true")
         .when().post("/").then().statusCode(200);
         for (String id : new String[] {timed, latest, source}) {
-            query("DeleteDBInstance").formParam("DBInstanceIdentifier", id)
+            query("DeleteDBInstance").formParam("DBInstanceIdentifier", id).formParam("SkipFinalSnapshot", "true")
                     .when().post("/").then().statusCode(200);
         }
     }
@@ -224,7 +224,7 @@ class RdsPointInTimeRestoreDockerNightlyIntegrationTest {
         assertEquals("kept-row", psql(rdsService.getDbInstance(target).getContainerId(),
                 "SELECT v FROM marker;").trim());
 
-        query("DeleteDBInstance").formParam("DBInstanceIdentifier", target)
+        query("DeleteDBInstance").formParam("DBInstanceIdentifier", target).formParam("SkipFinalSnapshot", "true")
                 .when().post("/").then().statusCode(200);
         query("DeleteDBInstanceAutomatedBackup").formParam("DbiResourceId", dbiResourceId)
                 .when().post("/").then().statusCode(200);
@@ -261,7 +261,7 @@ class RdsPointInTimeRestoreDockerNightlyIntegrationTest {
                 "SELECT v FROM marker;").trim());
 
         for (String id : new String[] {restored, source}) {
-            query("DeleteDBInstance").formParam("DBInstanceIdentifier", id)
+            query("DeleteDBInstance").formParam("DBInstanceIdentifier", id).formParam("SkipFinalSnapshot", "true")
                     .when().post("/").then().statusCode(200);
         }
     }

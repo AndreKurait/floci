@@ -36,11 +36,13 @@ import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.export.SnapshotExportSource;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.rds.model.BlueGreenDeployment;
+import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
+import io.floci.aws.services.rds.model.DbClusterUpgrade;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
@@ -119,6 +121,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -139,6 +142,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.logging.LogRecord;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -2647,7 +2651,7 @@ class RdsServiceTest {
 
         clusterSnapshotOfNewCluster("csnap");
         assertEquals(List.of("sg-default"), rdsService.restoreDbClusterFromSnapshot("restored-sg", "csnap",
-                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1")
+                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1", null)
                 .getVpcSecurityGroupIds());
 
         rdsService.createGlobalCluster("sg-global", null, "aurora-postgresql", "16.3",
@@ -3082,6 +3086,199 @@ class RdsServiceTest {
         verify(containerManager).createPostgresSnapshot("cont-id", "admin");
         assertTrue(service.describeDbClusterAutomatedBackups("us-east-1", null, "retry-backup",
                 List.of(), List.of(), List.of(), null, null).backups().getFirst().isDataSaved());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDeleteTakesItsFinalSnapshotFirstAndOnce(boolean standalone) {
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, instances, clusters,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        if (standalone) {
+            service.createDbInstance("ending", "postgres", "13", "admin", "password",
+                    "dbname", "db.t3.micro", 20, false, null, null, null, null, false);
+        } else {
+            service.createDbCluster("ending", "postgres", "17.5", "admin", "password",
+                    "dbname", false, null, null, null, false);
+        }
+        when(containerManager.createPostgresSnapshot("cont-id", "admin"))
+                .thenThrow(new IllegalStateException("no space left")).thenReturn("last-dump")
+                .thenThrow(new IllegalStateException("container is gone"));
+        Executable delete = () -> {
+            if (standalone) {
+                service.deleteDbInstance("ending", "us-east-1", true, "last");
+            } else {
+                service.deleteDbCluster("ending", "us-east-1", true, "last");
+            }
+        };
+        Supplier<DbInstanceStatus> status = () -> standalone ? service.getDbInstance("ending").getStatus()
+                : service.getDbCluster("ending").getStatus();
+
+        assertTrue(assertThrows(AwsException.class, delete).getMessage().contains("no space left"));
+
+        assertEquals(DbInstanceStatus.AVAILABLE, status.get());
+        verify(containerManager, never()).stop(any());
+        verify(containerManager, never()).removeVolume(any(), any(), any());
+
+        IllegalStateException failure = new IllegalStateException("delete wrote then failed");
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw failure;
+        }).doCallRealMethod().when(standalone ? instances : clusters).delete("us-east-1::ending");
+        assertSame(failure, assertThrows(IllegalStateException.class, delete));
+        assertEquals(DbInstanceStatus.DELETING, status.get());
+
+        assertDoesNotThrow(delete);
+
+        verify(containerManager, times(2)).createPostgresSnapshot("cont-id", "admin");
+        assertEquals(1, standalone ? service.describeDbSnapshots("last", null).size()
+                : service.describeDbClusterSnapshots("last", null, null).size());
+    }
+
+    /** A delete that failed and took no snapshot has none when it is sent again with the name of an older one. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anOlderSnapshotIsNotTakenForTheFinalOne(boolean standalone) {
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, instances, clusters,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        when(containerManager.createPostgresSnapshot("cont-id", "admin")).thenReturn("older-dump");
+        if (standalone) {
+            service.createDbInstance("ending", "postgres", "13", "admin", "password",
+                    "dbname", "db.t3.micro", 20, false, null, null, null, null, false);
+            service.createDbSnapshot("older", "ending");
+        } else {
+            service.createDbCluster("ending", "postgres", "17.5", "admin", "password",
+                    "dbname", false, null, null, null, false);
+            service.createDbClusterSnapshot("older", "ending", null, "us-east-1");
+        }
+        IllegalStateException failure = new IllegalStateException("the disk is full");
+        doThrow(failure).when(standalone ? instances : clusters).delete("us-east-1::ending");
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> {
+            if (standalone) {
+                service.deleteDbInstance("ending");
+            } else {
+                service.deleteDbCluster("ending");
+            }
+        }));
+
+        AwsException refused = assertThrows(AwsException.class, () -> {
+            if (standalone) {
+                service.deleteDbInstance("ending", "us-east-1", true, "older");
+            } else {
+                service.deleteDbCluster("ending", "us-east-1", true, "older");
+            }
+        });
+
+        assertEquals(standalone ? "DBSnapshotAlreadyExists" : "DBClusterSnapshotAlreadyExistsFault",
+                refused.getErrorCode());
+    }
+
+    /** The final snapshot of a failed delete is gone, and its name is that of another database's by now. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aSnapshotOfAnotherDatabaseIsNotTakenForTheFinalOne(boolean standalone) {
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, instances, clusters,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        when(containerManager.createPostgresSnapshot("cont-id", "admin")).thenReturn("dump");
+        for (String id : List.of("ending", "other")) {
+            if (standalone) {
+                service.createDbInstance(id, "postgres", "13", "admin", "password",
+                        "dbname", "db.t3.micro", 20, false, null, null, null, null, false);
+            } else {
+                service.createDbCluster(id, "postgres", "17.5", "admin", "password",
+                        "dbname", false, null, null, null, false);
+            }
+        }
+        Executable delete = () -> {
+            if (standalone) {
+                service.deleteDbInstance("ending", "us-east-1", true, "last");
+            } else {
+                service.deleteDbCluster("ending", "us-east-1", true, "last");
+            }
+        };
+        IllegalStateException failure = new IllegalStateException("the disk is full");
+        doThrow(failure).when(standalone ? instances : clusters).delete("us-east-1::ending");
+        assertSame(failure, assertThrows(IllegalStateException.class, delete));
+        if (standalone) {
+            service.deleteDbSnapshot("last", "us-east-1");
+            service.createDbSnapshot("last", "other");
+        } else {
+            service.deleteDbClusterSnapshot("last", "us-east-1");
+            service.createDbClusterSnapshot("last", "other", null, "us-east-1");
+        }
+
+        assertEquals(standalone ? "DBSnapshotAlreadyExists" : "DBClusterSnapshotAlreadyExistsFault",
+                assertThrows(AwsException.class, delete).getErrorCode());
+    }
+
+    /** The final snapshot comes before the first instance goes, and a delete sent again goes on with what is left. */
+    @Test
+    void aDeleteWithInstancesIsTakenUpAgainWhereItFailed() {
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        service.createDbCluster("ending", "aurora-postgresql", "16.3", "admin", "password",
+                "dbname", false, null, null, null, false);
+        for (String member : List.of("writer", "reader")) {
+            service.createDbInstance(member, "aurora-postgresql", "16.3", null, null, "dbname", "db.r5.large", 20,
+                    false, null, null, "ending", null, false);
+        }
+        when(containerManager.createPostgresSnapshot("cont-id", "admin"))
+                .thenThrow(new IllegalStateException("no space left")).thenReturn("last-dump")
+                .thenThrow(new IllegalStateException("taken twice"));
+        Executable delete = () -> service.deleteDbCluster("ending", "us-east-1", true, "last", true);
+
+        assertTrue(assertThrows(AwsException.class, delete).getMessage().contains("no space left"));
+
+        assertEquals(DbInstanceStatus.AVAILABLE, service.getDbCluster("ending").getStatus());
+        assertEquals(List.of("writer", "reader"), service.getDbCluster("ending").getDbClusterMembers());
+
+        IllegalStateException failure = new IllegalStateException("the disk is full");
+        doThrow(failure).doCallRealMethod().when(instances).delete("us-east-1::reader");
+        DbCluster cluster = service.getDbCluster("ending");
+        DbInstance writer = service.getDbInstance("writer");
+        clearInvocations(proxyManager);
+        assertSame(failure, assertThrows(IllegalStateException.class, delete));
+
+        // Nobody writes to what is left, as the snapshot that the next delete keeps has none of it.
+        verify(proxyManager).stopProxy("rds-resource:" + cluster.getDbClusterArn());
+        verify(proxyManager).stopProxy("rds-resource:" + writer.getDbInstanceArn());
+        assertEquals(DbInstanceStatus.DELETING, service.getDbCluster("ending").getStatus());
+        assertEquals(DbInstanceStatus.DELETING, service.getDbInstance("writer").getStatus());
+        assertEquals(List.of("writer", "reader"), service.getDbCluster("ending").getDbClusterMembers());
+
+        assertDoesNotThrow(delete);
+
+        assertThrows(AwsException.class, () -> service.getDbInstance("reader"));
+
+        assertThrows(AwsException.class, () -> service.getDbInstance("writer"));
+        assertThrows(AwsException.class, () -> service.getDbCluster("ending"));
+        verify(containerManager, times(2)).createPostgresSnapshot("cont-id", "admin");
+    }
+
+    /** Nothing is lost without a word: a database Floci has no data of is deleted only by a request that skips it. */
+    @Test
+    void aDatabaseThatNeverStartedHasNoFinalSnapshot() {
+        InMemoryStorage<String, DbInstance> instances = new InMemoryStorage<>();
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        service.createDbInstance("empty", "postgres", "13", "admin", "password",
+                "dbname", "db.t3.micro", 20, false, null, null, null, null, false);
+        service.getDbInstance("empty").setBackendNeverStarted(true);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.deleteDbInstance("empty", "us-east-1", true, "last"));
+
+        assertEquals("InvalidDBInstanceState", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("its database never started, so it holds no data"),
+                refused.getMessage());
+        service.deleteDbInstance("empty", "us-east-1", true, null);
+        assertThrows(AwsException.class, () -> service.getDbInstance("empty"));
     }
 
     @Test
@@ -5491,7 +5688,7 @@ class RdsServiceTest {
         Map<String, String> tags = Map.of("owner", "platform");
 
         service.restoreDbClusterFromSnapshot("restored", "snap", "aurora-postgresql", null, null, null, null, null,
-                List.of(), null, null, false, tags, "us-east-1");
+                List.of(), null, null, false, tags, "us-east-1", null);
 
         assertFalse(tagsAtEachWrite.isEmpty());
         assertTrue(tagsAtEachWrite.stream().allMatch(tags::equals), tagsAtEachWrite.toString());
@@ -5514,7 +5711,7 @@ class RdsServiceTest {
         Map<String, String> tags = Map.of("owner", "platform");
 
         service.restoreDbClusterToPointInTime("copied", "source", null, null, null, true, null, null, null, null,
-                null, false, tags, "us-east-1");
+                null, false, tags, "us-east-1", null);
 
         assertFalse(tagsAtEachWrite.isEmpty());
         assertTrue(tagsAtEachWrite.stream().allMatch(tags::equals), tagsAtEachWrite.toString());
@@ -8360,7 +8557,7 @@ class RdsServiceTest {
 
         AwsException clusterFault = assertThrows(AwsException.class, () -> rdsService.restoreDbClusterToPointInTime(
                 "pitr-cluster-target", "pitr-cluster", null, null, null, true,
-                null, null, null, null, null, false, Map.of(), "us-east-1"));
+                null, null, null, null, null, false, Map.of(), "us-east-1", null));
         assertEquals("InvalidDBClusterStateFault", clusterFault.getErrorCode());
         assertEquals("DBClusterNotFoundFault", assertThrows(AwsException.class,
                 () -> rdsService.getDbCluster("pitr-cluster-target")).getErrorCode());
@@ -10613,7 +10810,7 @@ class RdsServiceTest {
 
         DbClusterSnapshot snapshot = rdsService.createDbClusterSnapshot("csnap", "mysql-cluster", Map.of());
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap", engine,
-                null, null, null, null, null, null, null, null, false, null, "us-east-1");
+                null, null, null, null, null, null, null, null, false, null, "us-east-1", null);
 
         assertEquals("available", snapshot.getStatus());
         assertEquals(engine, snapshot.getEngineIdentifier());
@@ -10648,7 +10845,7 @@ class RdsServiceTest {
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap", "aurora-mysql",
-                        null, null, null, null, null, null, null, null, false, null, "us-east-1"));
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null));
 
         assertEquals("InvalidDBClusterSnapshotStateFault", failure.getErrorCode());
         assertEquals("DBClusterNotFoundFault", assertThrows(AwsException.class,
@@ -10792,9 +10989,9 @@ class RdsServiceTest {
 
         DbCluster restored = "snapshot".equals(path)
                 ? rdsService.restoreDbClusterFromSnapshot("iam-restored", "iam-snapshot", "aurora-postgresql",
-                        null, null, null, null, null, null, requested, null, false, null, "us-east-1")
+                        null, null, null, null, null, null, requested, null, false, null, "us-east-1", null)
                 : rdsService.restoreDbClusterToPointInTime("iam-restored", "iam-source", null, null,
-                        null, true, null, null, null, requested, null, false, null, "us-east-1");
+                        null, true, null, null, null, requested, null, false, null, "us-east-1", null);
 
         assertEquals(expected, restored.isIamDatabaseAuthenticationEnabled());
         assertEquals(expected, rdsService.getDbCluster("iam-restored").isIamDatabaseAuthenticationEnabled());
@@ -10869,7 +11066,8 @@ class RdsServiceTest {
 
         // SnapshotIdentifier takes the ARN as well as the name, as aws_rds_cluster commonly passes it.
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("restored-cluster", copy.getDbClusterSnapshotArn(),
-                "aurora-postgresql", null, null, null, null, null, null, null, null, false, Map.of("env", "restore"), "us-east-1");
+                "aurora-postgresql", null, null, null, null, null, null, null, null, false, Map.of("env", "restore"),
+                "us-east-1", null);
         assertEquals("restored-cluster", restored.getDbClusterIdentifier());
         assertEquals("admin", restored.getMasterUsername());
         assertEquals("dbname", restored.getDatabaseName());
@@ -10879,11 +11077,13 @@ class RdsServiceTest {
 
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("mysql-cluster", "csnap", "aurora-mysql",
-                        null, null, null, null, null, null, null, null, false, null, "us-east-1")).getErrorCode());
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null))
+                        .getErrorCode());
         assertEquals("DBClusterSnapshotNotFoundFault", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("other-cluster",
                         "arn:aws:rds:us-east-1:123456789012:cluster-snapshot:absent", "aurora-postgresql",
-                        null, null, null, null, null, null, null, null, false, null, "us-east-1")).getErrorCode());
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1", null))
+                        .getErrorCode());
 
         DbClusterSnapshot deleted = rdsService.deleteDbClusterSnapshot("csnap");
         assertEquals("deleted", deleted.getStatus());
@@ -10908,7 +11108,7 @@ class RdsServiceTest {
                 () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", arn, null, null, false, null,
                         List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null),
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", arn, "aurora-postgresql", null, null,
-                        null, null, null, null, null, null, false, null, "us-east-1"))) {
+                        null, null, null, null, null, null, false, null, "us-east-1", null))) {
             assertEquals("DBClusterSnapshotNotFoundFault",
                     assertThrows(AwsException.class, request).getErrorCode());
         }
@@ -10951,7 +11151,7 @@ class RdsServiceTest {
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap", "aurora-postgresql",
-                        null, null, null, null, null, null, null, null, true, null, "us-east-1"));
+                        null, null, null, null, null, null, null, null, true, null, "us-east-1", null));
 
         assertEquals("InvalidDBClusterSnapshotStateFault", failure.getErrorCode());
         assertEquals(0, failure.getCause().getSuppressed().length);
@@ -10965,7 +11165,7 @@ class RdsServiceTest {
 
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("restored-cluster", "csnap",
                 "aurora-postgresql", null, 7005, null, null, null, null, null, null,
-                false, null, "us-east-1");
+                false, null, "us-east-1", null);
         assertEquals(7005, restored.getEndpoint().port());
         assertEquals(7005, restored.getProxyPort());
         assertEquals(7005, rdsService.getDbCluster("restored-cluster").getEndpoint().port());
@@ -10975,23 +11175,23 @@ class RdsServiceTest {
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("duplicate-port", "csnap",
                         "aurora-postgresql", null, 7005, null, null, null, null, null, null,
-                        false, null, "us-east-1")).getErrorCode());
+                        false, null, "us-east-1", null)).getErrorCode());
 
         DbCluster outsideRange = rdsService.restoreDbClusterFromSnapshot("outside-range", "csnap",
                 "aurora-postgresql", null, 5432, null, null, null, null, null, null,
-                false, null, "us-east-1");
+                false, null, "us-east-1", null);
         assertNotEquals(5432, outsideRange.getProxyPort());
         assertTrue(outsideRange.getProxyPort() >= 7000 && outsideRange.getProxyPort() <= 7099);
         assertNotEquals(restored.getProxyPort(), outsideRange.getProxyPort());
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("invalid-port", "csnap",
                         "aurora-postgresql", null, 1149, null, null, null, null, null, null,
-                        false, null, "us-east-1")).getErrorCode());
+                        false, null, "us-east-1", null)).getErrorCode());
 
         rdsService.deleteDbCluster("restored-cluster");
         DbCluster reused = rdsService.restoreDbClusterFromSnapshot("reused-port", "csnap",
                 "aurora-postgresql", null, 7005, null, null, null, null, null, null,
-                false, null, "us-east-1");
+                false, null, "us-east-1", null);
         assertEquals(7005, reused.getEndpoint().port());
     }
 
@@ -15625,6 +15825,58 @@ class RdsServiceTest {
         verify(containerManager).restorePostgresSnapshot("cont-primary-replica", "admin", "DUMP");
     }
 
+    private static ClusterReadReplicaRequest clusterReplica(String id, String sourceArn, String engine,
+                                                            String version, boolean managed) {
+        return new ClusterReadReplicaRequest(id, sourceArn, engine, version, null, null, null, null, false, null,
+                null, null, false, null, null, null, managed, null, null, false, null, null, true, Map.of());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"postgres,16.3,aurora-postgresql,16.3", "mysql,8.0.42,aurora-mysql,8.0.mysql_aurora.3.08.0"})
+    void aClusterReplicaGetsTheDataOfItsSource(String engine, String version, String clusterEngine,
+                                               String clusterVersion) throws Exception {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(invocation -> new RdsContainerHandle(
+                        "cont-" + invocation.getArgument(1), invocation.getArgument(1), "localhost", 5432));
+        String source = rdsService.createDbInstance("primary", engine, version, "admin", "password", "appdb",
+                "db.t3.medium", 50, false, null, null, null, null, false).getDbInstanceArn();
+        when(containerManager.createPostgresSnapshot("cont-primary", "admin")).thenReturn("DUMP");
+        when(containerManager.createMysqlSnapshot(DatabaseEngine.MYSQL, "cont-primary", "admin", "password"))
+                .thenReturn("DUMP");
+
+        DbCluster replica = rdsService.createDbClusterReadReplica(
+                clusterReplica("copy", source, clusterEngine, clusterVersion, false), null, null);
+
+        assertEquals(source, replica.getReplicationSourceIdentifier());
+        assertEquals("appdb", replica.getDatabaseName());
+        assertEquals("password", replica.getMasterPassword());
+        String container = replica.getContainerId();
+        assertNotEquals("cont-primary", container);
+        if ("postgres".equals(engine)) {
+            verify(containerManager).restorePostgresSnapshot(container, "admin", "DUMP");
+        } else {
+            verify(containerManager).restoreMysqlSnapshot(DatabaseEngine.MYSQL, container, "admin", "password", "DUMP");
+        }
+    }
+
+    @Test
+    void aClusterReplicaThatCannotHaveTheDataLeavesNothing() throws Exception {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(invocation -> new RdsContainerHandle(
+                        "cont-" + invocation.getArgument(1), invocation.getArgument(1), "localhost", 5432));
+        String source = createPostgresSource("primary").getDbInstanceArn();
+        when(containerManager.createPostgresSnapshot("cont-primary", "admin"))
+                .thenThrow(new IllegalStateException("no space left"));
+
+        AwsException failure = assertThrows(AwsException.class, () -> rdsService.createDbClusterReadReplica(
+                clusterReplica("copy", source, "aurora-postgresql", "16.3", false), null, null));
+
+        assertEquals("InvalidDBClusterStateFault", failure.getErrorCode());
+        assertTrue(failure.getMessage().contains("no space left"), failure.getMessage());
+        assertTrue(rdsService.listDbClusters(null, null).isEmpty(), "a protected cluster goes again, too");
+        assertTrue(rdsService.readReplicaClusterIdentifiers(rdsService.getDbInstance("primary")).isEmpty());
+    }
+
     @Test
     void createReadReplicaHonoursOverridesAndResolvesAnArnSource() {
         securityGroupsIn("vpc-default", "sg-replica");
@@ -16208,6 +16460,12 @@ class RdsServiceTest {
         AwsException major = assertThrows(AwsException.class, () ->
                 rdsService.modifyGlobalCluster("gdb-renamed", null, null, "16.3", null));
         assertEquals("InvalidParameterCombination", major.getErrorCode());
+        // Floci starts the image of a new version on the data there is, which works for a minor version alone.
+        AwsException container = assertThrows(AwsException.class, () ->
+                rdsService.modifyGlobalCluster("gdb-renamed", null, null, "16.3", true));
+        assertEquals("InvalidParameterCombination", container.getErrorCode());
+        assertEquals("15.4", rdsService.describeGlobalCluster("gdb-renamed").getEngineVersion());
+        when(rdsConfig.mock()).thenReturn(true);
         GlobalCluster upgraded = rdsService.modifyGlobalCluster("gdb-renamed", null, null, "16.3", true);
         assertEquals("16.3", upgraded.getEngineVersion());
         assertEquals("16.3", rdsService.getDbCluster("gdb-primary").getEngineVersion());
@@ -16216,6 +16474,201 @@ class RdsServiceTest {
         AwsException taken = assertThrows(AwsException.class, () ->
                 rdsService.modifyGlobalCluster("gdb-renamed", "other", null, null, null));
         assertEquals("GlobalClusterAlreadyExistsFault", taken.getErrorCode());
+    }
+
+    /** The writer's member has the DB parameter group {@code writerGroup}, or the default one. */
+    private DbCluster clusterToUpgrade(String engine, String version, String clusterGroup, String writerGroup) {
+        rdsService.createDbCluster("up", engine, version, "admin", "password", "appdb", false, clusterGroup);
+        rdsService.createDbInstance("up-writer", engine, version, null, null, null, "db.r6g.large", 0, false,
+                writerGroup, null, "up");
+        clearInvocations(containerManager, proxyManager);
+        return rdsService.getDbCluster("up");
+    }
+
+    private DbCluster upgrade(String version, boolean allowMajor) {
+        return rdsService.upgradeDbCluster("us-east-1", "up", new DbClusterUpgrade(version, allowMajor, null, null));
+    }
+
+    private void assertUpgradeRefused(String code, DbClusterUpgrade upgrade) {
+        DbCluster before = rdsService.getDbCluster("up");
+        String version = before.getEngineVersion();
+        String group = before.getParameterGroupName();
+        assertEquals(code, assertThrows(AwsException.class,
+                () -> rdsService.upgradeDbCluster("us-east-1", "up", upgrade)).getErrorCode());
+        assertEquals(version, rdsService.getDbCluster("up").getEngineVersion());
+        assertEquals(group, rdsService.getDbCluster("up").getParameterGroupName());
+        assertEquals(version, rdsService.getDbInstance("up-writer").getEngineVersion());
+    }
+
+    @Test
+    void aMinorUpgradeOfAClusterStartsTheNewImageOnItsStorage() {
+        DbCluster cluster = clusterToUpgrade("aurora-postgresql", "16.3", null, null);
+        String volume = cluster.getDockerVolumeName();
+        DbEndpoint endpoint = cluster.getEndpoint();
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new RdsContainerHandle("upgraded", "up", "localhost", 15432));
+
+        DbCluster upgraded = upgrade("16.14", false);
+
+        assertEquals(List.of("16.14", "upgraded", volume, endpoint, DbInstanceStatus.AVAILABLE),
+                List.of(upgraded.getEngineVersion(), upgraded.getContainerId(), upgraded.getDockerVolumeName(),
+                        upgraded.getEndpoint(), upgraded.getStatus()));
+        DbInstance writer = rdsService.getDbInstance("up-writer");
+        assertEquals(List.of("16.14", 15432, DbInstanceStatus.AVAILABLE),
+                List.of(writer.getEngineVersion(), writer.getContainerPort(), writer.getStatus()));
+        verify(containerManager).stop(any());
+        verify(containerManager).tryStart(eq(cluster.getDbClusterArn()), eq("up"), any(), eq(volume),
+                eq(DatabaseEngine.POSTGRES), eq("postgres:16.14-alpine"), eq("admin"), eq("password"), eq("appdb"),
+                any());
+
+        clearInvocations(containerManager, proxyManager);
+        for (String same : Arrays.asList("16.14", "16", "", null)) {
+            assertEquals("16.14", upgrade(same, false).getEngineVersion());
+        }
+        verifyNoInteractions(containerManager, proxyManager);
+    }
+
+    /** Both run the same MySQL version, so the image is the right one already. */
+    @Test
+    void anAuroraMysqlVersionOnTheSameMysqlVersionNeedsNoRestart() {
+        clusterToUpgrade("aurora-mysql", "8.0.mysql_aurora.3.05.2", null, null);
+
+        upgrade("8.0.mysql_aurora.3.08.0", false);
+
+        assertEquals("8.0.mysql_aurora.3.08.0", rdsService.getDbCluster("up").getEngineVersion());
+        assertEquals("8.0.mysql_aurora.3.08.0", rdsService.getDbInstance("up-writer").getEngineVersion());
+        verifyNoInteractions(containerManager, proxyManager);
+    }
+
+    @Test
+    void aClusterWithDataKeepsAVersionThatItsImageCanNotFollow() {
+        clusterToUpgrade("aurora-postgresql", "16.3", null, null);
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("17.4", true, null, null));
+        when(rdsConfig.defaultPostgresImage()).thenReturn(Optional.of("postgres:16.3-alpine"));
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("16.14", false, null, null));
+        verifyNoInteractions(containerManager, proxyManager);
+    }
+
+    @Test
+    void aClusterWhoseBackendIsYetToStartTakesAnyLaterVersion() {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(null);
+        clusterToUpgrade("aurora-postgresql", "16.3", null, null);
+
+        assertEquals("17.4", upgrade("17.4", true).getEngineVersion());
+
+        verifyNoInteractions(containerManager, proxyManager);
+        rdsService.rebootDbCluster("up", "us-east-1");
+        verify(containerManager).tryStart(any(), eq("up"), any(), any(), any(), eq("postgres:17.4-alpine"), any(),
+                any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stop", "start", "unavailable", "proxy"})
+    void aFailedUpgradeOfAClusterDoesNotReportAnAvailableDatabase(String failurePhase) {
+        clusterToUpgrade("aurora-postgresql", "16.3", null, null);
+        if ("stop".equals(failurePhase)) {
+            doThrow(new IllegalStateException("stop failed")).when(containerManager).stop(any());
+        } else if ("start".equals(failurePhase)) {
+            when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenThrow(new IllegalStateException("start failed"));
+        } else {
+            when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenReturn("unavailable".equals(failurePhase) ? null
+                            : new RdsContainerHandle("new-container", "up", "localhost", 15432));
+            doThrow(new IllegalStateException("proxy failed")).when(proxyManager).startProxy(any(), any(), any(),
+                    anyBoolean(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        }
+
+        assertThrows(RuntimeException.class, () -> upgrade("16.14", false));
+
+        DbCluster failed = rdsService.getDbCluster("up");
+        assertEquals(DbInstanceStatus.FAILED, failed.getStatus());
+        // Once the new image has started on the storage, the version is what the storage has been used with.
+        assertEquals("proxy".equals(failurePhase) ? "16.14" : "16.3", failed.getEngineVersion());
+        verify(containerManager, never()).removeVolume(any(), any(), any());
+        assertUpgradeRefused("InvalidDBClusterStateFault", new DbClusterUpgrade("16.15", false, null, null));
+    }
+
+    @Test
+    void aMajorUpgradeGivesAClusterAndItsInstancesParameterGroupsOfTheNewVersion() {
+        when(rdsConfig.mock()).thenReturn(true);
+        for (String version : List.of("16", "17", "18")) {
+            rdsService.createDbClusterParameterGroup("cluster-" + version, "aurora-postgresql" + version, "test");
+            rdsService.createDbParameterGroup("writer-" + version, "aurora-postgresql" + version, "test");
+        }
+        clusterToUpgrade("aurora-postgresql", "16.3", "cluster-16", "writer-16");
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("17.4", false, null, null));
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("17.4", true, "cluster-16", null));
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("17.4", true, null, "writer-16"));
+        assertUpgradeRefused("DBParameterGroupNotFound", new DbClusterUpgrade("17.4", true, null, "missing"));
+        assertUpgradeRefused("InvalidParameterCombination", new DbClusterUpgrade("15.12", true, null, null));
+
+        rdsService.upgradeDbCluster("us-east-1", "up", new DbClusterUpgrade("16.14", true, null, "writer-17"));
+        assertEquals("cluster-16", rdsService.getDbCluster("up").getParameterGroupName());
+        assertEquals("writer-16", rdsService.getDbInstance("up-writer").getParameterGroupName());
+
+        rdsService.upgradeDbCluster("us-east-1", "up", new DbClusterUpgrade("17.4", true, null, "writer-17"));
+        assertNull(rdsService.getDbCluster("up").getParameterGroupName());
+        assertEquals("writer-17", rdsService.getDbInstance("up-writer").getParameterGroupName());
+
+        rdsService.upgradeDbCluster("us-east-1", "up", new DbClusterUpgrade("18.6", true, "cluster-18", null));
+        assertEquals("cluster-18", rdsService.getDbCluster("up").getParameterGroupName());
+        assertNull(rdsService.getDbInstance("up-writer").getParameterGroupName());
+        assertEquals("18.6", rdsService.getDbInstance("up-writer").getEngineVersion());
+    }
+
+    @Test
+    void aReadReplicaGetsAMinorVersionBeforeItsCluster() {
+        multiAzCluster("pool");
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+        replicaOfCluster("replica", "pool");
+        when(rdsConfig.mock()).thenReturn(true);
+        DbClusterUpgrade minor = new DbClusterUpgrade("16.14", false, null, null);
+        AwsException refused = assertThrows(AwsException.class,
+                () -> rdsService.upgradeDbCluster("us-east-1", "pool", minor));
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("replica"), refused.getMessage());
+
+        rdsService.modifyDbInstance("replica", null, null, null, null, null, null, null,
+                DbInstanceSettings.unchanged(), null, new DbInstanceScalingChanges(null, null, "16.14", null));
+        assertEquals("16.14", rdsService.upgradeDbCluster("us-east-1", "pool", minor).getEngineVersion());
+        // A major version ends the replication, so no replica is waited for.
+        assertEquals("17.4", rdsService.upgradeDbCluster("us-east-1", "pool",
+                new DbClusterUpgrade("17.4", true, null, null)).getEngineVersion());
+    }
+
+    @Test
+    void aGlobalClusterUpgradesItsSecondariesBeforeItsPrimary() {
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+        rdsService.createGlobalCluster("gdb", null, "aurora-postgresql", "16.3", null, null, null, Map.of(), null);
+        createGlobalMember("gdb", "gdb-primary", null, "admin", "password");
+        createGlobalMember("gdb", "gdb-secondary", "eu-west-1", null, null);
+        clearInvocations(containerManager);
+
+        assertEquals("16.10", rdsService.modifyGlobalCluster("gdb", null, null, "16.10", null).getEngineVersion());
+
+        InOrder order = inOrder(containerManager);
+        for (String id : List.of("gdb-secondary", "gdb-primary")) {
+            order.verify(containerManager).tryStart(any(), eq(id), any(), any(), any(), eq("postgres:16.10-alpine"),
+                    any(), any(), any(), any());
+        }
+        assertEquals("16.10", rdsService.getDbCluster("gdb-secondary", "eu-west-1").getEngineVersion());
+
+        // Each can get a minor version on its own, and the global cluster has its primary's.
+        DbClusterUpgrade minor = new DbClusterUpgrade("16.14", false, null, null);
+        rdsService.upgradeDbCluster("eu-west-1", "gdb-secondary", minor);
+        assertEquals("16.10", rdsService.describeGlobalCluster("gdb").getEngineVersion());
+        rdsService.upgradeDbCluster("us-east-1", "gdb-primary", minor);
+        assertEquals("16.14", rdsService.describeGlobalCluster("gdb").getEngineVersion());
+
+        when(rdsConfig.mock()).thenReturn(true);
+        DbClusterUpgrade major = new DbClusterUpgrade("17.4", true, null, null);
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.upgradeDbCluster("us-east-1", "gdb-primary", major)).getErrorCode());
+        rdsService.modifyGlobalCluster("gdb", null, null, "17.4", true);
+        assertEquals("17.4", rdsService.getDbCluster("gdb-primary").getEngineVersion());
+        assertEquals("17.4", rdsService.getDbCluster("gdb-secondary", "eu-west-1").getEngineVersion());
     }
 
     @Test
@@ -17198,7 +17651,7 @@ class RdsServiceTest {
         createClusterWithLogin("cluster", "aurora-postgresql", "password", "iam-db-auth");
         rdsService.createDbClusterSnapshot("csnap", "cluster", Map.of());
         DbCluster restored = rdsService.restoreDbClusterFromSnapshot("cluster-restored", "csnap",
-                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1");
+                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1", null);
         assertEquals("iam-db-auth", restored.getMasterUserAuthenticationType());
 
         List<String> started = startedWithAnIamMaster();

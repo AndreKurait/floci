@@ -108,7 +108,8 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> {
             Guardrail updated = leavesGuardrail ? current : bedrock.updateGuardrail(id, request, region);
             if (!leavesTags) {
-                reconcileTags(updated.getGuardrailArn(), owned, tags, region);
+                reconcileTags(updated.getGuardrailArn(), MovedTags.dropped(owned, tags), ctx.givenTags(r, tags),
+                        region);
                 Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             }
             publish(r, updated);

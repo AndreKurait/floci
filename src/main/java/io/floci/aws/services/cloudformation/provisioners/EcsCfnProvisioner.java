@@ -599,7 +599,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             try {
                 if (ownedTags != null) {
                     // Before updateService, so the tasks it starts get the new tags when the service propagates them.
-                    reconcileServiceTags(prior.getServiceArn(), ownedTags, tags);
+                    reconcileServiceTags(prior.getServiceArn(), MovedTags.dropped(ownedTags, tags),
+                            ctx.givenTags(r, tags));
                 }
                 svc = leavesService && prior != null ? prior : ecsService.updateService(update, ctx.region());
             } catch (RuntimeException refused) {

@@ -49,14 +49,14 @@
     "Type"
   ],
   "AWS::AmazonMQ::Broker": [
-    "AuthenticationStrategy",
     "BrokerName",
-    "DeploymentMode",
-    "EncryptionOptions",
-    "EngineType",
-    "PubliclyAccessible",
     "StorageType",
-    "SubnetIds"
+    "DeploymentMode",
+    "EngineType",
+    "SubnetIds",
+    "AuthenticationStrategy",
+    "EncryptionOptions",
+    "PubliclyAccessible"
   ],
   "AWS::AmazonMQ::Configuration": [
     "AuthenticationStrategy",
@@ -232,9 +232,9 @@
     "VersionLabel"
   ],
   "AWS::AppIntegrations::EventIntegration": [
+    "Name",
     "EventBridgeBus",
-    "EventFilter",
-    "Name"
+    "EventFilter"
   ],
   "AWS::AppSync::ApiKey": [
     "ApiId"
@@ -276,9 +276,9 @@
     "Name"
   ],
   "AWS::Athena::NamedQuery": [
+    "Name",
     "Database",
     "Description",
-    "Name",
     "QueryString",
     "WorkGroup"
   ],
@@ -327,11 +327,14 @@
   "AWS::AutoScaling::WarmPool": [
     "AutoScalingGroupName"
   ],
-  "AWS::BCMDataExports::Export": [],
+  "AWS::BCMDataExports::Export": [
+    "Export/Name",
+    "Export/RefreshCadence"
+  ],
   "AWS::Backup::BackupPlan": [],
   "AWS::Backup::BackupSelection": [
-    "BackupPlanId",
-    "BackupSelection"
+    "BackupSelection",
+    "BackupPlanId"
   ],
   "AWS::Backup::BackupVault": [
     "BackupVaultName",
@@ -342,9 +345,9 @@
   ],
   "AWS::Backup::LogicallyAirGappedBackupVault": [
     "BackupVaultName",
-    "EncryptionKeyArn",
+    "MinRetentionDays",
     "MaxRetentionDays",
-    "MinRetentionDays"
+    "EncryptionKeyArn"
   ],
   "AWS::Backup::ReportPlan": [
     "ReportPlanName"
@@ -398,25 +401,25 @@
     "Name"
   ],
   "AWS::BedrockAgentCore::BrowserCustom": [
+    "Name",
+    "Description",
+    "NetworkConfiguration",
+    "RecordingConfig",
     "BrowserSigning",
     "Certificates",
-    "Description",
     "EnterprisePolicies",
-    "ExecutionRoleArn",
-    "Name",
-    "NetworkConfiguration",
-    "RecordingConfig"
+    "ExecutionRoleArn"
   ],
   "AWS::BedrockAgentCore::BrowserProfile": [
-    "Description",
-    "Name"
+    "Name",
+    "Description"
   ],
   "AWS::BedrockAgentCore::CodeInterpreterCustom": [
-    "Certificates",
-    "Description",
-    "ExecutionRoleArn",
     "Name",
-    "NetworkConfiguration"
+    "Description",
+    "NetworkConfiguration",
+    "Certificates",
+    "ExecutionRoleArn"
   ],
   "AWS::BedrockAgentCore::Gateway": [],
   "AWS::BedrockAgentCore::GatewayRule": [
@@ -434,8 +437,8 @@
     "EncryptionKeyArn"
   ],
   "AWS::BedrockAgentCore::OAuth2CredentialProvider": [
-    "CredentialProviderVendor",
-    "Name"
+    "Name",
+    "CredentialProviderVendor"
   ],
   "AWS::BedrockAgentCore::ResourcePolicy": [
     "ResourceArn"
@@ -457,9 +460,9 @@
     "BudgetName"
   ],
   "AWS::CE::AnomalyMonitor": [
+    "MonitorType",
     "MonitorDimension",
     "MonitorSpecification",
-    "MonitorType",
     "ResourceTags"
   ],
   "AWS::CE::AnomalySubscription": [
@@ -469,11 +472,11 @@
     "Name"
   ],
   "AWS::CUR::ReportDefinition": [
-    "AdditionalSchemaElements",
-    "BillingViewArn",
     "ReportName",
+    "AdditionalSchemaElements",
+    "TimeUnit",
     "ReportVersioning",
-    "TimeUnit"
+    "BillingViewArn"
   ],
   "AWS::CertificateManager::Certificate": [
     "SubjectAlternativeNames",
@@ -537,10 +540,10 @@
   "AWS::CloudWatch::AnomalyDetector": [
     "Dimensions",
     "MetricCharacteristics",
-    "MetricMathAnomalyDetector",
     "MetricName",
     "Namespace",
     "SingleMetricAnomalyDetector",
+    "MetricMathAnomalyDetector",
     "Stat"
   ],
   "AWS::CloudWatch::CompositeAlarm": [
@@ -568,9 +571,9 @@
     "Pattern"
   ],
   "AWS::CodeArtifact::Repository": [
+    "RepositoryName",
     "DomainName",
-    "DomainOwner",
-    "RepositoryName"
+    "DomainOwner"
   ],
   "AWS::CodeBuild::Project": [
     "Name"
@@ -598,12 +601,12 @@
     "ApplicationName"
   ],
   "AWS::CodeGuruReviewer::RepositoryAssociation": [
-    "BucketName",
-    "ConnectionArn",
     "Name",
-    "Owner",
+    "Type",
     "Tags",
-    "Type"
+    "BucketName",
+    "Owner",
+    "ConnectionArn"
   ],
   "AWS::CodePipeline::CustomActionType": [
     "Category",
@@ -632,8 +635,8 @@
     "UserPoolId"
   ],
   "AWS::Cognito::ManagedLoginBranding": [
-    "ClientId",
-    "UserPoolId"
+    "UserPoolId",
+    "ClientId"
   ],
   "AWS::Cognito::UserPool": [],
   "AWS::Cognito::UserPoolClient": [
@@ -658,12 +661,12 @@
     "Identifier"
   ],
   "AWS::Cognito::UserPoolRiskConfigurationAttachment": [
-    "ClientId",
-    "UserPoolId"
+    "UserPoolId",
+    "ClientId"
   ],
   "AWS::Cognito::UserPoolUICustomizationAttachment": [
-    "ClientId",
-    "UserPoolId"
+    "UserPoolId",
+    "ClientId"
   ],
   "AWS::Cognito::UserPoolUser": [
     "DesiredDeliveryMediums",
@@ -717,27 +720,29 @@
   ],
   "AWS::DMS::Endpoint": [
     "KmsKeyId",
-    "ResourceIdentifier"
+    "ResourceIdentifier",
+    "ElasticsearchSettings/EndpointUri",
+    "MongoDbSettings/AuthType"
   ],
   "AWS::DMS::ReplicationConfig": [
     "ResourceIdentifier"
   ],
   "AWS::DMS::ReplicationInstance": [
-    "DnsNameServers",
     "KmsKeyId",
-    "PubliclyAccessible",
+    "ResourceIdentifier",
+    "DnsNameServers",
     "ReplicationSubnetGroupIdentifier",
-    "ResourceIdentifier"
+    "PubliclyAccessible"
   ],
   "AWS::DMS::ReplicationSubnetGroup": [
     "ReplicationSubnetGroupIdentifier"
   ],
   "AWS::DMS::ReplicationTask": [
-    "MigrationType",
-    "ReplicationInstanceArn",
     "ResourceIdentifier",
+    "TargetEndpointArn",
+    "ReplicationInstanceArn",
     "SourceEndpointArn",
-    "TargetEndpointArn"
+    "MigrationType"
   ],
   "AWS::DSQL::Cluster": [
     "Source"
@@ -760,8 +765,8 @@
     "SecurityGroupArns"
   ],
   "AWS::DataSync::LocationFSxONTAP": [
-    "SecurityGroupArns",
-    "StorageVirtualMachineArn"
+    "StorageVirtualMachineArn",
+    "SecurityGroupArns"
   ],
   "AWS::DataSync::LocationFSxOpenZFS": [
     "FsxFilesystemArn",
@@ -786,23 +791,23 @@
     "TaskMode"
   ],
   "AWS::DocDB::DBCluster": [
-    "AvailabilityZones",
     "DBClusterIdentifier",
-    "DBSubnetGroupName",
     "KmsKeyId",
     "MasterUsername",
+    "AvailabilityZones",
+    "DBSubnetGroupName",
+    "StorageEncrypted",
     "SnapshotIdentifier",
-    "SourceDBClusterIdentifier",
-    "StorageEncrypted"
+    "SourceDBClusterIdentifier"
   ],
   "AWS::DocDB::DBClusterParameterGroup": [
-    "Description",
     "Family",
+    "Description",
     "Name"
   ],
   "AWS::DocDB::DBInstance": [
-    "AvailabilityZone",
     "DBClusterIdentifier",
+    "AvailabilityZone",
     "DBInstanceIdentifier"
   ],
   "AWS::DocDB::DBSubnetGroup": [
@@ -816,51 +821,51 @@
     "ImportSourceSpecification"
   ],
   "AWS::EC2::CapacityReservation": [
-    "AvailabilityZone",
-    "AvailabilityZoneId",
-    "EbsOptimized",
-    "EphemeralStorage",
+    "Tenancy",
     "InstancePlatform",
     "InstanceType",
+    "AvailabilityZone",
     "OutPostArn",
+    "EphemeralStorage",
+    "EbsOptimized",
     "PlacementGroupArn",
-    "Tenancy"
+    "AvailabilityZoneId"
   ],
   "AWS::EC2::ClientVpnAuthorizationRule": [
-    "AccessGroupId",
-    "AuthorizeAllGroups",
     "ClientVpnEndpointId",
+    "AuthorizeAllGroups",
     "Description",
+    "AccessGroupId",
     "TargetNetworkCidr"
   ],
   "AWS::EC2::ClientVpnEndpoint": [
-    "AuthenticationOptions",
+    "TransportProtocol",
     "ClientCidrBlock",
-    "EndpointIpAddressType",
     "TagSpecifications",
-    "TrafficIpAddressType",
+    "AuthenticationOptions",
     "TransitGatewayConfiguration",
-    "TransportProtocol"
+    "EndpointIpAddressType",
+    "TrafficIpAddressType"
   ],
   "AWS::EC2::ClientVpnRoute": [
     "ClientVpnEndpointId",
-    "Description",
     "DestinationCidrBlock",
-    "TargetVpcSubnetId"
+    "TargetVpcSubnetId",
+    "Description"
   ],
   "AWS::EC2::ClientVpnTargetNetworkAssociation": [
-    "AvailabilityZone",
-    "AvailabilityZoneId",
     "ClientVpnEndpointId",
-    "SubnetId"
+    "SubnetId",
+    "AvailabilityZone",
+    "AvailabilityZoneId"
   ],
   "AWS::EC2::CustomerGateway": [
+    "CertificateArn",
     "BgpAsn",
     "BgpAsnExtended",
-    "CertificateArn",
-    "DeviceName",
+    "Type",
     "IpAddress",
-    "Type"
+    "DeviceName"
   ],
   "AWS::EC2::DHCPOptions": [
     "NetbiosNameServers",
@@ -873,16 +878,16 @@
   "AWS::EC2::EC2Fleet": [
     "LaunchTemplateConfigs",
     "OnDemandOptions",
-    "ReplaceUnhealthyInstances",
     "ReservedCapacityOptions",
+    "ReplaceUnhealthyInstances",
     "SpotOptions",
     "TagSpecifications",
-    "TargetCapacitySpecification/DefaultTargetCapacityType",
-    "TargetCapacitySpecification/TargetCapacityUnitType",
     "TerminateInstancesWithExpiration",
     "Type",
     "ValidFrom",
-    "ValidUntil"
+    "ValidUntil",
+    "TargetCapacitySpecification/TargetCapacityUnitType",
+    "TargetCapacitySpecification/DefaultTargetCapacityType"
   ],
   "AWS::EC2::EIP": [
     "NetworkBorderGroup",
@@ -892,10 +897,10 @@
   ],
   "AWS::EC2::EIPAssociation": [
     "AllocationId",
-    "EIP",
-    "InstanceId",
     "NetworkInterfaceId",
-    "PrivateIpAddress"
+    "InstanceId",
+    "PrivateIpAddress",
+    "EIP"
   ],
   "AWS::EC2::EgressOnlyInternetGateway": [
     "VpcId"
@@ -918,32 +923,32 @@
     "GatewayId"
   ],
   "AWS::EC2::Host": [
-    "AssetId",
     "AvailabilityZone",
-    "InstanceFamily",
     "InstanceType",
-    "OutpostArn"
+    "InstanceFamily",
+    "OutpostArn",
+    "AssetId"
   ],
   "AWS::EC2::IPAM": [],
   "AWS::EC2::IPAMAllocation": [
+    "IpamPoolId",
     "Cidr",
     "Description",
-    "IpamPoolId",
     "NetmaskLength"
   ],
   "AWS::EC2::IPAMPool": [
-    "AddressFamily",
-    "AwsService",
     "IpamScopeId",
-    "Locale",
-    "PublicIpSource",
-    "PubliclyAdvertisable",
     "SourceIpamPoolId",
+    "Locale",
+    "AddressFamily",
+    "PubliclyAdvertisable",
+    "PublicIpSource",
+    "AwsService",
     "SourceResource"
   ],
   "AWS::EC2::IPAMPoolCidr": [
-    "Cidr",
     "IpamPoolId",
+    "Cidr",
     "NetmaskLength"
   ],
   "AWS::EC2::Instance": [
@@ -968,10 +973,10 @@
     "SubnetId"
   ],
   "AWS::EC2::InstanceConnectEndpoint": [
+    "SubnetId",
     "ClientToken",
     "PreserveClientIp",
-    "SecurityGroupIds",
-    "SubnetId"
+    "SecurityGroupIds"
   ],
   "AWS::EC2::InternetGateway": [],
   "AWS::EC2::KeyPair": [
@@ -1001,8 +1006,8 @@
     "NetworkAclId"
   ],
   "AWS::EC2::NetworkInterface": [
-    "InterfaceType",
     "PrivateIpAddress",
+    "InterfaceType",
     "SubnetId"
   ],
   "AWS::EC2::NetworkInterfaceAttachment": [
@@ -1011,12 +1016,11 @@
     "NetworkInterfaceId"
   ],
   "AWS::EC2::PlacementGroup": [
-    "GroupName",
-    "ParentGroupId",
-    "PartitionCount",
-    "SpreadLevel",
+    "Tags",
     "Strategy",
-    "Tags"
+    "SpreadLevel",
+    "PartitionCount",
+    "ParentGroupId"
   ],
   "AWS::EC2::PrefixList": [],
   "AWS::EC2::Route": [
@@ -1061,8 +1065,8 @@
     "VpcId"
   ],
   "AWS::EC2::Snapshot": [
-    "Description",
-    "VolumeId"
+    "VolumeId",
+    "Description"
   ],
   "AWS::EC2::SnapshotBlockPublicAccess": [],
   "AWS::EC2::Subnet": [
@@ -1079,15 +1083,15 @@
   ],
   "AWS::EC2::SubnetCidrBlock": [
     "Ipv6CidrBlock",
+    "SubnetId",
     "Ipv6IpamPoolId",
-    "Ipv6NetmaskLength",
-    "SubnetId"
+    "Ipv6NetmaskLength"
   ],
   "AWS::EC2::SubnetCidrReservation": [
+    "SubnetId",
     "Cidr",
-    "Description",
     "ReservationType",
-    "SubnetId"
+    "Description"
   ],
   "AWS::EC2::SubnetNetworkAclAssociation": [
     "SubnetId",
@@ -1106,31 +1110,31 @@
     "VpcId"
   ],
   "AWS::EC2::TransitGatewayPeeringAttachment": [
-    "PeerAccountId",
-    "PeerRegion",
+    "TransitGatewayId",
     "PeerTransitGatewayId",
-    "TransitGatewayId"
+    "PeerRegion",
+    "PeerAccountId"
   ],
   "AWS::EC2::TransitGatewayRoute": [
-    "Blackhole",
-    "DestinationCidrBlock",
+    "TransitGatewayRouteTableId",
     "TransitGatewayAttachmentId",
-    "TransitGatewayRouteTableId"
+    "DestinationCidrBlock",
+    "Blackhole"
   ],
   "AWS::EC2::TransitGatewayRouteTable": [
     "TransitGatewayId"
   ],
   "AWS::EC2::TransitGatewayRouteTableAssociation": [
-    "TransitGatewayAttachmentId",
-    "TransitGatewayRouteTableId"
+    "TransitGatewayRouteTableId",
+    "TransitGatewayAttachmentId"
   ],
   "AWS::EC2::TransitGatewayRouteTablePropagation": [
     "TransitGatewayAttachmentId",
     "TransitGatewayRouteTableId"
   ],
   "AWS::EC2::TransitGatewayVpcAttachment": [
-    "SubnetIds",
     "TransitGatewayId",
+    "SubnetIds",
     "VpcId"
   ],
   "AWS::EC2::VPC": [
@@ -1176,24 +1180,24 @@
     "VpcId"
   ],
   "AWS::EC2::VPCPeeringConnection": [
-    "PeerOwnerId",
     "PeerRegion",
+    "PeerOwnerId",
     "PeerVpcId",
     "VpcId"
   ],
   "AWS::EC2::VPNConnection": [
+    "Type",
+    "VpnConcentratorId",
     "EnableAcceleration",
     "LocalIpv4NetworkCidr",
     "LocalIpv6NetworkCidr",
     "OutsideIpAddressType",
-    "PreSharedKeyStorage",
     "RemoteIpv4NetworkCidr",
     "RemoteIpv6NetworkCidr",
     "StaticRoutesOnly",
     "TransportTransitGatewayAttachmentId",
     "TunnelInsideIpVersion",
-    "Type",
-    "VpnConcentratorId"
+    "PreSharedKeyStorage"
   ],
   "AWS::EC2::VPNConnectionRoute": [
     "DestinationCidrBlock",
@@ -1207,18 +1211,18 @@
   "AWS::EC2::Volume": [],
   "AWS::EC2::VolumeAttachment": [
     "Device",
-    "EbsCardIndex",
     "InstanceId",
-    "VolumeId"
+    "VolumeId",
+    "EbsCardIndex"
   ],
   "AWS::ECR::PullThroughCacheRule": [
-    "CredentialArn",
-    "CustomRoleArn",
     "EcrRepositoryPrefix",
-    "UpstreamRegistry",
     "UpstreamRegistryUrl",
-    "UpstreamRepositoryPrefix",
-    "UpstreamRoleArn"
+    "CredentialArn",
+    "UpstreamRegistry",
+    "CustomRoleArn",
+    "UpstreamRoleArn",
+    "UpstreamRepositoryPrefix"
   ],
   "AWS::ECR::PullTimeUpdateExclusion": [
     "PrincipalArn"
@@ -1277,7 +1281,6 @@
     "EphemeralStorage"
   ],
   "AWS::ECS::TaskSet": [
-    "CapacityProviderStrategy",
     "Cluster",
     "ExternalId",
     "LaunchType",
@@ -1286,7 +1289,8 @@
     "PlatformVersion",
     "Service",
     "ServiceRegistries",
-    "TaskDefinition"
+    "TaskDefinition",
+    "CapacityProviderStrategy"
   ],
   "AWS::EFS::AccessPoint": [
     "FileSystemId",
@@ -1437,8 +1441,8 @@
     "IdentityName"
   ],
   "AWS::EMRContainers::JobTemplate": [
-    "JobTemplateData",
     "Name",
+    "JobTemplateData",
     "Tags"
   ],
   "AWS::EMRContainers::VirtualCluster": [
@@ -1485,10 +1489,10 @@
     "ConnectionType"
   ],
   "AWS::ElastiCache::Snapshot": [
+    "SnapshotName",
     "CacheClusterId",
-    "KmsKeyId",
     "ReplicationGroupId",
-    "SnapshotName"
+    "KmsKeyId"
   ],
   "AWS::ElastiCache::SubnetGroup": [
     "CacheSubnetGroupName"
@@ -1504,11 +1508,11 @@
     "ApplicationName"
   ],
   "AWS::ElasticBeanstalk::ApplicationVersion": [
+    "SourceBundle",
     "ApplicationName",
-    "BuildConfiguration",
     "ImageConfiguration",
-    "Process",
-    "SourceBundle"
+    "BuildConfiguration",
+    "Process"
   ],
   "AWS::ElasticBeanstalk::ConfigurationTemplate": [
     "ApplicationName",
@@ -1518,9 +1522,9 @@
     "SourceConfiguration"
   ],
   "AWS::ElasticBeanstalk::Environment": [
-    "ApplicationName",
     "CNAMEPrefix",
     "EnvironmentName",
+    "ApplicationName",
     "SolutionStackName",
     "Tier/Name",
     "Tier/Type"
@@ -1557,8 +1561,8 @@
     "Name"
   ],
   "AWS::ElasticLoadBalancingV2::TrustStoreRevocation": [
-    "RevocationContents",
-    "TrustStoreArn"
+    "TrustStoreArn",
+    "RevocationContents"
   ],
   "AWS::Events::ApiDestination": [
     "Name"
@@ -1598,8 +1602,8 @@
     "ExperimentOptions/AccountTargeting"
   ],
   "AWS::FIS::TargetAccountConfiguration": [
-    "AccountId",
-    "ExperimentTemplateId"
+    "ExperimentTemplateId",
+    "AccountId"
   ],
   "AWS::GlobalAccelerator::Accelerator": [],
   "AWS::GlobalAccelerator::EndpointGroup": [
@@ -1610,10 +1614,10 @@
     "AcceleratorArn"
   ],
   "AWS::Glue::Classifier": [
+    "XMLClassifier/Name",
     "CsvClassifier/Name",
-    "GrokClassifier/Name",
     "JsonClassifier/Name",
-    "XMLClassifier/Name"
+    "GrokClassifier/Name"
   ],
   "AWS::Glue::Connection": [
     "CatalogId",
@@ -1638,18 +1642,18 @@
     "Name"
   ],
   "AWS::Glue::Partition": [
-    "CatalogId",
+    "TableName",
     "DatabaseName",
-    "PartitionInput/Values",
-    "TableName"
+    "CatalogId",
+    "PartitionInput/Values"
   ],
   "AWS::Glue::Registry": [
     "Name"
   ],
   "AWS::Glue::Schema": [
-    "DataFormat",
-    "Name",
     "Registry",
+    "Name",
+    "DataFormat",
     "SchemaDefinition"
   ],
   "AWS::Glue::SchemaVersion": [
@@ -1657,29 +1661,29 @@
     "SchemaDefinition"
   ],
   "AWS::Glue::SchemaVersionMetadata": [
-    "Key",
     "SchemaVersionId",
+    "Key",
     "Value"
   ],
   "AWS::Glue::SecurityConfiguration": [
     "Name"
   ],
   "AWS::Glue::Table": [
-    "CatalogId",
     "DatabaseName",
-    "Name",
-    "TableInput/Name"
+    "CatalogId",
+    "TableInput/Name",
+    "Name"
   ],
   "AWS::Glue::TableOptimizer": [
-    "CatalogId",
-    "DatabaseName",
     "TableName",
-    "Type"
+    "DatabaseName",
+    "Type",
+    "CatalogId"
   ],
   "AWS::Glue::Trigger": [
     "Name",
-    "Type",
-    "WorkflowName"
+    "WorkflowName",
+    "Type"
   ],
   "AWS::Glue::UserDefinedFunction": [
     "DatabaseName",
@@ -1696,8 +1700,8 @@
     "Name"
   ],
   "AWS::GuardDuty::IPSet": [
-    "DetectorId",
-    "Format"
+    "Format",
+    "DetectorId"
   ],
   "AWS::GuardDuty::MalwareProtectionPlan": [],
   "AWS::GuardDuty::Member": [
@@ -1708,16 +1712,16 @@
     "DetectorId"
   ],
   "AWS::GuardDuty::ThreatEntitySet": [
-    "DetectorId",
-    "Format"
+    "Format",
+    "DetectorId"
   ],
   "AWS::GuardDuty::ThreatIntelSet": [
-    "DetectorId",
-    "Format"
+    "Format",
+    "DetectorId"
   ],
   "AWS::GuardDuty::TrustedEntitySet": [
-    "DetectorId",
-    "Format"
+    "Format",
+    "DetectorId"
   ],
   "AWS::IAM::AccessKey": [
     "UserName",
@@ -1752,15 +1756,15 @@
     "RoleName"
   ],
   "AWS::IAM::SAMLProvider": [
-    "AddPrivateKey",
     "Name",
+    "AddPrivateKey",
     "RemovePrivateKey"
   ],
   "AWS::IAM::ServerCertificate": [
-    "CertificateBody",
-    "CertificateChain",
+    "ServerCertificateName",
     "PrivateKey",
-    "ServerCertificateName"
+    "CertificateBody",
+    "CertificateChain"
   ],
   "AWS::IAM::ServiceLinkedRole": [
     "CustomSuffix",
@@ -1778,28 +1782,28 @@
     "IdentityStoreId"
   ],
   "AWS::IdentityStore::GroupMembership": [
-    "GroupId",
     "IdentityStoreId",
+    "GroupId",
     "MemberId"
   ],
   "AWS::IdentityStore::User": [
-    "Addresses",
-    "Emails",
     "IdentityStoreId",
+    "UserName",
+    "Emails",
+    "Addresses",
     "PhoneNumbers",
     "Photos",
-    "Roles",
-    "UserName"
+    "Roles"
   ],
   "AWS::IoT::Authorizer": [
     "SigningDisabled",
     "AuthorizerName"
   ],
   "AWS::IoT::Certificate": [
+    "CertificateSigningRequest",
     "CACertificatePem",
-    "CertificateMode",
     "CertificatePem",
-    "CertificateSigningRequest"
+    "CertificateMode"
   ],
   "AWS::IoT::Command": [
     "CommandId",
@@ -1814,19 +1818,19 @@
     "ServerCertificateArns"
   ],
   "AWS::IoT::JobTemplate": [
-    "AbortConfig",
+    "JobTemplateId",
+    "JobArn",
     "Description",
-    "DestinationPackageVersions",
     "Document",
     "DocumentSource",
-    "JobArn",
-    "JobExecutionsRetryConfig",
+    "TimeoutConfig",
     "JobExecutionsRolloutConfig",
-    "JobTemplateId",
-    "MaintenanceWindows",
+    "AbortConfig",
     "PresignedUrlConfig",
-    "Tags",
-    "TimeoutConfig"
+    "DestinationPackageVersions",
+    "JobExecutionsRetryConfig",
+    "MaintenanceWindows",
+    "Tags"
   ],
   "AWS::IoT::Logging": [
     "AccountId"
@@ -1849,8 +1853,8 @@
     "ThingName"
   ],
   "AWS::IoT::ThingGroup": [
-    "ParentGroupName",
-    "ThingGroupName"
+    "ThingGroupName",
+    "ParentGroupName"
   ],
   "AWS::IoT::ThingPrincipalAttachment": [
     "Principal",
@@ -1904,10 +1908,10 @@
   ],
   "AWS::LakeFormation::PrincipalPermissions": [
     "Catalog",
-    "Permissions",
-    "PermissionsWithGrantOption",
     "Principal",
-    "Resource"
+    "Resource",
+    "Permissions",
+    "PermissionsWithGrantOption"
   ],
   "AWS::LakeFormation::Resource": [
     "ResourceArn"
@@ -1917,8 +1921,8 @@
     "TagKey"
   ],
   "AWS::LakeFormation::TagAssociation": [
-    "LFTags",
-    "Resource"
+    "Resource",
+    "LFTags"
   ],
   "AWS::Lambda::Alias": [
     "Name",
@@ -2002,15 +2006,15 @@
     "ServiceConfig"
   ],
   "AWS::Lightsail::Disk": [
-    "AvailabilityZone",
     "DiskName",
+    "AvailabilityZone",
     "SizeInGb"
   ],
   "AWS::Lightsail::Instance": [
-    "AvailabilityZone",
+    "InstanceName",
     "BlueprintId",
     "BundleId",
-    "InstanceName"
+    "AvailabilityZone"
   ],
   "AWS::Lightsail::KeyPair": [
     "KeyPairName"
@@ -2023,14 +2027,14 @@
     "PolicyType"
   ],
   "AWS::Logs::Delivery": [
-    "DeliveryDestinationArn",
-    "DeliverySourceName"
+    "DeliverySourceName",
+    "DeliveryDestinationArn"
   ],
   "AWS::Logs::DeliveryDestination": [
-    "DeliveryDestinationType",
-    "DestinationResourceArn",
     "Name",
-    "OutputFormat"
+    "OutputFormat",
+    "DestinationResourceArn",
+    "DeliveryDestinationType"
   ],
   "AWS::Logs::DeliverySource": [
     "Name"
@@ -2068,9 +2072,9 @@
     "BrokerNodeGroupInfo/BrokerAZDistribution",
     "BrokerNodeGroupInfo/ClientSubnets",
     "BrokerNodeGroupInfo/SecurityGroups",
-    "ClusterName",
     "EncryptionInfo/EncryptionAtRest",
-    "EncryptionInfo/EncryptionInTransit/InCluster"
+    "EncryptionInfo/EncryptionInTransit/InCluster",
+    "ClusterName"
   ],
   "AWS::MSK::ClusterPolicy": [
     "ClusterArn"
@@ -2080,10 +2084,10 @@
     "Name"
   ],
   "AWS::MSK::ServerlessCluster": [
-    "ClientAuthentication",
     "ClusterName",
-    "Tags",
-    "VpcConfigs"
+    "VpcConfigs",
+    "ClientAuthentication",
+    "Tags"
   ],
   "AWS::MWAA::Environment": [
     "Name",
@@ -2096,20 +2100,20 @@
   ],
   "AWS::MemoryDB::Cluster": [
     "ClusterName",
+    "TLSEnabled",
     "DataTiering",
     "KmsKeyId",
-    "MultiRegionClusterName",
-    "NetworkType",
     "Port",
-    "SnapshotArns",
-    "SnapshotName",
     "SubnetGroupName",
-    "TLSEnabled"
+    "SnapshotArns",
+    "MultiRegionClusterName",
+    "SnapshotName",
+    "NetworkType"
   ],
   "AWS::MemoryDB::ParameterGroup": [
-    "Description",
+    "ParameterGroupName",
     "Family",
-    "ParameterGroupName"
+    "Description"
   ],
   "AWS::MemoryDB::SubnetGroup": [
     "SubnetGroupName"
@@ -2131,9 +2135,9 @@
     "UseLatestRestorableTime"
   ],
   "AWS::Neptune::DBClusterParameterGroup": [
+    "Name",
     "Description",
-    "Family",
-    "Name"
+    "Family"
   ],
   "AWS::Neptune::DBInstance": [
     "AvailabilityZone",
@@ -2143,34 +2147,34 @@
     "DBSubnetGroupName"
   ],
   "AWS::Neptune::DBParameterGroup": [
+    "Name",
     "Description",
-    "Family",
-    "Name"
+    "Family"
   ],
   "AWS::Neptune::DBSubnetGroup": [
     "DBSubnetGroupName"
   ],
   "AWS::NetworkFirewall::Firewall": [
+    "VpcId",
     "FirewallName",
     "NoSourcePreservation",
-    "TransparentFilteringNatScope",
-    "VpcId"
+    "TransparentFilteringNatScope"
   ],
   "AWS::NetworkFirewall::FirewallPolicy": [
     "FirewallPolicyName"
   ],
   "AWS::NetworkFirewall::LoggingConfiguration": [
-    "FirewallArn",
-    "FirewallName"
+    "FirewallName",
+    "FirewallArn"
   ],
   "AWS::NetworkFirewall::RuleGroup": [
-    "Capacity",
     "RuleGroupName",
+    "Capacity",
     "Type"
   ],
   "AWS::Oam::Link": [
-    "LabelTemplate",
-    "SinkIdentifier"
+    "SinkIdentifier",
+    "LabelTemplate"
   ],
   "AWS::Oam::Sink": [
     "Name"
@@ -2213,19 +2217,19 @@
     "SourceParameters/SelfManagedKafkaParameters/ConsumerGroupID"
   ],
   "AWS::RAM::PrincipalAssociation": [
-    "Principal",
-    "ResourceShareArn"
+    "ResourceShareArn",
+    "Principal"
   ],
   "AWS::RAM::ResourceAssociation": [
-    "ResourceArn",
-    "ResourceShareArn"
+    "ResourceShareArn",
+    "ResourceArn"
   ],
   "AWS::RAM::ResourceShare": [
     "ResourceShareConfiguration/RetainSharingOnAccountLeaveOrganization"
   ],
   "AWS::RDS::ClusterSnapshot": [
-    "DBClusterIdentifier",
-    "DBClusterSnapshotIdentifier"
+    "DBClusterSnapshotIdentifier",
+    "DBClusterIdentifier"
   ],
   "AWS::RDS::DBCluster": [
     "ClusterScalabilityType",
@@ -2294,8 +2298,8 @@
     "TargetGroupName"
   ],
   "AWS::RDS::DBSnapshot": [
-    "DBInstanceIdentifier",
-    "DBSnapshotIdentifier"
+    "DBSnapshotIdentifier",
+    "DBInstanceIdentifier"
   ],
   "AWS::RDS::DBSubnetGroup": [
     "DBSubnetGroupName"
@@ -2351,16 +2355,16 @@
     "ScheduledActionName"
   ],
   "AWS::Redshift::Snapshot": [
-    "ClusterIdentifier",
-    "SnapshotIdentifier"
+    "SnapshotIdentifier",
+    "ClusterIdentifier"
   ],
   "AWS::Redshift::SnapshotCopyGrant": [
-    "KmsKeyId",
-    "SnapshotCopyGrantName"
+    "SnapshotCopyGrantName",
+    "KmsKeyId"
   ],
   "AWS::Redshift::SnapshotSchedule": [
-    "ScheduleDescription",
-    "ScheduleIdentifier"
+    "ScheduleIdentifier",
+    "ScheduleDescription"
   ],
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"
@@ -2368,7 +2372,9 @@
   "AWS::RedshiftServerless::Snapshot": [
     "NamespaceName",
     "SnapshotName",
-    "Tags"
+    "Tags",
+    "Tags/*/Key",
+    "Tags/*/Value"
   ],
   "AWS::RedshiftServerless::Workgroup": [
     "WorkgroupName",
@@ -2410,12 +2416,12 @@
   ],
   "AWS::Route53::KeySigningKey": [
     "HostedZoneId",
-    "KeyManagementServiceArn",
-    "Name"
+    "Name",
+    "KeyManagementServiceArn"
   ],
   "AWS::Route53::QueryLoggingConfig": [
-    "CloudWatchLogsLogGroupArn",
-    "HostedZoneId"
+    "HostedZoneId",
+    "CloudWatchLogsLogGroupArn"
   ],
   "AWS::Route53::RecordSet": [
     "HostedZoneName",
@@ -2439,8 +2445,8 @@
     "VpcId"
   ],
   "AWS::Route53Resolver::ResolverConfig": [
-    "AutodefinedReverseFlag",
-    "ResourceId"
+    "ResourceId",
+    "AutodefinedReverseFlag"
   ],
   "AWS::Route53Resolver::ResolverDNSSECConfig": [
     "ResourceId"
@@ -2452,8 +2458,8 @@
     "SecurityGroupIds"
   ],
   "AWS::Route53Resolver::ResolverQueryLoggingConfig": [
-    "DestinationArn",
     "Name",
+    "DestinationArn",
     "Tags"
   ],
   "AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation": [
@@ -2465,8 +2471,8 @@
   ],
   "AWS::Route53Resolver::ResolverRuleAssociation": [
     "Name",
-    "ResolverRuleId",
-    "VPCId"
+    "VPCId",
+    "ResolverRuleId"
   ],
   "AWS::S3::Bucket": [
     "BucketName",
@@ -2481,11 +2487,11 @@
     "Namespace"
   ],
   "AWS::S3Tables::Table": [
-    "IcebergMetadata",
-    "OpenTableFormat",
-    "StorageClassConfiguration",
     "TableBucketARN",
-    "WithoutMetadata"
+    "OpenTableFormat",
+    "IcebergMetadata",
+    "WithoutMetadata",
+    "StorageClassConfiguration"
   ],
   "AWS::S3Tables::TableBucket": [
     "TableBucketName"
@@ -2533,7 +2539,11 @@
     "EmailIdentity"
   ],
   "AWS::SES::ReceiptFilter": [
-    "Filter"
+    "Filter",
+    "Filter/Name",
+    "Filter/IpFilter",
+    "Filter/IpFilter/Policy",
+    "Filter/IpFilter/Cidr"
   ],
   "AWS::SES::ReceiptRule": [
     "Rule/Name",
@@ -2600,13 +2610,13 @@
     "SettingId"
   ],
   "AWS::SSO::Application": [
-    "ApplicationProviderArn",
-    "InstanceArn"
+    "InstanceArn",
+    "ApplicationProviderArn"
   ],
   "AWS::SSO::ApplicationAssignment": [
     "ApplicationArn",
-    "PrincipalId",
-    "PrincipalType"
+    "PrincipalType",
+    "PrincipalId"
   ],
   "AWS::SSO::Assignment": [
     "InstanceArn",
@@ -2626,43 +2636,44 @@
   ],
   "AWS::SageMaker::CodeRepository": [
     "CodeRepositoryName",
-    "GitConfig/Branch",
-    "GitConfig/RepositoryUrl"
+    "GitConfig/RepositoryUrl",
+    "GitConfig/Branch"
   ],
   "AWS::SageMaker::Domain": [
     "AuthMode",
     "DomainName",
+    "DomainSettings/RStudioServerProDomainSettings/DefaultResourceSpec",
     "KmsKeyId"
   ],
   "AWS::SageMaker::Endpoint": [
     "EndpointName"
   ],
   "AWS::SageMaker::EndpointConfig": [
-    "AsyncInferenceConfig",
-    "CrossRegionTrafficConfig",
-    "DataCaptureConfig",
-    "EnableNetworkIsolation",
-    "EndpointConfigName",
-    "ExecutionRoleArn",
-    "ExplainerConfig",
     "KmsKeyId",
-    "MetricsConfig",
-    "ProductionVariants",
+    "AsyncInferenceConfig",
+    "ExecutionRoleArn",
     "ShadowProductionVariants",
+    "EnableNetworkIsolation",
+    "ProductionVariants",
+    "DataCaptureConfig",
+    "ExplainerConfig",
+    "MetricsConfig",
+    "CrossRegionTrafficConfig",
+    "EndpointConfigName",
     "VpcConfig"
   ],
   "AWS::SageMaker::Model": [
-    "Containers",
-    "EnableNetworkIsolation",
     "ExecutionRoleArn",
+    "EnableNetworkIsolation",
     "InferenceExecutionConfig",
-    "ModelName",
     "PrimaryContainer",
-    "VpcConfig"
+    "ModelName",
+    "VpcConfig",
+    "Containers"
   ],
   "AWS::SageMaker::ModelPackageGroup": [
-    "ModelPackageGroupDescription",
-    "ModelPackageGroupName"
+    "ModelPackageGroupName",
+    "ModelPackageGroupDescription"
   ],
   "AWS::SageMaker::NotebookInstance": [
     "DirectInternetAccess",
@@ -2677,9 +2688,11 @@
   ],
   "AWS::SageMaker::UserProfile": [
     "DomainId",
+    "UserProfileName",
+    "UserSettings/RStudioServerProAppSettings/AccessStatus",
     "SingleSignOnUserIdentifier",
     "SingleSignOnUserValue",
-    "UserProfileName"
+    "UserSettings/RStudioServerProAppSettings/UserGroup"
   ],
   "AWS::Scheduler::Schedule": [
     "Name"
@@ -2739,10 +2752,10 @@
     "PrincipalType"
   ],
   "AWS::ServiceCatalog::PortfolioProductAssociation": [
+    "SourcePortfolioId",
     "AcceptLanguage",
     "PortfolioId",
-    "ProductId",
-    "SourcePortfolioId"
+    "ProductId"
   ],
   "AWS::ServiceCatalog::PortfolioShare": [
     "AccountId",
@@ -2763,12 +2776,12 @@
     "ProductId"
   ],
   "AWS::ServiceCatalog::TagOption": [
-    "Key",
-    "Value"
+    "Value",
+    "Key"
   ],
   "AWS::ServiceCatalog::TagOptionAssociation": [
-    "ResourceId",
-    "TagOptionId"
+    "TagOptionId",
+    "ResourceId"
   ],
   "AWS::ServiceDiscovery::HttpNamespace": [
     "Name"
@@ -2791,11 +2804,11 @@
     "NamespaceId"
   ],
   "AWS::Signer::ProfilePermission": [
+    "ProfileName",
     "Action",
     "Principal",
-    "ProfileName",
-    "ProfileVersion",
-    "StatementId"
+    "StatementId",
+    "ProfileVersion"
   ],
   "AWS::Signer::SigningProfile": [
     "ProfileName",

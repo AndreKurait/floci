@@ -1002,6 +1002,26 @@ class ServiceRoleCallAuthorizerTest {
         verify(iam, never()).findRole(eq(otherAccount), anyString());
     }
 
+    /** The ARN of a document of AWS's own names no account, and a bucket's names none for any bucket. */
+    @Test
+    void aResourceOfNoNamedAccountIsDecidedByTheRolesPoliciesAndAnotherAccountsBucketIsNot() {
+        String document = "arn:aws:ssm:us-east-1::document/AWS-RunShellScript";
+        when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
+                {"Statement":{"Effect":"Allow","Action":["ssm:SendCommand","s3:PutObject"],
+                "Resource":["%s","%s"]}}""".formatted(document, OBJECT))));
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("events", ROLE, "ssm:SendCommand", document, RULE, ACCOUNT));
+        assertEquals(Decision.DENY, authorizer.authorize("events", ROLE, "ssm:SendCommand",
+                document.replace("Shell", "PowerShell"), RULE, ACCOUNT));
+
+        for (String owner : List.of(ACCOUNT, OTHER)) {
+            when(provider.getResourcePolicies("s3", "s3:PutObject", OBJECT))
+                    .thenReturn(List.of(new ResourcePolicyProvider.ResourcePolicy(null, owner)));
+            assertEquals(owner.equals(ACCOUNT) ? Decision.ALLOW : Decision.DENY,
+                    authorizer.authorize("events", ROLE, "s3:PutObject", OBJECT, RULE, ACCOUNT), owner);
+        }
+    }
+
     private void denyExceptAccountAndRole() {
         String policy = """
                 {"Statement":{"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s",

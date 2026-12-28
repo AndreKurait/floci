@@ -2,9 +2,11 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RdsMockEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -17,6 +19,7 @@ import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DBInstanceRole;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -105,19 +108,25 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
         neptune.close();
     }
 
-    /** Dropping the source of a read replica promotes it, which is a right of its own. */
+    /**
+     * Dropping the source of a read replica promotes it, which is a right of its own, and the only one an update that
+     * does nothing else needs.
+     */
     @ParameterizedTest
-    @CsvSource({"SourceDBInstanceIdentifier,AWS::RDS::DBInstance,DBInstanceClass",
-            "SourceDBClusterIdentifier,AWS::RDS::DBCluster,DBClusterInstanceClass"})
-    void aPromotionAsksForItsRight(String source, String sourceType, String classProperty) {
+    @CsvSource({"SourceDBInstanceIdentifier,AWS::RDS::DBInstance,DBInstanceClass,true",
+            "SourceDBClusterIdentifier,AWS::RDS::DBCluster,DBClusterInstanceClass,true",
+            "SourceDBInstanceIdentifier,AWS::RDS::DBInstance,DBInstanceClass,false",
+            "SourceDBClusterIdentifier,AWS::RDS::DBCluster,DBClusterInstanceClass,false"})
+    void aPromotionAsksForItsRight(String source, String sourceType, String classProperty, boolean modifies) {
         String template = "{\"Resources\":{\"Source\":{\"Type\":\"" + sourceType + "\",\"Properties\":{" + LOGIN
                 + "\"Engine\":\"postgres\",\"AllocatedStorage\":\"100\",\"" + classProperty
                 + "\":\"db.m5d.large\"}},\"Resource\":{\"Type\":\"AWS::RDS::DBInstance\",\"Properties\":{"
                 + "\"DBInstanceClass\":\"db.m5d.large\"%s}}}}";
         deploy("CreateStack", root, template.formatted(",\"" + source + "\":{\"Ref\":\"Source\"}"),
                 "CREATE_COMPLETE");
-        String promoted = template.formatted(",\"BackupRetentionPeriod\":2");
-        String everyOther = allow("rds:ModifyDBInstance", "rds:AddRoleToDBInstance");
+        String promoted = template.formatted(modifies ? ",\"BackupRetentionPeriod\":2" : "");
+        String everyOther = modifies ? allow("rds:ModifyDBInstance", "rds:AddRoleToDBInstance")
+                : allow("rds:AddRoleToDBInstance") + "," + statement("Deny", "rds:ModifyDBInstance", "*");
         try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
             Supplier<List<DBInstance>> replicas = () -> rds.describeDBInstances().dbInstances().stream()
                     .filter(instance -> instance.readReplicaSourceDBInstanceIdentifier() != null
@@ -135,6 +144,82 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
             deploy("UpdateStack", caller(STACKS_ONLY, everyOther + "," + allow("rds:PromoteReadReplica")), promoted,
                     "UPDATE_COMPLETE");
             assertEquals(List.of(), replicas.get());
+        }
+    }
+
+    /** A DB cluster that is to be a read replica takes the right on its source, asked for directly and by a stack. */
+    @Test
+    void aReplicaClusterAsksForItsSource() {
+        String source = "arn:aws:rds:us-east-1:" + account + ":db:shop";
+        String template = resource("AWS::RDS::DBCluster", "\"Engine\":\"aurora-postgresql\","
+                + "\"EngineVersion\":\"16.3\",\"ReplicationSourceIdentifier\":\"" + source + "\"");
+        Map<String, String> notOfTheSource = caller(STACKS_ONLY, allow("rds:CreateDBCluster"),
+                statement("Deny", "rds:CreateDBCluster", source));
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            rds.createDBInstance(request -> request.dbInstanceIdentifier("shop").engine("postgres")
+                    .engineVersion("16.3").dbInstanceClass("db.m6g.large").allocatedStorage(20)
+                    .masterUsername("shopadmin").masterUserPassword("password123"));
+
+            createReplica(notOfTheSource, source).statusCode(403)
+                    .body(containsString("rds:CreateDBCluster on resource: " + source));
+            assertCreateRefused(notOfTheSource, template, "rds:CreateDBCluster", source);
+            assertEquals(List.of(), rds.describeDBClusters().dbClusters());
+            deleteStack(root);
+
+            deploy("CreateStack", caller(STACKS_ONLY, allow("rds:CreateDBCluster")), template, "CREATE_COMPLETE");
+            assertEquals(source, rds.describeDBClusters().dbClusters().getFirst().replicationSourceIdentifier());
+            deleteStack(root);
+            createReplica(caller(allow("rds:CreateDBCluster")), source).statusCode(200);
+            rds.deleteDBCluster(request -> request.dbClusterIdentifier("direct").skipFinalSnapshot(true));
+            rds.deleteDBInstance(request -> request.dbInstanceIdentifier("shop").skipFinalSnapshot(true));
+        }
+    }
+
+    private ValidatableResponse createReplica(Map<String, String> caller, String source) {
+        return EnforcementFixtures.query(port(),
+                caller.get("Authorization").replace("/cloudformation/", "/rds/"), "CreateDBCluster",
+                "DBClusterIdentifier", "direct", "Engine", "aurora-postgresql", "EngineVersion", "16.3",
+                "ReplicationSourceIdentifier", source);
+    }
+
+    /** So does a blue/green deployment on the database it copies. */
+    @Test
+    void aBlueGreenDeploymentAsksForItsSource() {
+        String source = "arn:aws:rds:us-east-1:" + account + ":db:blue";
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            rds.createDBInstance(request -> request.dbInstanceIdentifier("blue").engine("postgres")
+                    .engineVersion("16.3").dbInstanceClass("db.m6g.large").allocatedStorage(20)
+                    .masterUsername("shopadmin").masterUserPassword("password123"));
+            String user = caller(allow("rds:CreateBlueGreenDeployment"),
+                    statement("Deny", "rds:CreateBlueGreenDeployment", source)).get("Authorization");
+
+            EnforcementFixtures.query(port(), user.replace("/cloudformation/", "/rds/"), "CreateBlueGreenDeployment",
+                            "BlueGreenDeploymentName", "copy", "Source", source)
+                    .statusCode(403)
+                    .body(containsString("rds:CreateBlueGreenDeployment on resource: " + source));
+
+            assertEquals(List.of(), rds.describeBlueGreenDeployments(request -> { }).blueGreenDeployments());
+            rds.deleteDBInstance(request -> request.dbInstanceIdentifier("blue").skipFinalSnapshot(true));
+        }
+    }
+
+    /** A cluster's delete takes the right on the final snapshot it is to make too. */
+    @Test
+    void aClusterDeleteAsksForItsFinalSnapshot() {
+        String snapshot = "arn:aws:rds:us-east-1:" + account + ":cluster-snapshot:last";
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            rds.createDBCluster(request -> request.dbClusterIdentifier("ending").engine("aurora-postgresql")
+                    .masterUsername("shopadmin").masterUserPassword("password123"));
+            String user = caller(allow("rds:DeleteDBCluster"), statement("Deny", "rds:DeleteDBCluster", snapshot))
+                    .get("Authorization").replace("/cloudformation/", "/rds/");
+
+            EnforcementFixtures.query(port(), user, "DeleteDBCluster", "DBClusterIdentifier", "ending",
+                            "FinalDBSnapshotIdentifier", "Last")
+                    .statusCode(403)
+                    .body(containsString("rds:DeleteDBCluster on resource: " + snapshot));
+
+            EnforcementFixtures.query(port(), user, "DeleteDBCluster", "DBClusterIdentifier", "ending",
+                    "SkipFinalSnapshot", "true").statusCode(200);
         }
     }
 

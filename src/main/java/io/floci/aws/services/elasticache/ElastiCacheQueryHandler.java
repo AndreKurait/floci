@@ -338,6 +338,16 @@ public class ElastiCacheQueryHandler {
         }
     }
 
+    /** The snapshot a delete of a cache takes first, or null for none. */
+    private static String finalSnapshotName(MultivaluedMap<String, String> params) {
+        String name = params.getFirst("FinalSnapshotIdentifier");
+        if (name != null && name.isBlank()) {
+            throw new AwsException("InvalidParameterValue",
+                    "FinalSnapshotIdentifier is empty. Name the snapshot, or leave it out to delete without one.", 400);
+        }
+        return name;
+    }
+
     private Response handleDeleteReplicationGroup(MultivaluedMap<String, String> params) {
         String groupId = params.getFirst("ReplicationGroupId");
         if (groupId == null || groupId.isBlank()) {
@@ -346,7 +356,11 @@ public class ElastiCacheQueryHandler {
         }
         try {
             ReplicationGroup group = service.getReplicationGroup(groupId);
-            service.deleteReplicationGroup(groupId);
+            if (Boolean.TRUE.equals(boolParam(params, "RetainPrimaryCluster"))) {
+                throw new AwsException("InvalidParameterValue", "Floci cannot keep the primary of a deleted replication"
+                        + " group: RetainPrimaryCluster=true would delete its data.", 400);
+            }
+            service.deleteReplicationGroup(groupId, finalSnapshotName(params));
             String result = replicationGroupXml(group);
             return Response.ok(AwsQueryResponse.envelope("DeleteReplicationGroup", AwsNamespaces.EC, result)).build();
         } catch (AwsException e) {
@@ -785,9 +799,15 @@ public class ElastiCacheQueryHandler {
         try {
             // Standalone redis/valkey clusters are stored apart from Memcached ones, so the id is
             // looked for there first and the Memcached delete keeps raising the not-found fault.
-            CacheCluster cluster = service.findCacheClusters(clusterId).isEmpty()
-                    ? memcachedService.deleteCacheCluster(clusterId)
-                    : service.deleteCacheCluster(clusterId);
+            String finalSnapshotName = finalSnapshotName(params);
+            boolean memcached = service.findCacheClusters(clusterId).isEmpty();
+            if (memcached && finalSnapshotName != null) {
+                memcachedService.getCacheCluster(clusterId);
+                throw new AwsException("SnapshotFeatureNotSupportedFault",
+                        "Snapshots are not supported for the Memcached cluster " + clusterId + ".", 400);
+            }
+            CacheCluster cluster = memcached ? memcachedService.deleteCacheCluster(clusterId)
+                    : service.deleteCacheCluster(clusterId, finalSnapshotName);
             return Response.ok(AwsQueryResponse.envelope("DeleteCacheCluster", AwsNamespaces.EC,
                     cacheClusterXml(cluster, false))).build();
         } catch (AwsException e) {

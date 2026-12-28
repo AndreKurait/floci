@@ -281,7 +281,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         }
         ObjectNode priorTags = MAPPER.createObjectNode();
         List<Tag> changedTags = new ArrayList<>();
-        desired.tags().forEach((key, value) -> {
+        ctx.givenTags(resource, desired.tags()).forEach((key, value) -> {
             if (retags && !value.equals(currentTags.get(key))) {
                 changedTags.add(new Tag(key, value));
                 priorTags.put(key, currentTags.get(key));
@@ -775,7 +775,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         String arn = identityArn(identityName, ctx.region(), ctx.accountId());
         List<Tag> current = sesService.listResourceTags(arn, ctx.region());
         List<Tag> previouslyManaged = managedTags(resource, ctx.reusesPriorEntity(identityName), current);
-        Map<String, String> desiredByKey = new HashMap<>();
+        Map<String, String> desiredByKey = new LinkedHashMap<>();
         for (Tag tag : desired) {
             desiredByKey.put(tag.key(), tag.value());
         }
@@ -793,11 +793,11 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             sesService.untagResource(arn, ctx.region(), staleKeys);
         }
         List<Tag> changed = new ArrayList<>();
-        for (Tag tag : desired) {
-            if (!tag.value().equals(currentByKey.get(tag.key()))) {
-                changed.add(tag);
+        ctx.givenTags(resource, desiredByKey).forEach((key, value) -> {
+            if (!value.equals(currentByKey.get(key))) {
+                changed.add(new Tag(key, value));
             }
-        }
+        });
         if (!changed.isEmpty()) {
             sesService.tagResource(arn, ctx.region(), changed);
         }

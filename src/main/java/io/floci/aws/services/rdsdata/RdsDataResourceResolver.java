@@ -7,6 +7,7 @@ import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbInstanceStatus;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -74,6 +75,7 @@ class RdsDataResourceResolver {
     }
 
     private DatabaseTarget fromCluster(DbCluster cluster, String region) {
+        requireNotDeleting(cluster.getStatus());
         // Healthy queries must not wait behind unrelated container starts or image pulls.
         DbCluster resolved = hasRuntime(cluster.getContainerHost(), cluster.getContainerPort())
                 && !rdsService.hasMissingClusterMemberBackends(cluster, region)
@@ -84,7 +86,15 @@ class RdsDataResourceResolver {
                 resolved.getMasterPassword(), resolved.getDatabaseName());
     }
 
+    /** A delete that failed leaves its database deleting, with a final snapshot that no later write is in. */
+    private static void requireNotDeleting(DbInstanceStatus status) {
+        if (status == DbInstanceStatus.DELETING) {
+            throw new AwsException("DatabaseUnavailableException", "The database is being deleted.", 504);
+        }
+    }
+
     private DatabaseTarget fromInstance(DbInstance instance, String region) {
+        requireNotDeleting(instance.getStatus());
         DbInstance resolved = hasRuntime(instance.getContainerHost(), instance.getContainerPort())
                 ? instance
                 : rdsService.ensureInstanceBackend(instance.getDbInstanceIdentifier(), region);

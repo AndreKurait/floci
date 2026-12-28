@@ -154,6 +154,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+    private static final String ALLOWS_NOTHING = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
     /**
      * What GetFederationToken credentials cannot call, whatever their policies allow, as the STS API reference says:
      * "You cannot call any IAM operations using the AWS CLI or the AWS API." and "You cannot call any AWS STS
@@ -2747,46 +2748,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     String sessionPolicyDocument(String accountId, String policyArn) {
-        return sessionPolicy(accountId, policyArn).map(IamPolicy::getDefaultDocument)
+        return managedSessionPolicy(accountId, policyArn).map(IamPolicy::getDefaultDocument)
                 .orElseThrow(StsSessionPolicies::noExistingPolicy);
-    }
-
-    private Optional<IamPolicy> sessionPolicy(String accountId, String policyArn) {
-        if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
-            return resolvePolicy(policyArn);
-        }
-        if (policies instanceof AccountAwareStorageBackend<IamPolicy> aware) {
-            return aware.getForAccount(accountId, policyArn);
-        }
-        return policies.get(policyArn);
     }
 
     private void recordManagedSessionPolicies(SessionCredential session, List<String> policyArns) {
         session.setManagedSessionPolicyArns(policyArns);
         session.setManagedSessionPolicyIds(session.getManagedSessionPolicyArns().stream()
-                .flatMap(arn -> sessionPolicy(AwsArnUtils.parse(session.getRoleArn()).accountId(), arn).stream())
-                .map(IamPolicy::getPolicyId).toList());
-    }
-
-    /**
-     * The document of each managed session policy {@code session} was made with, at its default version now. A policy
-     * deleted since allows nothing, and so still restricts the session, also once another one has its ARN. A policy
-     * managed by AWS is known by its ARN alone: it is never deleted, and Floci gives it a new ID at each start.
-     */
-    private List<String> managedSessionPolicyDocuments(SessionCredential session) {
-        List<String> documents = new ArrayList<>();
-        if (!session.getManagedSessionPolicyArns().isEmpty()) {
-            String accountId = AwsArnUtils.parse(session.getRoleArn()).accountId();
-            for (String arn : session.getManagedSessionPolicyArns()) {
-                documents.add(sessionPolicy(accountId, arn)
-                        .filter(policy -> session.getManagedSessionPolicyIds() == null
-                                || AwsManagedPolicies.isManagedPolicyArn(arn)
-                                || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()))
-                        .map(IamPolicy::getDefaultDocument)
-                        .orElse("{\"Statement\":[]}"));
-            }
-        }
-        return List.copyOf(documents);
+                .flatMap(arn -> managedSessionPolicy(session, arn).stream()).map(IamPolicy::getPolicyId).toList());
     }
 
     /**
@@ -8712,7 +8681,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * the intersection of that policy and the permissions of the identity that minted them, never
      * those of a role.
      *
-     * <p>Without one, the session still answers to its issuer's explicit denies. A resource policy
+     * <p>Without one, inline or managed, the session still answers to its issuer's explicit denies. A resource policy
      * that names the federated user grants to the session directly, past any implicit deny in an
      * identity policy, boundary or session policy, but not past an explicit one (IAM User Guide,
      * "Resource-based policies for AWS STS federated user principal sessions"). So the session
@@ -8720,19 +8689,47 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     private CallerContext federatedUserContext(SessionCredential session) {
         String sessionPolicy = session.getSessionPolicyDocument();
-        if ((sessionPolicy == null || sessionPolicy.isBlank())
-                && session.getManagedSessionPolicyArns().isEmpty()) {
+        List<String> managed = managedSessionPolicies(session);
+        if ((sessionPolicy == null || sessionPolicy.isBlank()) && managed.isEmpty()) {
             return issuingUser(session)
                     .map(user -> CallerContext.of(List.of(denyStatementsOf(user.getUserName()))))
                     .orElse(CallerContext.of(List.of()));
         }
         if (issuedByRoot(session)) {
-            return new CallerContext(List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY), sessionPolicy, null);
+            return new CallerContext(List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY), sessionPolicy, null)
+                    .withManagedSessionPolicies(managed);
         }
         return issuingUser(session)
                 .map(user -> new CallerContext(collectUserPolicies(user.getUserName()), sessionPolicy,
-                        resolveUserBoundaryDocument(user.getUserName())))
+                        resolveUserBoundaryDocument(user.getUserName())).withManagedSessionPolicies(managed))
                 .orElse(CallerContext.of(List.of()));
+    }
+
+    /**
+     * The document of each managed session policy {@code session} was made with: the policy's default version now. One
+     * deleted since allows nothing, and so still restricts the session, also once another policy has the ARN. A policy
+     * managed by AWS is known by its ARN alone: it is never deleted, and Floci gives it a new ID at each start. So are
+     * those of a session with no record of the IDs.
+     */
+    private List<String> managedSessionPolicies(SessionCredential session) {
+        return session.getManagedSessionPolicyArns().stream()
+                .map(arn -> managedSessionPolicy(session, arn)
+                        .filter(policy -> AwsManagedPolicies.isManagedPolicyArn(arn)
+                                || session.getManagedSessionPolicyIds() == null
+                                || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()))
+                        .map(IamPolicy::getDefaultDocument).orElse(ALLOWS_NOTHING))
+                .toList();
+    }
+
+    /** The policy {@code arn} names, one managed by AWS or one of the account of the session's role or user. */
+    private Optional<IamPolicy> managedSessionPolicy(SessionCredential session, String arn) {
+        return managedSessionPolicy(
+                AwsArnUtils.accountOrDefault(session.getRoleArn(), regionResolver.getAccountId()), arn);
+    }
+
+    private Optional<IamPolicy> managedSessionPolicy(String accountId, String arn) {
+        return AwsManagedPolicies.isManagedPolicyArn(arn) ? resolvePolicy(arn)
+                : AccountAwareStorageBackend.readInAccount(policies, accountId, arn);
     }
 
     /** The policy of {@link FederatedUserLimits}. */
@@ -8757,7 +8754,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         List<String> identityPolicies = context.identityPolicies() == null
                 ? new ArrayList<>() : new ArrayList<>(context.identityPolicies());
         identityPolicies.add(FederatedUserLimits.POLICY);
-        return new CallerContext(identityPolicies, context.sessionPolicyDocument(), context.boundaryPolicyDocument());
+        return new CallerContext(identityPolicies, context.sessionPolicyDocument(), context.boundaryPolicyDocument())
+                .withManagedSessionPolicies(context.managedSessionPolicyDocuments());
     }
 
     /**
@@ -8973,8 +8971,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return delegatedApproverContext(session);
         }
         if (isFederatedUserSession(session)) {
-            return withFederatedUserLimits(federatedUserContext(session))
-                    .withManagedSessionPolicies(managedSessionPolicyDocuments(session));
+            return withFederatedUserLimits(federatedUserContext(session));
         }
         if (session.getRoleArn() == null) {
             if (session.getPresignedAction() != null) {
@@ -9002,7 +8999,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 sessionAccount, assumedRoleSessionArn(session, session.getRoleArn()));
         String boundaryDoc = resolveRoleBoundaryDocument(session.getRoleArn());
         return new CallerContext(identityPolicies, session.getSessionPolicyDocument(), boundaryDoc)
-                .withManagedSessionPolicies(managedSessionPolicyDocuments(session));
+                .withManagedSessionPolicies(managedSessionPolicies(session));
     }
 
     /**

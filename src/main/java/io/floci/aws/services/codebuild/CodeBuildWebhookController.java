@@ -39,6 +39,8 @@ public class CodeBuildWebhookController {
 
     private static final Logger LOG = Logger.getLogger(CodeBuildWebhookController.class);
     private static final String SIGNATURE_PREFIX = "sha256=";
+    private static final String NOT_JSON =
+            "The payload is not JSON: set the webhook's content type to application/json";
     private static final Set<String> GITHUB_SOURCES = Set.of("GITHUB", "GITHUB_ENTERPRISE");
     private static final List<String> DEFAULT_APPROVERS = List.of("GITHUB_ADMIN", "GITHUB_MAINTAIN", "GITHUB_WRITE");
 
@@ -63,7 +65,7 @@ public class CodeBuildWebhookController {
         if (!GITHUB_SOURCES.contains(target.project().getSource().getType())) {
             return answer(400, "Only deliveries of GitHub and GitHub Enterprise Server are received");
         }
-        String text = new String(body, StandardCharsets.UTF_8);
+        String text = body == null ? "" : new String(body, StandardCharsets.UTF_8);
         if (!isSigned(signature, target.secret(), text)) {
             return answer(403, "The X-Hub-Signature-256 header does not match the webhook's secret");
         }
@@ -73,7 +75,10 @@ public class CodeBuildWebhookController {
         } catch (JacksonException e) {
             LOG.debugv("A delivery to the webhook of {0} is not JSON: {1}", target.project().getName(),
                     e.getMessage());
-            return answer(400, "The payload is not JSON: set the webhook's content type to application/json");
+            return answer(400, NOT_JSON);
+        }
+        if (!payload.isObject()) {
+            return answer(400, NOT_JSON);
         }
         Optional<WebhookEvent> event = WebhookEvent.of(eventName, payload);
         String refusal = event.isEmpty() ? "the event starts none"

@@ -104,7 +104,8 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> publish(r, settle(arn, metadata, managed, CfnRollback.valuesOf(tags, managed))));
+                () -> publish(r, settle(arn, metadata, MovedTags.dropped(managed, tags),
+                        ctx.givenTags(r, CfnRollback.valuesOf(tags, managed)))));
     }
 
     private void restore(StackResource r, JsonNode snapshot) {

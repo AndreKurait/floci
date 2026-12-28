@@ -3097,8 +3097,9 @@ its own ARN is `instance/<name>_<id>`. A CloudHSM cluster or backup is checked b
 name. An automated backup deleted by the resource ID of its DB instance or DB cluster is checked on the backup's own
 ARN. A `RestoreDBInstanceToPointInTime` naming its source by resource ID or by automated backup is checked on the DB
 instance it makes, since the [reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html)
-requires a `db` there and no `auto-backup`. An Application Auto Scaling scalable target, whose ARN ends in the id
-Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
+requires a `db` there and no `auto-backup`. RDS's `DeleteDBCluster` is checked on the cluster, and on the cluster
+snapshot it makes where `FinalDBSnapshotIdentifier` names one. An Application Auto Scaling scalable target, whose ARN ends
+in the id Application Auto Scaling assigns it, `scalable-target/<id>`, while its requests name it by
 `ServiceNamespace`, `ResourceId` and `ScalableDimension`, is checked on the ARN it is stored under, and
 on `scalable-target/*` when there is none yet, as for a `RegisterScalableTarget` registering a new one;
 its tag operations name it by its ARN. A portfolio or product of Service Catalog, whose ARN is of the service
@@ -4321,6 +4322,10 @@ when the caller may not pass the role.
   role ARN as a parameter in any API operation that uses the role to assign permissions to the service. The service then
   checks whether that user has the iam:PassRole permission." The role is passed to the service that the trust policy on
   the developer guide's page of the default service role names, `elasticbeanstalk.amazonaws.com`.
+  The `OperationsRole` of `CreateEnvironment` and of `AssociateEnvironmentOperationsRole` is passed to it too: the
+  page of the first says "To specify an operations role, you must have the iam:PassRole permission for the role", and
+  the user guide's sentence holds for the second. No page shows a trust policy for that role, but the API reference
+  says that Elastic Beanstalk "uses the operations role for permissions to downstream services".
 - S3's two operations that set the role of a bucket's metadata annotation table pass it too, though the Service
   Reference lists no `iam:PassRole` for either: the API reference says of `UpdateBucketMetadataAnnotationTableConfiguration`
   "If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the role" and of
@@ -5200,7 +5205,7 @@ account key carries no identity policies of its own.
 ### Supported policy features
 
 - **Identity-based policies**: inline user/group/role policies and managed attached policies.
-- **Session policies**: inline policies passed during `sts:AssumeRole`.
+- **Session policies**: the inline policy and the managed policies passed to STS with the request for a session.
 - **Permission boundaries**: managed policies used to cap maximum permissions.
 - **Action/Resource patterns**: literal matches, wildcards (`*`, `?`), and `NotAction`/`NotResource` blocks.
   Action names match without regard to case, resource ARNs match case-sensitively, as on AWS. Each
@@ -6704,6 +6709,25 @@ floci populates:
   type too, whose ARN names no key and for which no list is answered, so an action checked on an alias holds no value
   for it: a known gap, which needs a source saying what an alias holds. No source gives the key to one policy type,
   so the key's resource policy reads it beside the caller's own policies.
+- The Payment Cryptography keys a request carries, on the operations each row names: the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_payment-cryptography.html) gives
+  `payment-cryptography:WrappingKeyIdentifier`, `CertificateAuthorityPublicKeyIdentifier` and `PrivateKeyIdentifier` on
+  `ImportKey` and `ExportKey`, `SigningKeyIdentifier` on `ExportKey` alone, and `KeyAlgorithm`, `KeyClass`, `KeyUsage`
+  and `DeriveKeyUsage` on `CreateKey`, each as the member of its name "specified in the request". Each is read wherever
+  the request holds a member of that name: the wrapping key's identifier is in each member of the request's key material
+  that holds one (`KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier`, `KeyMaterial.Tr34KeyBlock.WrappingKeyIdentifier` and
+  `KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier` on `ImportKey`), and a request gives one of them. It gives
+  `payment-cryptography:ImportKeyMaterial` and `ExportKeyMaterial` as "the type of key material being imported
+  [RootCertificatePublicKey, TrustedCertificatePublicKey, Tr34KeyBlock, ...]", read as the name of the member of
+  `KeyMaterial` the request gives (`memberNames`). Each row's operations must be the ones the Service Reference lists
+  its key on. `tools/aws/fetch_payment_cryptography_conditions.py` vendors the rows into `keys`, and
+  `tools/aws/regen_request_condition_keys.py` reads them (`CONDITION_SOURCES`). Two keys stay unread, for want of a
+  source naming a member: `payment-cryptography:RequestAlias`, "aliases in the request", whose user guide says only that
+  an alias identifies a key "in most key management (control plane) operations, and in cryptographic (data plane)
+  operations"; and `payment-cryptography:ExportDukptInitialKey`, "whether the request is to export a DUKPT initial key",
+  which the guide's `export-key` example gives as `--export-attributes 'ExportDukptInitialKey={...}'`, and which no
+  reading of the request takes as true for a member it carries. The fetcher writes both rows apart (`unread`), so the
+  drift check sees a change to either.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the
@@ -6958,7 +6982,8 @@ each request gives.
 
 When a caller uses `sts:AssumeRole` the returned session credentials are registered internally. Subsequent requests signed with those session credentials are evaluated against:
 1. The **role's** attached and inline policies.
-2. The **session policy** (if provided during `AssumeRole`), acting as an intersection filter.
+2. The **session policies** (if provided during `AssumeRole`, inline or by `PolicyArns`), acting as an intersection
+   filter.
 
 A resource-based policy in the same account that names the session itself, by its ARN
 (`arn:aws:sts::<account>:assumed-role/<role>/<session>`) or by a wildcard `Principal` whose `aws:PrincipalArn` condition

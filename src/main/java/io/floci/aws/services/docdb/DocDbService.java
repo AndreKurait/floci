@@ -906,13 +906,30 @@ public class DocDbService implements Resettable, AccountPurgeable {
     }
 
     public void deleteDbCluster(String id) {
+        deleteDbCluster(id, null);
+    }
+
+    /** Deletes a cluster, after a snapshot {@code finalSnapshotId} of it unless that is null. */
+    public void deleteDbCluster(String id, String finalSnapshotId) {
         whileNoReset(() -> {
-            deleteDbClusterLocked(id);
+            deleteDbClusterLocked(id, finalSnapshotId);
             return null;
         });
     }
 
-    private void deleteDbClusterLocked(String id) {
+    /**
+     * Whether a delete that failed after it had taken this final snapshot left the cluster deleting. Another cluster
+     * may have a snapshot of the name since, if this one's was deleted.
+     */
+    private boolean tookFinalSnapshot(DocDbCluster cluster, String snapshotId, String region) {
+        return "deleting".equals(cluster.getStatus()) && snapshotId.equals(cluster.getFinalSnapshotTaken())
+                && snapshots.get(key(region, snapshotId))
+                .filter(taken -> cluster.getDbClusterIdentifier().equals(taken.getDbClusterIdentifier())
+                        && Objects.equals(cluster.getCreatedAt(), taken.getClusterCreateTime()))
+                .isPresent();
+    }
+
+    private void deleteDbClusterLocked(String id, String finalSnapshotId) {
         String region = regionResolver.getRegion();
         synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             DocDbCluster cluster = findCluster(region, id).orElseThrow(() ->
@@ -926,6 +943,11 @@ public class DocDbService implements Resettable, AccountPurgeable {
             if (cluster.getDbClusterMembers() != null && !cluster.getDbClusterMembers().isEmpty()) {
                 throw new AwsException("InvalidDBClusterStateFault",
                         "Cannot delete DocDB cluster " + id + " — it still has DB instances.", 400);
+            }
+            // Before the cluster changes, so one that cannot be taken leaves it as it was.
+            if (finalSnapshotId != null && !tookFinalSnapshot(cluster, finalSnapshotId, region)) {
+                takeDbClusterSnapshot(finalSnapshotId, id, null);
+                cluster.setFinalSnapshotTaken(finalSnapshotId);
             }
             if (restoringClusters.contains(regionResolver.getAccountId() + "/" + key(region, id))) {
                 // Its container is starting again after a restart: the restore removes the cluster once it has.
@@ -2139,15 +2161,19 @@ public class DocDbService implements Resettable, AccountPurgeable {
                 }, instance::setTags);
             }
             case CLUSTER_SNAPSHOT -> {
-                if (!storedOnly) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Tagging for resource type '" + type + "' is not yet implemented by Floci: " + resourceName, 400);
+                DocDbClusterSnapshot snapshot = readTagResource(snapshots, resourceName, id,
+                        DocDbClusterSnapshot::getDbClusterSnapshotArn).orElse(null);
+                if (snapshot == null) {
+                    if (storedOnly) {
+                        yield null;
+                    }
+                    throw new AwsException("DBClusterSnapshotNotFoundFault",
+                            "DBClusterSnapshot " + id + " not found.", 404);
                 }
-                yield readTagResource(snapshots, resourceName, id, DocDbClusterSnapshot::getDbClusterSnapshotArn)
-                        .map(snapshot -> new TagTarget("snapshot:" + key(arn.region(), id), snapshot.getTags(), updated -> {
-                            snapshot.setTags(updated);
-                            snapshots.put(key(arn.region(), id), snapshot);
-                        }, snapshot::setTags)).orElse(null);
+                yield new TagTarget("snapshot:" + key(arn.region(), id), snapshot.getTags(), updated -> {
+                    snapshot.setTags(updated);
+                    snapshots.put(key(arn.region(), id), snapshot);
+                }, snapshot::setTags);
             }
             case null, default -> {
                 if (storedOnly) {

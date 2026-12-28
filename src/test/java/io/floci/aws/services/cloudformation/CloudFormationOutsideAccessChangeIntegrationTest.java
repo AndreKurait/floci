@@ -16,6 +16,8 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.IpPermission;
 import software.amazon.awssdk.services.ec2.model.SecurityGroup;
@@ -29,6 +31,8 @@ import software.amazon.awssdk.services.ram.model.ResourceOwner;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociation;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociationStatus;
 import software.amazon.awssdk.services.ram.model.ResourceShareAssociationType;
+import software.amazon.awssdk.services.sns.SnsClient;
+import software.amazon.awssdk.services.sns.model.Tag;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
@@ -37,9 +41,11 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * Who may reach or do something is changed outside the stack. An update of the stack that does not change that leaves
@@ -238,6 +244,93 @@ class CloudFormationOutsideAccessChangeIntegrationTest extends CloudFormationEnf
         assertEquals(false, anchor().isEnabled());
         assertEquals(List.of(role + "third"), profile().getRoleArns());
         assertEquals(List.of("arn:aws:iam::aws:policy/SecurityAudit"), profile().getManagedPolicyArns());
+    }
+
+    /** The tags of a resource decide who may use it, too. */
+    @Test
+    void aTopicThatLostATagGetsItBackOnlyWithAnotherOne() {
+        String template = resource("AWS::SNS::Topic", """
+                "TopicName": "t-%s", "Tags": [{"Key": "team", "Value": "blue"}, {"Key": "cost", "Value": "1"}]"""
+                .formatted(suffix));
+        String arn = "arn:aws:sns:us-east-1:" + account + ":t-" + suffix;
+        try (SnsClient sns = AwsTestClients.create(SnsClient.builder(), account, Region.US_EAST_1)) {
+            deploy("CreateStack", root, template, "CREATE_COMPLETE");
+            sns.untagResource(request -> request.resourceArn(arn).tagKeys("team"));
+
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("sns:UntagResource")), withoutCost(template),
+                    "UPDATE_COMPLETE");
+            assertEquals(Set.of(), given(sns.listTagsForResource(request -> request.resourceArn(arn)).tags()));
+
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("sns:TagResource")), template, "UPDATE_COMPLETE");
+            assertEquals(Set.of("team", "cost"),
+                    given(sns.listTagsForResource(request -> request.resourceArn(arn)).tags()));
+        }
+    }
+
+    private static Set<String> given(List<Tag> tags) {
+        return tags.stream().map(Tag::key).filter(key -> !key.startsWith("aws:")).collect(Collectors.toSet());
+    }
+
+    private static String withoutCost(String template) {
+        String without = template.replace(", {\"Key\": \"cost\", \"Value\": \"1\"}", "");
+        assertNotEquals(template, without);
+        return without;
+    }
+
+    /** Its update gives a stack set the whole list of its tags. */
+    @Test
+    void aStackSetLosesATagFromOutsideTheStackOnlyToWhoMayTakeOne() {
+        String name = "s-" + suffix;
+        String body = "Resources: {Handle: {Type: 'AWS::CloudFormation::WaitConditionHandle'}}";
+        String template = resource("AWS::CloudFormation::StackSet", """
+                "StackSetName": "%s", "PermissionModel": "SELF_MANAGED", "TemplateBody": "%s",
+                "Tags": [{"Key": "team", "Value": "blue"}, {"Key": "cost", "Value": "1"}]""".formatted(name, body));
+        try (CloudFormationClient stackSets = AwsTestClients.create(CloudFormationClient.builder(), account,
+                Region.US_EAST_1)) {
+            Supplier<Set<String>> tags = () -> stackSets.describeStackSet(request -> request.stackSetName(name))
+                    .stackSet().tags().stream().map(tag -> tag.key()).filter(key -> !key.startsWith("aws:"))
+                    .collect(Collectors.toSet());
+            deploy("CreateStack", root, withoutCost(template), "CREATE_COMPLETE");
+            stackSets.updateStackSet(request -> request.stackSetName(name).templateBody(body)
+                    .tags(tag -> tag.key("team").value("blue"), tag -> tag.key("owner").value("one")));
+            assertEquals(Set.of("team", "owner"), tags.get());
+
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("iam:PassRole"),
+                    statement("Deny", "cloudformation:UntagResource", "*")), template, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(stackEvents(), containsString("perform: cloudformation:UntagResource"));
+            assertEquals(Set.of("team", "owner"), tags.get());
+
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("iam:PassRole")), template, "UPDATE_COMPLETE");
+            assertEquals(Set.of("team", "cost"), tags.get());
+        }
+    }
+
+    /** Its update gives a log group exactly the tags of the template. */
+    @Test
+    void aLogGroupThatLostATagGetsItBackOnlyFromWhoMayGiveOne() {
+        String template = resource("AWS::Logs::LogGroup", """
+                "LogGroupName": "g-%s", "Tags": [{"Key": "team", "Value": "blue"}, {"Key": "cost", "Value": "1"}]"""
+                .formatted(suffix));
+        String arn = "arn:aws:logs:us-east-1:" + account + ":log-group:g-" + suffix;
+        try (CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder(), account,
+                Region.US_EAST_1)) {
+            deploy("CreateStack", root, template, "CREATE_COMPLETE");
+            logs.untagResource(request -> request.resourceArn(arn).tagKeys("team"));
+            Supplier<Set<String>> tags = () -> logs.listTagsForResource(request -> request.resourceArn(arn)).tags()
+                    .keySet().stream().filter(key -> !key.startsWith("aws:")).collect(Collectors.toSet());
+
+            // Giving back the one the update takes needs the same right, so the caller can't have it undone either.
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("logs:UntagResource")), withoutCost(template),
+                    "UPDATE_ROLLBACK_FAILED");
+            assertThat(stackEvents(), containsString("perform: logs:TagResource"));
+            assertEquals(Set.of("cost"), tags.get());
+            continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Set.of("cost"), tags.get());
+
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("logs:UntagResource", "logs:TagResource")),
+                    withoutCost(template), "UPDATE_COMPLETE");
+            assertEquals(Set.of("team"), tags.get());
+        }
     }
 
     private TrustAnchor anchor() {

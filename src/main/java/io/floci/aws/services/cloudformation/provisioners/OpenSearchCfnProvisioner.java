@@ -21,6 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -201,7 +202,7 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
                             OpenSearchRequests.ebsOptions(changed.path("EBSOptions")), accessPolicies(changed),
                             OpenSearchRequests.domainOptions(changed), ctx.region());
                     if (!ctx.leaves(TYPE, props, "Tags")) {
-                        reconcileTags(live.getArn(), texts(managed), tags);
+                        reconcileTags(live.getArn(), MovedTags.dropped(texts(managed), tags), ctx.givenTags(r, tags));
                     }
                     recordManagedTags(r, tags.keySet());
                     publish(r, awaitReady(name, ctx.region()));
@@ -260,7 +261,7 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
-    private void reconcileTags(String arn, List<String> managedKeys, Map<String, String> desired) {
+    private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {
         CfnRollback.reconcileTags(managedKeys, desired,
                 dropped -> openSearchService.removeTags(arn, dropped),
                 tags -> openSearchService.addTags(arn, tags));

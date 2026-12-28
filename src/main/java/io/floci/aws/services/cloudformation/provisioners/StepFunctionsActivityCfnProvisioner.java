@@ -118,7 +118,7 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
                 r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreTags(snapshot),
-                () -> reconcileTags(arn, Ec2Tags.touched(owned, desired), desired));
+                () -> reconcileTags(arn, MovedTags.dropped(owned, desired), ctx.givenTags(r, desired)));
     }
 
     private void restoreTags(JsonNode snapshot) {

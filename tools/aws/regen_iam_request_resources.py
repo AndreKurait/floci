@@ -4376,6 +4376,11 @@ def pattern_arn_members(patterns: dict[str, set[str | None]], types: list[str]) 
 # A member's documentation saying, whole, that it is the ARN of a thing it names before the word: S3 Control's `Mrap`,
 # "The Multi-Region Access Point ARN."
 NAMED_ARN_RE = re.compile(r"(?:the )?(?P<thing>[a-z0-9][a-z0-9 -]*?) arn")
+# A member's first sentence saying that it is the ARN of what the request copies, whatever the member's name: RDS'
+# `ReplicationSourceIdentifier`, "The Amazon Resource Name (ARN) of the source DB instance or DB cluster if this DB
+# cluster is created as a read replica."
+SOURCE_ARN_RE = re.compile(r"(?:the )?(?:amazon resource name \(arn\)|arn) (?:of|for) the source "
+                           r"(?P<things>[a-z0-9][a-z0-9 -]*?)(?: if [^.]*)?")
 
 
 def documented_arn_members(models: dict[str, dict], operation: str, types: list[str],
@@ -4383,7 +4388,9 @@ def documented_arn_members(models: dict[str, dict], operation: str, types: list[
     """The top-level members of the operation's request, of a client whose requests are read (`_reading`), whose whole
     documentation is the ARN of a thing it names as a type the action acts on (`NAMED_ARN_RE`, `doc_names`): S3
     Control's `GetMultiRegionAccessPointRoutes`' `Mrap`, "The Multi-Region Access Point ARN.", whose pattern is none
-    of an ARN's alone and whose name says no ARN."""
+    of an ARN's alone and whose name says no ARN. So are those whose first sentence is the ARN of the source the action
+    copies (`SOURCE_ARN_RE`) where a word of it is such a type, a `database` being a `db`: which type it is, the ARN
+    says."""
     found = set()
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -4392,12 +4399,25 @@ def documented_arn_members(models: dict[str, dict], operation: str, types: list[
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
             if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
                 continue
-            text = _lead_text(member.get("documentation")).removesuffix(".")
-            said = NAMED_ARN_RE.fullmatch(text)
+            lead = _lead_text(member.get("documentation"))
+            source = SOURCE_ARN_RE.fullmatch(lead.split(". ")[0].removesuffix("."))
+            if source and named_by_a_word(source["things"].split(), types, formats):
+                found.add(name)
+                continue
+            said = NAMED_ARN_RE.fullmatch(lead.removesuffix("."))
             if said and any(doc_names(f"the name of the {said['thing']}", kind, formats)
                             for kind in types if kind in formats):
                 found.add(name)
     return found
+
+
+def named_by_a_word(words: list[str], types: list[str], formats: dict[str, str]) -> bool:
+    """Whether one of the words is one of the types, or the word that leads the type's ARN format."""
+    said = set(words) | ({"db"} if "database" in words else set())
+    leading = {kind: RESOURCE_PART_RE.match(formats.get(kind, "")) for kind in types}
+    return any(kind.lower() in said or (word is not None and word.group(1).lower() in said)
+               for kind, word in leading.items())
+
 
 def only_arn(pattern: str | None) -> bool:
     """A required ARN prefix, with no top-level alternative that could instead name another value; a pattern one group
@@ -7671,6 +7691,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     resources = with_every_log_anomaly_detector(resources, operation, types)
     resources = with_sso_provisioned_accounts(resources, operation, types, formats, models)
     resources = with_restored_db_instance(resources, operation, types, members)
+    resources = with_new_identified(resources, operation, types, formats, models)
     resources = with_appconfig_resource_reads(resources, operation, types, formats, members, models)
     resources = with_remediated_rules(resources, operation, types, models)
     uses = MEASURED.get(operation, (None, ""))[0]
@@ -8362,6 +8383,34 @@ def with_restored_db_instance(resources: list[dict], operation: str, types: list
         raise ValueError(f"{operation}: review the changed members of a restore")
     made = {"type": "db", "fill": {"DbInstanceName": target}, "when": {source: [None]}}
     return resources if made in resources else [*resources, made]
+
+
+# A member naming what its operation creates beside the thing it acts on, whatever the operation is called.
+NEW_IDENTIFIED_RE = re.compile(r"^The [\w ]+ identifier of the new (?P<kind>[\w -]+?) created\b")
+
+
+def with_new_identified(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                        models: dict[str, dict]) -> list[dict]:
+    """The resources, and the type the action acts on that none of them names, named by the member whose botocore
+    documentation says it is the identifier of a new one the operation creates: RDS's `DeleteDBCluster` acts on a
+    `cluster-snapshot` too, and `FinalDBSnapshotIdentifier` is "The DB cluster snapshot identifier of the new DB
+    cluster snapshot created when SkipFinalSnapshot is disabled". The kind named is the type's words, or ends with
+    them, and the type's format has one variable, which the member fills."""
+    found = list(resources)
+    for model in models.values():
+        spec = model["operations"].get(operation.split(":", 1)[1], {})
+        members = model["shapes"][spec["input"]["shape"]].get("members", {}) if "input" in spec else {}
+        for member, documented in members.items():
+            match = NEW_IDENTIFIED_RE.match(_described(documented)[1])
+            if match is None:
+                continue
+            named = re.sub(r"[^a-z0-9]", "", match.group("kind").lower())
+            for kind in types:
+                variables = [v for v in VARIABLE_RE.findall(formats.get(kind, "")) if v not in KNOWN_VARIABLES]
+                if (len(variables) == 1 and named.endswith(re.sub(r"[^a-z0-9]", "", kind.lower()))
+                        and not any(kind in _kinds(resource) for resource in found)):
+                    found.append({"type": kind, "fill": {variables[0]: member}})
+    return found
 
 
 def with_appconfig_resource_reads(resources: list[dict], operation: str, types: list[str],

@@ -23,7 +23,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
-/** Each step a stack takes with a payment key, an index or a zone's query logging needs the right to that very step. */
+/** Each step a stack takes with a payment key, an index, a service or a zone's query logging needs its very right. */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class CloudFormationKeysAndViewsIamIntegrationTest extends CloudFormationEnforcementFixture {
@@ -176,6 +176,59 @@ class CloudFormationKeysAndViewsIamIntegrationTest extends CloudFormationEnforce
         deploy("UpdateStack", caller(STACKS_ONLY, allow("route53:CreateQueryLoggingConfig",
                 "route53:DeleteQueryLoggingConfig")), blue, "UPDATE_COMPLETE");
         deleteStack(root);
+    }
+
+    /** A zone has one such configuration, so another log group takes the delete of the one before. */
+    @Test
+    void aHostedZonesQueriesGoToAnotherLogGroupOnlyForWhoMayDeleteWhereTheyWent() {
+        String create = allow("route53:CreateQueryLoggingConfig");
+        String delete = "route53:DeleteQueryLoggingConfig";
+        deploy("CreateStack", root, loggedZone(""), "CREATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, create), loggedZone("Red"), delete);
+        continueRollback(caller(STACKS_ONLY, allow(delete)), "UPDATE_ROLLBACK_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, create), loggedZone("Red"), "UPDATE_COMPLETE");
+        assertUpdateRefused(caller(STACKS_ONLY, create), loggedZone("Blue"), delete);
+        deploy("UpdateStack", caller(STACKS_ONLY, create, allow(delete)), loggedZone("Blue"), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String loggedZone(String group) {
+        return """
+                {"Resources": {"Red": {"Type": "AWS::Logs::LogGroup"}, "Blue": {"Type": "AWS::Logs::LogGroup"},
+                  "Writes": {"Type": "AWS::Logs::ResourcePolicy", "Properties": {"PolicyName": "p-%1$s",
+                    "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                      "Principal": {"Service": "route53.amazonaws.com"}, "Action": "logs:PutLogEvents",
+                      "Resource": "*"}]}}},
+                  "Resource": {"Type": "AWS::Route53::HostedZone", "DependsOn": "Writes", "Properties": {
+                    "Name": "%1$s.example.com"%2$s}}}}""".formatted(suffix, group.isEmpty() ? "" : """
+                , "QueryLoggingConfig": {"CloudWatchLogsLogGroupArn": {"Fn::GetAtt": ["%s", "Arn"]}}"""
+                .formatted(group));
+    }
+
+    @Test
+    void anAttributeOfAServiceIsDeletedOnlyByWhoMayDeleteIt() {
+        String update = allow("servicediscovery:UpdateServiceAttributes");
+        String delete = "servicediscovery:DeleteServiceAttributes";
+        String one = attributes("\"team\": \"red\"");
+        String both = attributes("\"team\": \"red\", \"tier\": \"web\"");
+        deploy("CreateStack", root, one, "CREATE_COMPLETE");
+        assertUndoRefused(caller(STACKS_ONLY, update), both, delete);
+        continueRollback(caller(STACKS_ONLY, update, allow(delete)), "UPDATE_ROLLBACK_COMPLETE");
+
+        deploy("UpdateStack", caller(STACKS_ONLY, update), both, "UPDATE_COMPLETE");
+        assertUpdateRefused(caller(STACKS_ONLY, update), one, delete);
+        deploy("UpdateStack", caller(STACKS_ONLY, update, allow(delete)), one, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String attributes(String attributes) {
+        return """
+                {"Resources": {"Namespace": {"Type": "AWS::ServiceDiscovery::HttpNamespace",
+                    "Properties": {"Name": "n-%1$s"}},
+                  "Resource": {"Type": "AWS::ServiceDiscovery::Service", "Properties": {"Name": "s", "Type": "HTTP",
+                    "NamespaceId": {"Ref": "Namespace"}, "ServiceAttributes": {%2$s}}}}}"""
+                .formatted(suffix, attributes);
     }
 
     private static String key(String more) {

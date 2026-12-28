@@ -168,6 +168,32 @@ class AmplifyGen3CfnProvisionerTest {
         assertEquals("FULL", environment("qa").settings().get("EnvironmentRolePermissionMode").stringValue());
     }
 
+    /** What was made again under the name since the update is not the stack's, nor is an environment that is gone. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rollbackLeavesAnotherOneOfTheSameNameAlone(boolean ofAnApp) {
+        String full = ",\"EnvironmentRolePermissionMode\":\"FULL\"";
+        StackResource app = create(APP, app(PLAIN));
+        StackResource resource = ofAnApp ? app : create(ENVIRONMENT, qa(""));
+        update(resource, ofAnApp ? app(PLAIN + ",\"Backend\":{}") : qa(full));
+        clock.advance(Duration.ofSeconds(1));
+        if (ofAnApp) {
+            service.deleteApp("shop", REGION);
+            create(APP, app(PLAIN.replace("/site", "/other")));
+        } else {
+            service.deleteEnvironment("shop", "qa", REGION);
+            assertEquals("ResourceNotFoundException",
+                    assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource)).getErrorCode());
+            create(ENVIRONMENT, qa("").replace("/site", "/other"));
+        }
+        Gen3App made = service.getApp("shop", REGION);
+
+        assertEquals("ConflictException",
+                assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource)).getErrorCode());
+
+        assertEquals(made, service.getApp("shop", REGION));
+    }
+
     @Test
     void newNameReplacesTheApp() {
         StackResource app = create(APP, app(PLAIN));

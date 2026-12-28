@@ -260,7 +260,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // driven to what the template declares, untagging only the keys the previous execution
             // recorded as the stack's, so a tag added outside the stack stays.
             if (ownedTags != null) {
-                changeRole(resolvedRoleName, roleId, () -> reconcileTags(resolvedRoleName, ownedTags, tags));
+                Map<String, String> given = createdRole ? tags : ctx.givenTags(r, tags);
+                changeRole(resolvedRoleName, roleId, () -> reconcileTags(resolvedRoleName,
+                        MovedTags.dropped(ownedTags, tags), given));
             }
 
             for (String policyArn : managedPolicyArns) {

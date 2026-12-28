@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elasticache.ElastiCacheServerlessService;
 import io.floci.aws.services.elasticache.model.Endpoint;
@@ -19,11 +20,11 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** Provisions AWS::ElastiCache::ServerlessCache. Injects only ElastiCacheServerlessService. */
 @ApplicationScoped
@@ -142,8 +143,8 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
                     retention,
                     snapshotTime,
                     true));
-            return ctx.leavesTags(r) ? serverlessService.getServerlessCache(name)
-                    : serverlessService.replaceTags(name, ctx.resolveTags(props, "Tags"));
+            MovedTags.move(r, props, ctx, name, this::tagCalls);
+            return serverlessService.getServerlessCache(name);
         } catch (RuntimeException failure) {
             // The stack skips rollbackUpdate for the resource whose own update failed, unless that is left to it, and
             // the tag step runs after the settings were saved, so the settings are put back here.
@@ -159,7 +160,14 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         }
     }
 
-    /** Keeps what an in-place update changes, so a failed stack update can put it back. */
+    private MovedTags.Calls tagCalls(String name, String region) {
+        Supplier<Map<String, String>> held = () -> serverlessService.getServerlessCache(name).getTags();
+        return new MovedTags.Calls(held,
+                keys -> serverlessService.replaceTags(name, TagCommits.without(held.get(), keys)),
+                tags -> serverlessService.replaceTags(name, TagCommits.with(held.get(), tags)));
+    }
+
+    /** Keeps what an in-place update changes beside the tags, so a failed stack update can put it back. */
     private static void snapshotBeforeUpdate(StackResource r, ServerlessCache existing) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("name", existing.getServerlessCacheName());
@@ -180,10 +188,6 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         }
         if (existing.getDailySnapshotTime() != null) {
             snapshot.put("dailySnapshotTime", existing.getDailySnapshotTime());
-        }
-        ObjectNode tags = snapshot.putObject("tags");
-        if (existing.getTags() != null) {
-            existing.getTags().forEach(tags::put);
         }
         r.getAttributes().put(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
@@ -206,8 +210,6 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         String userGroupId = snapshot.hasNonNull("userGroupId") ? JsonNodes.asText(snapshot.get("userGroupId")) : null;
         CacheUsageLimits limits = snapshot.hasNonNull("cacheUsageLimits")
                 ? MAPPER.convertValue(snapshot.get("cacheUsageLimits"), CacheUsageLimits.class) : null;
-        Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
         serverlessService.modifyServerlessCache(new ElastiCacheServerlessService.ModifyServerlessCacheRequest(
                 name,
                 JsonNodes.asText(snapshot.path("description"), ""),
@@ -220,7 +222,6 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
                 JsonNodes.asInt(snapshot.path("snapshotRetentionLimit"), 0),
                 snapshot.hasNonNull("dailySnapshotTime") ? JsonNodes.asText(snapshot.get("dailySnapshotTime")) : null,
                 true));
-        serverlessService.replaceTags(name, tags);
         recordFinalSnapshot(r, name,
                 snapshot.hasNonNull("finalSnapshotName") ? JsonNodes.asText(snapshot.get("finalSnapshotName")) : null);
         r.getAttributes().remove(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR);
@@ -388,8 +389,9 @@ public class ElastiCacheServerlessCfnProvisioner implements CfnResourceProvision
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
+        boolean retagged = MovedTags.restore(resource, this::tagCalls);
         if (resource.getAttributes().get(CfnRollback.SERVERLESS_CACHE_UPDATE_SNAPSHOT_ATTR) == null) {
-            return false;
+            return retagged;
         }
         restoreSnapshot(resource);
         return true;

@@ -110,7 +110,8 @@ public class IamServerCertificateCfnProvisioner implements CfnResourceProvisione
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> settle(ctx.priorPhysicalId(), path, managed, CfnRollback.valuesOf(tags, managed)));
+                () -> settle(ctx.priorPhysicalId(), path, MovedTags.dropped(managed, tags),
+                        ctx.givenTags(r, CfnRollback.valuesOf(tags, managed))));
     }
 
     private void restore(StackResource r, JsonNode snapshot) {

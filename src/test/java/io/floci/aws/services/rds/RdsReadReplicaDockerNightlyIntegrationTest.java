@@ -217,9 +217,9 @@ class RdsReadReplicaDockerNightlyIntegrationTest {
     @Test
     @Order(7)
     void cleanUp() {
-        query("DeleteDBInstance").formParam("DBInstanceIdentifier", REPLICA)
+        query("DeleteDBInstance").formParam("DBInstanceIdentifier", REPLICA).formParam("SkipFinalSnapshot", "true")
                 .when().post("/").then().statusCode(200);
-        query("DeleteDBInstance").formParam("DBInstanceIdentifier", SOURCE)
+        query("DeleteDBInstance").formParam("DBInstanceIdentifier", SOURCE).formParam("SkipFinalSnapshot", "true")
                 .when().post("/").then().statusCode(200);
     }
 }

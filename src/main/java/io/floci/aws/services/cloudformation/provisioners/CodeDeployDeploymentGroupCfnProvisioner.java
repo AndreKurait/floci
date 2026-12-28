@@ -263,7 +263,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
                         serviceRole, fields);
             }
             if (!ctx.leavesTags(resource)) {
-                reconcileTags(arn, Ec2Tags.touched(owned, tags), tags);
+                reconcileTags(arn, MovedTags.dropped(owned, tags), ctx.givenTags(resource, tags));
             }
         });
     }

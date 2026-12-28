@@ -58,6 +58,31 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
         deleteStack(root);
     }
 
+    /** A project has no action for its tags alone: the update of the project writes them. */
+    @Test
+    void aProjectGetsItsTagsOnlyFromWhoMayUpdateIt() {
+        String tagged = project(", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]");
+        String[] others = {"codebuild:CreateWebhook", "codebuild:DeleteWebhook", "codebuild:UpdateWebhook",
+            "codebuild:UpdateProjectVisibility"};
+        deploy("CreateStack", root, project(""), "CREATE_COMPLETE");
+
+        assertUpdateRefused(tagged, "codebuild:UpdateProject on", allow(others));
+        String update = allow("codebuild:UpdateProject");
+        deploy("UpdateStack", caller(STACKS_ONLY, PASS, update), tagged, "UPDATE_COMPLETE");
+        assertUpdateRefused(project(""), "codebuild:UpdateProject on", allow(others));
+        deploy("UpdateStack", caller(STACKS_ONLY, PASS, update), project(""), "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String project(String more) {
+        return """
+                {"Resources": {"Project": {"Type": "AWS::CodeBuild::Project", "Properties": {
+                  "Name": "p-%s", "ServiceRole": "arn:aws:iam::%s:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"},
+                  "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"},
+                  "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL",
+                    "Image": "busybox"}%s}}}}""".formatted(suffix, account, more);
+    }
+
     /** The policy of a table's stream says who reads its changes, whoever may set up the stream. */
     @Test
     void aStreamGetsAPolicyOnlyFromWhoMayGiveItOne() {
@@ -71,9 +96,13 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
                 allow("dynamodb:UpdateTable", "dynamodb:DeleteResourcePolicy"));
 
         Map<String, String> sharer = caller(STACKS_ONLY, allow("dynamodb:PutResourcePolicy"));
-        deploy("UpdateStack", sharer, table(shared, CfnStackWaits.failingResourceAfter("Table")),
-                "UPDATE_ROLLBACK_COMPLETE");
+        Map<String, String> remover = caller(STACKS_ONLY, allow("dynamodb:DeleteResourcePolicy"));
+        assertUndoRefused(sharer, "Table", table(shared, ""), "dynamodb:DeleteResourcePolicy");
+        continueRollback(remover, "UPDATE_ROLLBACK_COMPLETE");
         deploy("UpdateStack", sharer, table(shared, ""), "UPDATE_COMPLETE");
+        assertUpdateRefused(table("", ""), "dynamodb:DeleteResourcePolicy",
+                allow("dynamodb:UpdateTable", "dynamodb:PutResourcePolicy"));
+        deploy("UpdateStack", remover, table("", ""), "UPDATE_COMPLETE");
         deleteStack(root);
     }
 

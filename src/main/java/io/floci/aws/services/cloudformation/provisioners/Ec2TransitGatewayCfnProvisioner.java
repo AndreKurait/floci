@@ -270,7 +270,7 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             if (!ctx.leavesTags(r)) {
-                Ec2Tags.reconcileOwned(ec2, region, id, owned, tags, current);
+                Ec2Tags.reconcileOwned(ec2, region, id, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags), current);
             }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             settle.run();

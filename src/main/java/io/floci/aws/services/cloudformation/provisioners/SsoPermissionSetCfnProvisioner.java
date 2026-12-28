@@ -116,7 +116,7 @@ public class SsoPermissionSetCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> {
             settle(target, settings.orElse(current));
             if (!ctx.leavesTags(r)) {
-                reconcileTags(target, owned, tags);
+                reconcileTags(target, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
             }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             provisionToAccounts(target, Set.of());

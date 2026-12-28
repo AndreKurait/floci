@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -182,6 +183,19 @@ final class RdsEngineCatalog {
             }
         }
         return 0;
+    }
+
+    /**
+     * Whether a database of version {@code replica} can replicate one of version {@code source}: the same or a later
+     * version, of the same major version where {@code sameMajor}. Only the parts that both name are compared, so
+     * {@code 8.0} and {@code 16} go with {@code 8.0.42} and {@code 16.3}.
+     */
+    static boolean replicates(String replica, String source, boolean sameMajor) {
+        String[] later = replica.split("\\.");
+        String[] earlier = source.split("\\.");
+        int parts = Math.min(later.length, earlier.length);
+        return (!sameMajor || later[0].equals(earlier[0])) && compareVersions(
+                String.join(".", Arrays.copyOf(later, parts)), String.join(".", Arrays.copyOf(earlier, parts))) >= 0;
     }
 
     /** Whether a parameter group family is one the catalogue's versions use. */

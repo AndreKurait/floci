@@ -27,6 +27,12 @@ public class Message {
     private Instant sentTimestamp;
     private Instant firstReceiveTimestamp;
     private int receiveCount;
+
+    // The receive count when a redrive policy moved the message into its current queue. Left out of storage when 0,
+    // so other messages keep their stored format.
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private int receiveCountOnArrival;
+
     private String md5OfBody;
     private String md5OfMessageAttributes;
 
@@ -35,11 +41,15 @@ public class Message {
     private String messageDeduplicationId;
     private long sequenceNumber;
 
-    // When this message was relocated to a DLQ via the redrive policy, the URL of the
-    // queue it came from. Consumed by StartMessageMoveTask with no DestinationArn so
-    // we can return each message to where it originated. Not part of any AWS-visible
-    // surface.
+    // The queue a redrive policy moved this message from, as an earlier version stored it. Only read, so that
+    // StartMessageMoveTask can still return such a message; deadLetterQueueSourceArn replaces it.
     private String originalSourceQueueUrl;
+
+    // The queue a redrive policy moved this message from: returned as DeadLetterQueueSourceArn, and where
+    // StartMessageMoveTask with no DestinationArn returns the message. Left out of storage when null, so other
+    // messages keep their stored format.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String deadLetterQueueSourceArn;
 
     // Caller-supplied system attribute (the only entry AWS allows under
     // MessageSystemAttributes on SendMessage). Returned under Attributes.AWSTraceHeader
@@ -104,12 +114,14 @@ public class Message {
         copy.sentTimestamp = sentTimestamp;
         copy.firstReceiveTimestamp = firstReceiveTimestamp;
         copy.receiveCount = receiveCount;
+        copy.receiveCountOnArrival = receiveCountOnArrival;
         copy.md5OfBody = md5OfBody;
         copy.md5OfMessageAttributes = md5OfMessageAttributes;
         copy.messageGroupId = messageGroupId;
         copy.messageDeduplicationId = messageDeduplicationId;
         copy.sequenceNumber = sequenceNumber;
         copy.originalSourceQueueUrl = originalSourceQueueUrl;
+        copy.deadLetterQueueSourceArn = deadLetterQueueSourceArn;
         copy.awsTraceHeader = awsTraceHeader;
         copy.senderId = senderId;
         copy.kmsKey = kmsKey;
@@ -120,9 +132,9 @@ public class Message {
     }
 
     /** A copy for delivery to another queue by StartMessageMoveTask. The content carries over. AWS
-     *  gives it a new message id, and per-receive state (receive count, first-receive timestamp,
-     *  receipt handle, visibility) starts over. The source instance is untouched so a failed
-     *  delivery can put it back as it was. */
+     *  gives it a new message id, per-receive state (receive count, first-receive timestamp,
+     *  receipt handle, visibility) starts over, and it no longer names a dead-letter source. The
+     *  source instance is untouched so a failed delivery can put it back as it was. */
     public Message copyForRedrive() {
         return copyForRedrive(Instant.now());
     }
@@ -135,6 +147,8 @@ public class Message {
             copy.messageAttributes = new HashMap<>();
         }
         copy.receiveCount = 0;
+        copy.receiveCountOnArrival = 0;
+        copy.deadLetterQueueSourceArn = null;
         copy.firstReceiveTimestamp = null;
         copy.receiptHandle = null;
         copy.visibleAt = null;
@@ -160,6 +174,9 @@ public class Message {
     public int getReceiveCount() { return receiveCount; }
     public void setReceiveCount(int receiveCount) { this.receiveCount = receiveCount; }
 
+    public int getReceiveCountOnArrival() { return receiveCountOnArrival; }
+    public void setReceiveCountOnArrival(int receiveCountOnArrival) { this.receiveCountOnArrival = receiveCountOnArrival; }
+
     public String getMd5OfBody() { return md5OfBody; }
     public void setMd5OfBody(String md5OfBody) { this.md5OfBody = md5OfBody; }
 
@@ -183,6 +200,9 @@ public class Message {
 
     public String getOriginalSourceQueueUrl() { return originalSourceQueueUrl; }
     public void setOriginalSourceQueueUrl(String originalSourceQueueUrl) { this.originalSourceQueueUrl = originalSourceQueueUrl; }
+
+    public String getDeadLetterQueueSourceArn() { return deadLetterQueueSourceArn; }
+    public void setDeadLetterQueueSourceArn(String deadLetterQueueSourceArn) { this.deadLetterQueueSourceArn = deadLetterQueueSourceArn; }
 
     public String getAwsTraceHeader() { return awsTraceHeader; }
     public void setAwsTraceHeader(String awsTraceHeader) { this.awsTraceHeader = awsTraceHeader; }

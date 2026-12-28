@@ -25,6 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -215,7 +216,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
                         mwaaService.updateEnvironment(name, request);
                     }
                     if (!ctx.leavesTags(r)) {
-                        reconcileTags(ctx.region(), arn, texts(managed), tags);
+                        reconcileTags(ctx.region(), arn, MovedTags.dropped(texts(managed), tags), ctx.givenTags(r, tags));
                     }
                     recordManagedTags(r, tags.keySet());
                     publish(r, awaitUpdated(name));
@@ -301,7 +302,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
-    private void reconcileTags(String region, String arn, List<String> managedKeys, Map<String, String> desired) {
+    private void reconcileTags(String region, String arn, Collection<String> managedKeys, Map<String, String> desired) {
         CfnRollback.reconcileTags(managedKeys, desired,
                 dropped -> mwaaService.untagResource(region, arn, dropped),
                 tags -> mwaaService.tagResource(region, arn, tags));

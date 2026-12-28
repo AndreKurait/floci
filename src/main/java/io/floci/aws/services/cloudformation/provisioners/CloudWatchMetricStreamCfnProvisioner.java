@@ -115,7 +115,7 @@ public class CloudWatchMetricStreamCfnProvisioner implements CfnResourceProvisio
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             publish(r, ctx.changesTagsAlone(r) ? held : streams.putMetricStream(wanted, region));
             if (!ctx.leavesTags(r)) {
-                retag(arn, region, owned, tags);
+                retag(arn, region, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
             }
         });
     }

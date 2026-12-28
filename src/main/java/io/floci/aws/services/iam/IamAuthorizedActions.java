@@ -101,6 +101,7 @@ public final class IamAuthorizedActions {
 
     /** The member naming who a grant is for: one principal, or null in the file where AWS's pages do not say. */
     private static final String GRANTEE = "GranteePrincipal";
+    private static final String OPERATIONS = "Operations";
 
     /** What stands for the resource's Region in a member of a forwarded request. */
     private static final String REGION_PLACEHOLDER = "<Region>";
@@ -651,10 +652,11 @@ public final class IamAuthorizedActions {
      * {@code <Region>}, {@code <Partition>} and {@code <Account>} standing for the resource's: the grantee and the
      * operations of the grant DynamoDB creates. Any other such part, the {@code <InstanceId>} of the grantee of an
      * attached volume's grant, is the service's to give. {@code lists} names those of them that are lists. Both are
-     * empty where the file gives none, which it does for no {@code kms:CreateGrant}: a grant always has its operations.
-     * {@code unknown} names the members of a grant that AWS may send but documents no value of, such as the grantee
-     * where the pages don't say who it is for. The body leaves them out, and a condition on a key read from one is
-     * undecided ({@link IamPolicyEvaluator#UNKNOWN_KEYS}).
+     * empty where the file gives none, which it does for no {@code kms:CreateGrant} but one all of whose members are
+     * unknown: a grant always has its operations. {@code unknown} names the members of a grant that AWS may send but
+     * documents no value of, such as the grantee where the pages don't say who it is for, or every one where they say
+     * only that a grant is created. The body leaves them out, and a condition on a key read from one is undecided
+     * ({@link IamPolicyEvaluator#UNKNOWN_KEYS}).
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
                             ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia,
@@ -4112,8 +4114,10 @@ public final class IamAuthorizedActions {
                 || type == null || endpoint == null
                 || calledVia != null && !calledVia.equals(ServicePrincipals.of(calledVia))
                 || members.values().stream().anyMatch(values -> values.isEmpty() || values.contains(""))
-                || CREATE_GRANT.equals(action) && !(lists.contains("Operations") && !lists.contains(GRANTEE)
-                        && (members.containsKey(GRANTEE) || unknown.contains(GRANTEE)))
+                || CREATE_GRANT.equals(action) && !(lists.contains(OPERATIONS) && !lists.contains(GRANTEE)
+                        && (members.containsKey(GRANTEE) || unknown.contains(GRANTEE))
+                        // A grant AWS documents nothing of.
+                        || members.isEmpty() && unknown.containsAll(Set.of(GRANTEE, OPERATIONS)))
                 || use.has("request") && use.path("request").properties().isEmpty()
                 // A resource the operation's request names is its own handler's to ask for; nothing here reads one.
                 || use.has("named") || use.has("unnamed") || use.has("of")

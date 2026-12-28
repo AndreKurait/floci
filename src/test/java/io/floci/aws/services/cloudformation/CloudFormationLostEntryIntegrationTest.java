@@ -8,6 +8,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -21,6 +22,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -103,6 +105,63 @@ class CloudFormationLostEntryIntegrationTest extends CloudFormationEnforcementFi
     /** The lists that take two entries: a repository has one external connection at most, and a DB proxy one target. */
     static Stream<Entries> pairs() {
         return lists().filter(list -> !Set.of("ExternalConnections", "DBInstanceIdentifiers").contains(list.property));
+    }
+
+    @Test
+    void theSecondAddressOfAnEndpointInOneSubnetIsAskedForToo() {
+        Entries addresses = lists().filter(list -> "IpAddresses".equals(list.property)).findFirst().orElseThrow();
+        String twice = addresses.one + "," + addresses.one;
+        deploy("CreateStack", root, addresses.template(addresses.one + "," + addresses.two), "CREATE_COMPLETE");
+        deployedFrom(addresses.template(twice + "," + addresses.two));
+
+        refused(addresses.template(twice), addresses.gives);
+
+        deploy("UpdateStack", root, addresses.template(twice), "UPDATE_COMPLETE");
+        assertEquals(3, read(addresses).split(entry(addresses), -1).length);
+    }
+
+    /** What the rollback puts back is the target the rule had, and its caller may not send to that one. */
+    @Test
+    void aTargetChangedOutsideTheStackIsPutBackOnlyByWhoMayNameIt() {
+        String outside = "arn:aws:sqs:us-east-1:111111111111:outside";
+        String target = "{'Id':'one','Arn':'arn:aws:sqs:us-east-1:111111111111:%s'}";
+        deploy("CreateStack", root, rule(target.formatted("first")), "CREATE_COMPLETE");
+        events("PutTargets", "{'Rule':'rule','Targets':[" + target.formatted("outside") + "]}");
+
+        assertUndoRefused(caller(STACKS_ONLY, allow("events:*"), "{\"Effect\":\"Deny\",\"Resource\":\"*\","
+                        + "\"Action\":\"events:PutTargets\",\"Condition\":{\"ForAnyValue:StringEquals\":"
+                        + "{\"events:TargetArn\":\"" + outside + "\"}}}"),
+                rule(target.formatted("second")), "events:PutTargets");
+        assertThat(events("ListTargetsByRule", "{'Rule':'rule'}"), containsString(":second"));
+
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(events("ListTargetsByRule", "{'Rule':'rule'}"), containsString(outside));
+    }
+
+    /** PutTargets keeps the role of an event bus of another account where a request names none. */
+    @Test
+    void theRoleThatATargetKeepsIsNoChangeOfIt() {
+        String bus = "'Id':'bus','Arn':'arn:aws:events:us-east-1:222222222222:event-bus/other'";
+        String queue = ",{'Id':'queue','Arn':'arn:aws:sqs:us-east-1:111111111111:first'}";
+        deploy("CreateStack", root, rule("{" + bus + "}" + queue), "CREATE_COMPLETE");
+        events("PutTargets", "{'Rule':'rule','Targets':[{" + bus + ",'RoleArn':'arn:aws:iam::" + account
+                + ":role/outside'}]}");
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", "events:PutTargets", "*")), rule("{" + bus + "}"),
+                "UPDATE_COMPLETE");
+        assertThat(events("ListTargetsByRule", "{'Rule':'rule'}"),
+                allOf(containsString(":role/outside"), not(containsString("queue"))));
+    }
+
+    private static String rule(String targets) {
+        return resource("AWS::Events::Rule", "\"Name\":\"rule\",\"EventPattern\":{\"source\":[\"a\"]},\"Targets\":["
+                + targets.replace('\'', '"') + "]");
+    }
+
+    private String events(String action, String body) {
+        return given().port(port()).header("Authorization", auth(account, "events"))
+                .contentType("application/x-amz-json-1.1").header("X-Amz-Target", "AWSEvents." + action)
+                .body(body.replace('\'', '"')).post("/").then().statusCode(200).extract().asString();
     }
 
     static Stream<Entries> takenLists() {

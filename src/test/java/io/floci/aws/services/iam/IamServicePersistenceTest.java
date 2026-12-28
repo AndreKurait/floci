@@ -195,24 +195,32 @@ class IamServicePersistenceTest {
         assertTrue(restarted.findSecretKey(accessKeyId, "legacy-session-token").isEmpty());
     }
 
-    /** Floci gives a policy managed by AWS a new unique ID at each start, and an account's policy keeps its own. */
+    /**
+     * Floci gives a policy managed by AWS a new unique ID at each start, and an account's policy keeps its own. An ARN
+     * that named no policy allows nothing, also once one is created under it.
+     */
     @Test
-    void aSessionKeepsTheManagedPoliciesItWasMadeWith(@TempDir Path dir) {
+    void aSessionKeepsItsManagedPoliciesAfterRestart(@TempDir Path dir) {
+        String account = "000000000000";
         String readOnly = "arn:aws:iam::aws:policy/AmazonSSMReadOnlyAccess";
         IamService first = newService(dir);
         String role = first.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 0, null).getArn();
         IamPolicy own = first.createPolicy("own", "/", null, IamTestPolicies.policyDocument("own"), null);
-        first.registerSession("ASIAMANAGED", "secret", "token", role, Instant.now().plusSeconds(3600), null,
-                "000000000000", "managed", "AROA:managed", Map.of(), Map.of(), null, List.of(readOnly, own.getArn()));
-        String ofReadOnly = first.sessionPolicyDocument("000000000000", readOnly);
+        first.registerSession("ASIAMANAGED", "secret", "token", role, Instant.now().plusSeconds(3600), null, account,
+                "managed", "AROA:managed", Map.of(), Map.of(), null,
+                List.of(readOnly, "arn:aws:iam::" + account + ":policy/later", own.getArn()));
 
         IamService restarted = newService(dir);
-        assertEquals(List.of(ofReadOnly, own.getDefaultDocument()),
+        restarted.createPolicy("later", "/", null, IamTestPolicies.policyDocument("later"), null);
+        String ofReadOnly = first.getPolicyVersion(readOnly, first.getPolicy(readOnly).getDefaultVersionId())
+                .getDocument();
+        String nothing = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        assertEquals(List.of(ofReadOnly, nothing, own.getDefaultDocument()),
                 restarted.resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
 
         restarted.deletePolicy(own.getArn());
         restarted.createPolicy("own", "/", null, IamTestPolicies.policyDocument("again"), null);
-        assertEquals(List.of(ofReadOnly, "{\"Statement\":[]}"),
+        assertEquals(List.of(ofReadOnly, nothing, nothing),
                 restarted.resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
     }
 

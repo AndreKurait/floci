@@ -162,7 +162,8 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         KmsService.GrantCaller caller = KmsCfnProvisioner.operationCaller(kms, ctx);
         boolean leavesTags = ctx.leaves(TYPE, props, "Tags");
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r),
-                () -> settle(id, wanted, leavesTags ? Set.of() : owned, leavesTags ? Map.of() : tags, region, caller));
+                () -> settle(id, wanted, leavesTags ? Set.of() : MovedTags.dropped(owned, tags),
+                        leavesTags ? Map.of() : ctx.givenTags(r, tags), region, caller));
     }
 
     private void undo(StackResource r) {

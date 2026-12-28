@@ -60,6 +60,9 @@ public class DbInstance {
     private int promotionTier = 1;
     private String networkType = "IPV4";
     private boolean deletionProtection;
+    /** The final snapshot that a delete took before it failed: the next delete that names it keeps it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String finalSnapshotTaken;
     private boolean publiclyAccessible;
     /** MonitoringInterval documents 0 as its default. */
     private int monitoringInterval;
@@ -451,4 +454,6 @@ public class DbInstance {
     public String getNetworkType() { return networkType; }
     public void setNetworkType(String value) { networkType = value; }
 
+    public String getFinalSnapshotTaken() { return finalSnapshotTaken; }
+    public void setFinalSnapshotTaken(String finalSnapshotTaken) { this.finalSnapshotTaken = finalSnapshotTaken; }
 }

@@ -230,7 +230,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
                     }
                     if (!ctx.leavesTags(r)) {
                         tagsTouched.set(true);
-                        reconcileTags(id, Ec2Tags.touched(owned, tags), tags);
+                        reconcileTags(id, MovedTags.dropped(owned, tags), ctx.givenTags(r, tags));
                     }
                     Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
                 });

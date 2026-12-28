@@ -184,7 +184,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             }
             describeRules(region, groupId, ingress.describe(), egress.describe());
             if (reused && !ctx.leavesTags(r)) {
-                Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
+                Ec2Tags.reconcileOwned(ec2Service, region, groupId, MovedTags.dropped(ownedTags, desiredTags),
+                        ctx.givenTags(r, desiredTags));
             }
             if (!leavesIngress) {
                 putRuleKeys(r, INGRESS_RULES_ATTR, ingress.declaredKeys());

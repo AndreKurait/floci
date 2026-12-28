@@ -7,8 +7,10 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -63,7 +65,7 @@ final class MovedTags {
     static void move(StackResource resource, Map<String, String> wanted, Set<String> owned, ProvisionContext ctx,
                      String arn, BiFunction<String, String, Calls> tagging) {
         Calls calls = tagging.apply(arn, ctx.region());
-        move(resource, wanted, ctx, arn, tagging, calls, calls.held().get(), owned);
+        move(resource, wanted, ctx.givenTags(resource, wanted), ctx, arn, tagging, calls, calls.held().get(), owned);
     }
 
     /** The keys of the tags that {@code resource} has from the stack. */
@@ -84,6 +86,46 @@ final class MovedTags {
         Map<String, String> touched = new LinkedHashMap<>(held);
         touched.keySet().retainAll(Ec2Tags.touched(owned, wanted));
         return touched;
+    }
+
+    /** The keys of {@code owned}, the tags the stack gave, that the template {@code wanted} is of no longer has. */
+    static Set<String> dropped(Collection<String> owned, Map<String, String> wanted) {
+        Set<String> dropped = new LinkedHashSet<>(owned);
+        dropped.removeAll(wanted.keySet());
+        return dropped;
+    }
+
+    /**
+     * As {@link #after}, for a type whose update takes the whole list of tags, so that those the template does not have
+     * go, whoever gave them: the right to take one that the stack did not give is asked for here.
+     */
+    static Map<String, String> whole(StackResource resource, Map<String, String> held, Map<String, String> wanted,
+                                     ProvisionContext ctx) {
+        requireOthers(resource, held, wanted, ctx);
+        return after(resource, held, wanted, ctx);
+    }
+
+    /** Requires what taking those of the tags {@code held} needs that neither the stack gave nor is {@code wanted}. */
+    private static void requireOthers(StackResource resource, Map<String, String> held, Map<String, String> wanted,
+                                      ProvisionContext ctx) {
+        Set<String> others = new HashSet<>(held.keySet());
+        others.removeIf(SystemTags::isSystem);
+        others.removeAll(wanted.keySet());
+        others.removeAll(owned(resource, ctx));
+        if (!others.isEmpty()) {
+            ctx.requireUntag(resource);
+        }
+    }
+
+    /** What {@code resource} has of the tags {@code held} and {@code wanted} after the update that changes them. */
+    static Map<String, String> after(StackResource resource, Map<String, String> held, Map<String, String> wanted,
+                                     ProvisionContext ctx) {
+        if (!ctx.onlyTakesTags(resource)) {
+            return wanted;
+        }
+        Map<String, String> left = new LinkedHashMap<>(held);
+        left.keySet().retainAll(wanted.keySet());
+        return left;
     }
 
     /** Records that the stack gave {@code resource} the tags {@code given}, for a type that moves them itself. */
@@ -138,13 +180,11 @@ final class MovedTags {
             Map<String, String> held = calls.held().get();
             Set<String> owned = held.keySet().stream()
                     .filter(key -> !SystemTags.isSystem(key)).collect(Collectors.toSet());
-            Set<String> others = new HashSet<>(owned);
-            others.removeAll(wanted.keySet());
-            others.removeAll(owned(resource, ctx));
-            if (!others.isEmpty()) {
-                ctx.requireUntag(resource);
+            requireOthers(resource, held, wanted, ctx);
+            if (!held.entrySet().containsAll(wanted.entrySet()) && ctx.onlyTakesTags(resource)) {
+                ctx.requireTag(resource);
             }
-            move(resource, wanted, ctx, arn, tagging, calls, held, owned);
+            move(resource, wanted, wanted, ctx, arn, tagging, calls, held, owned);
         }
     }
 
@@ -169,16 +209,17 @@ final class MovedTags {
         }
     }
 
-    private static void move(StackResource resource, Map<String, String> wanted, ProvisionContext ctx, String arn,
-                             BiFunction<String, String, Calls> tagging, Calls calls, Map<String, String> held,
-                             Set<String> owned) {
+    /** @param given those of the tags {@code wanted} that the resource gets where it does not have them */
+    private static void move(StackResource resource, Map<String, String> wanted, Map<String, String> given,
+                             ProvisionContext ctx, String arn, BiFunction<String, String, Calls> tagging, Calls calls,
+                             Map<String, String> held, Set<String> owned) {
         ObjectNode snapshot = JacksonConfig.jsonMapper().createObjectNode().put("arn", arn)
                 .put("region", ctx.region());
         CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, wanted), held);
         snapshot.put("ownedKeys", resource.getAttributes().get(KEYS_ATTR));
         resource.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(resource, ctx, false, () -> { }, () -> restore(resource, tagging),
-                () -> CfnRollback.reconcileTags(held, owned, wanted, calls.untag(), calls.tag()));
+                () -> CfnRollback.reconcileTags(held, dropped(owned, wanted), given, calls.untag(), calls.tag()));
         Ec2Tags.recordKeys(resource, KEYS_ATTR, wanted);
     }
 

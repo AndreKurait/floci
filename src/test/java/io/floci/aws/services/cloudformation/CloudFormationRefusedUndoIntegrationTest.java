@@ -417,7 +417,7 @@ class CloudFormationRefusedUndoIntegrationTest {
 
     @Test
     void aCacheSubnetGroupGetsItsSubnetBack() {
-        doAnswer(this::asPlanned).when(elastiCache).modifyCacheSubnetGroup(any(), any(), any(), any());
+        doAnswer(this::asPlanned).when(elastiCache).modifyCacheSubnetGroup(any(), any(), any());
         String resources = """
                 "Net": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.79.0.0/16"}},
                 "One": {"Type": "AWS::EC2::Subnet", "Properties": {"VpcId": {"Ref": "Net"},

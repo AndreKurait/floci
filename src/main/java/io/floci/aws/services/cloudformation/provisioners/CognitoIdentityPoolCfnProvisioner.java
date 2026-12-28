@@ -75,8 +75,8 @@ public class CognitoIdentityPoolCfnProvisioner implements CfnResourceProvisioner
         } else {
             Map<String, String> all = new LinkedHashMap<>(current.getIdentityPoolTags());
             if (!ctx.leavesTags(r)) {
-                all.keySet().removeAll(Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx));
-                all.putAll(tags);
+                all.keySet().removeAll(MovedTags.dropped(Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx), tags));
+                all.putAll(ctx.givenTags(r, tags));
             }
             all.forEach(requestTags::put);
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)

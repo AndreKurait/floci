@@ -85,6 +85,7 @@ class CloudFormationTagUpdateTest {
     private static final String OTHER_CHANGE = "other change";
     /** The steps of a resource that somebody gave a tag, begin with this. */
     private static final String OUTSIDE = "outside: ";
+    private static final String ONE_DROPPED = "one dropped";
 
     /** The outputs of the common stack, and the cases with them filled in. */
     private static Map<String, String> commonOutputs;
@@ -147,7 +148,8 @@ class CloudFormationTagUpdateTest {
             update(types.get(number), number, deployableCases.get(types.get(number)), found);
         }
         compareWithKnown(found, knownGaps().stream()
-                .filter(gap -> !OTHER_CHANGE.equals(gap.step) && !gap.step.startsWith(OUTSIDE))
+                .filter(gap -> !Set.of(OTHER_CHANGE, ONE_DROPPED).contains(gap.step)
+                        && !gap.step.startsWith(OUTSIDE))
                 .filter(gap -> own.contains(gap.type)).toList());
     }
 
@@ -317,6 +319,57 @@ class CloudFormationTagUpdateTest {
                 delete(client, stack, id);
             } catch (RuntimeException | AssertionError failure) {
                 found.add(new Gap(type, OUTSIDE + step, "failed: " + failure.getMessage().replaceAll("\\s+", " ")
+                        + failures(client, stack), ""));
+            }
+        }
+    }
+
+    /**
+     * An update that only takes a tag away is asked for the right to do that, and none to give one. So it gives none:
+     * another tag of the template that was changed outside the stack stays as it is.
+     */
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void anUpdateThatOnlyTakesATagAwayGivesNoOther(int part) throws IOException {
+        deployTheCommonStackOnce();
+        List<String> types = deployableCases.keySet().stream().filter(type -> !tagsReplace(type)).toList();
+        List<Gap> found = new ArrayList<>();
+        Set<String> own = new TreeSet<>();
+        for (int number = part; number < types.size(); number += PARTS) {
+            own.add(types.get(number));
+            takeOneTagAway(types.get(number), 3000 + number, deployableCases.get(types.get(number)), found);
+        }
+        compareWithKnown(found, knownGaps().stream().filter(gap -> ONE_DROPPED.equals(gap.step))
+                .filter(gap -> own.contains(gap.type)).toList());
+    }
+
+    private void takeOneTagAway(String type, int number, JsonNode one, List<Gap> found) throws IOException {
+        String stack = "tags" + number;
+        String value = "v" + number;
+        String created = template(type, one, stack, ONE_DROPPED,
+                tags("Changed", value + "old", "Dropped", value + "dropped"), false);
+        String stated = template(type, one, stack, ONE_DROPPED,
+                tags("Changed", value + "new", "Dropped", value + "dropped"), false);
+        try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(one)) {
+            try {
+                String id = client.createStack(request -> request.stackName(stack).templateBody(created)).stackId();
+                CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
+                String resource = resource(client, stack);
+                deployedFrom(stacks, stated, stack, one);
+                CfnStackWaits.updateStack(client, stack, template(type, one, stack, ONE_DROPPED,
+                        tags("Changed", value + "new"), false), "UPDATE_COMPLETE");
+                Set<String> held = held(value).values().entrySet().stream().filter(tag -> !tag.getValue().stream()
+                        .allMatch(place -> MADE_WITH.matcher(place).matches())).map(Map.Entry::getKey)
+                        .collect(Collectors.toCollection(TreeSet::new));
+                if (!held.equals(Set.of("old"))) {
+                    found.add(new Gap(type, ONE_DROPPED, "has: " + held, ""));
+                }
+                if (!resource.equals(resource(client, stack))) {
+                    found.add(new Gap(type, ONE_DROPPED, "replaced", ""));
+                }
+                delete(client, stack, id);
+            } catch (RuntimeException | AssertionError failure) {
+                found.add(new Gap(type, ONE_DROPPED, "failed: " + failure.getMessage().replaceAll("\\s+", " ")
                         + failures(client, stack), ""));
             }
         }

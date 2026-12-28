@@ -561,7 +561,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 () -> {
                     applyTopicAttributes(topic.getTopicArn(), ctx.region(), desired);
                     if (changesTags) {
-                        reconcileTags(topic.getTopicArn(), ctx.region(), ownedTagKeys, tags);
+                        reconcileTags(topic.getTopicArn(), ctx.region(), MovedTags.dropped(ownedTagKeys, tags),
+                                ctx.givenTags(r, tags));
                     }
                     if (!leavesSubscriptions) {
                         reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),

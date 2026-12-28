@@ -709,9 +709,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     left.test("TargetGroupARNs") ? List.of() : ctx.resolveStringList(props, "TargetGroupARNs"),
                     left.test("LoadBalancerNames") ? List.of() : priorList(priorProps, "LoadBalancerNames", ctx),
                     left.test("LoadBalancerNames") ? List.of() : ctx.resolveStringList(props, "LoadBalancerNames"));
-            reconcileGroupTags(region, name,
-                    leavesTags ? Set.of() : resolveAsgTags(priorProps, ctx.priorEngine()).keySet(),
-                    leavesTags ? stackTags : tags, tagPropagation);
+            reconcileGroupTags(region, name, leavesTags ? Set.of()
+                            : MovedTags.dropped(resolveAsgTags(priorProps, ctx.priorEngine()).keySet(), tags),
+                    leavesTags || ctx.onlyTakesTags(r) ? stackTags : tags, tagPropagation);
             if (!left.test("TrafficSources")) {
                 reconcileTrafficSources(region, name, priorTrafficSources, trafficSources);
             }

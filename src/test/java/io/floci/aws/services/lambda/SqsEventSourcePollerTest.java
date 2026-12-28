@@ -289,6 +289,7 @@ class SqsEventSourcePollerTest {
         msg.setMessageGroupId("groupA");
         msg.setSequenceNumber(27);
         msg.setMessageDeduplicationId("6e809cbda0732ac4845916a59016f954");
+        msg.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:123456789012:origin.fifo");
 
         EventSourceMapping esm = new EventSourceMapping();
         esm.setEventSourceArn("arn:aws:sqs:us-east-1:123456789012:my-queue.fifo");
@@ -301,6 +302,8 @@ class SqsEventSourcePollerTest {
         assertEquals("27", attrs.get("SequenceNumber").asString());
         assertEquals("6e809cbda0732ac4845916a59016f954",
                 attrs.get("MessageDeduplicationId").asString());
+        assertEquals("arn:aws:sqs:us-east-1:123456789012:origin.fifo",
+                attrs.get("DeadLetterQueueSourceArn").asString());
     }
 
     @Test
@@ -319,6 +322,7 @@ class SqsEventSourcePollerTest {
         assertNull(attrs.get("MessageGroupId"));
         assertNull(attrs.get("SequenceNumber"));
         assertNull(attrs.get("MessageDeduplicationId"));
+        assertNull(attrs.get("DeadLetterQueueSourceArn"));
     }
 
     @Test

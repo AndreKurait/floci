@@ -640,7 +640,7 @@ class SqsKeyAuthorizerTest {
         String origin = "http://localhost/000000000000/origin";
         String originArn = "arn:aws:sqs:us-east-1:000000000000:origin";
         Message message = received("one", KEY);
-        message.setOriginalSourceQueueUrl(origin);
+        when(sqsService.deadLetterSourceUrl(message, REGION)).thenReturn(origin);
         when(sqsService.moveContext(QUEUE, REGION)).thenReturn(new ReceiveKeys(QUEUE, 300, Set.of()));
         when(sqsService.queueKey(origin, REGION))
                 .thenReturn(Optional.of(new QueueKey(originArn, DESTINATION_KEY, 300)));

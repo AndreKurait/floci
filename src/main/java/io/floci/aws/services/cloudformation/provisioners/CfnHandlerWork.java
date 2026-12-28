@@ -91,6 +91,7 @@ public final class CfnHandlerWork {
     private boolean writesAll;
     private String physicalId;
     private Map<String, String> before = Map.of();
+    private boolean onlyTakesTags;
     private Map<String, String> earlier = Map.of();
     private ObjectNode told = JacksonConfig.jsonMapper().createObjectNode();
 
@@ -356,7 +357,8 @@ public final class CfnHandlerWork {
                 Map<String, String> before = tags(resourceType, changes.byName().get(holder), from);
                 Map<String, String> after = tags(resourceType, changes.byName().get(holder), to);
                 boolean takes = !after.keySet().containsAll(before.keySet());
-                if (!takes || again && !after.isEmpty() || !before.entrySet().containsAll(after.entrySet())) {
+                if (!takes || again && !after.isEmpty() || !before.entrySet().containsAll(after.entrySet())
+                        || changesEntry(changes.byName().get(holder), from, to)) {
                     works.add(Work.TAG);
                 }
                 if (takes) {
@@ -418,6 +420,13 @@ public final class CfnHandlerWork {
     private static List<JsonNode> entries(JsonNode list) {
         return list == null ? List.of() : list.valueStream().map(entry -> entry instanceof ObjectNode rule
                 ? rule.deepCopy().without("Description") : entry).toList();
+    }
+
+    /** Whether a tag that says more than its key and its value, as whether instances get it, is not as it was. */
+    private static boolean changesEntry(PropertyChange change, Side from, Side to) {
+        List<JsonNode> before = entries(from.of(change));
+        return entries(to.of(change)).stream().filter(tag -> tag.has("Key"))
+                .anyMatch(tag -> tag.size() > 2 && !before.contains(tag));
     }
 
     private static Map<String, String> tags(String resourceType, PropertyChange change, Side side) {
@@ -622,16 +631,42 @@ public final class CfnHandlerWork {
      * templates say nothing of them, so {@link #require} has not asked. The rollback gives them back.
      */
     void requireUntag(StackResource resource, ProvisionContext ctx) {
+        requireTags(resource, Work.UNTAG, Work.TAG, ctx);
+    }
+
+    /**
+     * Requires what giving tags needs, for a type whose update puts those of the template back that were changed outside
+     * the stack: {@link #require} has not asked where the template only drops one. The rollback changes them again.
+     */
+    void requireTag(StackResource resource, ProvisionContext ctx) {
+        requireTags(resource, Work.TAG, Work.UNTAG, ctx);
+    }
+
+    private void requireTags(StackResource resource, Work work, Work undo, ProvisionContext ctx) {
         if (asks(resource.getResourceType())) {
-            handlers.requireChange(resource.getResourceType(), List.of(Work.UNTAG), null, UnaryOperator.identity(),
+            handlers.requireChange(resource.getResourceType(), List.of(work), null, UnaryOperator.identity(),
                     ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
-            Set<String> undone = new LinkedHashSet<>(List.of(Work.TAG.name()));
+            Set<String> undone = new LinkedHashSet<>(List.of(undo.name()));
             String works = resource.getAttributes().get(WORK_ATTR);
             if (works != null) {
                 undone.addAll(List.of(works.split(",")));
             }
             remember(resource, WORK_ATTR, undone);
         }
+    }
+
+    /** Notes what the change of the tags is, before the provisioner records those it gives {@code resource}. */
+    void noteTags(StackResource resource, ProvisionContext ctx) {
+        PropertyChanges changes = ctx.changes();
+        onlyTakesTags = changes != null && ctx.isUpdate() && tagWorks(resource.getResourceType(), changes,
+                new HashSet<>(changes.written()),
+                new Side(PropertyChange::prior, ctx.priorEngine(), givenTagKeys(resource)),
+                new Side(PropertyChange::current, ctx.engine(), Set.of()), false).equals(List.of(Work.UNTAG));
+    }
+
+    /** Whether the change of the tags only takes some away, so that {@link #require} asked no right to give one. */
+    boolean onlyTakesTags() {
+        return onlyTakesTags;
     }
 
     /** {@code properties} without those that have no effect on the resource: they don't say what it is made from. */

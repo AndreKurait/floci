@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -307,16 +308,15 @@ public class CallerCallAuthorizer {
         String account = AwsArnUtils.parse(callerArn).accountId();
         List<ResourcePolicy> policies = resource == null ? List.of()
                 : ResourcePolicyProviders.policiesFor(providers, resource.service(), action, resourceArn);
-        String owner = resource == null ? account
-                : policies.isEmpty() ? resource.accountId() : policies.getFirst().ownerAccountId();
+        // Null for a resource nothing names the account of, such as a document of AWS's own.
+        String owner = resource == null ? account : ResourcePolicyProviders.ownerAccount(policies, resourceArn);
         List<List<String>> scps = scpProvider.isResolvable()
                 ? scpProvider.get().effectiveScpLevels(account) : null;
         Map<String, List<String>> context = new HashMap<>(requestContext);
         arns.putPrincipalKeys(context);
         context = IamConditionContextResolver.withGlobalContext(context, resourceArn, region, account, owner);
         putRequestTime(context, now);
-        ResourceAccountRelationship relationship = account.equals(owner)
-                ? ResourceAccountRelationship.SAME_ACCOUNT : ResourceAccountRelationship.CROSS_ACCOUNT;
+        ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(account, owner);
         // The owner's root calls these past the resource's policy, as IamEnforcementFilter decides them: only its own
         // policies and the Organizations policies, both still decided below, can refuse it.
         boolean pastPolicy = relationship == ResourceAccountRelationship.SAME_ACCOUNT

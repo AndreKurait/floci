@@ -240,6 +240,8 @@ public class AwsQueryController {
         if (Set.of("rds", "docdb", "neptune").contains(service)) {
             String member = switch (action) {
                 case "CreateDBClusterSnapshot" -> "DBClusterSnapshotIdentifier";
+                case "CopyDBClusterSnapshot" -> "TargetDBClusterSnapshotIdentifier";
+                case "DeleteDBCluster" -> "FinalDBSnapshotIdentifier";
                 case "CreateDBCluster", "RestoreDBClusterFromSnapshot", "RestoreDBClusterToPointInTime" ->
                         "DBClusterIdentifier";
                 case "ModifyDBCluster" -> "NewDBClusterIdentifier";
@@ -438,17 +440,35 @@ public class AwsQueryController {
             case "ModifyDBInstance" ->
                     familyIdentifiers.requireInstanceRename(formParams.getFirst("DBInstanceIdentifier"),
                             formParams.getFirst("NewDBInstanceIdentifier"), region);
-            case "CreateDBClusterSnapshot" -> {
-                String snapshotId = formParams.getFirst("DBClusterSnapshotIdentifier");
-                if (rdsService.hasClusterSnapshot(snapshotId, region)
-                        || docDbService.hasClusterSnapshot(snapshotId, region)
-                        || neptuneService.hasClusterSnapshot(snapshotId)) {
-                    throw new AwsException("DBClusterSnapshotAlreadyExistsFault",
-                            "DB cluster snapshot " + snapshotId + " already exists.", 400);
+            case "CreateDBClusterSnapshot" -> requireFreeClusterSnapshot(
+                    formParams.getFirst("DBClusterSnapshotIdentifier"), region, true, true, true);
+            case "CopyDBClusterSnapshot" -> requireFreeClusterSnapshot(
+                    formParams.getFirst("TargetDBClusterSnapshotIdentifier"), region, true, true, true);
+            case "DeleteDBCluster" -> {
+                // The service that has the cluster decides about its own snapshots: a delete sent again after a
+                // failure keeps the final snapshot it took.
+                String clusterId = formParams.getFirst("DBClusterIdentifier");
+                boolean ofNeptune = neptuneService.hasCluster(clusterId);
+                boolean ofDocDb = !ofNeptune && docDbService.hasCluster(clusterId, region);
+                boolean ofRds = !ofNeptune && !ofDocDb && rdsService.hasClusterOrInstance(clusterId, null, region);
+                if (ofNeptune || ofDocDb || ofRds) {
+                    requireFreeClusterSnapshot(formParams.getFirst("FinalDBSnapshotIdentifier"), region, !ofRds,
+                            !ofDocDb, !ofNeptune);
                 }
             }
             default -> {
             }
+        }
+    }
+
+    /** Refuses a new DB cluster snapshot whose name one of the services to be asked has given already. */
+    private void requireFreeClusterSnapshot(String snapshotId, String region, boolean inRds, boolean inDocDb,
+                                            boolean inNeptune) {
+        if (inRds && rdsService.hasClusterSnapshot(snapshotId, region)
+                || inDocDb && docDbService.hasClusterSnapshot(snapshotId, region)
+                || inNeptune && neptuneService.hasClusterSnapshot(snapshotId)) {
+            throw new AwsException("DBClusterSnapshotAlreadyExistsFault",
+                    "DB cluster snapshot " + snapshotId + " already exists.", 400);
         }
     }
 
@@ -519,7 +539,7 @@ public class AwsQueryController {
 
     private boolean namesDocDbResource(String resourceName, String region) {
         if (!docDbService.hasResourceWithArn(resourceName)) {
-            return false;
+            return AwsArnUtils.isArn(resourceName) && docDbService.hasClusterSnapshot(resourceName, region);
         }
         String identifier = resourceName.substring(resourceName.lastIndexOf(':') + 1);
         if (rdsService.hasClusterOrInstance(identifier, identifier, region)

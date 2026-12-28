@@ -443,7 +443,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot, keysAttr), () -> {
             applyExtra.run();
             if (!ctx.leavesTags(r)) {
-                converge(arn, desired, Ec2Tags.touched(owned, desired));
+                converge(arn, ctx.givenTags(r, desired), MovedTags.dropped(owned, desired));
             }
             Ec2Tags.recordKeys(r, keysAttr, templateTags);
         });

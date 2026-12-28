@@ -110,7 +110,8 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             // A tag write that fails puts back the new version and the tags the update touched.
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 if (!ctx.leavesTags(r)) {
-                    Ec2Tags.reconcileOwned(ec2Service, region, previousId, owned, desiredTags);
+                    Ec2Tags.reconcileOwned(ec2Service, region, previousId, MovedTags.dropped(owned, desiredTags),
+                            ctx.givenTags(r, desiredTags));
                 }
             });
         } else {

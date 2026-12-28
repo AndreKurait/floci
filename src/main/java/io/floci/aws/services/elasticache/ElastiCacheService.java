@@ -82,6 +82,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
@@ -1745,10 +1746,52 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     public void deleteReplicationGroup(String groupId) {
+        deleteReplicationGroup(groupId, null);
+    }
+
+    /** Deletes a replication group, after a snapshot {@code finalSnapshotName} of it unless that is null. */
+    public void deleteReplicationGroup(String groupId, String finalSnapshotName) {
+        if (finalSnapshotName == null) {
+            deleteGroup(groupId, null);
+            return;
+        }
+        // The monitors of createSnapshot, in its order.
+        synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + finalSnapshotName)) {
+            deleteGroup(groupId, finalSnapshotName);
+        }
+    }
+
+    /**
+     * Takes the final snapshot of a cache before anything of it changes, so one that cannot be taken leaves the cache
+     * as it was. A delete that failed after it had taken its snapshot leaves the cache deleting, and the next one
+     * keeps that snapshot, {@code taken}. Another cache may have a snapshot of the name since, if this one's was
+     * deleted: {@code ofThisCache} and the creation time tell them apart.
+     */
+    private void takeFinalSnapshot(String name, boolean deleting, String taken, Instant cacheCreated,
+                                   Predicate<ElastiCacheSnapshot> ofThisCache, Runnable create) {
+        boolean kept = deleting && name.equals(taken) && snapshots.get(name).filter(ofThisCache)
+                .filter(snapshot -> cacheCreated == null || snapshot.getCreatedAt() != null
+                        && !snapshot.getCreatedAt().isBefore(cacheCreated))
+                .isPresent();
+        if (!kept) {
+            create.run();
+        }
+    }
+
+    private void deleteGroup(String groupId, String finalSnapshotName) {
         // one monitor per group for delete and modify: a modify's read-modify-write could
         // otherwise write the group back after this removed it
         synchronized (lockFor("rg:" + groupId)) {
             ReplicationGroup group = getReplicationGroup(groupId);
+            if (finalSnapshotName != null) {
+                takeFinalSnapshot(finalSnapshotName, group.getStatus() == ReplicationGroupStatus.DELETING,
+                        group.getFinalSnapshotTaken(), group.getCreatedAt(),
+                        snapshot -> groupId.equals(snapshot.getReplicationGroupId()), () -> {
+                            requireSnapshotSupport(group);
+                            createSnapshotOf(finalSnapshotName, group, null, Map.of());
+                        });
+                group.setFinalSnapshotTaken(finalSnapshotName);
+            }
 
             group.setStatus(ReplicationGroupStatus.DELETING);
             groups.put(groupId, group);
@@ -1817,16 +1860,20 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         }
         ReplicationGroup group = snapshotSource(groupId, cacheClusterId);
         String sourceId = group.getReplicationGroupId();
-        if (group.isClusterEnabled()) {
-            throw new AwsException("InvalidParameterValue", "Floci takes snapshots of cluster-mode-disabled"
-                    + " replication groups only; " + sourceId + " is cluster-mode enabled.", 400);
-        }
+        requireSnapshotSupport(group);
         // The group's monitor, which delete and modify take, is held while its RDB is read, so the
         // backend cannot be stopped under the SAVE; the group is read again under it.
         synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + snapshotName)) {
             synchronized (lockFor("rg:" + sourceId)) {
                 return createSnapshotOf(snapshotName, getReplicationGroup(sourceId), cacheClusterId, tags);
             }
+        }
+    }
+
+    private static void requireSnapshotSupport(ReplicationGroup group) {
+        if (group.isClusterEnabled()) {
+            throw new AwsException("InvalidParameterValue", "Floci takes snapshots of cluster-mode-disabled"
+                    + " replication groups only; " + group.getReplicationGroupId() + " is cluster-mode enabled.", 400);
         }
     }
 
@@ -2676,19 +2723,37 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     }
 
     public CacheCluster deleteCacheCluster(String clusterId) {
-        return deleteCacheCluster(clusterId, false);
+        return deleteCacheCluster(clusterId, false, null);
+    }
+
+    /** Deletes a standalone cache cluster, after a snapshot {@code finalSnapshotName} of it unless that is null. */
+    public CacheCluster deleteCacheCluster(String clusterId, String finalSnapshotName) {
+        if (finalSnapshotName == null) {
+            return deleteCacheCluster(clusterId, false, null);
+        }
+        synchronized (lockFor(ElastiCacheResourceType.SNAPSHOT.prefix() + finalSnapshotName)) {
+            return deleteCacheCluster(clusterId, false, finalSnapshotName);
+        }
     }
 
     CacheCluster deleteServerlessBacking(String clusterId) {
-        return deleteCacheCluster(clusterId, true);
+        return deleteCacheCluster(clusterId, true, null);
     }
 
-    private CacheCluster deleteCacheCluster(String clusterId, boolean internal) {
+    private CacheCluster deleteCacheCluster(String clusterId, boolean internal, String finalSnapshotName) {
         synchronized (lockFor("cc:" + clusterId)) {
             CacheCluster cluster = cacheClusters.get(clusterId)
                     .filter(record -> internal || isStandaloneOfRequestRegion(record)).orElseThrow(() ->
                     new AwsException("CacheClusterNotFound",
                             "Cache cluster " + clusterId + " not found.", 404));
+            if (finalSnapshotName != null) {
+                takeFinalSnapshot(finalSnapshotName, cluster.getCacheClusterStatus() == CacheClusterStatus.DELETING,
+                        cluster.getFinalSnapshotTaken(), cluster.getCacheClusterCreateTime(),
+                        snapshot -> snapshot.getReplicationGroupId() == null
+                                && clusterId.equals(snapshot.getCacheClusterId()),
+                        () -> createSnapshotOf(finalSnapshotName, cluster, Map.of()));
+                cluster.setFinalSnapshotTaken(finalSnapshotName);
+            }
 
             cluster.setCacheClusterStatus(CacheClusterStatus.DELETING);
             cacheClusters.put(clusterId, cluster);

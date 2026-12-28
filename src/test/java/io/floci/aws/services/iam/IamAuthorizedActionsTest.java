@@ -1867,6 +1867,8 @@ class IamAuthorizedActionsTest {
     @ValueSource(strings = {"\"source\": false", "\"request\": {\"GranteePrincipal\": \"a\"}",
             "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": \"Decrypt\"}",
             "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": null}",
+            "\"request\": {\"GranteePrincipal\": null, \"Constraints\": \"a\", \"Operations\": null}",
+            "\"request\": {\"GranteePrincipal\": null, \"Constraints\": null}",
             "\"request\": {\"GranteePrincipal\": \"a\", \"Operations\": []}",
             "\"request\": {\"GranteePrincipal\": \"\", \"Operations\": [\"Decrypt\"]}",
             "\"request\": {\"GranteePrincipal\": [\"a\"], \"Operations\": [\"Decrypt\"]}",
@@ -1897,6 +1899,18 @@ class IamAuthorizedActionsTest {
         expected.putArray("Operations").add("Decrypt");
         assertEquals(expected, grant.request("arn:aws:dynamodb:us-west-2:111122223333:table/Books", Map.of()));
         assertEquals(Set.of("GranteePrincipal", "Constraints"), grant.unknown());
+    }
+
+    /** AWS says that X-Ray's caller creates a grant, and nothing of what it holds. */
+    @Test
+    void aGrantAwsDocumentsNothingOfHasNoKnownMemberInTheGeneratedData() {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("xray:PutEncryptionConfig");
+
+        assertEquals(List.of("kms:CreateGrant", "kms:DescribeKey"),
+                uses.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        assertNull(uses.getFirst().request("arn:aws:xray:us-west-2:111122223333:*", Map.of()));
+        assertEquals(Set.of("GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal",
+                "RetiringServicePrincipal", "Constraints", "Operations"), uses.getFirst().unknown());
     }
 
     private static InputStream forwarding(String action, String part) {

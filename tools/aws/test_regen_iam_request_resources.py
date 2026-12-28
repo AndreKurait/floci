@@ -7262,6 +7262,25 @@ def test_a_member_documented_whole_as_a_types_arn_holds_its_arn():
     modeled["shapes"]["GetPointRoutesIn"]["members"]["Mrap"]["documentation"] = "<p>The role ARN.</p>"
     assert r.documented_arn_members({"svc": modeled}, "GetPointRoutes", ["point"], POINT_FORMATS) == set()
 
+
+@pytest.mark.parametrize("member, documentation, held", [
+    ("ReplicationSourceIdentifier", "The Amazon Resource Name (ARN) of the source DB instance or DB cluster if this DB "
+                                    "cluster is created as a read replica. Valid for Cluster Type: Aurora", True),
+    ("Source", "The Amazon Resource Name (ARN) of the source production database. Specify the database that you want "
+               "to clone.", True),
+    ("Source", "The ARN of the source resource.", False),
+    ("Source", "The identifier or ARN for the source DB instance.", False)])
+def test_a_member_documented_as_the_arn_of_its_source_holds_one_of_the_types(member, documentation, held):
+    formats = {"db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}",
+               "cluster": "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}"}
+    modeled = model({"CopyThing": {member: "String"}}, protocol="query")
+    modeled["shapes"]["CopyThingIn"]["members"][member]["documentation"] = f"<p>{documentation}</p>"
+    assert r.documented_arn_members({"rds": modeled}, "CopyThing", ["cluster", "db"], formats) == (
+        {member} if held else set())
+    rows = r.read_resources("rds:CopyThing", ["cluster", "db"], formats, {"rds": modeled})
+    assert ({"types": ["cluster", "db"], "arn": member} in rows) == held
+
+
 def test_an_arn_identifying_a_type_replaces_the_identifier_name_mapping():
     modeled = model({"RemoveFromPool": {"ThingIdentifier": "String"}}, protocol="query")
     modeled["shapes"]["RemoveFromPoolIn"]["members"]["ThingIdentifier"]["documentation"] = (
@@ -9041,6 +9060,22 @@ def test_a_restore_naming_no_db_instance_to_restore_is_checked_on_the_one_it_mak
     for changed in (([], members), ([source], {"Source": "SourceDBInstanceIdentifier"})):
         with pytest.raises(ValueError, match="review"):
             r.with_restored_db_instance(changed[0], operation, types, changed[1])
+
+
+def test_a_delete_is_checked_on_the_snapshot_it_makes():
+    data, _ = r.resolve_botocore_data(None)
+    models = r.load_models(data, {"rds"})
+    operation = "rds:DeleteDBCluster"
+    formats = {"cluster": "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}",
+               "cluster-snapshot": "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:${ClusterSnapshotName}"}
+    types = ["cluster", "cluster-snapshot"]
+    entry = r.entry_for(operation, {"action": operation, "types": types}, formats, models)
+    made = {"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "FinalDBSnapshotIdentifier"}}
+    assert [each for each in entry["resources"] if each["type"] == "cluster-snapshot"] == [made]
+    # A type that another member names already, one the action does not act on, and other operations stay as they are.
+    assert r.with_new_identified([made], operation, types, formats, models) == [made]
+    assert r.with_new_identified([], operation, ["cluster"], formats, models) == []
+    assert r.with_new_identified([], "rds:DeleteDBClusterSnapshot", types, formats, models) == []
 
 
 def test_a_reference_prefix_joins_botocores_without_making_a_typed_list(monkeypatch, tmp_path):

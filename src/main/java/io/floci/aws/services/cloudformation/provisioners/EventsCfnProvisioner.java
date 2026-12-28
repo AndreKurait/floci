@@ -701,9 +701,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private void requireTargets(StackResource r, Rule rule, String busName, List<Target> desired,
                                 ProvisionContext ctx) {
         String name = rule.getName();
-        Map<String, Target> held = eventBridgeService.listTargetsByRule(name, busName, ctx.region()).stream()
-                .collect(Collectors.toMap(Target::getId, target -> target));
-        desired.stream().map(Target::getEcsParameters).filter(Objects::nonNull).forEach(EcsParameters::applyDefaults);
+        List<Target> existing = eventBridgeService.listTargetsByRule(name, busName, ctx.region());
+        Map<String, Target> held = existing.stream().collect(Collectors.toMap(Target::getId, target -> target));
+        desired.forEach(target -> eventBridgeService.applyKeptValues(target, rule, existing));
         List<Target> given = desired.stream().filter(target -> !MAPPER.valueToTree(target)
                 .equals(MAPPER.valueToTree(held.get(target.getId())))).toList();
         if (!given.isEmpty()) {
@@ -711,6 +711,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             List<String> added = given.stream().map(Target::getId).filter(id -> !held.containsKey(id)).toList();
             if (!added.isEmpty()) {
                 ctx.undoneBy(r, REMOVE_TARGETS, removing(name, busName, added));
+            }
+            List<Target> changed = given.stream().map(target -> held.get(target.getId())).filter(Objects::nonNull)
+                    .toList();
+            if (!changed.isEmpty()) {
+                ctx.undoneBy(r, PUT_TARGETS, putting(name, busName, changed));
             }
         }
         List<String> stale = staleTargets(name, busName, desired, ctx.region());
@@ -834,12 +839,12 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 throw e;
             }
             // What the update leaves is not written again: it may have been changed outside the stack since.
-            updateEventBusInPlace(r, bus, tags, ctx.leavesTags(r),
+            updateEventBusInPlace(r, bus, tags, ctx,
                     ctx.leaves(r.getResourceType(), props, "Description") ? null : description,
                     ctx.leaves(r.getResourceType(), props, "KmsKeyIdentifier") ? null : kmsKeyIdentifier,
                     ctx.leaves(r.getResourceType(), props, "DeadLetterConfig") ? null : deadLetterConfig,
                     ctx.leaves(r.getResourceType(), props, "LogConfig") ? null : logConfig,
-                    ctx.leaves(r.getResourceType(), props, "Policy") ? null : policy, ctx.region());
+                    ctx.leaves(r.getResourceType(), props, "Policy") ? null : policy);
         }
 
         // Record identity before applying the policy: rollbackCreatedResources skips any resource
@@ -1074,9 +1079,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
      *
      * @param policy null when the update leaves the bus's policy, a JSON null when the template gives none
      */
-    private void updateEventBusInPlace(StackResource r, EventBus bus, Map<String, String> tags, boolean leavesTags,
+    private void updateEventBusInPlace(StackResource r, EventBus bus, Map<String, String> tags, ProvisionContext ctx,
                                        String description, String kmsKeyIdentifier, String deadLetterConfig,
-                                       String logConfig, JsonNode policy, String region) {
+                                       String logConfig, JsonNode policy) {
+        boolean leavesTags = ctx.leavesTags(r);
+        String region = ctx.region();
         JsonNode managedPolicy = policy == null ? null : managedEventBusPolicy(r, bus, policy);
         boolean writesPolicy = policy != null && !policy.equals(managedPolicy);
         Set<String> managedKeys = eventBusManagedTagKeys(r);
@@ -1100,7 +1107,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.putTagSnapshot(snapshot, leavesTags ? Set.of() : touchedKeys, bus.getTags());
         r.getAttributes().put(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         if (!leavesTags) {
-            reconcileEventBusTags(bus.getArn(), managedKeys, tags, region);
+            reconcileEventBusTags(bus.getArn(), MovedTags.dropped(managedKeys, tags), ctx.givenTags(r, tags),
+                    region);
         }
         if (writesPolicy) {
             writeEventBusPolicy(bus, managedPolicy, policy, region);

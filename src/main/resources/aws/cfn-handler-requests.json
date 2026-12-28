@@ -5401,6 +5401,7 @@
         ]
       },
       "removed": [
+        "AccessPolicy",
         "LockConfiguration",
         "Notifications"
       ],
@@ -5629,6 +5630,7 @@
         ]
       },
       "removed": [
+        "AccessPolicy",
         "Notifications"
       ],
       "granting": {
@@ -9099,6 +9101,7 @@
           "ServiceRole",
           "Source",
           "SourceVersion",
+          "Tags",
           "TimeoutInMinutes",
           "VpcConfig"
         ]
@@ -12451,6 +12454,10 @@
           "Replicas[Region]/KinesisStreamSpecification"
         ]
       },
+      "removed": [
+        "Replicas[Region]/ReplicaStreamSpecification/ResourcePolicy",
+        "Replicas[Region]/ResourcePolicy"
+      ],
       "granting": {
         "Replicas[Region]/ContributorInsightsSpecification": {
           "create": [
@@ -12758,6 +12765,10 @@
           "KinesisStreamSpecification"
         ]
       },
+      "removed": [
+        "ResourcePolicy",
+        "StreamSpecification/ResourcePolicy"
+      ],
       "granting": {
         "ContributorInsightsSpecification": {
           "create": [
@@ -18675,6 +18686,7 @@
         ]
       },
       "removed": [
+        "AutoTerminationPolicy",
         "ManagedScalingPolicy"
       ],
       "granting": {
@@ -25469,6 +25481,9 @@
           "SplunkDestinationConfiguration"
         ]
       },
+      "removed": [
+        "DeliveryStreamEncryptionConfigurationInput"
+      ],
       "granting": {
         "DeliveryStreamEncryptionConfigurationInput": {
           "give": [
@@ -27395,6 +27410,7 @@
       },
       "removed": [
         "KmsKeyId",
+        "ResourcePolicyDocument",
         "RetentionInDays"
       ],
       "granting": {
@@ -30183,6 +30199,7 @@
               "DBClusterParameterGroupName": "DBClusterParameterGroupName",
               "GlobalClusterIdentifier": "GlobalClusterIdentifier",
               "DBSubnetGroupName": "DBSubnetGroupName",
+              "ReplicationSourceIdentifier": "ReplicationSourceIdentifier",
               "AssociatedRoles[].RoleArn": "AssociatedRoles[]/RoleArn"
             },
             "conditions": {

@@ -76,6 +76,7 @@ class NeptuneOpenCypherDockerNightlyIntegrationTest {
                     .contentType(FORM)
                     .formParam("Action", "DeleteDBCluster")
                     .formParam("DBClusterIdentifier", CLUSTER_ID)
+                    .formParam("SkipFinalSnapshot", "true")
                 .when().post("/")
                 .then()
                     .statusCode(200);

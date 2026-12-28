@@ -207,7 +207,13 @@ public class MemoryDbHandler {
     }
 
     private Response handleDeleteCluster(JsonNode request, String region) {
-        Cluster deleted = service.deleteCluster(text(request, "ClusterName"), region);
+        String name = text(request, "ClusterName");
+        if (text(request, "FinalSnapshotName") != null) {
+            service.getCluster(name, region);
+            throw new AwsException("InvalidParameterValueException", "Floci takes no snapshots of MemoryDB clusters, so"
+                    + " cluster " + name + " was not deleted. Delete it without FinalSnapshotName.", 400);
+        }
+        Cluster deleted = service.deleteCluster(name, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Cluster", clusterNode(deleted));
         return Response.ok(response).build();

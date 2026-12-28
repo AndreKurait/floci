@@ -26,6 +26,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for CodeBuild: {@code AWS::CodeBuild::Project}.
@@ -52,6 +54,9 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
             "buildType", JsonNodeFactory.instance.stringNode("BUILD"),
             "pullRequestBuildPolicy", JsonNodeFactory.instance.objectNode()
                     .put("requiresCommentApproval", "ALL_PULL_REQUESTS"));
+    /** What CreateWebhook is given of a webhook: these, and the scope, which no update changes. */
+    private static final Set<String> WEBHOOK_SETTINGS = Stream.concat(WEBHOOK_DEFAULTS.keySet().stream(),
+            Stream.of("scopeConfiguration")).collect(Collectors.toUnmodifiableSet());
 
     private final CodeBuildJsonHandler codeBuildJsonHandler;
     private final CodeBuildService codeBuild;
@@ -70,6 +75,12 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(PROJECT);
+    }
+
+    /** Which request an update sends for its triggers hangs on the webhook the project has. */
+    @Override
+    public Set<String> requiredParts(String resourceType) {
+        return Set.of("Triggers");
     }
 
     @Override
@@ -213,16 +224,32 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     /**
-     * Requires the request that {@link #applyWebhook} is about to make. The templates do not tell whether the project
-     * still has its webhook, and with that whether one is made, changed or deleted.
+     * Requires the request that {@link #applyWebhook} is about to make, and has the rollback ask for the one that
+     * gives the project its webhook of before back. The templates do not tell whether the project still has it, and
+     * with that whether one is made, changed or deleted.
      */
     private void requireWebhookCall(StackResource r, String name, JsonNode properties, ProvisionContext ctx) {
         JsonNode existing = project(name, ctx.region()).map(Project::getWebhook)
                 .<JsonNode>map(mapper::valueToTree).orElseGet(MissingNode::getInstance);
         webhookCall(name, properties, existing, ctx).ifPresent(call -> {
             ctx.requireUpdateCall(r, "codebuild:" + call.operation(), call.body());
-            if ("CreateWebhook".equals(call.operation())) {
-                ctx.undoneBy(r, "codebuild:DeleteWebhook", named(name));
+            switch (call.operation()) {
+                case "CreateWebhook" -> ctx.undoneBy(r, "codebuild:DeleteWebhook", named(name));
+                case "UpdateWebhook" -> {
+                    ObjectNode former = named(name);
+                    WEBHOOK_DEFAULTS.forEach((setting, byDefault) -> {
+                        if (call.body().has(setting)) {
+                            former.set(setting, existing.hasNonNull(setting) ? existing.get(setting) : byDefault);
+                        }
+                    });
+                    ctx.undoneBy(r, "codebuild:UpdateWebhook", former);
+                }
+                default -> {
+                    ObjectNode former = named(name);
+                    WEBHOOK_SETTINGS.stream().filter(existing::hasNonNull)
+                            .forEach(setting -> former.set(setting, existing.get(setting)));
+                    ctx.undoneBy(r, "codebuild:CreateWebhook", former);
+                }
             }
         });
     }

@@ -33,6 +33,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1332,16 +1333,35 @@ class ElastiCacheCfnProvisionerTest {
     }
 
     @Test
-    void subnetGroupUpdatePassesTheDesiredTags() throws Exception {
+    void subnetGroupUpdateLeavesATagGivenOutsideTheStack() throws Exception {
         CacheSubnetGroup group = mock(CacheSubnetGroup.class);
         when(group.getName()).thenReturn("my-sng");
-        when(cache.modifyCacheSubnetGroup(eq("my-sng"), any(), any(), any())).thenReturn(group);
+        when(cache.modifyCacheSubnetGroup(eq("my-sng"), any(), any())).thenReturn(group);
+        Map<String, String> held = new HashMap<>(Map.of("env", "dev"));
+        String arn = "arn:aws:elasticache:us-east-1:000000000000:subnetgroup:my-sng";
+        when(cache.storedTags(arn)).thenAnswer(call -> new HashMap<>(held));
+        when(cache.addTagsToResource(eq(arn), any(), any())).thenAnswer(call -> {
+            held.putAll(call.getArgument(1));
+            return held;
+        });
+        when(cache.removeTagsFromResource(eq(arn), any(), any())).thenAnswer(call -> {
+            held.keySet().removeAll(call.<List<String>>getArgument(1));
+            return held;
+        });
         StackResource r = resource("AWS::ElastiCache::SubnetGroup", "Sng");
+        String template = "{\"CacheSubnetGroupName\":\"my-sng\",\"Description\":\"d\",\"SubnetIds\":[\"s-1\"],"
+                + "\"Tags\":[%s]}";
 
-        provisioner.provision(r, props("{\"CacheSubnetGroupName\":\"my-sng\",\"Description\":\"d\",\"SubnetIds\":[\"s-1\"]}"),
-                ctx("my-sng"));
+        provisioner.provision(r, props(template.formatted("{\"Key\":\"team\",\"Value\":\"x\"}")), ctx("my-sng"));
+        assertEquals(Map.of("env", "dev", "team", "x"), held);
+        verify(cache).modifyCacheSubnetGroup("my-sng", "d", List.of("s-1"));
+        r.getAttributes().remove(MovedTags.SNAPSHOT_ATTR);
 
-        verify(cache).modifyCacheSubnetGroup("my-sng", "d", List.of("s-1"), Map.of());
+        provisioner.provision(r, props(template.formatted("")), ctx("my-sng"));
+        assertEquals(Map.of("env", "dev"), held);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals(Map.of("env", "dev", "team", "x"), held);
     }
 
     @Test
@@ -1350,12 +1370,11 @@ class ElastiCacheCfnProvisionerTest {
         when(existing.getName()).thenReturn("my-sng");
         when(existing.getDescription()).thenReturn("old-desc");
         when(existing.getSubnetAvailabilityZones()).thenReturn(Map.of("subnet-1", "us-east-1a"));
-        when(existing.getTags()).thenReturn(Map.of("env", "old"));
         when(cache.describeCacheSubnetGroups("my-sng")).thenReturn(List.of(existing));
 
         CacheSubnetGroup modified = mock(CacheSubnetGroup.class);
         when(modified.getName()).thenReturn("my-sng");
-        when(cache.modifyCacheSubnetGroup(eq("my-sng"), eq("new-desc"), eq(List.of("subnet-2")), any()))
+        when(cache.modifyCacheSubnetGroup(eq("my-sng"), eq("new-desc"), eq(List.of("subnet-2"))))
                 .thenReturn(modified);
 
         StackResource r = resource("AWS::ElastiCache::SubnetGroup", "Sng");
@@ -1363,8 +1382,9 @@ class ElastiCacheCfnProvisionerTest {
                 {"CacheSubnetGroupName":"my-sng","Description":"new-desc","SubnetIds":["subnet-2"]}
                 """), ctx("my-sng"));
 
+        assertTrue(provisioner.leavesUndoToTheStack(r));
         assertTrue(provisioner.rollbackUpdate(r));
-        verify(cache).modifyCacheSubnetGroup("my-sng", "old-desc", List.of("subnet-1"), Map.of("env", "old"));
+        verify(cache).modifyCacheSubnetGroup("my-sng", "old-desc", List.of("subnet-1"));
     }
 
     @Test

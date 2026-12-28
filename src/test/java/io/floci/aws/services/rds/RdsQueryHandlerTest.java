@@ -793,10 +793,11 @@ class RdsQueryHandlerTest {
         when(service.getDbInstance("mydb", null)).thenReturn(makeInstance("mydb"));
         doThrow(new AwsException("InvalidParameterCombination",
                 "Cannot delete protected DB Instance, please disable deletion protection and try again.", 400))
-                .when(service).deleteDbInstance("mydb", null, true);
+                .when(service).deleteDbInstance("mydb", null, true, null);
 
         MultivaluedMap<String, String> p = params();
         p.add("DBInstanceIdentifier", "mydb");
+        p.add("SkipFinalSnapshot", "true");
         Response response = handler.handle("DeleteDBInstance", p);
 
         assertEquals(400, response.getStatus());
@@ -1054,6 +1055,7 @@ class RdsQueryHandlerTest {
         handler.handle("DescribeDBInstances", params(), "us-west-2");
         MultivaluedMap<String, String> instanceParams = params();
         instanceParams.add("DBInstanceIdentifier", "mydb");
+        instanceParams.add("SkipFinalSnapshot", "true");
         handler.handle("DeleteDBInstance", instanceParams, "us-west-2");
         handler.handle("ModifyDBInstance", instanceParams, "us-west-2");
         handler.handle("RebootDBInstance", instanceParams, "us-west-2");
@@ -1061,19 +1063,20 @@ class RdsQueryHandlerTest {
         handler.handle("DescribeDBClusters", params(), "us-west-2");
         MultivaluedMap<String, String> clusterParams = params();
         clusterParams.add("DBClusterIdentifier", "mycluster");
+        clusterParams.add("FinalDBSnapshotIdentifier", "last");
         handler.handle("DeleteDBCluster", clusterParams, "us-west-2");
         handler.handle("ModifyDBCluster", clusterParams, "us-west-2");
 
         verify(service).listDbInstances(null, "us-west-2");
         verify(service).getDbInstance("mydb", "us-west-2");
-        verify(service).deleteDbInstance("mydb", "us-west-2", true);
+        verify(service).deleteDbInstance("mydb", "us-west-2", true, null);
         verify(service).modifyDbInstance(
                 eq("mydb"), isNull(), isNull(), isNull(), anyList(), isNull(), eq("us-west-2"), isNull(),
                 any(DbInstanceSettings.class), isNull(), any(DbInstanceScalingChanges.class), isNull(), isNull());
         verify(service).rebootDbInstance("mydb", "us-west-2");
         verify(service).listDbClusters(null, "us-west-2");
         verify(service, times(2)).getDbCluster("mycluster", "us-west-2");
-        verify(service).deleteDbCluster("mycluster", "us-west-2", true);
+        verify(service).deleteDbCluster("mycluster", "us-west-2", true, "last", false);
         verify(service).modifyDbCluster("mycluster", null, null,
                 null, null, null, null, null, null, false, false, "us-west-2", null);
     }
@@ -3156,9 +3159,11 @@ class RdsQueryHandlerTest {
         when(service.restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(),
                 any(), any(), any(), any(), any(), any(), any(), isNull(), isNull())).thenReturn(makeInstance("restored"));
         when(service.restoreDbClusterFromSnapshot(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(makeCluster("restored"));
+                any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any()))
+                .thenReturn(makeCluster("restored"));
         when(service.restoreDbClusterToPointInTime(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(makeCluster("restored"));
+                any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any()))
+                .thenReturn(makeCluster("restored"));
         for (String invalid : List.of("yes", "", "not-a-boolean")) {
             MultivaluedMap<String, String> p = params();
             p.putSingle("DBInstanceIdentifier", "restored");
@@ -3238,10 +3243,10 @@ class RdsQueryHandlerTest {
         Boolean enabled = value == null ? null : Boolean.parseBoolean(value);
         when(service.restoreDbClusterFromSnapshot(eq("restored"), eq("snapshot"), eq("aurora-postgresql"),
                 isNull(), isNull(), isNull(), isNull(), isNull(), eq(List.of()), eq(enabled), isNull(),
-                eq(false), eq(Map.of()), isNull())).thenReturn(makeCluster("restored"));
+                eq(false), eq(Map.of()), isNull(), isNull())).thenReturn(makeCluster("restored"));
         when(service.restoreDbClusterToPointInTime(eq("restored"), eq("source"), isNull(), isNull(),
                 isNull(), eq(true), isNull(), isNull(), isNull(), eq(enabled), isNull(),
-                eq(false), eq(Map.of()), isNull())).thenReturn(makeCluster("restored"));
+                eq(false), eq(Map.of()), isNull(), isNull())).thenReturn(makeCluster("restored"));
         MultivaluedMap<String, String> p = params();
         p.putSingle("DBClusterIdentifier", "restored");
         p.putSingle("SnapshotIdentifier", "snapshot");
@@ -3252,12 +3257,12 @@ class RdsQueryHandlerTest {
 
         assertEquals(200, handler.handle("RestoreDBClusterFromSnapshot", p).getStatus());
         verify(service).restoreDbClusterFromSnapshot("restored", "snapshot", "aurora-postgresql",
-                null, null, null, null, null, List.of(), enabled, null, false, Map.of(), null);
+                null, null, null, null, null, List.of(), enabled, null, false, Map.of(), null, null);
         p.putSingle("SourceDBClusterIdentifier", "source");
         p.putSingle("UseLatestRestorableTime", "true");
         assertEquals(200, handler.handle("RestoreDBClusterToPointInTime", p).getStatus());
         verify(service).restoreDbClusterToPointInTime("restored", "source", null, null, null, true,
-                null, null, null, enabled, null, false, Map.of(), null);
+                null, null, null, enabled, null, false, Map.of(), null, null);
     }
 
     @Test

@@ -28,6 +28,9 @@ public class DbCluster {
     /** The DB instances that are read replicas of this Multi-AZ DB cluster. */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private List<String> readReplicaIdentifiers = new ArrayList<>();
+    /** The ARN of the DB instance or DB cluster that the cluster is a read replica of, null for any other. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String replicationSourceIdentifier;
     // The member that holds the writer role. Null on a cluster persisted before the role was
     // modelled, in which case the first member is the writer, as it always was reported.
     private String clusterWriterIdentifier;
@@ -81,6 +84,9 @@ public class DbCluster {
     private boolean storageEncrypted;
     private int backupRetentionPeriod = 1;
     private boolean deletionProtection;
+    /** The final snapshot that a delete took before it failed: the next delete that names it keeps it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String finalSnapshotTaken;
     private boolean copyTagsToSnapshot;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
     private String kmsKeyId;
@@ -213,6 +219,11 @@ public class DbCluster {
     public void setReadReplicaIdentifiers(List<String> readReplicaIdentifiers) {
         this.readReplicaIdentifiers = readReplicaIdentifiers != null
                 ? new ArrayList<>(readReplicaIdentifiers) : new ArrayList<>();
+    }
+
+    public String getReplicationSourceIdentifier() { return replicationSourceIdentifier; }
+    public void setReplicationSourceIdentifier(String replicationSourceIdentifier) {
+        this.replicationSourceIdentifier = replicationSourceIdentifier;
     }
 
     public String getDbSubnetGroupName() { return dbSubnetGroupName; }
@@ -429,4 +440,7 @@ public class DbCluster {
     public void setDbClusterInstanceClass(String dbClusterInstanceClass) {
         this.dbClusterInstanceClass = dbClusterInstanceClass;
     }
+
+    public String getFinalSnapshotTaken() { return finalSnapshotTaken; }
+    public void setFinalSnapshotTaken(String finalSnapshotTaken) { this.finalSnapshotTaken = finalSnapshotTaken; }
 }
