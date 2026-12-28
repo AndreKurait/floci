@@ -40,18 +40,23 @@ final class ClientSecrets {
         return isOneOf(of(client), presented);
     }
 
+    /** Refuses a request without a secret hash, unless {@code client} has no secret. */
+    static void requireHashSent(UserPoolClient client, String secretHash) {
+        if (has(client) && (secretHash == null || secretHash.isBlank())) {
+            throw new AwsException("NotAuthorizedException", "Client " + client.getClientId()
+                    + " is configured with secret but SECRET_HASH was not received", 400);
+        }
+    }
+
     /**
      * Refuses a request for {@code username} whose {@code secretHash} was not made with a secret of {@code client}. A
      * client without a secret needs none.
      */
     static void requireHash(UserPoolClient client, String secretHash, String username) {
+        requireHashSent(client, secretHash);
         List<String> secrets = of(client);
         if (secrets.isEmpty()) {
             return;
-        }
-        if (secretHash == null || secretHash.isBlank()) {
-            throw new AwsException("NotAuthorizedException", "Client " + client.getClientId()
-                    + " is configured with secret but SECRET_HASH was not received", 400);
         }
         String message = username + client.getClientId();
         if (!isOneOf(secrets.stream().map(secret -> hash(secret, message)).toList(), secretHash)) {
