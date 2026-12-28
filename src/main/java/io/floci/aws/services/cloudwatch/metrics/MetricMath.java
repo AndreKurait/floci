@@ -28,6 +28,7 @@ final class MetricMath {
     private static final int MAX_SERIES_POINTS = 100800;
     private static final long MAX_GENERATED_POINTS = 10L * MAX_SERIES_POINTS;
     private static final String BAND = "ANOMALY_DETECTION_BAND";
+    private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^");
     private static final Pattern BAND_EXPRESSION = Pattern.compile("\\s*" + BAND + "\\s*\\(");
     private final Map<String, MetricDataQuery> queries = new LinkedHashMap<>();
     private final Map<String, Node> expressions = new HashMap<>();
@@ -162,6 +163,12 @@ final class MetricMath {
         return query.metricStat();
     }
 
+    private List<Node> metricsWith(String part) {
+        return queries.values().stream()
+                .filter(query -> query.metricStat() != null && query.id().contains(part))
+                .<Node>map(query -> new Reference(query.id())).toList();
+    }
+
     /** What an expression yields: a scalar, which has no period, a time series, or an array of time series. */
     private record Shape(Integer period, int depth, boolean array) {
         Shape {
@@ -200,7 +207,7 @@ final class MetricMath {
             return scalar == null ? samples.getOrDefault(time, 0.0) : scalar;
         }
 
-        Value combine(char operator, Value other) {
+        Value combine(String operator, Value other) {
             if (!array.isEmpty()) {
                 return array(array.stream().map(series -> series.combine(operator, other)).toList());
             }
@@ -223,14 +230,28 @@ final class MetricMath {
         }
     }
 
-    private static double calculate(char operator, double left, double right) {
+    private static double calculate(String operator, double left, double right) {
         return switch (operator) {
-            case '+' -> left + right;
-            case '-' -> left - right;
-            case '*' -> left * right;
-            case '/' -> right == 0 ? Double.NaN : left / right;
-            case '^' -> Math.pow(left, right);
-            default -> throw invalid("Unsupported arithmetic operator.");
+            case "+" -> left + right;
+            case "-" -> left - right;
+            case "*" -> left * right;
+            case "/" -> right == 0 ? Double.NaN : left / right;
+            case "^" -> Math.pow(left, right);
+            default -> Double.isNaN(left) || Double.isNaN(right) ? Double.NaN : holds(operator, left, right) ? 1 : 0;
+        };
+    }
+
+    private static boolean holds(String operator, double left, double right) {
+        return switch (operator) {
+            case "==" -> left == right;
+            case "!=" -> left != right;
+            case "<=" -> left <= right;
+            case ">=" -> left >= right;
+            case "<" -> left < right;
+            case ">" -> left > right;
+            case "AND" -> left != 0 && right != 0;
+            case "OR" -> left != 0 || right != 0;
+            default -> throw invalid("Unsupported operator.");
         };
     }
 
@@ -267,10 +288,15 @@ final class MetricMath {
         }
     }
 
-    private record Binary(char operator, Node left, Node right) implements Node {
+    private record Binary(String operator, Node left, Node right) implements Node {
         @Override
         public Shape shape(MetricMath plan, Set<String> visiting) {
-            return plan.nodeShape(left, visiting).combine(plan.nodeShape(right, visiting));
+            Shape first = plan.nodeShape(left, visiting);
+            Shape second = plan.nodeShape(right, visiting);
+            if (!ARITHMETIC.contains(operator) && (first.array() || second.array())) {
+                throw invalid(operator + " takes single time series and scalars only.");
+            }
+            return first.combine(second);
         }
 
         @Override
@@ -346,6 +372,70 @@ final class MetricMath {
                 }
             }
             return evaluation.charge(Value.array(series));
+        }
+    }
+
+    /** METRICS(): the metrics of the request, without its expressions, whose ID contains {@code part}. */
+    private record Metrics(String part) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            List<Node> metrics = plan.metricsWith(part);
+            if (metrics.isEmpty()) {
+                throw invalid("METRICS(\"" + part + "\") matches no metric of the request.");
+            }
+            return plan.nodeShape(new SeriesArray(metrics), visiting);
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            return new SeriesArray(evaluation.metricsWith(part)).evaluate(evaluation);
+        }
+    }
+
+    /**
+     * IF(condition, then, otherwise): a value for each data point of the condition, or, when the condition is a scalar,
+     * the whole series it chooses. A value that is missing in a chosen series is 0, except beside a scalar
+     * {@code then}, where AWS drops the data point. Without {@code otherwise} the data points for which the condition is
+     * false are dropped.
+     */
+    private record If(Node condition, Node then, Node otherwise) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            Shape shape = plan.nodeShape(condition, visiting);
+            boolean chooses = shape.period() == null;
+            for (Node node : otherwise == null ? List.of(then) : List.of(then, otherwise)) {
+                Shape value = plan.nodeShape(node, visiting);
+                if (shape.array() || value.array()) {
+                    throw invalid("IF takes single time series and scalars only.");
+                }
+                if (chooses && value.period() == null) {
+                    throw invalid("IF with a scalar as its condition takes time series as its values.");
+                }
+                shape = shape.combine(value);
+            }
+            return shape;
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            Value decides = condition.evaluate(evaluation);
+            Value chosen = then.evaluate(evaluation);
+            Value other = otherwise == null ? null : otherwise.evaluate(evaluation);
+            if (decides.scalar() != null) {
+                Value series = decides.scalar() != 0 ? chosen : other;
+                return series == null || Double.isNaN(decides.scalar()) ? Value.series(Map.of()) : series;
+            }
+            Map<Instant, Double> result = new HashMap<>();
+            decides.samples().forEach((time, decision) -> {
+                Value source = decision != 0 ? chosen : other;
+                boolean dropped = source == null || (source == other && chosen.scalar() != null
+                        && other.scalar() == null && !other.samples().containsKey(time));
+                double value = dropped ? Double.NaN : source.at(time);
+                if (Double.isFinite(value)) {
+                    result.put(time, value);
+                }
+            });
+            return evaluation.charge(Value.series(result));
         }
     }
 
@@ -471,6 +561,10 @@ final class MetricMath {
             return MetricMath.this.metric(id);
         }
 
+        List<Node> metricsWith(String part) {
+            return MetricMath.this.metricsWith(part);
+        }
+
         int fillPeriod(Fill fill) {
             return fillPeriods.get(fill);
         }
@@ -537,6 +631,8 @@ final class MetricMath {
     }
 
     private static final class Parser {
+        /** The longer ones first, because "<" begins "<=", too. */
+        private static final List<String> COMPARISONS = List.of("==", "!=", "<=", ">=", "<", ">");
         private final String text;
         private int position;
         private int depth;
@@ -547,10 +643,36 @@ final class MetricMath {
         }
 
         Node parse() {
-            Node result = BAND_EXPRESSION.matcher(text).lookingAt() ? band() : sum();
+            Node result = BAND_EXPRESSION.matcher(text).lookingAt() ? band() : expression();
             whitespace();
             if (position != text.length()) {
                 throw invalid("Unsupported metric expression near offset " + position);
+            }
+            return result;
+        }
+
+        private Node expression() {
+            Node result = conjunction();
+            while (take("||") || takeWord("OR")) {
+                result = node(new Binary("OR", result, conjunction()));
+            }
+            return result;
+        }
+
+        private Node conjunction() {
+            Node result = comparison();
+            while (take("&&") || takeWord("AND")) {
+                result = node(new Binary("AND", result, comparison()));
+            }
+            return result;
+        }
+
+        private Node comparison() {
+            Node result = sum();
+            for (String operator : COMPARISONS) {
+                if (take(operator)) {
+                    return node(new Binary(operator, result, sum()));
+                }
             }
             return result;
         }
@@ -559,9 +681,9 @@ final class MetricMath {
             Node result = product();
             while (true) {
                 if (take('+')) {
-                    result = node(new Binary('+', result, product()));
+                    result = node(new Binary("+", result, product()));
                 } else if (take('-')) {
-                    result = node(new Binary('-', result, product()));
+                    result = node(new Binary("-", result, product()));
                 } else {
                     return result;
                 }
@@ -572,9 +694,9 @@ final class MetricMath {
             Node result = unary();
             while (true) {
                 if (take('*')) {
-                    result = node(new Binary('*', result, unary()));
+                    result = node(new Binary("*", result, unary()));
                 } else if (take('/')) {
-                    result = node(new Binary('/', result, unary()));
+                    result = node(new Binary("/", result, unary()));
                 } else {
                     return result;
                 }
@@ -590,10 +712,10 @@ final class MetricMath {
                     return unary();
                 }
                 if (take('-')) {
-                    return node(new Binary('-', node(new Constant(0)), unary()));
+                    return node(new Binary("-", node(new Constant(0)), unary()));
                 }
                 Node result = primary();
-                return take('^') ? node(new Binary('^', result, unary())) : result;
+                return take('^') ? node(new Binary("^", result, unary())) : result;
             } finally {
                 depth--;
             }
@@ -601,14 +723,14 @@ final class MetricMath {
 
         private Node primary() {
             if (take('(')) {
-                Node result = sum();
+                Node result = expression();
                 require(')');
                 return result;
             }
             if (take('[')) {
                 List<Node> elements = new ArrayList<>();
                 do {
-                    elements.add(sum());
+                    elements.add(expression());
                 } while (take(','));
                 require(']');
                 return node(new SeriesArray(List.copyOf(elements)));
@@ -642,9 +764,19 @@ final class MetricMath {
                 if ("FILL".equals(identifier)) {
                     return fill();
                 }
+                if ("IF".equals(identifier)) {
+                    return choice();
+                }
+                if ("METRICS".equals(identifier)) {
+                    String part = take(')') ? "" : string();
+                    if (!part.isEmpty()) {
+                        require(')');
+                    }
+                    return node(new Metrics(part));
+                }
                 for (Statistic statistic : Statistic.values()) {
                     if (statistic.name().equals(identifier)) {
-                        Node input = sum();
+                        Node input = expression();
                         require(')');
                         return node(new Aggregation(statistic, input));
                     }
@@ -663,7 +795,7 @@ final class MetricMath {
         private Node band() {
             identifier();
             require('(');
-            Node series = sum();
+            Node series = expression();
             if (take(',') && !(sum() instanceof Constant(double width) && width > 0)) {
                 throw invalid(BAND + " takes a positive number of standard deviations.");
             }
@@ -671,8 +803,17 @@ final class MetricMath {
             return node(new Band(series));
         }
 
+        private Node choice() {
+            Node condition = expression();
+            require(',');
+            Node then = expression();
+            Node otherwise = take(',') ? expression() : null;
+            require(')');
+            return node(new If(condition, then, otherwise));
+        }
+
         private Node fill() {
-            Node series = sum();
+            Node series = expression();
             require(',');
             for (FillMode mode : List.of(FillMode.REPEAT, FillMode.LINEAR)) {
                 int start = position;
@@ -688,9 +829,22 @@ final class MetricMath {
                 }
                 position = start;
             }
-            Node filler = sum();
+            Node filler = expression();
             require(')');
             return node(new Fill(series, FillMode.CONSTANT, filler));
+        }
+
+        /** A string of at least one character, in single or double quotes. */
+        private String string() {
+            whitespace();
+            char quote = position < text.length() ? text.charAt(position) : ' ';
+            int end = quote == '"' || quote == '\'' ? text.indexOf(quote, position + 1) : -1;
+            if (end <= position + 1) {
+                throw invalid("Expected a string in quotes near offset " + position);
+            }
+            String value = text.substring(position + 1, end);
+            position = end + 1;
+            return value;
         }
 
         private String identifier() {
@@ -726,6 +880,20 @@ final class MetricMath {
                 return true;
             }
             return false;
+        }
+
+        private boolean take(String value) {
+            whitespace();
+            boolean found = text.startsWith(value, position);
+            position += found ? value.length() : 0;
+            return found;
+        }
+
+        private boolean takeWord(String word) {
+            whitespace();
+            int after = position + word.length();
+            return (after >= text.length() || !(Character.isLetterOrDigit(text.charAt(after)) || text.charAt(after) == '_'))
+                    && take(word);
         }
 
         private void require(char value) {
