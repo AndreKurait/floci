@@ -165,7 +165,8 @@ class CloudWatchInsightRuleSdkIntegrationTest {
         String name = name("stored");
         String definition = definition("/example/stored", "5");
         for (String stored : List.of(definition.replace("\"JSON\"", "\"CLF\""),
-                definition.replace("\"StartsWith\"", "\"NotIn\""))) {
+                definition.replace("\"Count\"", "\"Sum\"")
+                        .replace("\"Filters\"", "\"ValueOf\":\"$.bytes\",\"Filters\""))) {
             put(client, name, stored, Map.of());
             assertEquals(stored, rule(client, name).definition());
             assertNoReport(client, name);
