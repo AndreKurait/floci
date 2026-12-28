@@ -1194,6 +1194,7 @@ class SqsCfnProvisionerTest {
         props.putArray("Tags")
                 .add(mapper.createObjectNode().put("Key", "env").put("Value", "staging"));
 
+        TagFixtures.gave(r, "owner");
         provisioner.provision(r, props, updateCtx("http://q/orders"));
 
         verify(sqs).untagQueue("http://q/orders", List.of("owner"), "us-east-1");
@@ -1209,11 +1210,11 @@ class SqsCfnProvisionerTest {
                 .thenReturn(new HashMap<>(Map.of("env", "prod", "owner", "alice")));
         StackResource r = resource("AWS::SQS::Queue", "Orders");
         r.setAttributes(new HashMap<>(Map.of("QueueName", "orders")));
+        TagFixtures.gave(r, "env", "owner");
         ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
 
         provisioner.provision(r, props, updateCtx("http://q/orders"));
 
-        // Order is not part of the contract: staleTagKeys walks a HashMap's key set.
         verify(sqs).untagQueue(eq("http://q/orders"),
                 argThat(keys -> keys.size() == 2 && keys.containsAll(List.of("env", "owner"))),
                 eq("us-east-1"));
