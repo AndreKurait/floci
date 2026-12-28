@@ -231,7 +231,7 @@ from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_query_services import client_of
 from regen_rest_routes import scopes as rest_scopes
 from request_shapes import reached, referred
-from served_namespaces import reference_namespaces
+from served_namespaces import UNLISTED_SERVED, reference_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
@@ -250,7 +250,7 @@ PARTIAL_NAMESPACES = {
 # Namespaces whose operations list a tagging action but are not read here yet, each with why.
 # `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
 # one added since the file was generated.
-NOT_COVERED: dict[str, str] = {}
+NOT_COVERED: dict[str, str] = dict(UNLISTED_SERVED)
 
 # The IAM namespaces whose operations this file reads: every one AWS's Service Reference lists
 # (`reference_namespaces`), whether Floci serves it or not, but those `NOT_COVERED` names, so a service Floci adds finds

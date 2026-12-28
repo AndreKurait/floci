@@ -80,3 +80,7 @@ def test_the_served_namespaces_are_those_the_catalog_serves():
     served = s.served_namespaces()
     assert {"sqs", "s3", "s3express", "s3-object-lambda", "cloudwatch", "iot", "dynamodb"} <= set(served)
     assert "monitoring" not in served
+
+
+def test_each_served_name_the_service_reference_does_not_have_says_why():
+    assert set(s.served_namespaces()) - set(s.reference_namespaces()) == set(s.UNLISTED_SERVED)

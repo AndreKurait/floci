@@ -625,7 +625,7 @@ from regen_rest_routes import routed_models
 from regen_rest_routes import routed_routes
 from regen_rest_routes import routed_sources
 from regen_rest_routes import scopes as rest_scopes
-from served_namespaces import reference_namespaces
+from served_namespaces import UNLISTED_SERVED, reference_namespaces
 from request_shapes import load_model as load_service_model
 from request_shapes import reached, referred
 
@@ -1332,6 +1332,7 @@ GUIDE_VARIABLES = {"partition": "Partition", "region": "Region", "account-id": "
 
 # Namespaces whose resources are not read yet, and why.
 NOT_COVERED: dict[str, str] = {
+    **UNLISTED_SERVED,
     "execute-api": "its requests are calls to an API: an @connections call is authorized as "
                    "execute-api:ManageConnections on the call's own ARN, which iam-authorized-actions.json gives "
                    "(executeApiInvocation), and the Service Reference gives its three operations no action",

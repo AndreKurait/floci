@@ -126,7 +126,7 @@ from regen_iam_authorized_actions import fetch_references
 from regen_partitions import resolve_botocore_data
 from regen_query_services import client_of, load_model, versioned_models
 from regen_rest_routes import scopes as rest_scopes
-from served_namespaces import reference_namespaces
+from served_namespaces import UNLISTED_SERVED, reference_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-passed-roles.json"
@@ -136,7 +136,7 @@ SERVICE_SUFFIX = ".amazonaws.com"
 # Namespaces whose operations list iam:PassRole but are not read here yet, each with why.
 # `PassedRoleNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
 # one added since the file was generated.
-NOT_COVERED: dict[str, str] = {}
+NOT_COVERED: dict[str, str] = dict(UNLISTED_SERVED)
 
 # The IAM namespaces whose operations this file reads: every one the Service Reference lists (`reference_namespaces`),
 # whether Floci serves it or not, so the roles a service's requests pass are there when Floci adds the service, but

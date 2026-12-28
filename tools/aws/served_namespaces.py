@@ -24,6 +24,12 @@ REFERENCE_NAMESPACES = REPO_ROOT / "src/main/resources/aws/iam-service-namespace
 AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
 REST_ROUTES = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 
+# The names Floci's clients sign with that the Service Reference does not have, each with why no table reads it.
+UNLISTED_SERVED: dict[str, str] = {
+    "codedeploy-commands": "the Service Reference does not list it: the CodeDeploy agent signs its default commands "
+                           "with it, which are decided by the instance its credentials are of, not by a policy",
+}
+
 # A `descriptor(` call: not the method's own declaration, `ServiceDescriptor descriptor(`.
 DESCRIPTOR_CALL_RE = re.compile(r"(?<!ServiceDescriptor )\bdescriptor\(")
 # A `Set.of(...)` argument holding no call of its own.
