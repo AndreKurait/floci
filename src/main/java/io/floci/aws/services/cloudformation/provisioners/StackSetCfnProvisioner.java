@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.StackSetService;
@@ -18,6 +19,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -35,16 +37,24 @@ import java.util.Set;
  * {@code Ref} and {@code Fn::GetAtt StackSetId} return the stack set's id. An update applies the template,
  * parameters and settings to every instance, deploys to targets the template adds and removes the instances
  * of the targets and Regions it drops; deleting the resource deletes every instance and then the stack set.
+ * An update of the instances alone leaves the stack set as it is, unless its template is given by a URL, which
+ * may have another one by then: the type's published handler sends no {@code UpdateStackSet} for it either.
  *
  * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudformation-stackset.html">AWS::CloudFormation::StackSet</a>
+ * @see <a href="https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-cloudformation/blob/7245f76daea80cbd14a8ebdb9abaa4a3751c0245/aws-cloudformation-stackset/src/main/java/software/amazon/cloudformation/stackset/util/Comparator.java">Comparator.isStackSetConfigEquals</a>
  */
 @ApplicationScoped
 public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String STACK_SET = "AWS::CloudFormation::StackSet";
     private static final String SERVICE_MANAGED = "SERVICE_MANAGED";
+    private static final String UPDATE = "cloudformation:UpdateStackSet";
+    /** What an update changes without a request that updates the stack set itself. */
+    private static final String[] NOT_OF_THE_SET = {"StackInstancesGroup", "OperationPreferences", "CallAs"};
     private static final String CREATE_INSTANCES = "cloudformation:CreateStackInstances";
     private static final String DELETE_INSTANCES = "cloudformation:DeleteStackInstances";
+    /** Marks the snapshot of an update that changed the instances and not the stack set. */
+    private static final String INSTANCES_ALONE = "instancesAlone";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final CreateOnlyInputs CREATE_ONLY_INPUTS =
             new CreateOnlyInputs("__FlociStackSetInputs", "__FlociStackSetPriorInputs");
@@ -77,9 +87,9 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", "StackSetName is required for AWS::CloudFormation::StackSet", 400);
         }
         StackSetService stackSets = stackSetService.get();
+        String templateUrl = ctx.resolveOptional(props, "TemplateURL");
         String templateBody = cfnService.get().resolveTemplateBody(
-                ctx.resolveOptional(props, "TemplateBody"), ctx.resolveOptional(props, "TemplateURL"),
-                ctx.region());
+                ctx.resolveOptional(props, "TemplateBody"), templateUrl, ctx.region());
         Map<String, String> parameters = resolveParameters(props, ctx);
         List<String> capabilities = ctx.resolveStringList(props, "Capabilities");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
@@ -141,6 +151,12 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                     }
                     return;
                 }
+                boolean updatesSet = templateUrl != null || !ctx.leavesAllBut(STACK_SET, props, NOT_OF_THE_SET);
+                if (updatesSet) {
+                    // It writes the template, the roles and the settings whichever of them changed, so the right to
+                    // tag is not enough for a change of the tags.
+                    access.requireAction(UPDATE, UPDATE, updateOf(stackSet, templateUrl, tags), ctx.region());
+                }
                 boolean serviceManaged = SERVICE_MANAGED.equals(stackSet.getPermissionModel());
                 Map<String, Set<String>> deployed = deployedTargets(stackSets, name, serviceManaged);
                 Map<String, Set<String>> wanted = wantedTargets(groups, serviceManaged);
@@ -156,13 +172,23 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                 ObjectNode snapshot = MAPPER.createObjectNode().put("account", ctx.accountId()).put("region", ctx.region());
                 snapshot.set("stackSet", MAPPER.valueToTree(stackSet));
                 snapshot.set("targets", MAPPER.valueToTree(deployed));
+                if (updatesSet) {
+                    ObjectNode former = ctx.priorValues();
+                    ctx.undoneBy(r, CfnHandlerAccess.request(UPDATE, UPDATE), updateOf(stackSet,
+                            former == null ? null : JsonNodes.asText(former.path("TemplateURL"), null),
+                            stackSet.getTags()));
+                } else {
+                    snapshot.put(INSTANCES_ALONE, true);
+                }
                 r.getAttributes().put(CfnRollback.STACK_SET_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-                requireSuccess(stackSets.updateStackSetResource(name, templateBody, parameters, capabilities,
-                        given, description,
-                        optionalBoolean(autoDeployment, "Enabled", ctx),
-                        optionalBoolean(autoDeployment, "RetainStacksOnAccountRemoval", ctx),
-                        optionalBoolean(props.path("ManagedExecution"), "Active", ctx),
-                        administrationRoleArn, executionRoleName, preferences));
+                if (updatesSet) {
+                    requireSuccess(stackSets.updateStackSetResource(name, templateBody, parameters, capabilities,
+                            given, description,
+                            optionalBoolean(autoDeployment, "Enabled", ctx),
+                            optionalBoolean(autoDeployment, "RetainStacksOnAccountRemoval", ctx),
+                            optionalBoolean(props.path("ManagedExecution"), "Active", ctx),
+                            administrationRoleArn, executionRoleName, preferences));
+                }
                 createInstances(stackSets, name, groups, preferences);
                 removeTargets(stackSets, name, serviceManaged, dropped, preferences);
                 setIdentity(r, stackSet);
@@ -259,11 +285,14 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
                         removeTargets(stackSets, name, serviceManaged,
                                 without(deployedTargets(stackSets, name, serviceManaged),
                                         wantedTargets(groups, serviceManaged)), null);
-                        requireSuccess(stackSets.updateStackSetResource(name, prior.getTemplateBody(),
-                                prior.getParameters(), prior.getCapabilities(), prior.getTags(), prior.getDescription(),
-                                serviceManaged ? prior.isAutoDeploymentEnabled() : null,
-                                prior.isRetainStacksOnAccountRemoval(), prior.isManagedExecutionActive()));
-                        stackSets.restoreRoles(name, prior.getAdministrationRoleArn(), prior.getExecutionRoleName());
+                        if (!snapshot.has(INSTANCES_ALONE)) {
+                            requireSuccess(stackSets.updateStackSetResource(name, prior.getTemplateBody(),
+                                    prior.getParameters(), prior.getCapabilities(), prior.getTags(),
+                                    prior.getDescription(), serviceManaged ? prior.isAutoDeploymentEnabled() : null,
+                                    prior.isRetainStacksOnAccountRemoval(), prior.isManagedExecutionActive()));
+                            stackSets.restoreRoles(name, prior.getAdministrationRoleArn(),
+                                    prior.getExecutionRoleName());
+                        }
                         createInstances(stackSets, name, groups, null);
                     });
                 });
@@ -354,6 +383,17 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
 
     private static ObjectNode ofStackSet(StackSet stackSet) {
         return MAPPER.createObjectNode().put("StackSetName", stackSet.getStackSetId());
+    }
+
+    /** What a policy's condition may read of the request that updates the stack set. */
+    private static ObjectNode updateOf(StackSet stackSet, String templateUrl, Map<String, String> tags) {
+        ObjectNode request = ofStackSet(stackSet);
+        if (templateUrl != null) {
+            request.put("TemplateURL", templateUrl);
+        }
+        ArrayNode given = request.putArray("Tags");
+        tags.forEach((key, value) -> given.addObject().put("Key", key).put("Value", value));
+        return request;
     }
 
     /** Deletes the instances of {@code dropped}, the targets and Regions the template no longer names. */

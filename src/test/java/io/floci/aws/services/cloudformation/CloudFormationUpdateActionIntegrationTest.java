@@ -13,6 +13,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Map;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -56,6 +58,51 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
 
         deploy("UpdateStack", caller(STACKS_ONLY, PASS), stackSet("SNS::Topic"), "UPDATE_COMPLETE");
         deleteStack(root);
+    }
+
+    /** The request that gives a stack set other tags writes its template, its roles and its settings, too. */
+    @Test
+    void aStackSetGetsOtherTagsOnlyFromWhoMayUpdateIt() {
+        String update = "cloudformation:UpdateStackSet";
+        String notRed = """
+                {"Effect": "Deny", "Action": "%s", "Resource": "*",
+                 "Condition": {"StringEquals": {"aws:RequestTag/team": "red"}}}""".formatted(update);
+        deploy("CreateStack", root, stackSet("SQS::Queue"), "CREATE_COMPLETE");
+
+        assertUpdateRefused(stackSet("SQS::Queue", team("blue")), update, statement("Deny", update, "*"));
+        assertUpdateRefused(stackSet("SQS::Queue", team("red")), update, notRed);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, PASS, notRed), stackSet("SQS::Queue", team("blue")),
+                "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private static String team(String value) {
+        return ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"" + value + "\"}]";
+    }
+
+    @Test
+    void theInstancesOfAStackSetChangeWithoutAnUpdateOfTheStackSet() {
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
+                policyOf(statement("Allow", "*", "*")));
+        deploy("CreateStack", root, stackSet("SQS::Queue", inRegions("\"us-east-1\"")), "CREATE_COMPLETE");
+        String owner = auth(account, "cloudformation");
+        EnforcementFixtures.query(port(), owner, "UpdateStackSet", "StackSetName", "set-" + suffix,
+                "UsePreviousTemplate", "true", "Description", "outside").statusCode(200);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, PASS, statement("Deny", "cloudformation:UpdateStackSet", "*")),
+                stackSet("SQS::Queue", inRegions("\"us-east-1\", \"eu-west-1\"")), "UPDATE_COMPLETE");
+
+        EnforcementFixtures.query(port(), owner, "ListStackInstances", "StackSetName", "set-" + suffix)
+                .statusCode(200).body(containsString("<Region>eu-west-1</Region>"));
+        EnforcementFixtures.query(port(), owner, "DescribeStackSet", "StackSetName", "set-" + suffix)
+                .statusCode(200).body(containsString("<Description>outside</Description>"));
+        deleteStack(root);
+    }
+
+    private String inRegions(String regions) {
+        return ", \"StackInstancesGroup\": [{\"DeploymentTargets\": {\"Accounts\": [\"" + account
+                + "\"]}, \"Regions\": [" + regions + "]}]";
     }
 
     /** A project has no action for its tags alone: the update of the project writes them. */
@@ -191,10 +238,14 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
     }
 
     private String stackSet(String type) {
+        return stackSet(type, "");
+    }
+
+    private String stackSet(String type, String more) {
         return """
                 {"Resources": {"Set": {"Type": "AWS::CloudFormation::StackSet", "Properties": {
                   "StackSetName": "set-%s", "PermissionModel": "SELF_MANAGED",
-                  "TemplateBody": "{\\"Resources\\": {\\"Made\\": {\\"Type\\": \\"AWS::%s\\"}}}"}}}}"""
-                .formatted(suffix, type);
+                  "TemplateBody": "{\\"Resources\\": {\\"Made\\": {\\"Type\\": \\"AWS::%s\\"}}}"%s}}}}"""
+                .formatted(suffix, type, more);
     }
 }

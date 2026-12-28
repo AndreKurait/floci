@@ -120,6 +120,28 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 stackSet("[\"us-east-1\"]"), stackSet("[\"us-east-1\", \"eu-west-1\"]"));
     }
 
+    /** The instances alone are put back without an update of the stack set, and its tags are not. */
+    @Test
+    void aStackSetIsPutBackOnlyByWhoMayUpdateIt() {
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
+                policyOf(ALL));
+        String update = "cloudformation:UpdateStackSet";
+        String untag = "cloudformation:UntagResource";
+        String one = stackSet("[\"us-east-1\"]");
+        deploy("CreateStack", root, one, "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", "cloudformation:DeleteStackInstances", "*")),
+                stackSet("[\"us-east-1\", \"eu-west-1\"]"), "cloudformation:DeleteStackInstances");
+        continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), one.replace("\"PermissionModel\"",
+                "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}], \"PermissionModel\""), untag);
+        continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
     private String stackSet(String regions) {
         return resource("AWS::CloudFormation::StackSet", """
                 "StackSetName": "set-%s", "PermissionModel": "SELF_MANAGED",

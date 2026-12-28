@@ -22,12 +22,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -37,6 +39,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -141,6 +144,68 @@ class StackSetCfnProvisionerTest {
         assertEquals(List.of("cloudformation:CreateStackInstances", "cloudformation:DeleteStackInstances"),
                 asked(provisioned(), inRegions("eu-west-1"), SET_ID));
         assertEquals(List.of("cloudformation:DeleteStackInstances"), asked(provisioned(), properties(), SET_ID));
+    }
+
+    @Test
+    void anUpdateOfTheInstancesAloneLeavesTheStackSetAndSoDoesItsRollback() {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
+                .thenReturn(new StackSetOperation("op", "set", "CREATE"));
+        StackResource resource = provisioned();
+
+        provisioner.provision(resource, inRegions("us-east-1", "eu-west-1"), changing(inRegions("us-east-1"),
+                inRegions("us-east-1", "eu-west-1")));
+        verify(stackSets).createStackInstances("set", List.of("111111111111"), List.of("us-east-1", "eu-west-1"),
+                List.of(), null, null);
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(stackSets, never()).updateStackSetResource(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any());
+        verify(stackSets, never()).updateStackSetResource(any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        verify(stackSets, never()).restoreRoles(any(), any(), any());
+    }
+
+    /** The template a URL names may be another one by then, so the stack set is updated with every update. */
+    @Test
+    void aStackSetWithATemplateUrlIsUpdatedWithItsInstances() {
+        when(cfn.resolveTemplateBody(any(), eq("https://s3/one"), any())).thenReturn(TEMPLATE);
+        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
+                .thenReturn(new StackSetOperation("op", "set", "CREATE"));
+        ObjectNode one = inRegions("us-east-1").put("TemplateURL", "https://s3/one");
+        ObjectNode two = inRegions("us-east-1", "eu-west-1").put("TemplateURL", "https://s3/one");
+        one.remove("TemplateBody");
+        two.remove("TemplateBody");
+
+        provisioner.provision(provisioned(), two, changing(one, two));
+
+        verify(stackSets).updateStackSetResource(eq("set"), eq(TEMPLATE), any(), any(), any(), any(), any(), any(),
+                any(), isNull(), isNull(), isNull());
+    }
+
+    @Test
+    void anUpdateOfTheTagsAloneIsRefusedWithoutTheRightToUpdateTheStackSet() {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        ObjectNode tagged = properties();
+        tagged.putArray("Tags").addObject().put("Key", "team").put("Value", "red");
+        String update = "cloudformation:UpdateStackSet";
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(access).requireAction(eq(update), eq(update), any(),
+                eq("us-east-1"));
+        StackSetCfnProvisioner checked = new StackSetCfnProvisioner(instance(stackSets), instance(cfn), access);
+        StackResource resource = provisioned();
+        Map<String, String> before = Map.copyOf(resource.getAttributes());
+
+        assertThrows(AwsException.class,
+                () -> checked.provision(resource, tagged, changing(properties(), tagged)));
+
+        assertEquals(before, resource.getAttributes());
+        verify(stackSets, never()).updateStackSetResource(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any());
+    }
+
+    private static ProvisionContext changing(ObjectNode before, ObjectNode after) {
+        return ProvisionContexts.changing("AWS::CloudFormation::StackSet", SET_ID, before, after);
     }
 
     /** What provisioning {@code r} asks for beside what its handler always needs. */
