@@ -175,14 +175,16 @@ class DynamoDbImportIamIntegrationTest extends DynamoDbS3IamTestSupport {
         assertEquals(ImportStatus.COMPLETED, imported.importStatus(), imported.failureMessage());
     }
 
+    /** A stack's role calls DynamoDB itself, so the first service its use of the key is called via is DynamoDB. */
     @Test
-    void aStacksUseOfAnObjectsKeyIsCalledViaDynamoDbAndThenS3() {
+    void aStackRolesUseOfAnObjectsKeyIsCalledViaDynamoDbAndThenS3() {
         String key = kmsKey();
         String bucket = bucketUnder(key);
+        AwsCredentials caller = user(STACKS, statement("Allow", "iam:PassRole", "*"));
 
-        assertStackRefused(user(STACKS, DYNAMODB, LIST, READ, decrypt(key, VIA_S3_ALONE)), null, bucket, ACCOUNT,
+        assertStackRefused(caller, stackRole(DYNAMODB, LIST, READ, decrypt(key, VIA_S3_ALONE)), bucket, ACCOUNT,
                 "kms:Decrypt");
-        assertStackImports(user(STACKS, DYNAMODB, LIST, READ, decrypt(key, VIA_DYNAMODB_THEN_S3)), null, bucket,
+        assertStackImports(caller, stackRole(DYNAMODB, LIST, READ, decrypt(key, VIA_DYNAMODB_THEN_S3)), bucket,
                 ACCOUNT);
     }
 
