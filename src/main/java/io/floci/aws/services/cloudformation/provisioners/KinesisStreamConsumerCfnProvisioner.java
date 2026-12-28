@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kinesis.KinesisRequestShapes;
@@ -71,9 +72,12 @@ public class KinesisStreamConsumerCfnProvisioner implements CfnResourceProvision
         r.getAttributes().put("StreamARN", streamArn);
     }
 
-    /** A consumer goes with its stream, so one that is no longer there is deleted. */
+    /** A consumer goes with its stream, so one that is no longer there is deleted, as is one never registered. */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
+        if (!AwsArnUtils.isArn(physicalId)) {
+            return;
+        }
         CfnDeletes.safeDelete("Kinesis stream consumer", physicalId, () -> {
             KinesisConsumer consumer = kinesis.describeStreamConsumer(null, null, physicalId, region);
             kinesis.deregisterStreamConsumer(null, null, consumer.getConsumerArn(), region);
