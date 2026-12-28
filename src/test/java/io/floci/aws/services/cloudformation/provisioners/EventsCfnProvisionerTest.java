@@ -1211,7 +1211,7 @@ class EventsCfnProvisionerTest {
         StackResource attempted = priorRule(true);
 
         assertThrows(AwsException.class,
-                () -> provisioner.provision(attempted, ruleProps("keep"), ctx(previous.getPhysicalId())));
+                () -> provisioner.provision(attempted, samePriorRule("keep"), ctx(previous.getPhysicalId())));
         String currentSnapshot = attempted.getAttributes().get(RULE_TARGETS_SNAPSHOT_ATTR);
         provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
         assertEquals(currentSnapshot, previous.getAttributes().get(RULE_TARGETS_SNAPSHOT_ATTR));
@@ -1231,7 +1231,7 @@ class EventsCfnProvisionerTest {
                 .when(events).putTargets(anyString(), any(), any(), anyString());
         StackResource r = priorRule(true);
 
-        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, ruleProps("keep"), ctx(r.getPhysicalId()),
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r, samePriorRule("keep"), ctx(r.getPhysicalId()),
                 calls -> verify(events, calls).restoreAcceptedTargets(anyString(), any(), any(), anyString()));
     }
 
@@ -1553,6 +1553,11 @@ class EventsCfnProvisionerTest {
 
         assertEquals("orders", r.getPhysicalId());
         assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    /** An update of {@link #priorRule} on its custom bus in place. */
+    private ObjectNode samePriorRule(String... targetIds) {
+        return ruleProps(targetIds).put("Name", "original").put("EventBusName", "old-bus");
     }
 
     private StackResource priorRule(boolean customBus) {

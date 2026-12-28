@@ -4970,15 +4970,17 @@ class RdsCfnProvisionerTest {
 
     @Test
     void aReplacementWhoseDeleteFailsStillLeavesTheRecordWithTheOldInstance() {
-        // The resource names the old instance again before the delete is tried, so a rollback the
-        // stack later skips, rather than retries, must not leave the replacement's record behind.
+        // The resource names the old instance again before the delete is tried, so the rollback is
+        // done, and the next cleanup deletes the replacement.
         Created replaced = replaceEncryptedInstance();
+        String replacement = replaced.resource().getPhysicalId();
         doThrow(new AwsException("InvalidDBInstanceState", "DB instance is busy.", 400))
-                .when(rdsService).deleteDbInstance(replaced.resource().getPhysicalId(), "us-east-1");
+                .when(rdsService).deleteDbInstance(replacement, "us-east-1");
 
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(replaced.resource()));
+        assertTrue(provisioner.rollbackUpdate(replaced.resource()));
 
         assertEquals(replaced.id(), replaced.resource().getPhysicalId());
+        assertEquals(replacement, provisioner.updateCleanupPhysicalId(replaced.resource()));
         assertEquals("true", replaced.resource().getAttributes().get(ENCRYPTION_ATTR));
     }
 
