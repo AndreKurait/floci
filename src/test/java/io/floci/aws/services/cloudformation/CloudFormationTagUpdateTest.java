@@ -234,7 +234,7 @@ class CloudFormationTagUpdateTest {
                 String id = client.createStack(request -> request.stackName(stack).templateBody(created)).stackId();
                 CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
                 String resource = resource(client, stack);
-                deployedFrom(previous, stack, one);
+                deployedFrom(stacks, previous, stack, one);
                 CfnStackWaits.updateStack(client, stack, changed, "UPDATE_COMPLETE");
                 Set<String> held = held(value).values().keySet();
                 if (!held.equals(Set.of("kept", "old")) && resource.equals(resource(client, stack))) {
@@ -249,7 +249,7 @@ class CloudFormationTagUpdateTest {
     }
 
     /** Makes {@code template} the one {@code stack} is back at, as after a rollback that skipped the resource. */
-    private void deployedFrom(String template, String stack, JsonNode one) {
+    static void deployedFrom(CloudFormationService stacks, String template, String stack, JsonNode one) {
         stacks.describeStacks(stack, one.path("region").asString("us-east-1"),
                 one.path("account").asString("000000000000")).forEach(deployed -> {
                     deployed.setTemplateBody(template);
@@ -295,7 +295,7 @@ class CloudFormationTagUpdateTest {
                 String id = client.createStack(request -> request.stackName(stack).templateBody(template)).stackId();
                 CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
                 String resource = resource(client, stack);
-                deployedFrom(template(type, one, stack, step, first, false), stack, one);
+                deployedFrom(stacks, template(type, one, stack, step, first, false), stack, one);
                 forgetTheTag("Outside", stack, one);
                 step = "change";
                 CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, second, false),
