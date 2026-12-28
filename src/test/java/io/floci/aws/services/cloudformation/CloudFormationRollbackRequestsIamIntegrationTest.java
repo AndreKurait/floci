@@ -542,6 +542,41 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** These types have no action that changes a resource. An update makes it again, and so does its rollback. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            glue:CreateSecurityConfiguration | AWS::Glue::SecurityConfiguration | "EncryptionConfiguration": {"S3Encryptions": [{"S3EncryptionMode": "%s"}]} | SSE-S3 | DISABLED
+            glue:DeleteSecurityConfiguration | AWS::Glue::SecurityConfiguration | "EncryptionConfiguration": {"S3Encryptions": [{"S3EncryptionMode": "%s"}]} | SSE-S3 | DISABLED
+            glue:CreateCustomEntityType | AWS::Glue::CustomEntityType | "RegexString": "%s" | a+ | b+
+            glue:DeleteCustomEntityType | AWS::Glue::CustomEntityType | "RegexString": "%s" | a+ | b+
+            cloudfront:CreateMonitoringSubscription | AWS::CloudFront::MonitoringSubscription | "DistributionId": {"Ref": "Site"}, "MonitoringSubscription": {"RealtimeMetricsSubscriptionConfig": {"RealtimeMetricsSubscriptionStatus": "%s"}} | Enabled | Disabled
+            """)
+    void whatAnUpdateMadeAgainIsPutBackOnlyByWhoMayMakeIt(String action, String type, String properties, String one,
+                                                          String two) {
+        String template = site(resource(type, (type.contains("Glue") ? "\"Name\": \"" + stack + "\", " : "")
+                + properties));
+        deploy("CreateStack", root, template.formatted(one), "CREATE_COMPLETE");
+        updateWithoutRollback(caller(ALL, NO_TOPIC), failingAfter("Resource", template.formatted(two)),
+                "UPDATE_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: sns:CreateTopic"));
+
+        cfn("RollbackStack", caller(ALL, statement("Deny", action, "*"))).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    private static String site(String template) {
+        return template.replace("{\"Resources\":{", """
+                {"Resources": {"Site": {"Type": "AWS::CloudFront::Distribution", "Properties": {"DistributionConfig": {
+                  "Enabled": true, "DefaultCacheBehavior": {"TargetOriginId": "site",
+                    "ViewerProtocolPolicy": "allow-all", "ForwardedValues": {"QueryString": false}},
+                  "Origins": [{"Id": "site", "DomainName": "site.s3.us-east-1.amazonaws.com", "S3OriginConfig": {}}]}}},
+                """);
+    }
+
     /** A queue tells what it had, so it has that again at once, and the next update has nothing to give it. */
     @Test
     void aQueueWhoseUpdateFailedIsPutBackByWhoUpdatedIt() {

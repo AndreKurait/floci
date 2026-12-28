@@ -196,8 +196,7 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
             return;
         }
         if (target.update()) {
-            ctx.requireCreate(r, props);
-            ctx.requireDelete(r);
+            ctx.requireRemake(r, props, true);
         }
         ObjectNode encryption = structure(values, "EncryptionConfiguration");
         rename(encryption, "S3Encryptions", "S3Encryption");

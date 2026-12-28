@@ -491,6 +491,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /** Requires what an update needs whose type has no action for one ({@link CfnHandlerWork#requireRemake}). */
+    void requireRemake(StackResource resource, JsonNode props, boolean deletes) {
+        if (handlerWork != null && isUpdate()) {
+            handlerWork.requireRemake(resource, props, deletes, this);
+        }
+    }
+
     /** Requires what deleting the resource an update replaces needs, for a provisioner that does so itself. */
     void requireDelete(StackResource resource) {
         if (handlerWork != null && isUpdate()) {

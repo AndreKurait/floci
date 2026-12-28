@@ -522,6 +522,10 @@ public final class CfnHandlerWork {
      */
     private static void undoneByRemaking(StackResource resource, ProvisionContext ctx) {
         resource.getAttributes().put(WORK_ATTR, Work.DELETE.name());
+        undoneByMakingAgain(resource, ctx);
+    }
+
+    private static void undoneByMakingAgain(StackResource resource, ProvisionContext ctx) {
         ObjectNode former = ctx.priorValues();
         if (former != null) {
             ArrayNode calls = calls(resource);
@@ -698,6 +702,22 @@ public final class CfnHandlerWork {
         if (asks(resource.getResourceType())) {
             handlers.requireChange(resource.getResourceType(), List.of(Work.UPDATE), SystemTags.without(properties),
                     ctx.engine()::resolveNode, resource.getPhysicalId(), resource.getAttributes(), ctx.region());
+        }
+    }
+
+    /**
+     * Requires what changing the resource takes whose type has no action for that: it is made again under its name,
+     * and deleted before that where it {@code deletes} it. The rollback of the update asks for the same.
+     */
+    void requireRemake(StackResource resource, JsonNode properties, boolean deletes, ProvisionContext ctx) {
+        requireCreate(resource, properties, ctx);
+        if (deletes) {
+            requireDelete(resource, ctx);
+        }
+        if (!restores && deletes) {
+            undoneByRemaking(resource, ctx);
+        } else if (!restores) {
+            undoneByMakingAgain(resource, ctx);
         }
     }
 
