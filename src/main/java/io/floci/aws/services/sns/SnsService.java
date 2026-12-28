@@ -15,11 +15,13 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -107,7 +109,6 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class SnsService implements Resettable, ResourceProvider, AccountPurgeable {
@@ -138,30 +139,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
     /** The page size of the SNS list operations: {@code ListSMSSandboxPhoneNumbers} caps {@code MaxItems} at it. */
     private static final int PAGE_SIZE = 100;
-    /**
-     * The actions a topic policy statement can grant, which are SNS's actions in AWS's service
-     * reference (https://servicereference.us-east-1.amazonaws.com/v1/sns/sns.json), plus
-     * {@code Receive}, which AWS's former default topic policy granted and AWS still accepts.
-     * {@code AddPermission} refuses any other name, and a policy set on a topic any other
-     * {@code sns:} action.
-     */
-    private static final Set<String> SNS_POLICY_ACTIONS = Set.of(
-            "AddPermission", "CheckIfPhoneNumberIsOptedOut", "ConfirmSubscription",
-            "CreatePlatformApplication", "CreatePlatformEndpoint", "CreateSMSSandboxPhoneNumber",
-            "CreateTopic", "DeleteEndpoint", "DeletePlatformApplication", "DeleteSMSSandboxPhoneNumber",
-            "DeleteTopic", "GetDataProtectionPolicy", "GetEndpointAttributes",
-            "GetPlatformApplicationAttributes", "GetSMSAttributes", "GetSMSSandboxAccountStatus",
-            "GetSubscriptionAttributes", "GetTopicAttributes", "ListEndpointsByPlatformApplication",
-            "ListOriginationNumbers", "ListPhoneNumbersOptedOut", "ListPlatformApplications",
-            "ListSMSSandboxPhoneNumbers", "ListSubscriptions", "ListSubscriptionsByTopic",
-            "ListTagsForResource", "ListTopics", "OptInPhoneNumber", "Publish", "PutDataProtectionPolicy",
-            "RemovePermission", "SetEndpointAttributes", "SetPlatformApplicationAttributes",
-            "SetSMSAttributes", "SetSubscriptionAttributes", "SetTopicAttributes", "Subscribe",
-            "TagResource", "Unsubscribe", "UntagResource", "VerifySMSSandboxPhoneNumber", "Receive");
-    /** {@link #SNS_POLICY_ACTIONS} in lower case: a policy's action names are matched ignoring case. */
-    private static final Set<String> SNS_POLICY_ACTIONS_LOWER_CASE = SNS_POLICY_ACTIONS.stream()
-            .map(action -> action.toLowerCase(Locale.ROOT))
-            .collect(Collectors.toUnmodifiableSet());
+    private static final int MAX_ORIGINATION_NUMBERS = 30;
+    /** The namespace of SNS's actions, whose actions a topic policy statement may grant. */
+    private static final String SNS = "sns";
     /** Includes the original send and two immediate retries for local SQS fan-out. */
     private static final int SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS = 3;
     private static final String SUBSCRIPTION_REDRIVE_POLICY = "RedrivePolicy";
@@ -174,6 +154,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public static final int DEFAULT_MAX_MESSAGE_SIZE = 262_144;
     private static final int MIN_MAX_MESSAGE_SIZE = 1_024;
     private static final int MAX_MAX_MESSAGE_SIZE = 1_048_576;
+    private static final int MAX_TAGS_PER_TOPIC = 50;
     /** The only protocols allowed on a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE}. */
     private static final Set<String> LARGE_PAYLOAD_PROTOCOLS = Set.of("sqs", "firehose", "lambda");
     private static final String SUBSCRIPTION_ROLE_ARN = "SubscriptionRoleArn";
@@ -183,6 +164,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** How many subscriptions a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE} may carry. */
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";
+    /** The topic attributes that take one of a fixed set of values. */
+    private static final Map<String, List<String>> TOPIC_ATTRIBUTE_VALUES = Map.of(
+            "SignatureVersion", List.of("1", "2"),
+            "TracingConfig", List.of("PassThrough", "Active"));
     private static final int PUSH_CAPTURE_LIMIT = 1000;
     private static final String CONTROL_TOWER_AGGREGATE_SECURITY_TOPIC =
             "aws-controltower-AggregateSecurityNotifications";
@@ -717,6 +702,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     /**
+     * A page of the account's origination numbers, of which there are none: they are bought or registered through
+     * services Floci does not have.
+     */
+    public PaginatedResult<String> listOriginationNumbers(Integer maxResults, String nextToken) {
+        return Pagination.paginate(List.of(), Function.identity(), maxResults, nextToken, MAX_ORIGINATION_NUMBERS,
+                "InvalidParameter");
+    }
+
+    /**
      * Whether a number has opted out of SMS from this account. AWS opts a number out when its
      * owner replies STOP, and nothing reaches Floci that way, so no number is ever opted out.
      */
@@ -843,6 +837,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             validateMaximumMessageSize(attributes.get(MAXIMUM_MESSAGE_SIZE), true);
         }
         if (attributes != null) {
+            attributes.forEach((attribute, value) -> requireSupportedValue(attribute, value, true));
             requireSnsPolicyActions(attributes.get("Policy"));
         }
         String topicArn = regionResolver.buildArn("sns", region, name);
@@ -851,6 +846,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         Topic existing = topicStore.get(key).orElse(null);
         if (existing != null) return new TopicCreation(existing, false);
 
+        requireTagLimit(tags);
         Topic topic = new Topic(name, topicArn);
         if (attributes != null) topic.getAttributes().putAll(attributes);
         if (tags != null) topic.getTags().putAll(tags);
@@ -871,6 +867,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public void deleteTopic(String topicArn, String region) {
         requireSnsArn(topicArn);
+        runAsTopicOwner(topicArn, () -> deleteTopicOfOwner(topicArn, region));
+    }
+
+    private void deleteTopicOfOwner(String topicArn, String region) {
         String key = topicKey(region, topicArn);
         // AWS documents DeleteTopic as idempotent: a topic that does not exist is not an error.
         if (findTopic(topicArn, region).isEmpty()) {
@@ -931,17 +931,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         return AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
     }
 
-    /** Writes {@code topic} back in the account its ARN names, where {@link #findTopic} read it. */
-    private void saveTopic(String topicArn, String region, Topic topic) {
-        String key = topicKey(region, topicArn);
-        if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
-            aware.putForAccount(topicOwner(topicArn), key, topic);
-        } else {
-            topicStore.put(key, topic);
-        }
+    public Map<String, String> getTopicAttributes(String topicArn, String region) {
+        return asTopicOwner(topicArn, () -> topicAttributesOfOwner(topicArn, region));
     }
 
-    public Map<String, String> getTopicAttributes(String topicArn, String region) {
+    private Map<String, String> topicAttributesOfOwner(String topicArn, String region) {
         Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         String owner = topicOwner(topicArn);
@@ -1020,16 +1014,23 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public synchronized void setTopicAttributes(String topicArn, String attributeName,
                                                 String attributeValue, String region) {
-        Topic topic = findTopic(topicArn, region)
+        runAsTopicOwner(topicArn, () -> setTopicAttributeOfOwner(topicArn, attributeName, attributeValue, region));
+    }
+
+    private void setTopicAttributeOfOwner(String topicArn, String attributeName, String attributeValue,
+                                          String region) {
+        String key = topicKey(region, topicArn);
+        Topic topic = topicStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         if (MAXIMUM_MESSAGE_SIZE.equals(attributeName)
                 && validateMaximumMessageSize(attributeValue, false) > DEFAULT_MAX_MESSAGE_SIZE) {
             requireLargePayloadSubscriptions(topicArn, region);
         }
+        requireSupportedValue(attributeName, attributeValue, false);
         if ("Policy".equals(attributeName)) {
             requireSnsPolicyActions(attributeValue);
         }
-        commitAttributesOf(topicArn, region, topic, changed -> changed.put(attributeName, attributeValue));
+        commitAttributes(key, topic, changed -> changed.put(attributeName, attributeValue));
     }
 
     /**
@@ -1053,20 +1054,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         TagCommits.put(topicStore, key, topic, previous, topic::setAttributes);
     }
 
-    /** {@link #commitAttributes} for the topic {@code topicArn} names, stored in the account it names. */
-    private void commitAttributesOf(String topicArn, String region, Topic topic,
-                                    Consumer<Map<String, String>> change) {
-        Map<String, String> previous = topic.getAttributes();
-        Map<String, String> next = new HashMap<>(previous);
-        change.accept(next);
-        topic.setAttributes(next);
-        TagCommits.commit(() -> saveTopic(topicArn, region, topic), previous, topic::setAttributes);
-    }
-
     /**
      * Refuses a topic policy whose statements grant an {@code sns:} action SNS does not have, as
-     * AWS does. Wildcards, {@code NotAction}, actions of other services and a value that is not
-     * JSON are left alone.
+     * AWS does: one a resource policy of SNS may not name ({@link RequestResources#policyActions}, SNS's
+     * actions in the AWS Service Reference and {@code Receive}, which no operation has and which AWS's emulator
+     * of SNS records a topic policy granting), matched ignoring case. Wildcards, {@code NotAction}, actions of
+     * other services and a value that is not JSON are left alone.
      */
     private void requireSnsPolicyActions(String policy) {
         if (policy == null || policy.isBlank()) {
@@ -1083,8 +1076,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             JsonNode actions = statement.path("Action");
             for (JsonNode action : actions.isArray() ? actions : List.of(actions)) {
                 String name = JsonNodes.asText(action, "").toLowerCase(Locale.ROOT);
-                if (name.startsWith("sns:") && !name.contains("*") && !name.contains("?")
-                        && !SNS_POLICY_ACTIONS_LOWER_CASE.contains(name.substring(4))) {
+                if (name.startsWith(SNS + ":") && !name.contains("*") && !name.contains("?")
+                        && !RequestResources.policyActions(SNS).containsKey(name.substring(SNS.length() + 1))) {
                     throw actionOutOfServiceScope();
                 }
             }
@@ -1108,10 +1101,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * Adds a statement to the topic's policy granting {@code accountIds} the named SNS actions,
      * written as AWS writes it: the label is its {@code Sid}, each account becomes its
      * {@code root} principal, and a single account or action is a string rather than a list of
-     * one. A topic with no policy set gets the statement added to its default one.
+     * one. A topic with no policy set gets the statement added to its default one. Each action is
+     * one a resource policy of SNS may name ({@link RequestResources#policyActionNames}), as written.
      *
-     * <p>The policy is stored and returned by {@code GetTopicAttributes}. Floci does not evaluate
-     * topic policies when authorizing a request, so the grant has no effect beyond that.
+     * <p>The policy is stored and returned by {@code GetTopicAttributes}, and under IAM enforcement
+     * decides requests on the topic as its resource-based policy ({@link SnsResourcePolicyProvider}).
      *
      * <p>This, {@link #removePermission} and {@link #setTopicAttributes} are synchronized: each
      * reads the policy, changes it and writes it back, so overlapping edits would otherwise lose
@@ -1124,9 +1118,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         requirePermissionParameter("AWSAccountId", accountIds != null && !accountIds.isEmpty()
                 && accountIds.stream().allMatch(id -> id != null && ACCOUNT_ID.matcher(id).matches()));
         requirePermissionParameter("ActionName", actionNames != null && !actionNames.isEmpty());
-        Topic topic = findTopic(topicArn, region).orElseThrow(SnsService::permissionTopicNotFound);
+        runAsTopicOwner(topicArn, () -> addPermissionOfOwner(topicArn, label, accountIds, actionNames, region));
+    }
+
+    private void addPermissionOfOwner(String topicArn, String label, List<String> accountIds,
+                                      List<String> actionNames, String region) {
+        String key = topicKey(region, topicArn);
+        Topic topic = topicStore.get(key).orElseThrow(SnsService::permissionTopicNotFound);
         for (String action : actionNames) {
-            if (!SNS_POLICY_ACTIONS.contains(action)) {
+            if (!RequestResources.policyActionNames(SNS).contains(action)) {
                 throw actionOutOfServiceScope();
             }
         }
@@ -1146,7 +1146,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .toList());
         putOneOrMany(statement, "Action", actionNames.stream().map(action -> "SNS:" + action).toList());
         statement.put("Resource", topicArn);
-        commitAttributesOf(topicArn, region, topic, changed -> changed.put("Policy", policy.toString()));
+        commitAttributes(key, topic, changed -> changed.put("Policy", policy.toString()));
     }
 
     /**
@@ -1157,7 +1157,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public synchronized void removePermission(String topicArn, String label, String region) {
         requirePermissionParameter("TopicArn", topicArn != null && !topicArn.isBlank());
         requirePermissionParameter("Label", label != null && !label.isBlank());
-        Topic topic = findTopic(topicArn, region).orElseThrow(SnsService::permissionTopicNotFound);
+        runAsTopicOwner(topicArn, () -> removePermissionOfOwner(topicArn, label, region));
+    }
+
+    private void removePermissionOfOwner(String topicArn, String label, String region) {
+        String key = topicKey(region, topicArn);
+        Topic topic = topicStore.get(key).orElseThrow(SnsService::permissionTopicNotFound);
         ObjectNode policy = topicPolicy(topic, topicArn);
         ArrayNode statements = (ArrayNode) policy.get("Statement");
         boolean removed = false;
@@ -1168,7 +1173,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
         if (removed) {
-            commitAttributesOf(topicArn, region, topic, changed -> changed.put("Policy", policy.toString()));
+            commitAttributes(key, topic, changed -> changed.put("Policy", policy.toString()));
         }
     }
 
@@ -1216,6 +1221,18 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** What AWS answers {@code AddPermission} and {@code RemovePermission} for a missing topic. */
     private static AwsException permissionTopicNotFound() {
         return new AwsException("NotFound", "Topic does not exist", 404);
+    }
+
+    /** Refuses a value outside {@link #TOPIC_ATTRIBUTE_VALUES}; AWS reports an empty one as {@code null}. */
+    private static void requireSupportedValue(String attribute, String value, boolean onCreate) {
+        List<String> supported = attribute == null ? null : TOPIC_ATTRIBUTE_VALUES.get(attribute);
+        String given = value == null || value.isEmpty() ? "null" : value;
+        if (supported != null && !supported.contains(given)) {
+            throw new AwsException("InvalidParameter",
+                    "Invalid parameter: " + (onCreate ? "Attributes Reason: " : "") + attribute
+                            + ": Invalid value '[" + given + "]'. Must be " + String.join(" or ", supported) + ".",
+                    400);
+        }
     }
 
     /**
@@ -1580,15 +1597,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public List<Subscription> listSubscriptionsByTopic(String topicArn, String region) {
-        return subscriptionsByTopic(topicArn, region);
+        return asTopicOwner(topicArn, () -> subscriptionsByTopic(topicArn, region));
     }
 
     public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
         if (topicArn != null && findTopic(topicArn, region).isEmpty()) {
             throw new AwsException("NotFound", "Topic does not exist.", 404);
         }
-        return pageOfList(subscriptionsByTopic(topicArn, region), Subscription::getSubscriptionArn, nextToken,
-                "subscriptions:" + topicArn);
+        return pageOfList(asTopicOwner(topicArn, () -> subscriptionsByTopic(topicArn, region)),
+                Subscription::getSubscriptionArn, nextToken, "subscriptions:" + topicArn);
     }
 
     private static <T> PaginatedResult<T> pageOfList(List<T> all, Function<T, String> cursorOf, String nextToken,
@@ -1666,12 +1683,28 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * own account before the request reaches this service. Delivery then happens on the topic
      * owner's behalf, so every account-scoped lookup it makes must see the owner, not the caller.
      */
-    private <T> T asTopicOwner(String topicArn, Supplier<T> fanOut) {
+    /**
+     * Runs {@code work} as the account that owns the topic {@code topicArn} names. A request may name another
+     * account's topic, as the actions the Amazon SNS developer guide's "Valid Amazon SNS policy actions" table says a
+     * topic policy grants do ("the AWS account 1111-2222-3333 will have permission to publish messages to the topic"
+     * of 444455556666, its "Grant AWS account access to a topic"), and SNS acts on that topic for it: a publish's
+     * fan-out is made on the owner's behalf, and the topic, its subscriptions and its tags are the owner's, so every
+     * account-scoped lookup the work makes must see the owner, not the caller.
+     */
+    private <T> T asTopicOwner(String topicArn, Supplier<T> work) {
         String owner = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
         if (owner == null || owner.equals(regionResolver.getAccountId())) {
-            return fanOut.get();
+            return work.get();
         }
-        return RequestScopes.callAs(owner, fanOut);
+        return RequestScopes.callAs(owner, work);
+    }
+
+    /** {@link #asTopicOwner} for work that returns nothing. */
+    private void runAsTopicOwner(String topicArn, Runnable work) {
+        asTopicOwner(topicArn, () -> {
+            work.run();
+            return null;
+        });
     }
 
     private String publishToTopic(Topic topic, String effectiveArn, int payloadSize, String message,
@@ -2244,27 +2277,40 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * lose one's tags, and a lookup reads one whole set.
      */
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
-        String key = topicKey(region, resourceArn);
-        Topic topic = topicStore.get(key)
-                .orElseThrow(SnsResourceNotFoundException::new);
-        // A store that refuses the write leaves the topic the tags it had: IAM reads them for aws:ResourceTag.
-        Map<String, String> previous = topic.getTags();
-        if (tags != null) {
-            topic.setTags(TagCommits.with(previous, tags));
+        runAsTopicOwner(resourceArn, () -> {
+            String key = topicKey(region, resourceArn);
+            Topic topic = topicStore.get(key)
+                    .orElseThrow(SnsResourceNotFoundException::new);
+            // A store that refuses the write leaves the topic the tags it had: IAM reads them for aws:ResourceTag.
+            Map<String, String> previous = topic.getTags();
+            if (tags != null) {
+                Map<String, String> merged = TagCommits.with(previous, tags);
+                requireTagLimit(merged);
+                topic.setTags(merged);
+            }
+            TagCommits.put(topicStore, key, topic, previous, topic::setTags);
+        });
+    }
+
+    /** The TagLimitExceeded error of the SNS API reference: "Can't add more than 50 tags to a topic." */
+    private static void requireTagLimit(Map<String, String> tags) {
+        if (tags != null && SystemTags.counted(tags) > MAX_TAGS_PER_TOPIC) {
+            throw new AwsException("TagLimitExceeded", "Can't add more than 50 tags to a topic.", 400);
         }
-        TagCommits.put(topicStore, key, topic, previous, topic::setTags);
     }
 
     /** Gives the topic a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
-        String key = topicKey(region, resourceArn);
-        Topic topic = topicStore.get(key)
-                .orElseThrow(SnsResourceNotFoundException::new);
-        Map<String, String> previous = topic.getTags();
-        if (tagKeys != null) {
-            topic.setTags(TagCommits.without(previous, tagKeys));
-        }
-        TagCommits.put(topicStore, key, topic, previous, topic::setTags);
+        runAsTopicOwner(resourceArn, () -> {
+            String key = topicKey(region, resourceArn);
+            Topic topic = topicStore.get(key)
+                    .orElseThrow(SnsResourceNotFoundException::new);
+            Map<String, String> previous = topic.getTags();
+            if (tagKeys != null) {
+                topic.setTags(TagCommits.without(previous, tagKeys));
+            }
+            TagCommits.put(topicStore, key, topic, previous, topic::setTags);
+        });
     }
 
     /**
@@ -2302,10 +2348,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
-        String key = topicKey(region, resourceArn);
-        Topic topic = topicStore.get(key)
-                .orElseThrow(SnsResourceNotFoundException::new);
-        return new LinkedHashMap<>(topic.getTags());
+        return asTopicOwner(resourceArn, () -> new LinkedHashMap<>(topicStore.get(topicKey(region, resourceArn))
+                .orElseThrow(SnsResourceNotFoundException::new).getTags()));
     }
 
     @Override

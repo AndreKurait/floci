@@ -39,6 +39,9 @@ public final class SageMakerEntities {
         public List<Map<String, Object>> productionVariants = new ArrayList<>();
         /** The other members the request gave, which change nothing for the endpoint's container. */
         public Map<String, Object> settings = new LinkedHashMap<>();
+
+        /** The request's AsyncInferenceConfig; null for an endpoint that answers its invocations itself. */
+        public Map<String, Object> asyncInferenceConfig;
         public long creationTime;
         public String region;
         public String accountId;
@@ -60,6 +63,12 @@ public final class SageMakerEntities {
         public String containerId;
         public String invokeHost;
         public int invokePort;
+        /** The production variant whose model the running container serves, null while none runs. */
+        public String hostedVariant;
+        /** The execution role of the model the running container serves, null while none runs or it has none. */
+        public String hostedRoleArn;
+        /** The AsyncInferenceConfig the endpoint was last created or updated with; null for a synchronous one. */
+        public Map<String, Object> asyncInferenceConfig;
         // Bumped every time a start (create or update) is kicked off; a start worker only
         // persists its result while it is still the current one for this endpoint, so a
         // superseding update or a delete does not get overwritten by a stale worker finishing

@@ -34,10 +34,10 @@ public class SnsStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The tags of the topic whose ARN is {@code arn}, in the account the ARN names, whichever account the request is
-     * made in, so a Deny on the topic's tags holds for a request of another account too. The topic is read in place
-     * under the whole ARN, in the ARN's Region. A tag without a value reads as an empty one. Tag calls give the topic
-     * a new map, so the read is of one whole set.
+     * The tags of the topic whose ARN is {@code arn}, in the account the ARN names: a request naming another account's
+     * topic, which a topic policy may grant it, acts on that topic, so its tags are the ones a condition reads. The
+     * topic is read in place under the whole ARN, in the ARN's Region. A tag without a value reads as an empty one. Tag
+     * calls give the topic a new map, so the read is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {

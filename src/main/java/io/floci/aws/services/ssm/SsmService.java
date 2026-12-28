@@ -116,6 +116,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private static final Pattern TAG_KEY_PATTERN = Pattern.compile(TAG_KEY_REGEX);
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_RESOURCE_POLICY_BYTES = 1024;
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final ObjectMapper POLICY_JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
@@ -388,28 +389,14 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 dataType, lastModifiedUser, region, true);
     }
 
-    /**
-     * Overwrites a parameter under the name it is stored with, without the name trimming and validation
-     * {@code PutParameter} applies, so a CloudFormation rollback can restore a parameter stored before those checks.
-     * That includes the tier value limit: a rollback puts back the value the parameter held, even one stored before
-     * the limit was enforced, because refusing it would leave the stack unable to finish rolling back.
-     * Returns the new version.
-     */
-    public long restoreParameter(String name, String value, String type, String description, String keyId,
-                                 String allowedPattern, String tier, List<JsonNode> policies, String dataType,
-                                 String region) {
-        return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                dataType, null, region, false);
-    }
-
-    /** The policies in {@code PutParameter}'s {@code Policies} text, or null when the request has none. */
-    public static List<JsonNode> parsePolicies(String policiesText) {
-        if (policiesText == null || policiesText.isEmpty()) {
+    /** The policies of a {@code Policies} text, which holds a JSON array, or null when there is no text. */
+    public static List<JsonNode> parsePolicies(String text) {
+        if (text == null || text.isEmpty()) {
             return null;
         }
         JsonNode parsed;
         try {
-            parsed = JacksonConfig.jsonMapper().readTree(policiesText);
+            parsed = JSON.readTree(text);
         } catch (JacksonException e) {
             throw new AwsException("ValidationException", "Invalid policies input: " + e.getOriginalMessage(), 400);
         }
@@ -419,6 +406,20 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         List<JsonNode> policies = new ArrayList<>();
         parsed.forEach(policies::add);
         return policies;
+    }
+
+    /**
+     * Overwrites a parameter under the name it is stored with, without the name trimming and validation
+     * {@code PutParameter} applies, so a CloudFormation rollback can restore a parameter stored before those checks.
+     * That includes the tier value limit: a rollback puts back the value the parameter held, even one stored before
+     * the limit was enforced, because refusing it would leave the stack unable to finish rolling back.
+     * The parameter keeps the tier it has.
+     * Returns the new version.
+     */
+    public long restoreParameter(String name, String value, String type, String description, String keyId,
+                                 String allowedPattern, List<JsonNode> policies, String dataType, String region) {
+        return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, null, policies,
+                dataType, null, region, false);
     }
 
     private long writeParameter(String name, String value, String type, String description,
