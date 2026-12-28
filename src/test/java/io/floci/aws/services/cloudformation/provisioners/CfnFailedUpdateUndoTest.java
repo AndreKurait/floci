@@ -375,6 +375,8 @@ class CfnFailedUpdateUndoTest {
     }
 
     Stream<Object[]> reached() {
+        // The list is made before the first of its cases is set up, so with what the test before it left.
+        allowEverything();
         List<Object[]> reached = new ArrayList<>();
         for (String type : types()) {
             Update update = update(type);
@@ -471,6 +473,7 @@ class CfnFailedUpdateUndoTest {
             }
             if (ctx.restoresPrevious()) {
                 done.add("undo");
+                writesSystemTags = SystemTags.given("aws:cloudformation:stack-name");
                 return;
             }
             if (ctx.changes(resource.getResourceType(), properties).requiresReplacement()) {
