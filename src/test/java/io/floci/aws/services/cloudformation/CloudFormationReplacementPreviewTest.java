@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -55,7 +56,7 @@ class CloudFormationReplacementPreviewTest {
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenReturn(ACCOUNT);
         when(dispatcher.referenceValue(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(1));
-        when(dynamic.resolveDynamicReferences(anyString(), anyString(), anyBoolean()))
+        when(dynamic.resolveAsDeployed(anyString(), anyString(), anyBoolean(), anyMap()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
         service = new CloudFormationService(dispatcher, mock(CfnS3Documents.class), mock(CfnReadAccess.class),
                 mock(GetStackOutputRoleAuthorizer.class), dynamic, mapper, config, resolver, Clock.systemUTC(),
@@ -150,7 +151,7 @@ class CloudFormationReplacementPreviewTest {
                   "ApplicationId":"app","LocationUri":"hosted","Description":"old"}}}}
                 """;
         seed(original);
-        when(dynamic.resolveDynamicReferences(eq("{{resolve:ssm:/location}}"), eq(REGION), anyBoolean()))
+        when(dynamic.resolveAsDeployed(eq("{{resolve:ssm:/location}}"), eq(REGION), anyBoolean(), anyMap()))
                 .thenReturn(changed ? "s3://bucket/key" : "hosted");
         String updated = original.replace("\"hosted\"", "\"{{resolve:ssm:/location}}\"")
                 .replace("\"old\"", "\"new\"");
@@ -164,7 +165,7 @@ class CloudFormationReplacementPreviewTest {
                   "ApplicationId":"app","LocationUri":"{{resolve:ssm:/location}}","Description":"old"}}}}
                 """;
         seed(original);
-        when(dynamic.resolveDynamicReferences(eq("{{resolve:ssm:/location}}"), eq(REGION), anyBoolean()))
+        when(dynamic.resolveAsDeployed(eq("{{resolve:ssm:/location}}"), eq(REGION), anyBoolean(), anyMap()))
                 .thenReturn("hosted");
         assertEquals("False", preview(original.replace("\"old\"", "\"new\"")).get("Profile").replacement());
         assertEquals("True", preview(original.replace("\"app\"", "\"other-app\"")).get("Profile").replacement());

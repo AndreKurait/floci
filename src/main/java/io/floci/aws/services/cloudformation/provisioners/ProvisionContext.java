@@ -468,11 +468,29 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /**
      * The update to {@code props} the other way round, as its rollback makes it: from {@code props} to the previous
-     * properties, which its {@link #engine} resolves as the previous deployment did.
+     * properties, which its {@link #engine} resolves as the previous deployment did ({@link #deployedEngine}).
      */
     ProvisionContext reversed(JsonNode props) {
-        return new ProvisionContext(priorEngine, region, accountId, stackName, priorPhysicalId, progress, props, null,
-                delegatedRoleBoundaryArn, engine);
+        return new ProvisionContext(deployedEngine(), region, accountId, stackName, priorPhysicalId, progress, props,
+                null, delegatedRoleBoundaryArn, engine);
+    }
+
+    /**
+     * The engine for a previous property by which a provisioner decides itself whether the update replaces the resource
+     * ({@link CloudFormationTemplateEngine#forReplacement}).
+     */
+    CloudFormationTemplateEngine replacementEngine() {
+        return CloudFormationTemplateEngine.forReplacement(priorEngine, engine);
+    }
+
+    /**
+     * The engine for a previous property that the rollback of this update puts back: the {@link #priorEngine}, but with
+     * what its references to Parameter Store had in the previous deployment, where the stack kept that. The prior
+     * engine reads the parameters, for what this update compares.
+     */
+    CloudFormationTemplateEngine deployedEngine() {
+        CloudFormationTemplateEngine deployed = priorEngine.deployed();
+        return deployed == null ? priorEngine : deployed;
     }
 
     /**

@@ -284,7 +284,8 @@ left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to 
 `ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
 Every other keeps the failed update's value, IAM database authentication and a master password among them.
 When a value in the previous template can't be read any more, such as a deleted Systems Manager parameter's, and the
-stack [has not kept it](cloudformation.md), a setting it stands for goes back to what the cluster had before the update.
+stack [has not kept it](cloudformation.md#kept-parameter-values), a setting it stands for goes back to what the cluster
+had before the update.
 The source for updates and rollbacks is the public handler of AWS, archived since October 2025, which
 [sends nothing](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420)
 for most properties that a template leaves out.
@@ -748,8 +749,8 @@ without groups or an instance stored before these defaults, and `sg-00000000` on
 before it changes anything, and a rollback leaves the groups of an instance the update moved to
 another VPC, which it does not move back.
 When a value in an instance's previous template can't be read any more, such as a deleted Systems Manager
-parameter's, and the stack [has not kept it](cloudformation.md), an update compares with what the instance has, and its
-rollback goes back to that. An update that
+parameter's, and the stack [has not kept it](cloudformation.md#kept-parameter-values), an update compares with what the
+instance has, and its rollback goes back to that. An update that
 compares such a value of `AvailabilityZone` or of the source the instance was copied from fails before it changes
 anything, since Floci can't tell whether it replaces the instance.
 

@@ -564,6 +564,27 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         return restoreDbInstanceInPlaceUpdate(resource);
     }
 
+    /**
+     * Whether the former password has to be read by its reference to Parameter Store, as after a restart. The parameter
+     * may hold another by now, and the stack may have kept what it held.
+     */
+    @Override
+    public boolean undoTakesPreviousProperties(StackResource resource) {
+        JsonNode record = inPlaceRecord(resource);
+        String held = textOrNull(record.path("passwordHeld"));
+        return held != null && !HELD_PASSWORDS.containsKey(held) && record.has("passwordReference");
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource, JsonNode previousProperties, ProvisionContext ctx) {
+        if (inPlaceRecord(resource) instanceof ObjectNode record) {
+            holdPassword(record, ctx.engine().deployedReferences()
+                    .get(JsonNodes.asText(record.path("passwordReference"), "")), null);
+            resource.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
+        }
+        return rollbackUpdate(resource);
+    }
+
     private static void restorePriorRecords(StackResource resource) {
         DB_CLUSTER_CREATE_ONLY.restorePrior(resource);
         ASSOCIATED_ROLES.restorePrior(resource);
@@ -1253,11 +1274,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String recordedEncryption = DB_INSTANCE_STORAGE_ENCRYPTED.read(attributesBefore);
         if (recordedEncryption == null && instance != null && ctx.priorProperties() != null) {
             recordedEncryption = String.valueOf(
-                    parseBoolProp(ctx.priorProperties(), "StorageEncrypted", ctx.priorEngine()));
+                    parseBoolProp(ctx.priorProperties(), "StorageEncrypted", ctx.replacementEngine()));
         }
         String recordedKmsKeyId = DB_INSTANCE_KMS_KEY_ID.read(attributesBefore);
         if (recordedKmsKeyId == null && instance != null && ctx.priorProperties() != null) {
-            recordedKmsKeyId = kmsKeyIdRecord(resolveOptional(ctx.priorProperties(), "KmsKeyId", ctx.priorEngine()));
+            recordedKmsKeyId = kmsKeyIdRecord(resolveOptional(ctx.priorProperties(), "KmsKeyId",
+                    ctx.replacementEngine()));
         }
         boolean replacing = instance != null
                 && ((recordedEncryption != null && !recordedEncryption.equals(encryptionRecord))
@@ -1371,7 +1393,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     id,
                     engineName,
                     resolveOptional(props, "EngineVersion", engine),
-                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false),
+                    masterCredential(props, "MasterUsername", engine, region, false),
                     masterPassword(props, engine, region),
                     resolveOptional(props, "DBName", engine),
                     firstNonBlank(resolveOptional(props, "DBInstanceClass", engine), "db.t3.micro"),
@@ -1458,8 +1480,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * answers it. A source the template drops keeps the instance.
      */
     private boolean sourceReplaces(JsonNode props, ProvisionContext ctx) {
-        return DB_INSTANCE_SOURCES.stream().anyMatch(name -> changedValue(props, name, ctx) != null)
-                || Boolean.TRUE.equals(changedBoolean(props, "UseLatestRestorableTime", ctx));
+        CloudFormationTemplateEngine previous = ctx.replacementEngine();
+        return DB_INSTANCE_SOURCES.stream().anyMatch(name -> changedValue(props, name, ctx, previous) != null)
+                || changedValue(props, "UseLatestRestorableTime", ctx, previous) != null
+                && Boolean.TRUE.equals(parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", ctx.engine()));
     }
 
     /**
@@ -1535,8 +1559,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         try {
             rdsService.requireInstanceNetworkType(resolveOptional(props, "NetworkType", engine), id, null, region);
             return rdsService.modifyDbInstance(id,
-                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine),
-                            region, true),
+                    masterPassword(props, engine, region),
                     null, null, null, blankToNull(resolveOptional(props, "OptionGroupName", engine)), region,
                     parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine), settings,
                     publiclyAccessible,
@@ -2109,7 +2132,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (recorded != null && recorded.containsKey(DB_CLUSTER_AVAILABILITY_ZONES)) {
             recordedZones = recorded.get(DB_CLUSTER_AVAILABILITY_ZONES);
         } else if (ctx.priorProperties() != null) {
-            recordedZones = availabilityZonesRecord(ctx.priorProperties(), ctx.priorEngine());
+            recordedZones = availabilityZonesRecord(ctx.priorProperties(), ctx.replacementEngine());
         } else {
             recordedZones = null;
         }
@@ -2238,8 +2261,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String engineName = resolveOptional(props, "Engine", engine);
                 RdsFamilyQuerySupport.requireEngine(engineName);
                 String engineVersion = resolveOptional(props, "EngineVersion", engine);
-                String masterUsername = resolveDynamicReferences(
-                        resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false);
+                String masterUsername = masterCredential(props, "MasterUsername", engine, region, false);
                 String masterPassword = masterPassword(props, engine, region);
                 boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
                 String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
@@ -2411,8 +2433,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region);
         }
         try {
-            return rdsService.modifyDbCluster(id, resolveDynamicReferences(
-                            resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
+            return rdsService.modifyDbCluster(id, masterPassword(props, engine, region),
                     iamAuthentication, parseServerlessV2Capacity(props, "MinCapacity", engine),
                     parseServerlessV2Capacity(props, "MaxCapacity", engine),
                     parseServerlessV2SecondsUntilAutoPause(props, engine),
@@ -2436,7 +2457,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                                              ProvisionContext ctx, String region, boolean modifies,
                                                              boolean changesPassword, boolean setsHttpEndpoint) {
         JsonNode prior = ctx.priorProperties();
-        CloudFormationTemplateEngine priorEngine = ctx.priorEngine();
+        CloudFormationTemplateEngine priorEngine = ctx.deployedEngine();
         if (prior == null) {
             return live;
         }
@@ -2603,7 +2624,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String reference = textOrNull(record.path("passwordReference"));
         if (reference != null) {
             try {
-                return resolveDynamicReferences(reference, JsonNodes.asText(record.path("region")), true);
+                return dynamicReferences.resolveDynamicReferences(reference, JsonNodes.asText(record.path("region")),
+                        true);
             } catch (AwsException | IllegalStateException ignored) {
                 // a reference that no longer resolves leaves the live password, as an update does
                 return null;
@@ -3125,12 +3147,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String masterPassword(JsonNode props, CloudFormationTemplateEngine engine, String region) {
-        return resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine),
-                region, true);
+        return masterCredential(props, "MasterUserPassword", engine, region, true);
     }
 
-    private String resolveDynamicReferences(String value, String region, boolean allowSsmSecure) {
-        return dynamicReferences.resolveDynamicReferences(value, region, allowSsmSecure);
+    private String masterCredential(JsonNode props, String name, CloudFormationTemplateEngine engine, String region,
+                                    boolean allowSsmSecure) {
+        return dynamicReferences.resolveAsDeployed(resolveOptionalWithoutDynamicReferences(props, name, engine), region,
+                allowSsmSecure, engine.deployedReferences());
     }
 
     private Map<String, String> parseCfnTags(JsonNode tagsNode, CloudFormationTemplateEngine engine) {
@@ -3272,7 +3295,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private boolean availabilityZoneReplaces(String availabilityZone, Boolean multiAz, ProvisionContext ctx) {
         JsonNode prior = ctx.priorProperties();
         return prior != null && !Objects.equals(availabilityZone,
-                blankToNull(resolveOptional(prior, "AvailabilityZone", ctx.priorEngine())))
+                blankToNull(resolveOptional(prior, "AvailabilityZone", ctx.replacementEngine())))
                 && !(availabilityZone == null && Boolean.TRUE.equals(multiAz));
     }
 
@@ -3286,10 +3309,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /** The value a template gives a property, or null when it gives none or the previous template gave the same one. */
     private String changedValue(JsonNode props, String name, ProvisionContext ctx) {
+        return changedValue(props, name, ctx, ctx.priorEngine());
+    }
+
+    private String changedValue(JsonNode props, String name, ProvisionContext ctx,
+                                CloudFormationTemplateEngine priorEngine) {
         String value = blankToNull(resolveOptional(props, name, ctx.engine()));
         JsonNode prior = ctx.priorProperties();
         return prior == null || value == null
-                || value.equals(blankToNull(resolveOptional(prior, name, ctx.priorEngine()))) ? null : value;
+                || value.equals(blankToNull(resolveOptional(prior, name, priorEngine))) ? null : value;
     }
 
     private int parseIntProp(JsonNode props, String name, CloudFormationTemplateEngine engine, int fallback) {

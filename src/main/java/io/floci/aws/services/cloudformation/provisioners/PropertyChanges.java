@@ -124,10 +124,19 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
      * the resource is kept; nothing else is touched.
      */
     public PropertyChanges withMoved(Predicate<PropertyChange> moved) {
+        return with(Kind.UNCHANGED, moved, Kind.CHANGED);
+    }
+
+    /** The other way round: every CHANGED property that {@code unmoved} accepts reads as UNCHANGED. */
+    public PropertyChanges withUnmoved(Predicate<PropertyChange> unmoved) {
+        return with(Kind.CHANGED, unmoved, Kind.UNCHANGED);
+    }
+
+    private PropertyChanges with(Kind from, Predicate<PropertyChange> accepted, Kind to) {
         Map<String, PropertyChange> answered = new LinkedHashMap<>();
         for (PropertyChange found : byName.values()) {
-            answered.put(found.name(), found.kind() == Kind.UNCHANGED && moved.test(found)
-                    ? new PropertyChange(found.name(), Kind.CHANGED, found.prior(), found.current(), found.createOnly())
+            answered.put(found.name(), found.kind() == from && accepted.test(found)
+                    ? new PropertyChange(found.name(), to, found.prior(), found.current(), found.createOnly())
                     : found);
         }
         return new PropertyChanges(answered, requiresReplacement);

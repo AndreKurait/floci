@@ -461,7 +461,8 @@ the tags, then the groups and policies, each only if the step before worked: an 
 returns only to a user that has its old boundary and tags again. The path does not wait for these.
 
 Last comes the console password that the update replaced or deleted: the rollback writes the previous
-template's `LoginProfile`, a dynamic reference resolved again, through the same calls as an update, so
+template's `LoginProfile`, a dynamic reference without a [kept value](#kept-parameter-values) resolved again,
+through the same calls as an update, so
 the account's password policy applies. It fails with `UPDATE_ROLLBACK_FAILED`, with the rest restored,
 when that policy refuses the password, when the password was changed again after the update, or when
 the update had replaced one that the user chose itself, which no template has. A `LoginProfile` that
@@ -1902,12 +1903,20 @@ HMAC-SHA256 under a random key of the stack's own. An update that fails and roll
 values of the last deployment. A stack set instance whose stack has nothing to change is left as it
 is and succeeds, and the change set that found it so is not kept.
 
-The value of a `{{resolve:ssm:...}}` reference is kept as it is too, so that an update, its rollback
-and `RollbackStack` still know what the previous template resolved to once the parameter or its version
-is deleted. AWS doesn't document what CloudFormation keeps here, so this is Floci's choice. A parameter
-that still exists is read again, and one that the update's own template reads has to exist. No value of an
-`ssm-secure` or `secretsmanager` reference is kept. A stack that was last deployed by a version of Floci
-without these values has none until its next update completes, and there is never one for a
+### Kept parameter values
+
+The value of a `{{resolve:ssm:...}}` reference is kept as it is too, so that an update still knows what the
+previous template resolved to once the parameter or its version is deleted. The rollback of an update, one that
+`ContinueUpdateRollback` goes on with, and `RollbackStack` put back the kept value also when the parameter has
+another one by now, and replace or delete no resource only because a parameter moved. The next update reads the
+parameter again. `RollbackStack` does not do so for the references in the template of a nested stack, which has the
+values of its own last update that completed. AWS doesn't document what CloudFormation keeps here, so this is
+Floci's choice.
+
+An update reads a parameter that still exists again, and one that its own template reads has to exist. A plain
+value stays readable in Floci's stored stack, also after the parameter is deleted, until the next update of the
+stack completes. No value of an `ssm-secure` or `secretsmanager` reference is kept. A stack that was last deployed
+by a version of Floci without these values has none until its next update completes, and there is never one for a
 reference whose text contains an attribute or the ID of a resource.
 
 For a resource type in the create-only table, the `Replacement` of a modified resource comes from
@@ -2489,8 +2498,8 @@ create-only.
   The rollback record, which is saved with the stack, holds no password: Floci holds the previous
   one in memory for the update, and the record keeps only the previous template's dynamic reference
   to it, when it gave one. Both go when the update commits or rolls back. After a restart during the
-  update, a previous password given as a dynamic reference is resolved again, and one given as a
-  literal or a parameter is gone. The rollback then puts back the rest, leaves the live password and
+  update, a previous password given as a dynamic reference has its [kept value](#kept-parameter-values)
+  or is resolved again, and one given as a literal or a parameter is gone. The rollback then puts back the rest, leaves the live password and
   ends in `UPDATE_ROLLBACK_FAILED`, as it does while the reference does not resolve.
   Its tags go back as [RDS tags](#rds-tags) describes.
 - `StorageEncrypted` is createOnly, so changing it, including dropping `StorageEncrypted: true`,
@@ -3797,8 +3806,9 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
 When an update fails, Floci rolls back the resources it changed, the one that failed too, as its own update can fail
 half way: a queue has its settings back when its tags were refused. This takes the permissions any rollback takes, and
 none where Floci can tell that the failed update changed nothing. Some types are rolled back by writing their previous
-properties again. When these cannot be written again, because a dynamic reference or another stack's output is in them,
-such a resource stays as its own failed update left it.
+properties again. When these cannot be written again, because another stack's output or a dynamic reference without a
+[kept value](#kept-parameter-values) is in them, such a resource stays as its own failed update left
+it.
 
 A resource an update had replaced is the original again, and the next update compares the template with what the stack
 gave that original: its security group rules, SSH keys, table policy and the like. A resource whose rollback fails
@@ -3856,7 +3866,8 @@ changed outside the stack before, and for some types more than the template says
 `src/main/resources/cloudformation/rollback-policy.tsv` records for each type with a provisioner whether Floci
 may restore an update made in place by provisioning the previous template's properties again. `replay`: it does
 when the type's own rollback did not restore the resource, unless those properties read a value that can have
-changed since (`Fn::ImportValue`, `Fn::GetStackOutput` or a dynamic reference). When the original was deleted
+changed since (`Fn::ImportValue`, `Fn::GetStackOutput` or a dynamic reference without a
+[kept value](#kept-parameter-values)). When the original was deleted
 outside the stack and this would create another one under a new id, that one is deleted again and the resource's
 rollback fails. `own`: the type's own rollback
 restores it, for the changes that rollback covers. `none:<reason>`: the previous properties would not restore

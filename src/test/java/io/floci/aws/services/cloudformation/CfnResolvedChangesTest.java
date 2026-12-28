@@ -91,6 +91,22 @@ class CfnResolvedChangesTest {
         return moved(property, previous, current, new StackResource());
     }
 
+    /** A rollback cannot tell what the reference had in the failed update, only what the resource was given last. */
+    @Test
+    void aPropertyWithTheValueItWasLastGivenReadsUnchanged() {
+        PropertyChanges unknown = unchanged(DYNAMIC).withMoved(change -> true);
+        StackResource resource = writtenWith(DYNAMIC, reading("then"));
+
+        PropertyChanges same = CfnResolvedChanges.withoutUnmoved(unknown, "Policy", reading("then"), resource);
+        PropertyChanges other = CfnResolvedChanges.withoutUnmoved(unknown, "Policy", reading("now"), resource);
+
+        assertEquals(Kind.UNCHANGED, same.kindOf("Value"));
+        assertEquals(Kind.CHANGED, same.kindOf("Name"), "a literal has no digest");
+        assertEquals(Kind.CHANGED, other.kindOf("Value"));
+        assertEquals(Kind.CHANGED, CfnResolvedChanges.withoutUnmoved(unknown, "Policy", reading("then"),
+                new StackResource()).kindOf("Value"));
+    }
+
     @Test
     void aRefToAResourceWhoseIdMovedReadsChanged() {
         CloudFormationTemplateEngine previous = engine(Map.of("Role", "old-role"), Map.of());

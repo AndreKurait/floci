@@ -804,7 +804,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     private static Set<String> changedKeys(JsonNode props, ProvisionContext ctx) {
         return ctx.priorProperties() == null || ctx.priorPhysicalId() == null ? Set.of()
-                : changedKeys(ctx.priorProperties(), ctx.priorEngine()::resolveNode, props, ctx.engine()::resolveNode);
+                : changedKeys(ctx.priorProperties(), ctx.replacementEngine()::resolveNode, props,
+                        ctx.engine()::resolveNode);
     }
 
     /**

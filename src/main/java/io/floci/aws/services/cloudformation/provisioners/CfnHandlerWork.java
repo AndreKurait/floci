@@ -158,10 +158,14 @@ public final class CfnHandlerWork {
                 resource.getAttributes(), updated, ctx.region());
         handlers.requireChange(type, done.works(), properties, ctx.engine()::resolveNode, ctx.priorPhysicalId(),
                 resource.getAttributes(), ctx.region());
-        Done undone = done(type, changes, required, current, prior, recovers);
+        // The rollback writes what the previous deployment gave, and not what a parameter holds by now.
+        Side former = new Side(PropertyChange::prior, ctx.deployedEngine());
+        Done undone = done(type, changes, required, current, former, recovers);
+        CfnUpdatedValues replaced = new CfnUpdatedValues(given(changes, false, former),
+                given(changes, recovers, current), recovers);
         remember(resource, GRANTS_ATTR, recorded(undone.grants()));
         remember(resource, WRITTEN_ATTR, recorded(undone.writes()));
-        remember(resource, VALUES_ATTR, Optional.ofNullable(updated.undo(type)).stream().toList());
+        remember(resource, VALUES_ATTR, Optional.ofNullable(replaced.undo(type)).stream().toList());
         remember(resource, WORK_ATTR, undone.works().stream().map(Work::name).toList());
         return true;
     }

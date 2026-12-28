@@ -105,6 +105,29 @@ public final class CfnResolvedChanges {
     }
 
     /**
+     * {@code changes} with every CHANGED property read as UNCHANGED that resolves to what the resource was last given.
+     * For the rollback to a stack's last stable state, which cannot tell what a dynamic reference had in the update
+     * that failed: a resource that update did not reach has the value of then still.
+     */
+    static PropertyChanges withoutUnmoved(PropertyChanges changes, String logicalId,
+                                          CloudFormationTemplateEngine current, StackResource resource) {
+        Map<String, String> recorded = recorded(resource);
+        return changes.withUnmoved(change -> {
+            String before = recorded.get(change.name());
+            if (before == null) {
+                return false;
+            }
+            try {
+                return before.equals(digest(current.resolveNodeOmittingNoValue(change.current())));
+            } catch (RuntimeException e) {
+                LOG.debugv("The value of property {0} of {1} cannot be resolved, so it stays changed: {2}",
+                        change.name(), logicalId, e.getMessage());
+                return false;
+            }
+        });
+    }
+
+    /**
      * What each property of the resource that reads an export, a stack output or a dynamic reference
      * resolves to now, as one digest each; null when there is none. A property that cannot be resolved at
      * this moment keeps the digest {@code resource} holds for it. Taken before the resource is written

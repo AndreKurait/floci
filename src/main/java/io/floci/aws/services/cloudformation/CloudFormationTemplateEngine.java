@@ -127,6 +127,10 @@ public class CloudFormationTemplateEngine {
      * including nested intrinsic calls.
      */
     private int dynamicReferencesSuspended;
+    /** This engine with the values of the deployment, or null where they are not known; see {@link #deployed}. */
+    private CloudFormationTemplateEngine deployed;
+    /** What the Parameter Store references had in a deployment, where this engine resolves them to that. */
+    private Map<String, String> deployedReferences = Map.of();
     /** During {@link #readingOnce}, each value read from outside the stack by what names it; else null. */
     private Map<List<String>, String> outsideValues;
 
@@ -301,6 +305,61 @@ public class CloudFormationTemplateEngine {
     CloudFormationTemplateEngine withUndeletedResources(Supplier<List<StackResource>> undeleted) {
         undeletedResources = undeleted;
         return this;
+    }
+
+    /**
+     * A copy of this engine whose dynamic references {@code resolver} resolves, to {@code references} for those of
+     * Parameter Store that are there.
+     */
+    CloudFormationTemplateEngine resolving(Map<String, String> references, UnaryOperator<String> resolver) {
+        CloudFormationTemplateEngine copy = new CloudFormationTemplateEngine(accountId, region, stackName, stackId,
+                parameters, physicalIds, resourceAttributes, conditions, mappings, objectMapper, importValueResolver,
+                resolver, stackOutputResolver, parameterTypes, attributeValueResolver, retainFailedResources);
+        copy.templateResources = templateResources;
+        copy.stackTagKeys = stackTagKeys;
+        copy.undeletedResources = undeletedResources;
+        return copy.withDeployedReferences(references);
+    }
+
+    /** Gives the engine the values its resolver has for references to Parameter Store: {@link #deployedReferences}. */
+    CloudFormationTemplateEngine withDeployedReferences(Map<String, String> references) {
+        deployedReferences = Map.copyOf(references);
+        return this;
+    }
+
+    /**
+     * The engine of the {@code previous} deployment, to tell by whether {@code current} makes another resource. Where
+     * {@code current} goes back to an earlier deployment ({@link #deployedReferences}), the same reference has the same
+     * value on both sides: AWS replaces a resource for that, so one that is still there was made with it, and a
+     * parameter that moved since is no reason to replace it.
+     */
+    public static CloudFormationTemplateEngine forReplacement(CloudFormationTemplateEngine previous,
+                                                              CloudFormationTemplateEngine current) {
+        return previous == null || current == null || current.deployedReferences().isEmpty() ? previous
+                : previous.resolving(current.deployedReferences(), current.dynamicReferenceResolver);
+    }
+
+    /** Gives the engine of a previous deployment the one that {@link #deployed} returns. */
+    CloudFormationTemplateEngine withDeployed(CloudFormationTemplateEngine asDeployed) {
+        deployed = asDeployed;
+        return this;
+    }
+
+    /**
+     * For the engine of a previous deployment, the one that resolves what its {@code {{resolve:ssm:...}}} references
+     * had in that deployment, also where the parameter holds another value by now: what a rollback puts back. This
+     * engine reads the parameter, which is what an update compares with. Null where nothing was kept of them.
+     */
+    public CloudFormationTemplateEngine deployed() {
+        return deployed;
+    }
+
+    /**
+     * The values {@link #deployed} has for these references, by the reference, for a provisioner that resolves one
+     * itself. Empty for an engine that reads the parameters.
+     */
+    public Map<String, String> deployedReferences() {
+        return deployedReferences;
     }
 
     /** Gives the engine the keys of the stack's own tags, which {@link #stackTagKeys} returns. */

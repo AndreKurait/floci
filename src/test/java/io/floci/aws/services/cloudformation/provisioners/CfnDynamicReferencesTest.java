@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -178,6 +179,46 @@ class CfnDynamicReferencesTest {
         assertEquals("ValidationError", assertThrows(AwsException.class,
                 () -> references.resolveDeployed(secure, REGION, kept)).getErrorCode());
         assertThrows(AwsException.class, () -> references.resolveDeployed(secret, REGION, kept));
+    }
+
+    /** The parameter is not read, so what it is by now, another type or one the reader may not read, is no matter. */
+    @Test
+    void aRollbackHasWhatWasKeptAlsoOfAParameterThatIsThere() {
+        when(reads.parameter("/app/other", true, REGION)).thenReturn(new ParameterValue("String", "now"));
+        Map<String, String> kept = Map.of("{{resolve:ssm:/app/name}}", "a$1", "{{resolve:ssm:/app/name:2}}", "second");
+
+        assertEquals("a$1-second-now", references.resolveAsDeployed(
+                "{{resolve:ssm:/app/name}}-{{resolve:ssm:/app/name:2}}-{{resolve:ssm:/app/other}}", REGION, false,
+                kept));
+
+        verify(reads).parameter("/app/other", true, REGION);
+        verifyNoMoreInteractions(reads);
+    }
+
+    @Test
+    void aRollbackReadsASecretAsEver() {
+        String secure = "{{resolve:ssm-secure:/app/password}}";
+        String secret = "{{resolve:secretsmanager:db:SecretString}}";
+        when(reads.secretString("db", null, null, REGION)).thenReturn("live");
+        when(reads.parameter("/app/password", true, REGION)).thenReturn(new ParameterValue("SecureString", "live-too"));
+        Map<String, String> kept = Map.of(secure, "one", secret, "two");
+
+        assertEquals("live-too live", references.resolveAsDeployed(secure + " " + secret, REGION, true, kept));
+        assertEquals("ValidationError", assertThrows(AwsException.class,
+                () -> references.resolveAsDeployed(secure, REGION, false, kept)).getErrorCode());
+    }
+
+    @Test
+    void aTextHoldsOnlyWhatWasKept() {
+        String kept = "{{resolve:ssm:/app/name}}";
+        Map<String, String> values = Map.of(kept, "then");
+
+        assertTrue(CfnDynamicReferences.holdsOnlyKept("no reference", Map.of()));
+        assertTrue(CfnDynamicReferences.holdsOnlyKept(kept + " and " + kept, values));
+        for (String other : List.of("{{resolve:ssm:/app/name:2}}", "{{resolve:ssm-secure:/app/name}}",
+                "{{resolve:secretsmanager:db:SecretString}}", "{{resolve:ssm:/app/name")) {
+            assertFalse(CfnDynamicReferences.holdsOnlyKept(kept + other, values), other);
+        }
     }
 
     @Test

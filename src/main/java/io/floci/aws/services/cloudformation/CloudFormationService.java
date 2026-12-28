@@ -1700,7 +1700,8 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * What each dynamic reference resolves to now, as the stack keeps it. An ssm-secure reference
+     * What each dynamic reference resolves to now, as the stack keeps it, or for a stack that goes back to its last
+     * stable state what it had then ({@link #stableSsmReferenceValues}). An ssm-secure reference
      * resolves too, wherever it is, since only the digest is kept: AWS::RDS::DBInstance resolves its
      * master credentials with them.
      */
@@ -1710,9 +1711,11 @@ public class CloudFormationService implements ResourceProvider {
 
     /** As above, collecting into {@code unresolvable} the forms made up for references that did not resolve. */
     private UnaryOperator<String> currentDynamicReferences(Stack stack, String region, Set<String> unresolvable) {
+        Map<String, String> stableParameters = stableSsmReferenceValues(stack);
         return value -> {
             try {
-                return dynamicReferenceDigest(stack, dynamicReferences.resolveDynamicReferences(value, region, true));
+                return dynamicReferenceDigest(stack,
+                        dynamicReferences.resolveAsDeployed(value, region, true, stableParameters));
             } catch (AwsException | IllegalStateException e) {
                 // What CfnDynamicReferences cannot resolve fails the operation when it runs; until
                 // then it is something to change. Only the reference text is logged, never a value.
@@ -1744,7 +1747,7 @@ public class CloudFormationService implements ResourceProvider {
                 if (!unresolvable.contains(digest)) {
                     digests.put(value, digest);
                 }
-                plainParameters.putAll(dynamicReferences.plainParameters(value, region));
+                dynamicReferences.plainParameters(value, region).forEach(plainParameters::putIfAbsent);
                 return digest;
             });
         } catch (AwsException e) {
@@ -2459,7 +2462,9 @@ public class CloudFormationService implements ResourceProvider {
                                 : CfnCreateOnlyProperties.createOnlyPointerChanged(pointer, resolved[0], resolved[1]);
                     }
                 } else {
-                    changed = previewChanged;
+                    // Going back to the last stable state, a resource keeps what no update was let replace it for.
+                    changed = isRollingBack(stack) && comparedAvailable && noEvidence(pointer, oldPreview)
+                            ? writtenPointerChanged(pointer, written[0], written[1]) : previewChanged;
                 }
                 if (changed) {
                     CfnReplacement certainty = !schemaPointer && newValues.stream()
@@ -5076,11 +5081,12 @@ public class CloudFormationService implements ResourceProvider {
 
             Map<String, String> stableParameters = stableSsmReferenceValues(stack);
             UnaryOperator<String> dynamicReferenceValue =
-                    value -> dynamicReferences.resolveDeployed(value, region, stableParameters);
+                    value -> dynamicReferences.resolveAsDeployed(value, region, false, stableParameters);
             BiFunction<Map<String, String>, Map<String, Map<String, String>>, CloudFormationTemplateEngine> engineFor =
                     (ids, attributes) -> deploymentEngine(stack, region, accountId, resolvedParams, ids, attributes,
                             conditions, mappings, parameterTypes, resources, identity,
                             isCreate && stack.isDisableRollback(), dynamicReferenceValue)
+                            .withDeployedReferences(stableParameters)
                             .withStackTagKeys(operationTags.keySet());
             // What the previous template resolved to under the deployment it ran in, over the state
             // the update started from; null when that deployment is not known.
@@ -5231,7 +5237,8 @@ public class CloudFormationService implements ResourceProvider {
                         // after the preview was computed (a GetAtt of a resource whose attributes moved).
                         boolean replaces = replacedResourceIds.contains(logicalId)
                                 || (updating && resolvedCreateOnlyChanged(type, logicalId, deployedProps,
-                                        provisionProps, engine, previousEngine));
+                                        provisionProps, engine,
+                                        CloudFormationTemplateEngine.forReplacement(previousEngine, engine)));
                         // After that decision: the tags of the stack are no reason to replace a resource.
                         Map<String, String> priorStackTags = CfnStackTags.held(type, resource);
                         Map<String, String> stackTags = CfnStackTags.of(type, operationTags,
@@ -5246,8 +5253,12 @@ public class CloudFormationService implements ResourceProvider {
                                 comparedForms != null ? comparedForms[1] : null,
                                 updating ? replaces : null);
                         if (updating) {
-                            changes = CfnStackTags.withMoved(CfnResolvedChanges.withResolvedMoves(changes, logicalId,
-                                    type, previousEngine, engine, resource), type, priorStackTags, stackTags);
+                            changes = CfnResolvedChanges.withResolvedMoves(changes, logicalId, type, previousEngine,
+                                    engine, resource);
+                            if (!stableParameters.isEmpty()) {
+                                changes = CfnResolvedChanges.withoutUnmoved(changes, logicalId, engine, resource);
+                            }
+                            changes = CfnStackTags.withMoved(changes, type, priorStackTags, stackTags);
                         }
                         Map<String, String> attributes = resource.getAttributes();
                         if (!left.isMissingNode()) {
@@ -6502,8 +6513,9 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * What the {@code {{resolve:ssm:...}}} references had in the state a rollback goes back to, for those whose
-     * parameter is gone. Empty for any other operation: a template that is new to the stack needs the parameter.
+     * What the {@code {{resolve:ssm:...}}} references had in the state a rollback goes back to, which it puts back also
+     * where the parameter is gone or has another value by now. Empty for any other operation: a template that is new to
+     * the stack needs the parameter.
      */
     private static Map<String, String> stableSsmReferenceValues(Stack stack) {
         StackUpdateSnapshot stable = isRollingBack(stack) ? stack.getLastStableState() : null;
@@ -6949,7 +6961,9 @@ public class CloudFormationService implements ResourceProvider {
      * properties reads. A non-literal map name checks all of Mappings, a non-literal later key the level
      * reached so far, and a {@code Fn::FindInMap} inside the arguments or in the entry reached checks all of Mappings.
      * Also a dynamic reference anywhere in the properties once intrinsics are resolved (a parameter, mapping or
-     * {@code Fn::Sub} can carry one). Such a resource, or one whose properties no longer resolve, is not replayed.
+     * {@code Fn::Sub} can carry one), but for one to Parameter Store that the stack kept the value of the previous
+     * deployment for, which is what the replay writes. Such a resource, or one whose properties no longer resolve, is
+     * not replayed.
      * AWS forbids intrinsic functions in Mappings (CloudFormation User Guide, Mappings syntax). Floci resolves
      * them, so replaying a {@code Fn::FindInMap} against a mapping with an external lookup could read a new value.
      */
@@ -6968,8 +6982,10 @@ public class CloudFormationService implements ResourceProvider {
             return false;
         }
         try {
-            JsonNode resolved = deployment.previous().engine().resolveNodeWithoutDynamicReferences(previousProperties);
-            return !CfnDynamicReferences.holdsDynamicReference(resolved.toString());
+            CloudFormationTemplateEngine engine = deployment.previous().rollbackEngine();
+            return CfnDynamicReferences.holdsOnlyKept(
+                    engine.resolveNodeWithoutDynamicReferences(previousProperties).toString(),
+                    engine.deployedReferences());
         } catch (RuntimeException e) {
             LOG.warnv("Could not resolve the previous properties of {0} for rollback: {1}",
                     resource.getLogicalId(), e.getMessage());
@@ -7013,12 +7029,13 @@ public class CloudFormationService implements ResourceProvider {
         String id = resource.getLogicalId();
         String type = resource.getResourceType();
         PreviousDeployment prior = deployment.previous();
-        JsonNode props = prior.engine().omitNoValue(prior.resources().path(id).path("Properties"));
+        CloudFormationTemplateEngine engine = prior.rollbackEngine();
+        JsonNode props = engine.omitNoValue(prior.resources().path(id).path("Properties"));
         JsonNode attempted = deployment.attemptedResources() == null ? null
                 : deployment.attemptedEngine().omitNoValue(deployment.attemptedResources().path(id).path("Properties"));
         Map<String, String> stackTags = CfnStackTags.given(previous);
         Map<String, String> attemptedStackTags = CfnStackTags.attempted(resource);
-        props = CfnStackTags.merged(type, props.isMissingNode() ? null : props, stackTags, prior.engine());
+        props = CfnStackTags.merged(type, props.isMissingNode() ? null : props, stackTags, engine);
         attempted = attempted == null ? null : CfnStackTags.merged(type, attempted.isMissingNode() ? null : attempted,
                 attemptedStackTags, deployment.attemptedEngine());
         JsonNode[] compared = deployment.comparedProperties().get(id);
@@ -7027,9 +7044,9 @@ public class CloudFormationService implements ResourceProvider {
         // The rollback that failed may have put back some of the properties, so for a retry none is known to be right.
         PropertyChanges changes = deployment.retry() ? declared.withMoved(change -> true)
                 : CfnStackTags.withMoved(CfnResolvedChanges.withResolvedMoves(declared, id, type,
-                        deployment.attemptedEngine(), prior.engine(), resource), type, attemptedStackTags, stackTags);
+                        deployment.attemptedEngine(), engine, resource), type, attemptedStackTags, stackTags);
         StackResource result = dispatcher.provisionPreviousProperties(previous, props,
-                prior.engine(), region, ownerAccount(stack), stack.getStackName(),
+                engine, region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,
                         event.getResourceStatus(), event.getResourceStatusReason()),
                 attempted, changes, stack.getDelegatedRoleBoundaryArn(), deployment.attemptedEngine());
@@ -7281,9 +7298,10 @@ public class CloudFormationService implements ResourceProvider {
                 resource.getResourceType(), event.getResourceStatus(), event.getResourceStatusReason());
         if (deployment != null && dispatcher.undoTakesPreviousProperties(resource)) {
             PreviousDeployment prior = deployment.previous();
+            CloudFormationTemplateEngine engine = prior.rollbackEngine();
             return dispatcher.rollbackUpdate(resource, progress,
-                    prior.engine().omitNoValue(prior.resources().path(resource.getLogicalId()).path("Properties")),
-                    new ProvisionContext(prior.engine(), region, ownerAccount(stack), stack.getStackName(),
+                    engine.omitNoValue(prior.resources().path(resource.getLogicalId()).path("Properties")),
+                    new ProvisionContext(engine, region, ownerAccount(stack), stack.getStackName(),
                             resource.getPhysicalId()));
         }
         List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
@@ -7392,9 +7410,18 @@ public class CloudFormationService implements ResourceProvider {
         return existing;
     }
 
-    /** @param left what {@link DeployedTemplate#left} has of the resources */
+    /**
+     * @param engine what an update compares with: it reads a parameter as it is now
+     * @param left   what {@link DeployedTemplate#left} has of the resources
+     */
     private record PreviousDeployment(JsonNode resources, CloudFormationTemplateEngine engine, JsonNode mappings,
-                                      JsonNode left) {}
+                                      JsonNode left) {
+
+        /** The engine for what a rollback puts back: {@link CloudFormationTemplateEngine#deployed}. */
+        CloudFormationTemplateEngine rollbackEngine() {
+            return engine == null || engine.deployed() == null ? engine : engine.deployed();
+        }
+    }
 
     private PreviousDeployment previousDeployment(Stack stack, StackUpdateSnapshot previousState,
                                                   String region, String accountId, ExecutionIdentity identity) {
@@ -7416,6 +7443,10 @@ public class CloudFormationService implements ResourceProvider {
         CloudFormationTemplateEngine engine = deploymentEngine(stack, region, accountId, params, physicalIds, attributes,
                 conditions, templateMappings(template), parameterTypes(template), template.path("Resources"), identity,
                 false, value -> dynamicReferences.resolveDeployed(value, region, plainParameters));
+        if (!plainParameters.isEmpty()) {
+            engine.withDeployed(engine.resolving(plainParameters,
+                    value -> dynamicReferences.resolveAsDeployed(value, region, false, plainParameters)));
+        }
         return new PreviousDeployment(previousResources(template, conditions, engine), engine,
                 template.path("Mappings"), DeployedTemplate.left(template));
     }

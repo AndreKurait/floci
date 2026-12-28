@@ -70,7 +70,7 @@ public class CfnDynamicReferences {
      * MasterUserPassword sourced from a generated secret). Unsupported services are left verbatim.
      */
     public String resolveDynamicReferences(String value, String region, boolean allowSsmSecure) {
-        return resolve(value, region, allowSsmSecure, Map.of());
+        return resolve(value, region, allowSsmSecure, Map.of(), false);
     }
 
     /**
@@ -79,7 +79,22 @@ public class CfnDynamicReferences {
      * of the deployment ({@link #plainParameters}). A parameter the reader may not read is refused as ever.
      */
     public String resolveDeployed(String value, String region, Map<String, String> kept) {
-        return resolve(value, region, false, kept);
+        return resolve(value, region, false, kept, false);
+    }
+
+    /**
+     * As {@link #resolveDynamicReferences}, for what a rollback puts back: each reference that {@code kept} has the
+     * value of the deployment for resolves to that, and the parameter, which may hold another by now, is not read. Any
+     * other reference is read as ever.
+     */
+    public String resolveAsDeployed(String value, String region, boolean allowSsmSecure, Map<String, String> kept) {
+        return resolve(value, region, allowSsmSecure, kept, true);
+    }
+
+    /** Whether {@code text} holds no dynamic reference but those that {@code kept} has a value for. */
+    public static boolean holdsOnlyKept(String text, Map<String, String> kept) {
+        return !holdsDynamicReference(DYNAMIC_REF.matcher(text).replaceAll(reference ->
+                kept.containsKey(reference.group()) ? "-" : Matcher.quoteReplacement(reference.group())));
     }
 
     /**
@@ -103,7 +118,9 @@ public class CfnDynamicReferences {
         return values;
     }
 
-    private String resolve(String value, String region, boolean allowSsmSecure, Map<String, String> kept) {
+    /** @param keptFirst whether a kept value counts for a parameter that is still there, too */
+    private String resolve(String value, String region, boolean allowSsmSecure, Map<String, String> kept,
+                           boolean keptFirst) {
         if (value == null || !holdsDynamicReference(value)) {
             return value;
         }
@@ -112,13 +129,13 @@ public class CfnDynamicReferences {
         int previousEnd = 0;
         while (m.find()) {
             rejectUnclosedDynamicReference(value.substring(previousEnd, m.start()));
+            String former = SSM.equals(m.group(1)) ? kept.get(m.group()) : null;
             String replacement;
             try {
-                replacement = resolveDynamicRef(m.group(1), m.group(2), region, allowSsmSecure);
+                replacement = keptFirst && former != null ? former
+                        : resolveDynamicRef(m.group(1), m.group(2), region, allowSsmSecure);
             } catch (AwsException e) {
-                String former = SSM.equals(m.group(1)) && PARAMETER_GONE.contains(e.getErrorCode())
-                        ? kept.get(m.group()) : null;
-                if (former == null) {
+                if (former == null || !PARAMETER_GONE.contains(e.getErrorCode())) {
                     throw e;
                 }
                 replacement = former;
