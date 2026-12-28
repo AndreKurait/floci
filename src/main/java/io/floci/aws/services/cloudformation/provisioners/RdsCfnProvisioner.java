@@ -1193,7 +1193,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         DbInstanceInPlaceState before = DbInstanceInPlaceState.of(kept);
         ProvisionContext update = withHeldSettings(ctx, kept);
-        dropInPlaceRecord(r);
+        String earlier = r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         recordTagUndo(r, null);
         try {
             createOrUpdateDbInstance(r, props, engine, update, region, before);
@@ -1202,8 +1202,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (live != null) {
                 recordInPlaceUpdate(r, props, before, live, live.getVpcSecurityGroupIds(), true, update);
             }
+            if (r.getAttributes().containsKey(DB_INSTANCE_PRIOR_IN_PLACE_ATTR)) {
+                forgetHeldPassword(earlier);
+            }
             throw failure;
         }
+        forgetHeldPassword(earlier);
     }
 
     /**

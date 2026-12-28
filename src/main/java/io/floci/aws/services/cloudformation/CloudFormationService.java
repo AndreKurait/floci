@@ -7315,7 +7315,7 @@ public class CloudFormationService implements ResourceProvider {
      * @return whether an earlier update was undone, and none before that is still to be
      */
     private boolean undoEarlier(Stack stack, StackResource resource, String region, RollbackDeployment deployment) {
-        if (!dispatcher.retainsFailedUpdateState(resource)) {
+        if (!dispatcher.keepsUndo(resource)) {
             return false;
         }
         String failure = null;

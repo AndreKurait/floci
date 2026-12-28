@@ -2602,6 +2602,25 @@ class RdsCfnProvisionerTest {
         assertEquals(iamAuthentication, onFile.isIamDatabaseAuthenticationEnabled());
     }
 
+    /** The rollback of the update before was skipped, and what undoes that one takes the password it replaced. */
+    @Test
+    void anUpdateThatIsRefusedBeforeItWritesLeavesWhatUndoesTheOneBefore() {
+        DbInstance onFile = instanceOnFile();
+        StackResource changed = changeTheSignIn(
+                "\"MasterUserPassword\":\"previous-Pw-1\",\"EnableIAMDatabaseAuthentication\":false");
+
+        StackResource refused = provisionExisting("Db", "AWS::RDS::DBInstance", """
+                {"DBInstanceIdentifier":"mydb","Engine":"postgres","MasterUserPassword":"current-Pw-2",
+                 "EnableIAMDatabaseAuthentication":true,"StorageEncrypted":true}
+                """, "us-east-1", "mydb", changed.getAttributes());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertEquals(changed.getAttributes().get(IN_PLACE_ATTR), refused.getAttributes().get(IN_PLACE_ATTR));
+        assertTrue(provisioner.rollbackUpdate(refused));
+        assertEquals("previous-Pw-1", onFile.getMasterPassword());
+        assertFalse(onFile.isIamDatabaseAuthenticationEnabled());
+    }
+
     /** As for a cluster, a literal password is held in memory alone, so it is not known after a restart. */
     @Test
     void aRollbackOfAnInstanceAfterARestartIsIncompleteWithoutTheFormerPassword() {

@@ -83,6 +83,7 @@ class CfnFailedUpdateUndoTest {
     private boolean looksForItsRecord;
     /** Whether the provisioner keeps its record for the rollback, and makes no update while it has one. */
     private boolean waitsForTheUndo;
+    private boolean dropsTheRecord;
     /** Whether a failed update is left as it is, with {@code DisableRollback}. */
     private boolean keepsFailures;
     private int changeSets;
@@ -105,6 +106,7 @@ class CfnFailedUpdateUndoTest {
         replaces = false;
         looksForItsRecord = false;
         waitsForTheUndo = false;
+        dropsTheRecord = false;
         keepsFailures = false;
         failure = new AwsException("InternalFailure", "Half way", 500);
         done.clear();
@@ -154,7 +156,7 @@ class CfnFailedUpdateUndoTest {
     @MethodSource("undoneByTheirRecord")
     void theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(String type, Update update)
             throws Exception {
-        String stack = "wrote-nothing-" + leaves + type.replace("::", "-");
+        String stack = "wrote-nothing-" + leaves + dropsTheRecord + type.replace("::", "-");
         run(stack, "CREATE", type, update.before());
         afterTheWrite = allow();
         run(stack, "UPDATE", type, update.after());
@@ -182,6 +184,14 @@ class CfnFailedUpdateUndoTest {
     void soDoesThatOfOneThatLeavesTheUndoToTheStack(String type, Update update) throws Exception {
         leaves = true;
         theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(type, update);
+    }
+
+    /** As above, where that provisioner drops the record of the update before first. */
+    @ParameterizedTest
+    @MethodSource("undoneByTheirRecord")
+    void soDoesThatOfOneThatDropsTheRecordFirst(String type, Update update) throws Exception {
+        dropsTheRecord = true;
+        soDoesThatOfOneThatLeavesTheUndoToTheStack(type, update);
     }
 
     /** @return the reason of the stack once an update is rolled back by who may only do {@code actions} */
@@ -532,7 +542,10 @@ class CfnFailedUpdateUndoTest {
                 writesSystemTags = SystemTags.given("aws:cloudformation:stack-name");
                 return;
             }
-            if (retainsFailedUpdateState(resource)) {
+            if (waitsForTheUndo && resource.getAttributes().containsKey(SNAPSHOT)) {
+                if (dropsTheRecord) {
+                    resource.getAttributes().remove(SNAPSHOT);
+                }
                 policy = afterTheWrite;
                 throw new AwsException("ResourceConflictException", "The last update is still to be undone", 400);
             }
@@ -580,12 +593,13 @@ class CfnFailedUpdateUndoTest {
 
         @Override
         public boolean retainsFailedUpdateState(StackResource resource) {
-            return waitsForTheUndo && resource.getAttributes().containsKey(SNAPSHOT);
+            return !leaves && waitsForTheUndo && resource.getAttributes().containsKey(SNAPSHOT);
         }
 
         @Override
         public boolean leavesUndoToTheStack(StackResource resource) {
-            return leaves && !CfnRollbackPolicy.replays(resource.getResourceType());
+            return leaves && resource.getAttributes().containsKey(SNAPSHOT)
+                    && !CfnRollbackPolicy.replays(resource.getResourceType());
         }
 
         @Override
