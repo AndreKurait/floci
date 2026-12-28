@@ -1329,7 +1329,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                                     String roleSessionName, Map<String, List<String>> principalTags,
                                     List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes) {
         return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms,
-                roleSessionName, principalTags, transitiveTagKeys, otherAttributes, COMMERCIAL_RECIPIENT, document -> { });
+                roleSessionName, principalTags, transitiveTagKeys, otherAttributes, COMMERCIAL_RECIPIENT);
     }
 
     static String assertion(String role, String provider, Instant expiry, String audience,
@@ -1343,7 +1343,17 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     /** A valid signed assertion for {@code role} whose bearer confirmation names {@code recipient}. */
     private static String assertionAddressedTo(String role, String provider, String recipient) {
         return assertion(role, provider, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true, false,
-                factory -> List.of(enveloped(factory)), null, Map.of(), List.of(), Map.of(), recipient, document -> { });
+                factory -> List.of(enveloped(factory)), null, Map.of(), List.of(), Map.of(), recipient);
+    }
+
+    static String assertion(String role, String provider, Instant expiry, String audience,
+                            String issuer, boolean sign, boolean unrelatedConfirmation,
+                            Function<XMLSignatureFactory, List<Transform>> transforms,
+                            String roleSessionName, Map<String, List<String>> principalTags,
+                            List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes,
+                            String recipient) {
+        return assertion(role, provider, expiry, audience, issuer, sign, unrelatedConfirmation, transforms,
+                roleSessionName, principalTags, transitiveTagKeys, otherAttributes, recipient, document -> { });
     }
 
     private static String assertion(String role, String provider, Instant expiry, String audience,
