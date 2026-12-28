@@ -102,8 +102,8 @@ final class DynamoDbCfnReplicas {
 
     /**
      * Gives the table the declared Regions: those it lacks are added and those no longer declared are removed, in one
-     * request. The stack's Region is served by the table itself. The table stays marked as a global table homed there,
-     * so DescribeTable lists that Region as an ACTIVE replica even when there is no other, as AWS does.
+     * request. The stack's Region is served by the table itself. A table that declares no other replica is a regional
+     * table, as on AWS.
      */
     void reconcile(Scope scope, String tableName, Regions declared) {
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
@@ -115,7 +115,6 @@ final class DynamoDbCfnReplicas {
         } else if (!changes.isEmpty()) {
             dynamoDb.tables().applyReplicaUpdates(scope, tableName, changes.added(), changes.removed());
         }
-        dynamoDb.tables().ensureGlobalTable(scope, tableName);
     }
 
     /** What puts the consistency of {@code table} back once it has the declared Regions. */

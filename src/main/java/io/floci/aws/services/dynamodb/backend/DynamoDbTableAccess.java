@@ -163,8 +163,6 @@ public interface DynamoDbTableAccess {
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions, DynamoDbConsistencyChange consistency);
 
-    TableDefinition ensureGlobalTable(Scope scope, String tableName);
-
     List<ExplorerResource> resources(String accountId);
 
     /** Whether the engine keeps the encryption setting of a table, so that its key can be read back. */
