@@ -9013,16 +9013,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * An instance a launch of {@code instanceType} makes, as EC2 will hold it, without the id it is given when made: of
-     * that type, else the default one, EBS-optimized where {@code ebsOptimized} is true, and backed by EBS, which every
-     * Floci launch is; placed where the launch places it ({@link #instancePlacement}); of the metadata options the
-     * launch applies ({@code metadataOptions}, null for none) over the launch defaults, as {@link #runInstances} gives
-     * them.
+     * that type, else the default one, with the options of the launch's {@code settings}, and backed by EBS, which
+     * every Floci launch is; placed where the launch places it ({@link #instancePlacement}); of the metadata options
+     * the launch applies ({@code metadataOptions}, null for none) over the launch defaults, as {@link #runInstances}
+     * gives them.
      */
-    static Instance launchInstance(String instanceType, Boolean ebsOptimized, Placement placement,
+    static Instance launchInstance(String instanceType, Ec2InstanceLaunchSettings settings, Placement placement,
                                    LaunchTemplateData.MetadataOptions metadataOptions) {
         Instance made = new Instance();
         made.setInstanceType(instanceType != null ? instanceType : DEFAULT_INSTANCE_TYPE);
-        made.setEbsOptimized(Boolean.TRUE.equals(ebsOptimized));
+        settings.recordOn(made);
         made.setPlacement(placement);
         made.setMetadataOptions(LaunchTemplateData.MetadataOptions.merge(
                 LaunchTemplateData.MetadataOptions.launchDefaults(), metadataOptions));
@@ -10380,8 +10380,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses to end an instance whose {@code disableApiTermination} attribute is set, as
-     * TerminateInstances does, before any instance of the request is touched. Only a request made
+     * Refuses to end an instance whose {@code disableApiTermination} attribute is set, or its
+     * {@code disableApiStop}, which protects it from both, as TerminateInstances does, before any instance
+     * of the request is touched. Only a request made
      * through the API or by a stack goes through it: the Auto Scaling and node-group teardowns and an
      * instance-initiated shutdown set to terminate end such an instance, as on AWS. An instance that
      * is already ending, or unknown (TerminateInstances answers that itself), is not refused.
@@ -10389,17 +10390,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public void requireTerminationAllowed(String region, List<String> instanceIds) {
         for (String id : instanceIds) {
             Instance inst = instances.get(key(region, id)).orElse(null);
-            if (inst == null || !inst.isDisableApiTermination()) {
+            if (inst == null || !inst.isDisableApiTermination() && !inst.isDisableApiStop()) {
                 continue;
             }
-            String state = inst.getState() != null ? inst.getState().getName() : null;
-            if ("shutting-down".equals(state) || "terminated".equals(state)) {
+            if (isEnding(inst)) {
                 continue;
             }
             throw new AwsException("OperationNotPermitted", "The instance '" + id
-                    + "' may not be terminated. Modify its 'disableApiTermination' instance attribute and try again.",
-                    400);
+                    + "' may not be terminated. Modify its '" + (inst.isDisableApiTermination()
+                    ? "disableApiTermination" : "disableApiStop") + "' instance attribute and try again.", 400);
         }
+    }
+
+    /**
+     * Refuses to stop an instance whose {@code disableApiStop} attribute is set, as StopInstances does, before any
+     * instance of the request is touched. A shutdown from within the instance stops it all the same, as on AWS.
+     */
+    private void requireStopAllowed(String region, List<String> instanceIds) {
+        for (String id : instanceIds) {
+            Instance inst = instances.get(key(region, id)).orElse(null);
+            if (inst != null && inst.isDisableApiStop() && !isEnding(inst)) {
+                throw new AwsException("OperationNotPermitted", "The instance '" + id
+                        + "' may not be stopped. Modify its 'disableApiStop' instance attribute and try again.", 400);
+            }
+        }
+    }
+
+    private static boolean isEnding(Instance inst) {
+        String state = inst.getState() != null ? inst.getState().getName() : null;
+        return "shutting-down".equals(state) || "terminated".equals(state);
     }
 
     /**
@@ -10708,7 +10727,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * request is then answered with DryRunOperation, nothing stopped.
      */
     public List<Map<String, String>> stopInstances(String region, List<String> instanceIds, boolean dryRun) {
-        return operationAdmission.call(() -> stopInstancesAdmitted(region, instanceIds, dryRun));
+        return operationAdmission.call(() -> {
+            if (!dryRun) {
+                requireStopAllowed(region, instanceIds);
+            }
+            return stopInstancesAdmitted(region, instanceIds, dryRun);
+        });
     }
 
     private List<Map<String, String>> stopInstancesAdmitted(String region, List<String> instanceIds, boolean dryRun) {
@@ -11872,7 +11896,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return;
         }
         Instance inst = getRequiredInstance(region, instanceId);
-        if (userData) {
+        if (userData || attribute != null && STOPPED_ATTRIBUTES.contains(attribute)) {
             requireStopped(inst);
         }
         if ("sourceDestCheck".equals(attribute)) {
@@ -11927,9 +11951,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         });
     }
 
+    /** "To modify some attributes, the instance must be stopped": what its next boot reads. */
+    private static final Set<String> STOPPED_ATTRIBUTES = Set.of("kernel", "ramdisk", "enclaveOptions");
+
     private void modifyInstanceAttributeAdmitted(String region, String instanceId, String attribute, String value) {
         ensureDefaultResources(region);
         Instance inst = getRequiredInstance(region, instanceId);
+        if (STOPPED_ATTRIBUTES.contains(attribute)) {
+            requireStopped(inst);
+        }
 
         // basic attribute modifications
         switch (attribute) {
@@ -11949,10 +11979,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             case "ebsOptimized" -> inst.setEbsOptimized(Boolean.parseBoolean(value));
             case "disableApiTermination" -> inst.setDisableApiTermination(Boolean.parseBoolean(value));
+            case "disableApiStop" -> inst.setDisableApiStop(Boolean.parseBoolean(value));
+            case "enaSupport" -> inst.setEnaSupport(Boolean.parseBoolean(value));
+            case "sriovNetSupport" -> {
+                requireParameterValue("SriovNetSupport", value, "simple");
+                inst.setSriovNetSupport(value);
+            }
+            case "kernel" -> inst.setKernelId(value);
+            case "ramdisk" -> inst.setRamdiskId(value);
+            case "enclaveOptions" -> {
+                LaunchTemplateData.EnclaveOptions enclave = new LaunchTemplateData.EnclaveOptions();
+                enclave.setEnabled(Boolean.parseBoolean(value));
+                Ec2InstanceLaunchSettings.requireNoHibernatedEnclave(inst.getHibernationOptions(), enclave);
+                inst.setEnclaveOptions(enclave);
+            }
             case "instanceInitiatedShutdownBehavior" -> {
                 requireShutdownBehavior(value);
                 inst.setInstanceInitiatedShutdownBehavior(value);
             }
+            default -> throw new AwsException("InvalidParameterValue",
+                    "Value (" + attribute + ") for parameter attribute is invalid.", 400);
         }
         storeInstance(region, inst);
     }
@@ -11981,7 +12027,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if ("terminate".equals(stored.getInstanceInitiatedShutdownBehavior())) {
                 terminateInstances(region, ids);
             } else {
-                stopInstances(region, ids);
+                operationAdmission.call(() -> stopInstancesAdmitted(region, ids, false));
             }
         });
     }
@@ -12407,8 +12453,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Records on a launched instance what {@code settings} fix about it: the placement group it joins and its CPU,
-     * hibernation and enclave options. Members that are null are left as the launch made them.
+     * Records on a launched instance what {@code settings} fix about it: the placement group it joins and its
+     * options. Members that are null are left as the launch made them.
      */
     public Instance applyInstanceLaunchSettings(String region, String instanceId, Ec2InstanceLaunchSettings settings) {
         return operationAdmission.call(() -> applyInstanceLaunchSettingsAdmitted(region, instanceId, settings));
@@ -12417,25 +12463,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private Instance applyInstanceLaunchSettingsAdmitted(String region, String instanceId,
                                                          Ec2InstanceLaunchSettings settings) {
         Instance inst = getRequiredInstance(region, instanceId);
-        if (settings.isEmpty()) {
-            return inst;
-        }
         if (settings.placement() != null && settings.placement().followsLaunch()) {
             placeLaunched(region, instanceId, settings.placement());
         }
-        synchronized (inst) {
-            if (settings.cpuOptions() != null) {
-                inst.setCpuOptions(settings.cpuOptions());
-            }
-            if (settings.hibernationOptions() != null) {
-                inst.setHibernationOptions(settings.hibernationOptions());
-            }
-            if (settings.enclaveOptions() != null) {
-                inst.setEnclaveOptions(settings.enclaveOptions());
-            }
-            storeInstance(region, inst);
-        }
+        recordOptions(region, inst, settings);
         return inst;
+    }
+
+    private void recordOptions(String region, Instance inst, Ec2InstanceLaunchSettings settings) {
+        synchronized (inst) {
+            if (settings.recordOn(inst)) {
+                storeInstance(region, inst);
+            }
+        }
+    }
+
+    /** Records the options of {@code settings} on the instances a launch made, which its answer shows. */
+    void recordLaunchOptions(String region, List<Instance> launched, Ec2InstanceLaunchSettings settings) {
+        for (Instance inst : launched) {
+            operationAdmission.call(() -> {
+                recordOptions(region, getRequiredInstance(region, inst.getInstanceId()), settings);
+                return null;
+            });
+            settings.recordOn(inst);
+        }
     }
 
     public static void validateMetadataOptions(LaunchTemplateData.MetadataOptions options) {
@@ -12455,7 +12506,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /** Rejects a value outside an enumerated parameter's allowed set with EC2's InvalidParameterValue. */
-    private static void requireParameterValue(String parameter, String value, String... allowed) {
+    static void requireParameterValue(String parameter, String value, String... allowed) {
         if (value == null || List.of(allowed).contains(value)) {
             return;
         }

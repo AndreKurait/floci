@@ -1342,12 +1342,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
                 .put("imageId", inst.getImageId())
                 .put("instanceId", inst.getInstanceId())
                 .put("instanceType", inst.getInstanceType())
-                .putNull("kernelId")
+                .put("kernelId", inst.getKernelId())
                 .putNull("marketplaceProductCodes")
                 .put("pendingTime", inst.getLaunchTime() == null ? null
                         : inst.getLaunchTime().truncatedTo(ChronoUnit.SECONDS).toString())
                 .put("privateIp", nvl(inst.getPrivateIpAddress()))
-                .putNull("ramdiskId")
+                .put("ramdiskId", inst.getRamdiskId())
                 .put("region", inst.getRegion())
                 .put("version", "2017-09-30").encodePrettily();
     }

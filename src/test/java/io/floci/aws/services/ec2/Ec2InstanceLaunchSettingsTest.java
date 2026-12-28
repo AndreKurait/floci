@@ -23,9 +23,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * What a CloudFormation instance fixes at launch beyond RunInstances' arguments: the placement group it joins, its CPU
- * options and whether it is configured for hibernation or enclaves. Each is checked before the launch, recorded on the
- * instance after it, and answered by DescribeInstances and its filters.
+ * What a launch fixes about its instances beyond the service's launch arguments: the placement group they join, their
+ * protections, their CPU options and whether they are configured for hibernation or enclaves. Each is checked before
+ * the launch, recorded on the instance after it, and answered by DescribeInstances and its filters.
  */
 class Ec2InstanceLaunchSettingsTest {
 
@@ -67,6 +67,39 @@ class Ec2InstanceLaunchSettingsTest {
         assertNull(described.getCpuOptions());
         assertNull(described.getHibernationOptions());
         assertNull(described.getEnclaveOptions());
+    }
+
+    @Test
+    void theStopProtectionRefusesARequestButNotAShutdownFromWithinTheInstance() {
+        LaunchTemplateData options = new LaunchTemplateData();
+        options.setDisableApiStop(true);
+        String id = launch().getInstanceId();
+        service.applyInstanceLaunchSettings(REGION, id, new Ec2InstanceLaunchSettings(null, options));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.stopInstances(REGION, List.of(id)));
+        assertEquals("OperationNotPermitted", e.getErrorCode());
+        assertThrows(AwsException.class, () -> service.requireTerminationAllowed(REGION, List.of(id)));
+        assertEquals("running", settled(id).getState().getName());
+
+        service.applyGuestShutdown(settled(id));
+        assertEquals("stopped", settled(id).getState().getName());
+    }
+
+    @Test
+    void theProtectionsCanBeHeldBackFromTheOtherSettings() {
+        LaunchTemplateData options = new LaunchTemplateData();
+        options.setDisableApiStop(true);
+        options.setDisableApiTermination(true);
+        options.setKernelId("aki-0a1b2c3d");
+        Ec2InstanceLaunchSettings settings = new Ec2InstanceLaunchSettings(inGroup("pg-1"), options);
+
+        LaunchTemplateData unprotected = settings.withoutProtection().options();
+
+        assertNull(unprotected.getDisableApiStop());
+        assertNull(unprotected.getDisableApiTermination());
+        assertEquals("aki-0a1b2c3d", unprotected.getKernelId());
+        assertEquals("pg-1", settings.withoutProtection().placementGroupName());
+        assertTrue(settings.options().getDisableApiStop());
     }
 
     @Test

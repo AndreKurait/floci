@@ -1,0 +1,256 @@
+package io.floci.aws.services.ec2;
+
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ec2.model.DescribeInstanceAttributeResponse;
+import software.amazon.awssdk.services.ec2.model.Ec2Exception;
+import software.amazon.awssdk.services.ec2.model.Instance;
+import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
+import software.amazon.awssdk.services.ec2.model.ModifyInstanceAttributeRequest;
+import software.amazon.awssdk.services.ec2.model.MonitoringState;
+import software.amazon.awssdk.services.ec2.model.RunInstancesRequest;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The options RunInstances and a launch template give an instance: its termination and stop protection, detailed
+ * monitoring, kernel and RAM disk, and its CPU, hibernation, enclave and maintenance options.
+ */
+@QuarkusTest
+class Ec2InstanceLaunchOptionsIntegrationTest {
+
+    private static final String ACCOUNT = "555566668244";
+    private static final Region REGION = Region.EU_WEST_1;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private Ec2Client ec2;
+
+    @BeforeEach
+    void client() {
+        ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, REGION);
+        cleanup.register(ec2::close);
+    }
+
+    @Test
+    void aLaunchKeepsTheOptionsItIsGiven() {
+        Instance answered = launch(r -> r.imageId("ami-alpine").kernelId("aki-0a1b2c3d").ramdiskId("ari-0a1b2c3d")
+                .monitoring(m -> m.enabled(true)).cpuOptions(c -> c.coreCount(2).threadsPerCore(1))
+                .ebsOptimized(true).enclaveOptions(e -> e.enabled(true))
+                .maintenanceOptions(m -> m.autoRecovery("disabled")));
+
+        for (Instance instance : List.of(answered, instance(answered.instanceId()))) {
+            assertEquals("aki-0a1b2c3d", instance.kernelId());
+            assertEquals("ari-0a1b2c3d", instance.ramdiskId());
+            assertEquals(MonitoringState.ENABLED, instance.monitoring().state());
+            assertEquals(2, instance.cpuOptions().coreCount());
+            assertEquals(1, instance.cpuOptions().threadsPerCore());
+            assertTrue(instance.ebsOptimized());
+            assertTrue(instance.enclaveOptions().enabled());
+            assertFalse(instance.hibernationOptions().configured());
+            assertEquals("disabled", instance.maintenanceOptions().autoRecoveryAsString());
+        }
+        String id = answered.instanceId();
+        assertEquals("aki-0a1b2c3d", attribute(id, InstanceAttributeName.KERNEL).kernelId().value());
+        assertEquals("ari-0a1b2c3d", attribute(id, InstanceAttributeName.RAMDISK).ramdiskId().value());
+        assertTrue(attribute(id, InstanceAttributeName.ENCLAVE_OPTIONS).enclaveOptions().enabled());
+        assertEquals(List.of(id), found("kernel-id", "aki-0a1b2c3d"));
+        assertEquals(List.of(id), found("ramdisk-id", "ari-*"));
+        assertEquals(List.of(id), found("maintenance-options.auto-recovery", "disabled"));
+    }
+
+    @Test
+    void aLaunchWithoutOptionsHasTheDefaults() {
+        String id = launch(r -> r.imageId("ami-alpine")).instanceId();
+
+        Instance instance = instance(id);
+        assertNull(instance.kernelId());
+        assertNull(instance.ramdiskId());
+        assertEquals(MonitoringState.DISABLED, instance.monitoring().state());
+        assertFalse(instance.enclaveOptions().enabled());
+        assertEquals("default", instance.maintenanceOptions().autoRecoveryAsString());
+        assertNull(attribute(id, InstanceAttributeName.KERNEL).kernelId().value());
+        assertFalse(protectedFromTermination(id));
+        assertFalse(protectedFromStop(id));
+    }
+
+    @Test
+    void theOptionsOfTheLaunchTemplateHoldWhereTheRequestGivesNone() {
+        String template = "options-" + UUID.randomUUID();
+        ec2.createLaunchTemplate(r -> r.launchTemplateName(template).launchTemplateData(d -> d
+                .imageId("ami-alpine").kernelId("aki-0a1b2c3d").disableApiTermination(true).disableApiStop(true)
+                .monitoring(m -> m.enabled(true)).cpuOptions(c -> c.coreCount(2).threadsPerCore(1))
+                .hibernationOptions(h -> h.configured(true))
+                .maintenanceOptions(m -> m.autoRecovery("disabled"))));
+        cleanup.register(() -> ec2.deleteLaunchTemplate(r -> r.launchTemplateName(template)));
+
+        String plain = launch(r -> r.launchTemplate(t -> t.launchTemplateName(template))).instanceId();
+        assertTrue(protectedFromTermination(plain));
+        assertTrue(protectedFromStop(plain));
+        assertEquals("aki-0a1b2c3d", instance(plain).kernelId());
+        assertEquals(MonitoringState.ENABLED, instance(plain).monitoring().state());
+        assertEquals(2, instance(plain).cpuOptions().coreCount());
+        assertTrue(instance(plain).hibernationOptions().configured());
+        assertEquals("disabled", instance(plain).maintenanceOptions().autoRecoveryAsString());
+
+        String own = launch(r -> r.launchTemplate(t -> t.launchTemplateName(template)).disableApiTermination(false)
+                .disableApiStop(false).monitoring(m -> m.enabled(false)).cpuOptions(c -> c.coreCount(4))
+                .kernelId("aki-4d3c2b1a")).instanceId();
+        assertFalse(protectedFromTermination(own));
+        assertFalse(protectedFromStop(own));
+        assertEquals("aki-4d3c2b1a", instance(own).kernelId());
+        assertEquals(MonitoringState.DISABLED, instance(own).monitoring().state());
+        assertEquals(4, instance(own).cpuOptions().coreCount());
+        assertTrue(instance(own).hibernationOptions().configured());
+    }
+
+    @Test
+    void anInstanceLaunchedWithTerminationProtectionIsNotTerminatedBeforeItIsLifted() {
+        String id = launch(r -> r.imageId("ami-alpine").disableApiTermination(true)).instanceId();
+        String other = launch(r -> r.imageId("ami-alpine")).instanceId();
+
+        assertRefused("OperationNotPermitted", () -> ec2.terminateInstances(r -> r.instanceIds(other, id)));
+        assertEquals("running", state(id));
+        assertEquals("running", state(other));
+        ec2.stopInstances(r -> r.instanceIds(id));
+        assertEquals("stopped", state(id));
+
+        ec2.modifyInstanceAttribute(r -> r.instanceId(id).disableApiTermination(v -> v.value(false)));
+        ec2.terminateInstances(r -> r.instanceIds(id));
+        assertEquals("terminated", state(id));
+    }
+
+    @Test
+    void anInstanceLaunchedWithStopProtectionIsNeitherStoppedNorTerminatedBeforeItIsLifted() {
+        String id = launch(r -> r.imageId("ami-alpine").disableApiStop(true)).instanceId();
+        String other = launch(r -> r.imageId("ami-alpine")).instanceId();
+
+        assertRefused("OperationNotPermitted", () -> ec2.stopInstances(r -> r.instanceIds(other, id)));
+        assertRefused("OperationNotPermitted", () -> ec2.terminateInstances(r -> r.instanceIds(id)));
+        assertEquals("running", state(id));
+        assertEquals("running", state(other));
+        assertFalse(protectedFromTermination(id));
+
+        ec2.modifyInstanceAttribute(r -> r.instanceId(id).disableApiStop(v -> v.value(false)));
+        assertFalse(protectedFromStop(id));
+        ec2.stopInstances(r -> r.instanceIds(id));
+        assertEquals("stopped", state(id));
+
+        ec2.modifyInstanceAttribute(r -> r.instanceId(id).disableApiStop(v -> v.value(true)));
+        assertTrue(protectedFromStop(id));
+        assertRefused("OperationNotPermitted", () -> ec2.terminateInstances(r -> r.instanceIds(id)));
+    }
+
+    @Test
+    void whatTheNextBootReadsChangesOnAStoppedInstanceOnly() {
+        String id = launch(r -> r.imageId("ami-alpine")).instanceId();
+        List<Consumer<ModifyInstanceAttributeRequest.Builder>> changes = List.of(
+                r -> r.instanceId(id).kernel(v -> v.value("aki-0a1b2c3d")),
+                r -> r.instanceId(id).ramdisk(v -> v.value("ari-0a1b2c3d")),
+                r -> r.instanceId(id).enclaveOptions(e -> e.enabled(true)));
+
+        changes.forEach(change -> assertRefused("IncorrectInstanceState", () -> ec2.modifyInstanceAttribute(change)));
+        ec2.stopInstances(r -> r.instanceIds(id));
+        changes.forEach(ec2::modifyInstanceAttribute);
+
+        assertEquals("aki-0a1b2c3d", instance(id).kernelId());
+        assertEquals("ari-0a1b2c3d", instance(id).ramdiskId());
+        assertTrue(instance(id).enclaveOptions().enabled());
+    }
+
+    @Test
+    void enhancedNetworkingIsTurnedOnByItsAttributes() {
+        String id = launch(r -> r.imageId("ami-alpine")).instanceId();
+
+        ec2.modifyInstanceAttribute(r -> r.instanceId(id).sriovNetSupport(v -> v.value("simple")));
+        ec2.modifyInstanceAttribute(r -> r.instanceId(id).enaSupport(v -> v.value(false)));
+
+        assertEquals("simple", instance(id).sriovNetSupport());
+        assertEquals("simple", attribute(id, InstanceAttributeName.SRIOV_NET_SUPPORT).sriovNetSupport().value());
+        assertFalse(attribute(id, InstanceAttributeName.ENA_SUPPORT).enaSupport().value());
+        assertRefused("InvalidParameterValue", () -> ec2.modifyInstanceAttribute(r -> r.instanceId(id)
+                .sriovNetSupport(v -> v.value("none"))));
+    }
+
+    @Test
+    void aChangeOfTwoAttributesOrInTheValueFormIsRefused() {
+        String id = launch(r -> r.imageId("ami-alpine").disableApiTermination(true)).instanceId();
+
+        assertRefused("InvalidParameterCombination", () -> ec2.modifyInstanceAttribute(r -> r.instanceId(id)
+                .ebsOptimized(v -> v.value(true)).disableApiTermination(v -> v.value(false))));
+        assertRefused("UnsupportedOperation", () -> ec2.modifyInstanceAttribute(r -> r.instanceId(id)
+                .attribute(InstanceAttributeName.DISABLE_API_TERMINATION).value("false")));
+
+        assertTrue(protectedFromTermination(id));
+        assertFalse(attribute(id, InstanceAttributeName.EBS_OPTIMIZED).ebsOptimized().value());
+    }
+
+    @Test
+    void aLaunchWithOptionsNoInstanceCanHaveIsRefusedBeforeAnythingLaunches() {
+        assertRefused("InvalidParameterCombination", () -> launch(r -> r.imageId("ami-refused")
+                .hibernationOptions(h -> h.configured(true)).enclaveOptions(e -> e.enabled(true))));
+        assertRefused("InvalidParameterValue", () -> launch(r -> r.imageId("ami-refused")
+                .cpuOptions(c -> c.coreCount(2).threadsPerCore(3))));
+        assertRefused("InvalidParameterValue", () -> launch(r -> r.imageId("ami-refused")
+                .maintenanceOptions(m -> m.autoRecovery("never"))));
+
+        assertEquals(List.of(), found("image-id", "ami-refused"));
+    }
+
+    private Instance launch(Consumer<RunInstancesRequest.Builder> options) {
+        Instance launched = ec2.runInstances(r -> options.accept(r.instanceType("m5.xlarge").minCount(1).maxCount(1)))
+                .instances().getFirst();
+        String id = launched.instanceId();
+        cleanup.register(() -> {
+            ec2.modifyInstanceAttribute(r -> r.instanceId(id).disableApiStop(v -> v.value(false)));
+            ec2.modifyInstanceAttribute(r -> r.instanceId(id).disableApiTermination(v -> v.value(false)));
+            ec2.terminateInstances(r -> r.instanceIds(id));
+        });
+        return launched;
+    }
+
+    private Instance instance(String id) {
+        return ec2.describeInstances(r -> r.instanceIds(id)).reservations().getFirst().instances().getFirst();
+    }
+
+    private String state(String id) {
+        return instance(id).state().nameAsString();
+    }
+
+    private List<String> found(String filter, String value) {
+        return ec2.describeInstances(r -> r.filters(f -> f.name(filter).values(value))).reservations().stream()
+                .flatMap(reservation -> reservation.instances().stream()).map(Instance::instanceId).toList();
+    }
+
+    private DescribeInstanceAttributeResponse attribute(String id, InstanceAttributeName name) {
+        return ec2.describeInstanceAttribute(r -> r.instanceId(id).attribute(name));
+    }
+
+    private boolean protectedFromTermination(String id) {
+        return attribute(id, InstanceAttributeName.DISABLE_API_TERMINATION).disableApiTermination().value();
+    }
+
+    private boolean protectedFromStop(String id) {
+        return attribute(id, InstanceAttributeName.DISABLE_API_STOP).disableApiStop().value();
+    }
+
+    private static void assertRefused(String code, Runnable call) {
+        Ec2Exception refused = assertThrows(Ec2Exception.class, call::run);
+        assertEquals(code, refused.awsErrorDetails().errorCode());
+    }
+}

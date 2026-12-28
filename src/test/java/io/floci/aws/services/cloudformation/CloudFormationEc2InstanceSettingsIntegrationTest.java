@@ -87,6 +87,39 @@ class CloudFormationEc2InstanceSettingsIntegrationTest {
     }
 
     @Test
+    void itsKernelAndRamDiskChangeInPlaceAndGoBackWithTheStack() {
+        String template = """
+                {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {"ImageId": "ami-12345678"%s}}%s},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """;
+        String name = "cfn-instance-kernel";
+        cleanup.register(() -> CfnStackWaits.deleteStack(cfn, name));
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, name, template.formatted(
+                ", \"KernelId\": \"aki-0a1b2c3d\"", ""), "CREATE_COMPLETE"), "InstanceId");
+        assertKernel("aki-0a1b2c3d", null, id);
+
+        String changed = ", \"KernelId\": \"aki-4d3c2b1a\", \"RamdiskId\": \"ari-4d3c2b1a\"";
+        CfnStackWaits.updateStack(cfn, name, template.formatted(changed,
+                CfnStackWaits.failingResourceAfter("Server")), "UPDATE_ROLLBACK_COMPLETE");
+        assertKernel("aki-0a1b2c3d", null, id);
+
+        Stack updated = CfnStackWaits.updateStack(cfn, name, template.formatted(changed, ""), "UPDATE_COMPLETE");
+        assertEquals(id, CfnStackWaits.output(updated, "InstanceId"));
+        assertKernel("aki-4d3c2b1a", "ari-4d3c2b1a", id);
+
+        // What the template no longer gives stays.
+        CfnStackWaits.updateStack(cfn, name, template.formatted("", ""), "UPDATE_COMPLETE");
+        assertKernel("aki-4d3c2b1a", "ari-4d3c2b1a", id);
+    }
+
+    private void assertKernel(String kernelId, String ramdiskId, String instanceId) {
+        Instance instance = instance(instanceId);
+        assertEquals(kernelId, instance.kernelId());
+        assertEquals(ramdiskId, instance.ramdiskId());
+        assertEquals(InstanceStateName.RUNNING, instance.state().name());
+    }
+
+    @Test
     void itsHostNamesChangeInPlaceAndGoBackWithTheStack() {
         String template = """
                 {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {"ImageId": "ami-12345678"%s}}%s},

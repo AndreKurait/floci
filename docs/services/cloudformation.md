@@ -33,7 +33,8 @@ default may be a string, a list or another intrinsic function, as described in t
 
 A changed `Tenancy`, `HostId` or `Affinity` of an `AWS::EC2::Instance` moves the instance with
 `ModifyInstancePlacement`, for which a running one is stopped and started again. One that the template no longer has
-leaves the instance where it is.
+leaves the instance where it is. A changed `KernelId` or `RamdiskId` stops and starts it as well. A stack whose
+instance has `AdditionalInfo`, which AWS keeps for itself, fails, as on AWS.
 
 `AWS::EC2::Instance` uses the resolved `NetworkInterfaces` entry with `DeviceIndex`
 `0` for its subnet, `GroupSet` security groups, launch-time
@@ -3881,8 +3882,8 @@ The rollback of a resource changed in place gives it back what it held before th
 changed outside the stack before, and for some types more than the template says:
 
 - An `AWS::EC2::Instance` gets its instance type, user data, security groups, monitoring, source/destination check,
-  EBS optimization, shutdown behavior, tenancy, Dedicated Host, affinity and tags back. Where the update had to stop a running instance for one of
-  them, the rollback stops and starts it again.
+  EBS optimization, shutdown behavior, tenancy, Dedicated Host, affinity, kernel, RAM disk and tags back. Where the
+  update had to stop a running instance for one of them, the rollback stops and starts it again.
 - An `AWS::SecretsManager::Secret` whose value changed has its earlier version as `AWSCURRENT` again. The version the
   update made stays as `AWSPREVIOUS`, as a secret's versions are not deleted. The stack's record of the update has no
   secret value.

@@ -1539,6 +1539,8 @@ public class Ec2QueryHandler {
         }
         String availabilityZone = runInstancesAvailabilityZone(p, region, launchTemplateData);
         InstancePlacementRequest placement = InstancePlacementRequest.ofLaunch(p, taken);
+        Ec2InstanceLaunchSettings settings = Ec2InstanceLaunchSettings.ofLaunch(p, placement, launchTemplateData);
+        settings.validate();
         Reservation res;
         try (Ec2PlacementGroupService.Hold held = service.holdLaunchPlacement(region, instanceType, placement)) {
             res = attempt == null ? service.runInstances(region, imageId, instanceType, minCount, maxCount,
@@ -1555,6 +1557,7 @@ public class Ec2QueryHandler {
                     p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
                     "spot".equals(marketType), privateIpAddress, capacitySpecification,
                     networkInterfaceDeleteOnTermination, shutdownBehavior, launchAddresses, attempt);
+            service.recordLaunchOptions(region, res.getInstances(), settings);
             service.placeLaunchedInstances(region, res.getInstances(), placement);
         }
 
@@ -1565,17 +1568,6 @@ public class Ec2QueryHandler {
                     .toList();
             if (!made.isEmpty()) {
                 service.tagRunInstancesInterfaces(region, made, templateInterfaceTags, attempt);
-            }
-        }
-
-        // The request's EbsOptimized wins over a launch template's. Applied after the launch, on this
-        // API path only: CloudFormation, Auto Scaling and Fleet launches still read false. Passing it
-        // into Ec2Service.runInstances would cover all of them.
-        Boolean ebsOptimized = Ec2LaunchTemplateInputs.ebsOptimized(p, taken);
-        if (ebsOptimized != null) {
-            for (Instance inst : res.getInstances()) {
-                service.modifyInstanceAttribute(region, inst.getInstanceId(), "ebsOptimized", ebsOptimized.toString());
-                inst.setEbsOptimized(ebsOptimized);
             }
         }
 
@@ -2016,7 +2008,17 @@ public class Ec2QueryHandler {
                 .start("DescribeInstanceAttributeResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .elem("instanceId", instanceId);
-        if ("userData".equals(attribute)) {
+        if ("kernel".equals(attribute)) {
+            xml.start("kernel").elem("value", inst.getKernelId()).end("kernel");
+        } else if ("ramdisk".equals(attribute)) {
+            xml.start("ramdisk").elem("value", inst.getRamdiskId()).end("ramdisk");
+        } else if ("enaSupport".equals(attribute)) {
+            xml.start("enaSupport").elem("value", String.valueOf(inst.isEnaSupport())).end("enaSupport");
+        } else if ("sriovNetSupport".equals(attribute)) {
+            xml.start("sriovNetSupport").elem("value", inst.getSriovNetSupport()).end("sriovNetSupport");
+        } else if ("enclaveOptions".equals(attribute)) {
+            xml.start("enclaveOptions").elem("enabled", String.valueOf(inst.isEnclaveEnabled())).end("enclaveOptions");
+        } else if ("userData".equals(attribute)) {
             xml.start("userData").elem("value", inst.getEncodedUserData()).end("userData");
         } else if ("instanceType".equals(attribute)) {
             xml.start("instanceType").elem("value", inst.getInstanceType()).end("instanceType");
@@ -2050,25 +2052,30 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    /** The attribute each member of ModifyInstanceAttribute that holds one value changes. */
+    private static final Map<String, String> INSTANCE_ATTRIBUTES = instanceAttributes();
+
+    private static Map<String, String> instanceAttributes() {
+        Map<String, String> attributes = new LinkedHashMap<>();
+        for (String attribute : List.of("InstanceType", "SourceDestCheck", "EbsOptimized", "DisableApiTermination",
+                "DisableApiStop", "InstanceInitiatedShutdownBehavior", "Kernel", "Ramdisk", "EnaSupport",
+                "SriovNetSupport")) {
+            attributes.put(attribute + ".Value", Character.toLowerCase(attribute.charAt(0)) + attribute.substring(1));
+        }
+        attributes.put("EnclaveOptions.Enabled", "enclaveOptions");
+        return Collections.unmodifiableMap(attributes);
+    }
+
     private Response handleModifyInstanceAttribute(MultivaluedMap<String, String> p, String region) {
         String instanceId = p.getFirst("InstanceId");
         // UserData arrives base64-encoded, as on RunInstances; both forms are kept so the attribute
         // describes back exactly as sent.
         String userDataEncoded = p.getFirst("UserData.Value");
         String userData = userDataEncoded == null ? null : Ec2UserDataDecoder.decode(userDataEncoded);
-        // Find which attribute is being modified
-        String attrName = null;
-        String attrValue = null;
-        for (String attr : List.of("InstanceType.Value", "SourceDestCheck.Value", "EbsOptimized.Value",
-                "DisableApiTermination.Value", "InstanceInitiatedShutdownBehavior.Value")) {
-            String val = p.getFirst(attr);
-            if (val != null) {
-                attrName = attr.replace(".Value", "");
-                attrName = Character.toLowerCase(attrName.charAt(0)) + attrName.substring(1);
-                attrValue = val;
-                break;
-            }
-        }
+        List<String> given = INSTANCE_ATTRIBUTES.keySet().stream().filter(member -> p.getFirst(member) != null)
+                .toList();
+        String attrName = given.isEmpty() ? null : INSTANCE_ATTRIBUTES.get(given.getFirst());
+        String attrValue = given.isEmpty() ? null : p.getFirst(given.getFirst());
         // Security group reassignment: --groups maps to GroupId.1, GroupId.2, ...
         List<String> groupIds = new ArrayList<>();
         for (int i = 1; ; i++) {
@@ -2116,11 +2123,18 @@ public class Ec2QueryHandler {
             blockDeviceMappings.add(new Ec2Service.InstanceBlockDeviceMappingChange(
                     deviceName, volumeId, value == null || value));
         }
-        if (!blockDeviceMappings.isEmpty() && (userDataEncoded != null || attrName != null || !groupIds.isEmpty())) {
+        int changes = given.size() + (userDataEncoded != null ? 1 : 0) + (groupIds.isEmpty() ? 0 : 1)
+                + (blockDeviceMappings.isEmpty() ? 0 : 1);
+        if (changes > 1) {
             throw new AwsException("InvalidParameterCombination", "You can specify only one attribute at a time.",
                     400);
         }
         boolean dryRun = dryRun(p);
+        // Its value has no condition key of its own, so a policy on the attribute's value could not decide on it.
+        if (changes == 0 && !dryRun && p.getFirst("Value") != null) {
+            throw new AwsException("UnsupportedOperation", "Attribute with Value is not supported. Give the value in"
+                    + " the attribute's own parameter, such as DisableApiTermination.Value.", 400);
+        }
         if (dryRun || !blockDeviceMappings.isEmpty()) {
             service.checkInstanceAttributeChange(region, instanceId, userDataEncoded != null, attrName, groupIds);
             if (!blockDeviceMappings.isEmpty()) {
@@ -7191,6 +7205,9 @@ public class Ec2QueryHandler {
         }
         xml.end("groupSet")
                 .elem("architecture", inst.getArchitecture())
+                .elem("kernelId", inst.getKernelId())
+                .elem("ramdiskId", inst.getRamdiskId())
+                .elem("sriovNetSupport", inst.getSriovNetSupport())
                 .elem("platformDetails", service.platformDetailsForInstance(inst))
                 .elem("rootDeviceType", inst.getRootDeviceType())
                 .elem("rootDeviceName", inst.getRootDeviceName())
@@ -7278,14 +7295,14 @@ public class Ec2QueryHandler {
                         ? cpuOptions.getCoreCount() : 1))
                 .elem("threadsPerCore", String.valueOf(cpuOptions != null && cpuOptions.getThreadsPerCore() != null
                         ? cpuOptions.getThreadsPerCore() : 1))
+                .elem("amdSevSnp", cpuOptions == null ? null : cpuOptions.getAmdSevSnp())
                 .end("cpuOptions");
         appendMetadataOptions(xml, "metadataOptions", inst.effectiveMetadataOptions());
         xml.start("maintenanceOptions")
-                .elem("autoRecovery", "default")
+                .elem("autoRecovery", inst.autoRecovery())
                 .end("maintenanceOptions")
                 .start("enclaveOptions")
-                .elem("enabled", String.valueOf(inst.getEnclaveOptions() != null
-                        && Boolean.TRUE.equals(inst.getEnclaveOptions().getEnabled())))
+                .elem("enabled", String.valueOf(inst.isEnclaveEnabled()))
                 .end("enclaveOptions")
                 .start("hibernationOptions")
                 .elem("configured", String.valueOf(inst.getHibernationOptions() != null
@@ -8055,12 +8072,8 @@ public class Ec2QueryHandler {
         data.setImageId(p.getFirst(prefix + ".ImageId"));
         data.setInstanceType(p.getFirst(prefix + ".InstanceType"));
         data.setKeyName(p.getFirst(prefix + ".KeyName"));
-        data.setKernelId(p.getFirst(prefix + ".KernelId"));
-        data.setRamDiskId(p.getFirst(prefix + ".RamDiskId"));
+        Ec2LaunchTemplateInputs.readInstanceOptions(data, p, prefix + ".", "RamDiskId");
         data.setInstanceInitiatedShutdownBehavior(p.getFirst(prefix + ".InstanceInitiatedShutdownBehavior"));
-        data.setEbsOptimized(boolParam(p, prefix + ".EbsOptimized"));
-        data.setDisableApiTermination(boolParam(p, prefix + ".DisableApiTermination"));
-        data.setDisableApiStop(boolParam(p, prefix + ".DisableApiStop"));
 
         String encodedUserData = p.getFirst(prefix + ".UserData");
         data.setEncodedUserData(encodedUserData);
@@ -8088,13 +8101,6 @@ public class Ec2QueryHandler {
             data.setMetadataOptions(Ec2LaunchTemplateInputs.metadataOptions(p, prefix + ".MetadataOptions."));
         }
 
-        Boolean monitoringEnabled = boolParam(p, prefix + ".Monitoring.Enabled");
-        if (monitoringEnabled != null) {
-            LaunchTemplateData.Monitoring monitoring = new LaunchTemplateData.Monitoring();
-            monitoring.setEnabled(monitoringEnabled);
-            data.setMonitoring(monitoring);
-        }
-
         if (anyParamStartsWith(p, prefix + ".Placement.")) {
             LaunchTemplateData.Placement placement = new LaunchTemplateData.Placement();
             placement.setAvailabilityZone(p.getFirst(prefix + ".Placement.AvailabilityZone"));
@@ -8110,40 +8116,11 @@ public class Ec2QueryHandler {
             data.setPlacement(placement);
         }
 
-        if (anyParamStartsWith(p, prefix + ".CpuOptions.")) {
-            LaunchTemplateData.CpuOptions cpuOptions = new LaunchTemplateData.CpuOptions();
-            cpuOptions.setCoreCount(intParam(p, prefix + ".CpuOptions.CoreCount"));
-            cpuOptions.setThreadsPerCore(intParam(p, prefix + ".CpuOptions.ThreadsPerCore"));
-            cpuOptions.setAmdSevSnp(p.getFirst(prefix + ".CpuOptions.AmdSevSnp"));
-            data.setCpuOptions(cpuOptions);
-        }
-
         String cpuCredits = p.getFirst(prefix + ".CreditSpecification.CpuCredits");
         if (isSet(cpuCredits)) {
             LaunchTemplateData.CreditSpecification creditSpecification = new LaunchTemplateData.CreditSpecification();
             creditSpecification.setCpuCredits(cpuCredits);
             data.setCreditSpecification(creditSpecification);
-        }
-
-        Boolean enclaveEnabled = boolParam(p, prefix + ".EnclaveOptions.Enabled");
-        if (enclaveEnabled != null) {
-            LaunchTemplateData.EnclaveOptions enclaveOptions = new LaunchTemplateData.EnclaveOptions();
-            enclaveOptions.setEnabled(enclaveEnabled);
-            data.setEnclaveOptions(enclaveOptions);
-        }
-
-        Boolean hibernationConfigured = boolParam(p, prefix + ".HibernationOptions.Configured");
-        if (hibernationConfigured != null) {
-            LaunchTemplateData.HibernationOptions hibernationOptions = new LaunchTemplateData.HibernationOptions();
-            hibernationOptions.setConfigured(hibernationConfigured);
-            data.setHibernationOptions(hibernationOptions);
-        }
-
-        String autoRecovery = p.getFirst(prefix + ".MaintenanceOptions.AutoRecovery");
-        if (isSet(autoRecovery)) {
-            LaunchTemplateData.MaintenanceOptions maintenanceOptions = new LaunchTemplateData.MaintenanceOptions();
-            maintenanceOptions.setAutoRecovery(autoRecovery);
-            data.setMaintenanceOptions(maintenanceOptions);
         }
 
         data.setPrivateDnsNameOptions(Ec2HostNames.read(p, prefix + ".PrivateDnsNameOptions."));

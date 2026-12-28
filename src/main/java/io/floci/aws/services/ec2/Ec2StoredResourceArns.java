@@ -461,8 +461,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
 
     /**
      * The resources RunInstances makes, each as EC2 will hold it once made ({@link Ec2Service#runInstances}): its
-     * instances, of the type and EBS optimization the request gives, else its launch template's, as the handler applies
-     * them, in the zone it is placed in ({@link Ec2Service#launchPlacement}), of the tenancy it names
+     * instances, of the type and the options the request gives, else its launch template's, as the handler applies
+     * them ({@link Ec2InstanceLaunchSettings#ofLaunch}), in the zone it is placed in ({@link Ec2Service#launchPlacement}), of the tenancy it names
      * ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network
      * interfaces it makes, the primary one, where it is placed on none, in the subnet, VPC and zone it is placed in;
      * and each volume its image and block device mappings give it, in that zone ({@link Ec2Service#launchVolumes}); the
@@ -495,7 +495,7 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
                     : isSet(request.get("Placement.HostId")) ? "host" : null;
             return List.of(Ec2Service.launchInstance(
                     Ec2LaunchTemplateInputs.instanceType(launch.sent(), launch.taken()),
-                    Ec2LaunchTemplateInputs.ebsOptimized(launch.sent(), launch.taken()),
+                    Ec2InstanceLaunchSettings.ofLaunch(launch.sent(), null, launch.template()),
                     Ec2Service.instancePlacement(region, placement.map(Ec2Service.LaunchPlacement::availabilityZone)
                             .orElse(null), tenancy, null),
                     Ec2LaunchTemplateInputs.launchMetadataOptions(launch.template(),
@@ -560,13 +560,14 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
     /**
      * The instances a CreateFleet request launches, as its handler launches them ({@link #fleetLaunches}): one for each
      * launch, of the type its override gives, else its launch template's
-     * ({@link Ec2LaunchTemplateInputs#fleetInstanceType}), not EBS-optimized, which a fleet's launch never is, in the
+     * ({@link Ec2LaunchTemplateInputs#fleetInstanceType}), with the default options, as a fleet gives none, in the
      * zone it is placed in ({@link #fleetZone}), of default tenancy, which is all a fleet's launch gives, and of its
      * template's metadata options. None where the fleet launches nothing.
      */
     private List<Object> fleetInstances(Map<String, String> request, String region) {
         return fleetLaunches(request, region).values().stream().<Object>map(launch -> Ec2Service.launchInstance(
-                Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(), launch.override()), false,
+                Ec2LaunchTemplateInputs.fleetInstanceType(launch.template(), launch.override()),
+                new Ec2InstanceLaunchSettings(null, new LaunchTemplateData()),
                 Ec2Service.instancePlacement(region, fleetZone(launch, region), null, null),
                 launch.template().getMetadataOptions())).toList();
     }

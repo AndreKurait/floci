@@ -67,7 +67,6 @@ final class Ec2InstanceFilters {
     static final Set<String> NAMES_WITHOUT_VALUES = Set.of(
             "boot-mode",
             "current-instance-boot-mode",
-            "kernel-id",
             "metadata-options.http-protocol-ipv4",
             "network-interface.addresses.association.carrier-ip",
             "network-interface.addresses.association.customer-owned-ip",
@@ -80,7 +79,6 @@ final class Ec2InstanceFilters {
             "outpost-arn",
             "product-code",
             "product-code.type",
-            "ramdisk-id",
             "requester-id",
             "tpm-support",
             "usage-operation",
@@ -298,6 +296,8 @@ final class Ec2InstanceFilters {
         v.put("private-ip-address", s -> Subject.one(s.instance().getPrivateIpAddress()));
         v.put("reason", s -> Subject.one(s.instance().getStateTransitionReason()));
         v.put("reservation-id", Subject::reservationId);
+        v.put("kernel-id", s -> Subject.one(s.instance().getKernelId()));
+        v.put("ramdisk-id", s -> Subject.one(s.instance().getRamdiskId()));
         v.put("root-device-name", s -> Subject.one(s.instance().getRootDeviceName()));
         v.put("root-device-type", s -> Subject.one(s.instance().getRootDeviceType()));
         v.put("source-dest-check", s -> Subject.flag(s.instance().isSourceDestCheck()));
@@ -327,14 +327,12 @@ final class Ec2InstanceFilters {
         v.put("tenancy", s -> s.placement(Placement::getTenancy));
 
         // Enclave and hibernation settings, as the launch recorded them.
-        v.put("enclave-options.enabled", s -> Stream.of(String.valueOf(s.instance().getEnclaveOptions() != null
-                && Boolean.TRUE.equals(s.instance().getEnclaveOptions().getEnabled()))));
+        v.put("enclave-options.enabled", s -> Subject.flag(s.instance().isEnclaveEnabled()));
         v.put("hibernation-options.configured", s -> Stream.of(String.valueOf(
                 s.instance().getHibernationOptions() != null
                         && Boolean.TRUE.equals(s.instance().getHibernationOptions().getConfigured()))));
 
-        // Always the same in Floci: every instance recovers on its own schedule.
-        v.put("maintenance-options.auto-recovery", s -> Stream.of("default"));
+        v.put("maintenance-options.auto-recovery", s -> Stream.of(s.instance().autoRecovery()));
         v.put("private-dns-name-options.hostname-type",
                 s -> Subject.one(Ec2HostNames.of(s.instance()).getHostnameType()));
         v.put("private-dns-name-options.enable-resource-name-dns-a-record",

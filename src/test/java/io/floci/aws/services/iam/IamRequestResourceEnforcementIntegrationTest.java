@@ -2742,6 +2742,45 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(templateDryRun(optimized, large).post("/").then(), "ec2:RunInstances");
     }
 
+    /**
+     * The automatic recovery and the AMD SEV-SNP of the instances a launch makes are its own, else its template's, and
+     * without either automatic recovery is on: a denial of one reaches the launch wherever the value comes from.
+     */
+    @Test
+    void aLaunchIsCheckedOnTheAutomaticRecoveryAndTheAmdSevSnpItsInstancesGet() {
+        String plain = launchTemplate(Map.of("InstanceType", "m6a.large"));
+        String all = "{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":\"*\"},";
+        String deny = "{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\","
+                + "\"Resource\":\"arn:aws:ec2:*:*:instance/*\",\"Condition\":{\"StringEquals\":{\"%s\":\"%s\"}}}";
+
+        String recovery = "MaintenanceOptions.AutoRecovery";
+        String unrecovered = launchTemplate(Map.of("InstanceType", "m6a.large", recovery, "disabled"));
+        User recovering = user("res-template-recovery");
+        recovering.policy(all + deny.formatted("ec2:InstanceAutoRecovery", "disabled"));
+        admitted(templateDryRun(recovering, plain));
+        refused(templateDryRun(recovering, plain).formParam(recovery, "disabled").post("/").then(),
+                "ec2:RunInstances");
+        refused(templateDryRun(recovering, unrecovered).post("/").then(), "ec2:RunInstances");
+        admitted(templateDryRun(recovering, unrecovered).formParam(recovery, "default"));
+        User unrecovering = user("res-template-no-recovery");
+        unrecovering.policy(all + deny.formatted("ec2:InstanceAutoRecovery", "default"));
+        refused(templateDryRun(unrecovering, plain).post("/").then(), "ec2:RunInstances");
+        admitted(templateDryRun(unrecovering, unrecovered));
+
+        String snp = "CpuOptions.AmdSevSnp";
+        String confidential = launchTemplate(Map.of("InstanceType", "m6a.large", snp, "enabled"));
+        User unconfidential = user("res-template-snp");
+        unconfidential.policy(all + deny.formatted("ec2:CpuOptionsAmdSevSnp", "enabled"));
+        admitted(templateDryRun(unconfidential, plain));
+        refused(templateDryRun(unconfidential, plain).formParam(snp, "enabled").post("/").then(), "ec2:RunInstances");
+        refused(templateDryRun(unconfidential, confidential).post("/").then(), "ec2:RunInstances");
+        admitted(templateDryRun(unconfidential, confidential).formParam(snp, "disabled"));
+    }
+
+    private static void admitted(RequestSpecification dryRun) {
+        dryRun.post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+    }
+
     /** A launch template of the catalog image and {@code data}, made by the admin and removed after the test. */
     private String launchTemplate(Map<String, String> data) {
         RequestSpecification request = admin("ec2").formParam("Action", "CreateLaunchTemplate")

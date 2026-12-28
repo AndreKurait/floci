@@ -273,6 +273,50 @@ public final class Ec2LaunchTemplateInputs {
         return networkInterface;
     }
 
+    /**
+     * Reads into {@code data} what a launch request, or launch template data under {@code prefix}, says of the options
+     * {@link Ec2InstanceLaunchSettings} keeps, {@code ramDisk} being its name of the RAM disk's member.
+     */
+    static void readInstanceOptions(LaunchTemplateData data, MultivaluedMap<String, String> p, String prefix,
+                                    String ramDisk) {
+        data.setKernelId(p.getFirst(prefix + "KernelId"));
+        data.setRamDiskId(p.getFirst(prefix + ramDisk));
+        data.setEbsOptimized(boolParam(p, prefix + "EbsOptimized"));
+        data.setDisableApiTermination(boolParam(p, prefix + "DisableApiTermination"));
+        data.setDisableApiStop(boolParam(p, prefix + "DisableApiStop"));
+        Boolean monitored = boolParam(p, prefix + "Monitoring.Enabled");
+        if (monitored != null) {
+            LaunchTemplateData.Monitoring monitoring = new LaunchTemplateData.Monitoring();
+            monitoring.setEnabled(monitored);
+            data.setMonitoring(monitoring);
+        }
+        if (anyParamStartsWith(p, prefix + "CpuOptions.")) {
+            LaunchTemplateData.CpuOptions cpuOptions = new LaunchTemplateData.CpuOptions();
+            cpuOptions.setCoreCount(intParam(p, prefix + "CpuOptions.CoreCount"));
+            cpuOptions.setThreadsPerCore(intParam(p, prefix + "CpuOptions.ThreadsPerCore"));
+            cpuOptions.setAmdSevSnp(p.getFirst(prefix + "CpuOptions.AmdSevSnp"));
+            data.setCpuOptions(cpuOptions);
+        }
+        Boolean enclaved = boolParam(p, prefix + "EnclaveOptions.Enabled");
+        if (enclaved != null) {
+            LaunchTemplateData.EnclaveOptions enclaveOptions = new LaunchTemplateData.EnclaveOptions();
+            enclaveOptions.setEnabled(enclaved);
+            data.setEnclaveOptions(enclaveOptions);
+        }
+        Boolean hibernates = boolParam(p, prefix + "HibernationOptions.Configured");
+        if (hibernates != null) {
+            LaunchTemplateData.HibernationOptions hibernationOptions = new LaunchTemplateData.HibernationOptions();
+            hibernationOptions.setConfigured(hibernates);
+            data.setHibernationOptions(hibernationOptions);
+        }
+        String autoRecovery = p.getFirst(prefix + "MaintenanceOptions.AutoRecovery");
+        if (isSet(autoRecovery)) {
+            LaunchTemplateData.MaintenanceOptions maintenanceOptions = new LaunchTemplateData.MaintenanceOptions();
+            maintenanceOptions.setAutoRecovery(autoRecovery);
+            data.setMaintenanceOptions(maintenanceOptions);
+        }
+    }
+
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */
     static boolean suppliesInterfaces(MultivaluedMap<String, String> request) {
         return request.keySet().stream().anyMatch(name -> name.startsWith("NetworkInterface."));
@@ -376,15 +420,6 @@ public final class Ec2LaunchTemplateInputs {
     static String instanceType(MultivaluedMap<String, String> request, LaunchTemplateData taken) {
         String own = request.getFirst("InstanceType");
         return isSet(own) || taken == null ? own : taken.getInstanceType();
-    }
-
-    /**
-     * The EBS optimization a launch applies: its own, else its launch template's ({@link #taken}), else null where
-     * neither gives one. Read by the launch and by IAM's check of the instances it makes, as {@link #instanceType} is.
-     */
-    static Boolean ebsOptimized(MultivaluedMap<String, String> request, LaunchTemplateData taken) {
-        Boolean own = boolParam(request, "EbsOptimized");
-        return own != null || taken == null ? own : taken.getEbsOptimized();
     }
 
     /**
