@@ -131,6 +131,22 @@ class DocDbClusterSnapshotServiceTest {
         assertTrue(docDbService.hasClusterSnapshot("last", "us-east-1"));
     }
 
+    /** The final snapshot of a failed delete is gone, and its name is that of another cluster's by now. */
+    @Test
+    void aSnapshotOfAnotherClusterIsNotTakenForTheFinalOne() {
+        source(DocDbClusterSettings.defaults());
+        when(containerManager.dumpCluster("container-other")).thenReturn(ARCHIVE);
+        docDbService.createDbCluster("other", "5.0.0", "admin", "other-password", false,
+                DocDbClusterSettings.defaults(), Map.of());
+        doThrow(new IllegalStateException("the container cannot be stopped")).when(containerManager).stop(any());
+        assertThrows(IllegalStateException.class, () -> docDbService.deleteDbCluster("source", "last"));
+        docDbService.deleteDbClusterSnapshot("last");
+        docDbService.createDbClusterSnapshot("last", "other", Map.of());
+
+        assertEquals("DBClusterSnapshotAlreadyExistsFault", assertThrows(AwsException.class,
+                () -> docDbService.deleteDbCluster("source", "last")).getErrorCode());
+    }
+
     @Test
     void aPointInTimeRestoreLoadsTheSourcesCurrentData() {
         source(DocDbClusterSettings.defaults());

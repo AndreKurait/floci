@@ -8250,9 +8250,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      */
     private void takeFinalSnapshot(DbInstance instance, String snapshotId, String region) {
         String id = instance.getDbInstanceIdentifier();
-        if (instance.getStatus() == DbInstanceStatus.DELETING && snapshotId.equals(instance.getFinalSnapshotTaken())
-                && findSnapshotForScope(currentAccountId(), region, snapshotId) != null) {
-            return;
+        if (instance.getStatus() == DbInstanceStatus.DELETING && snapshotId.equals(instance.getFinalSnapshotTaken())) {
+            DbSnapshot taken = findSnapshotForScope(currentAccountId(), region, snapshotId);
+            // Another database may have a snapshot of the name since, if this one's was deleted.
+            if (taken != null && instance.getDbiResourceId() != null
+                    && instance.getDbiResourceId().equals(taken.getDbiResourceId())) {
+                return;
+            }
         }
         if (standaloneStarts.containsKey(instance) || instance.getStatus() == DbInstanceStatus.CREATING
                 || instance.getStatus() == DbInstanceStatus.FAILED) {
@@ -8275,9 +8279,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /** As {@link #takeFinalSnapshot(DbInstance, String, String)}, for a cluster. */
     private void takeFinalSnapshot(DbCluster cluster, String snapshotId, String region) {
         String id = cluster.getDbClusterIdentifier();
-        if (cluster.getStatus() == DbInstanceStatus.DELETING && snapshotId.equals(cluster.getFinalSnapshotTaken())
-                && findClusterSnapshotForScope(currentAccountId(), region, snapshotId) != null) {
-            return;
+        if (cluster.getStatus() == DbInstanceStatus.DELETING && snapshotId.equals(cluster.getFinalSnapshotTaken())) {
+            DbClusterSnapshot taken = findClusterSnapshotForScope(currentAccountId(), region, snapshotId);
+            if (taken != null && cluster.getDbClusterResourceId() != null
+                    && cluster.getDbClusterResourceId().equals(taken.getDbClusterResourceId())) {
+                return;
+            }
         }
         String impossible = snapshotImpossibleReason(cluster);
         if (impossible != null) {

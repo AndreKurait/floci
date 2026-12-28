@@ -82,6 +82,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
@@ -1763,10 +1764,16 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
     /**
      * Takes the final snapshot of a cache before anything of it changes, so one that cannot be taken leaves the cache
      * as it was. A delete that failed after it had taken its snapshot leaves the cache deleting, and the next one
-     * keeps that snapshot, {@code taken}.
+     * keeps that snapshot, {@code taken}. Another cache may have a snapshot of the name since, if this one's was
+     * deleted: {@code ofThisCache} and the creation time tell them apart.
      */
-    private void takeFinalSnapshot(String name, boolean deleting, String taken, Runnable create) {
-        if (!deleting || !name.equals(taken) || snapshots.get(name).isEmpty()) {
+    private void takeFinalSnapshot(String name, boolean deleting, String taken, Instant cacheCreated,
+                                   Predicate<ElastiCacheSnapshot> ofThisCache, Runnable create) {
+        boolean kept = deleting && name.equals(taken) && snapshots.get(name).filter(ofThisCache)
+                .filter(snapshot -> cacheCreated == null || snapshot.getCreatedAt() != null
+                        && !snapshot.getCreatedAt().isBefore(cacheCreated))
+                .isPresent();
+        if (!kept) {
             create.run();
         }
     }
@@ -1778,7 +1785,8 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
             ReplicationGroup group = getReplicationGroup(groupId);
             if (finalSnapshotName != null) {
                 takeFinalSnapshot(finalSnapshotName, group.getStatus() == ReplicationGroupStatus.DELETING,
-                        group.getFinalSnapshotTaken(), () -> {
+                        group.getFinalSnapshotTaken(), group.getCreatedAt(),
+                        snapshot -> groupId.equals(snapshot.getReplicationGroupId()), () -> {
                             requireSnapshotSupport(group);
                             createSnapshotOf(finalSnapshotName, group, null, Map.of());
                         });
@@ -2740,7 +2748,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                             "Cache cluster " + clusterId + " not found.", 404));
             if (finalSnapshotName != null) {
                 takeFinalSnapshot(finalSnapshotName, cluster.getCacheClusterStatus() == CacheClusterStatus.DELETING,
-                        cluster.getFinalSnapshotTaken(),
+                        cluster.getFinalSnapshotTaken(), cluster.getCacheClusterCreateTime(),
+                        snapshot -> snapshot.getReplicationGroupId() == null
+                                && clusterId.equals(snapshot.getCacheClusterId()),
                         () -> createSnapshotOf(finalSnapshotName, cluster, Map.of()));
                 cluster.setFinalSnapshotTaken(finalSnapshotName);
             }

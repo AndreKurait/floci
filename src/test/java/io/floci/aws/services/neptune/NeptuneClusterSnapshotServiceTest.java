@@ -148,6 +148,20 @@ class NeptuneClusterSnapshotServiceTest {
         assertTrue(service.hasClusterSnapshot("last"));
     }
 
+    /** The final snapshot of a failed delete is gone, and its name is that of another cluster's by now. */
+    @Test
+    void aSnapshotOfAnotherClusterIsNotTakenForTheFinalOne() {
+        service.createDbCluster("source", null, false);
+        service.createDbCluster("other", null, false);
+        doThrow(new IllegalStateException("the container cannot be stopped")).when(containers).stop(any());
+        assertThrows(IllegalStateException.class, () -> service.deleteDbCluster("source", "last"));
+        service.deleteDbClusterSnapshot("last");
+        service.createDbClusterSnapshot("last", "other", Map.of());
+
+        assertEquals("DBClusterSnapshotAlreadyExistsFault", assertThrows(AwsException.class,
+                () -> service.deleteDbCluster("source", "last")).getErrorCode());
+    }
+
     @Test
     void archiveIsLoadedBeforeTargetPublicationAndRemainsIndependentOfSource() {
         NeptuneCluster source = service.createDbCluster("source", null, false);

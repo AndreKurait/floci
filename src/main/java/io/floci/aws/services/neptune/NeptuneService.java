@@ -626,10 +626,16 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         });
     }
 
-    /** Whether a delete that failed after it had taken this final snapshot left the cluster deleting. */
+    /**
+     * Whether a delete that failed after it had taken this final snapshot left the cluster deleting. Another cluster
+     * may have a snapshot of the name since, if this one's was deleted.
+     */
     private boolean tookFinalSnapshot(NeptuneCluster cluster, String snapshotId) {
         return "deleting".equals(cluster.getStatus()) && snapshotId.equals(cluster.getFinalSnapshotTaken())
-                && findSnapshot(snapshotId).isPresent();
+                && findSnapshot(snapshotId)
+                .filter(taken -> cluster.getDbClusterArn().equals(taken.dbClusterArn())
+                        && Objects.equals(cluster.getCreatedAt(), taken.clusterCreateTime()))
+                .isPresent();
     }
 
     private void deleteDbClusterLocked(String id, String finalSnapshotId) {

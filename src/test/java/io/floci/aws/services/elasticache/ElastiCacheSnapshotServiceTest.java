@@ -586,6 +586,20 @@ class ElastiCacheSnapshotServiceTest {
         assertEquals("SnapshotAlreadyExistsFault", fault(() -> service.deleteReplicationGroup("source", "older")));
     }
 
+    /** The final snapshot of a failed delete is gone, and its name is that of another cache's by now. */
+    @Test
+    void aSnapshotOfAnotherCacheIsNotTakenForTheFinalOne() {
+        group("source");
+        group("other");
+        when(containerManager.snapshot(eq("container-other"), any())).thenReturn(RDB);
+        doThrow(new IllegalStateException("the container cannot be stopped")).when(containerManager).stop(any());
+        assertThrows(IllegalStateException.class, () -> service.deleteReplicationGroup("source", "last"));
+        service.deleteSnapshot("last");
+        service.createSnapshot("last", "other", null);
+
+        assertEquals("SnapshotAlreadyExistsFault", fault(() -> service.deleteReplicationGroup("source", "last")));
+    }
+
     @Test
     void aFinalSnapshotThatCannotBeTakenKeepsTheCache() {
         group("source");

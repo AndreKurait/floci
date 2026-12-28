@@ -917,10 +917,16 @@ public class DocDbService implements Resettable, AccountPurgeable {
         });
     }
 
-    /** Whether a delete that failed after it had taken this final snapshot left the cluster deleting. */
+    /**
+     * Whether a delete that failed after it had taken this final snapshot left the cluster deleting. Another cluster
+     * may have a snapshot of the name since, if this one's was deleted.
+     */
     private boolean tookFinalSnapshot(DocDbCluster cluster, String snapshotId, String region) {
         return "deleting".equals(cluster.getStatus()) && snapshotId.equals(cluster.getFinalSnapshotTaken())
-                && snapshots.get(key(region, snapshotId)).isPresent();
+                && snapshots.get(key(region, snapshotId))
+                .filter(taken -> cluster.getDbClusterIdentifier().equals(taken.getDbClusterIdentifier())
+                        && Objects.equals(cluster.getCreatedAt(), taken.getClusterCreateTime()))
+                .isPresent();
     }
 
     private void deleteDbClusterLocked(String id, String finalSnapshotId) {
