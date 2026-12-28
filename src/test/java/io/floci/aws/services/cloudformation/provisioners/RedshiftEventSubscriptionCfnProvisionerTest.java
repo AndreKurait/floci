@@ -89,6 +89,8 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
         prior.setStatus("topic-not-exist");
         when(redshift.describeEventSubscriptions("watcher", null, null, null, null))
                 .thenReturn(new PaginatedResult<>(List.of(prior), null));
+        when(redshift.eventSubscriptionArn("watcher")).thenReturn("arn:subscription");
+        when(redshift.storedTags("arn:subscription")).thenReturn(prior.getTags());
         EventSubscription updated = subscription("watcher");
         updated.setSourceIdsList(List.of("replacement"));
         updated.setEventCategoriesList(List.of("configuration"));
@@ -111,6 +113,32 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
         assertEquals(priorAttributes, resource.getAttributes());
         verify(redshift).restoreEventSubscription("watcher", TOPIC, "cluster", List.of("warehouse"),
                 List.of("management"), "INFO", true, Map.of("phase", "prior"), "topic-not-exist");
+    }
+
+    @Test
+    void anUpdateWhoseTagsAreRefusedPutsTheSettingsBack() {
+        EventSubscription prior = subscription("watcher");
+        prior.setSnsTopicArn(TOPIC);
+        prior.setSeverity("INFO");
+        prior.setEnabled(true);
+        prior.setStatus("active");
+        when(redshift.describeEventSubscriptions("watcher", null, null, null, null))
+                .thenReturn(new PaginatedResult<>(List.of(prior), null));
+        when(redshift.eventSubscriptionArn("watcher")).thenReturn("arn:subscription");
+        when(redshift.reconcileEventSubscription(eq("watcher"), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(subscription("watcher"));
+        doThrow(new IllegalStateException("refused")).when(redshift).createTags(any(), any());
+        StackResource resource = resource();
+        resource.setPhysicalId("watcher");
+        ObjectNode props = properties("watcher").put("Enabled", false);
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", "analytics");
+
+        assertThrows(IllegalStateException.class, () -> provisioner.provision(resource, props,
+                context("watcher", properties("watcher").put("Enabled", true))));
+
+        verify(redshift).restoreEventSubscription(eq("watcher"), eq(TOPIC), any(), any(), any(), eq("INFO"), eq(true),
+                any(), eq("active"));
+        assertEquals(Map.of(), resource.getAttributes());
     }
 
     @Test

@@ -267,9 +267,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                     : service.reconcileNamespace(name, adminUsername, adminUserPassword, kmsKeyId,
                             defaultIamRoleArn, iamRoles, logExports, Boolean.TRUE.equals(manageAdminPassword),
                             adminPasswordSecretKmsKeyId, ctx.region(), operationCaller.caller(ctx.region()));
-            if (!ctx.leaves(NAMESPACE, props, "Tags")) {
-                reconcileTags(namespace.getNamespaceArn(), tags, ctx);
-            }
+            MovedTags.move(r, tags, ctx, namespace.getNamespaceArn(), this::tagCalls);
             if (!ctx.leaves(NAMESPACE, props, "SnapshotCopyConfigurations")) {
                 reconcileCopies(name, copyTargets, ctx.region());
             }
@@ -470,9 +468,9 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                     : service.updateWorkgroup(name, settings, ctx.region());
             if (!restores && ctx.changesTagsAlone(r)) {
                 // The only update of a workgroup whose rollback puts everything back.
-                MovedTags.moveAll(r, props, ctx, workgroup.getWorkgroupArn(), this::tagCalls);
-            } else if (!ctx.leaves(WORKGROUP, props, "Tags")) {
-                reconcileTags(workgroup.getWorkgroupArn(), tags, ctx);
+                MovedTags.move(r, tags, ctx, workgroup.getWorkgroupArn(), this::tagCalls);
+            } else {
+                MovedTags.moveForGood(r, tags, ctx, workgroup.getWorkgroupArn(), this::tagCalls);
             }
         } else {
             workgroup = service.createWorkgroup(name, namespaceName, settings, tags, ctx.region());
@@ -656,15 +654,4 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         return value == null || value.isBlank() ? null : Boolean.valueOf(value.trim());
     }
 
-    /** Drives the stored tags to the template's, since TagResource alone never removes a key. */
-    private void reconcileTags(String resourceArn, Map<String, String> desired, ProvisionContext ctx) {
-        Map<String, String> current = service.listTagsForResource(resourceArn, ctx.region());
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            service.untagResource(resourceArn, stale, ctx.region());
-        }
-        if (!desired.isEmpty()) {
-            service.tagResource(resourceArn, desired, ctx.region());
-        }
-    }
 }

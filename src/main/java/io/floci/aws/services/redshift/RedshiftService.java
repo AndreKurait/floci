@@ -4624,6 +4624,12 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SUBNET_GROUP.prefix() + name);
     }
 
+    /** The ARN of an event subscription of the request's account and Region, as the tag calls take it. */
+    public String eventSubscriptionArn(String name) {
+        return regionResolver.buildArn("redshift", regionResolver.getRegion(),
+                RedshiftResourceType.EVENT_SUBSCRIPTION.resource(name));
+    }
+
     private String snapshotCopyGrantArn(String name) {
         return regionResolver.buildArn("redshift", regionResolver.getRegion(), RedshiftResourceType.SNAPSHOT_COPY_GRANT.resource(name));
     }

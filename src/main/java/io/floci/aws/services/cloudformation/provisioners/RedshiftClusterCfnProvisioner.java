@@ -321,9 +321,11 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             cluster = reconcileCluster(id, props, ctx, cluster, settings, modifies);
             if (ctx.reusesPriorEntity(id) && ctx.changesTagsAlone(r)) {
                 // The only update of a cluster whose rollback puts everything back.
-                MovedTags.moveAll(r, props, ctx, redshiftService.clusterArn(id), this::tagCalls);
-            } else if (writes(CLUSTER, props, ctx, id, "Tags")) {
-                reconcileTags(redshiftService.clusterArn(id), cluster.getTags(), tags);
+                MovedTags.move(r, tags, ctx, redshiftService.clusterArn(id), this::tagCalls);
+            } else if (ctx.reusesPriorEntity(id)) {
+                MovedTags.moveForGood(r, tags, ctx, redshiftService.clusterArn(id), this::tagCalls);
+            } else {
+                giveTags(redshiftService.clusterArn(id), tags);
             }
             cluster = carryOutResourceAction(id, resourceAction, cluster);
         } catch (RuntimeException failure) {
@@ -690,10 +692,14 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
-        if (writes(PARAMETER_GROUP, props, ctx, id, "Tags")) {
-            reconcileTags(redshiftService.parameterGroupArn(id),
-                    redshiftService.getClusterParameterGroup(id).map(ClusterParameterGroup::getTags).orElse(null),
-                    ctx.resolveTags(props, "Tags"));
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        if (!ctx.reusesPriorEntity(id)) {
+            giveTags(redshiftService.parameterGroupArn(id), tags);
+        } else if (ctx.changesTagsAlone(r)) {
+            MovedTags.move(r, tags, ctx, redshiftService.parameterGroupArn(id), this::tagCalls);
+        } else {
+            // The rollback of any other update gives the group the previous template again.
+            MovedTags.moveForGood(r, tags, ctx, redshiftService.parameterGroupArn(id), this::tagCalls);
         }
 
         r.setPhysicalId(id);
@@ -711,14 +717,9 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** Drives the stored tags to the template's, since CreateTags alone never removes a key. */
-    private void reconcileTags(String resourceArn, Map<String, String> current, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            redshiftService.deleteTags(resourceArn, stale);
-        }
-        if (!desired.isEmpty()) {
-            redshiftService.createTags(resourceArn, desired);
+    private void giveTags(String resourceArn, Map<String, String> tags) {
+        if (!tags.isEmpty()) {
+            redshiftService.createTags(resourceArn, tags);
         }
     }
 
@@ -753,11 +754,12 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         if (ctx.reusesPriorEntity(id)) {
-            ClusterSubnetGroup group = ctx.leavesAllBut(SUBNET_GROUP, props, "Tags")
-                    ? redshiftService.describeClusterSubnetGroups(id).getFirst()
-                    : redshiftService.modifyClusterSubnetGroup(id, description, subnetIds);
-            if (writes(SUBNET_GROUP, props, ctx, id, "Tags")) {
-                reconcileTags(redshiftService.subnetGroupArn(id), group.getTags(), tags);
+            if (ctx.changesTagsAlone(r)) {
+                MovedTags.moveAll(r, tags, ctx, redshiftService.subnetGroupArn(id), this::tagCalls);
+            } else {
+                // The rollback of this update gives the group the previous template again.
+                redshiftService.modifyClusterSubnetGroup(id, description, subnetIds);
+                MovedTags.moveAllForGood(r, tags, ctx, redshiftService.subnetGroupArn(id), this::tagCalls);
             }
         } else {
             redshiftService.createClusterSubnetGroup(id, description, null, subnetIds, tags);

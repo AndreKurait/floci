@@ -282,7 +282,6 @@ class RedshiftServerlessCfnProvisionerTest {
         provisioner.clearUpdate(resource);
 
         assertFalse(provisioner.retainsFailedUpdateState(resource));
-        assertFalse(provisioner.rollbackUpdate(resource));
     }
 
     @Test
@@ -394,19 +393,20 @@ class RedshiftServerlessCfnProvisionerTest {
         when(service.getNamespace("my-ns", REGION)).thenReturn(namespace("my-ns"));
         when(service.reconcileNamespace(eq("my-ns"), isNull(), isNull(), eq("custom-key"), isNull(), anyList(),
                 anyList(), eq(false), isNull(), eq(REGION), isNull())).thenReturn(namespace("my-ns"));
-        when(service.listTagsForResource(NAMESPACE_ARN, REGION)).thenReturn(Map.of("old", "1", "keep", "2"));
+        when(service.storedTags(NAMESPACE_ARN)).thenReturn(Map.of("old", "1", "keep", "2"));
         ObjectNode props = mapper.createObjectNode();
         props.put("NamespaceName", "my-ns");
         props.put("KmsKeyId", "custom-key");
         props.putObject("Tags").put("keep", "2");
         StackResource r = resource(NAMESPACE_TYPE, "my-ns");
 
+        TagFixtures.gave(r, "old");
         provisioner.provision(r, props, namedNamespaceContext("my-ns"));
 
         verify(service, never()).createNamespace(any(), any(), any(), any(), any(), any(), anyList(), anyList(),
                 anyMap(), any(), any(), any(), isNull());
         verify(service).untagResource(NAMESPACE_ARN, List.of("old"), REGION);
-        verify(service).tagResource(NAMESPACE_ARN, Map.of("keep", "2"), REGION);
+        verify(service, never()).tagResource(any(), any(), any());
         assertEquals("my-ns", r.getPhysicalId());
     }
 
