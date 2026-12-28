@@ -675,6 +675,30 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** The first group was given before the second was refused, so the baseline stays the stack's until it may go. */
+    @Test
+    void aPatchBaselineWhoseCreateMayNotBeUndoneIsDeletedWithTheStackByWhoMay() {
+        String type = "AWS::SSM::PatchBaseline";
+        String other = JsonPath.from(answer("ssm", "AmazonSSM.CreatePatchBaseline", "{\"Name\": \"" + stack + "\"}"))
+                .getString("BaselineId");
+        String ofOther = "{\"BaselineId\": \"" + other + "\"";
+        cleanup.register(() -> answer("ssm", "AmazonSSM.DeletePatchBaseline", ofOther + "}"));
+        String taken = ofOther + ", \"PatchGroup\": \"" + stack + "-taken\"}";
+        answer("ssm", "AmazonSSM.RegisterPatchBaselineForPatchGroup", taken);
+        cleanup.register(() -> answer("ssm", "AmazonSSM.DeregisterPatchBaselineForPatchGroup", taken));
+        String leave = "ssm:DeregisterPatchBaselineForPatchGroup";
+
+        deploy("CreateStack", caller(ALL, statement("Deny", leave, "*")), resource(type, "\"Name\": \"" + stack
+                + "\", \"PatchGroups\": [\"" + stack + "\", \"" + stack + "-taken\"]"), "ROLLBACK_FAILED");
+
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + leave));
+        String baseline = "ssm AmazonSSM.GetPatchBaseline {\"BaselineId\": \""
+                + CfnRequests.physicalId(stack, "Resource", root.get("Authorization")) + "\"}";
+        assertEquals(List.of(stack), JsonPath.from(read(baseline)).getList("PatchGroups"));
+        deleteStack(root);
+        assertThat(read(baseline), containsString("DoesNotExistException"));
+    }
+
     /** A group taken off outside the stack comes back with the next change of the list, which needs the right to. */
     @Test
     void aPatchGroupTakenOffOutsideTheStackComesBackOnlyByWhoMayGiveIt() {
