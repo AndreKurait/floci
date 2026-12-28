@@ -86,6 +86,30 @@ public record SentRequest(JsonNode body, Map<String, String> form, Map<String, S
     }
 
     /**
+     * The request's values that are in no list, by the name a Query request gives each: a form as it is, or a body's
+     * members, one in a structure after that structure's name ({@code IamInstanceProfile.Arn}).
+     */
+    public Map<String, String> parameters() {
+        if (body == null || !form.isEmpty()) {
+            return form;
+        }
+        Map<String, String> parameters = new LinkedHashMap<>();
+        putParameters(parameters, "", body);
+        return parameters;
+    }
+
+    private static void putParameters(Map<String, String> parameters, String path, JsonNode structure) {
+        for (Map.Entry<String, JsonNode> member : structure.properties()) {
+            String name = path + member.getKey();
+            if (member.getValue().isObject()) {
+                putParameters(parameters, name + ".", member.getValue());
+            } else if (member.getValue().isValueNode() && !member.getValue().isNull()) {
+                parameters.put(name, member.getValue().asString());
+            }
+        }
+    }
+
+    /**
      * This request with only its members of the top-level names {@code members}, as one reading those alone sees it: a
      * form's parameters under them included ({@code RawMessage.Data} under {@code RawMessage}), a body's members whole.
      */

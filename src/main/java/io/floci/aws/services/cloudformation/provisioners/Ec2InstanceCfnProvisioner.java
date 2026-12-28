@@ -322,6 +322,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             LaunchTemplateData.MetadataOptions optionsBefore = prior.effectiveMetadataOptions();
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
+            if (metadataOptionsChange) {
+                // The generated needs read what the template declares, not what one it drops is reset to.
+                String modify = "ec2:ModifyInstanceMetadataOptions";
+                ctx.requireUpdateCall(r, modify,
+                        Ec2CfnMetadataOptions.request(prior.getInstanceId(), metadataOptionsToApply));
+                ctx.undoneBy(r, modify,
+                        Ec2CfnMetadataOptions.request(prior.getInstanceId(), optionsBefore));
+            }
             Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
             // What the template drops is its launch template's again, else the default.
             Boolean writtenMonitoring = ctx.resolveOptionalBoolean(written, "Monitoring");

@@ -5311,7 +5311,8 @@ public class IamConditionContextResolver {
      * The generated record keys of one EC2 ARN (see {@link #putResourceKeys}), retaining their caller-scoped
      * lookup. Clear earlier generated tag keys before the shared {@link #resourceTags} path reads this ARN. The ARN of
      * the resource a create makes, which EC2 holds nothing under yet, takes the keys its request gives
-     * ({@link #withMadeResourceKeys}) from the request's {@code form}.
+     * ({@link #withMadeResourceKeys}) from the request's {@code form}, and that of a resource a request changes those
+     * it asks for ({@link RequestResourceMembers.ResourceKey#asked}).
      */
     public Map<String, List<String>> withEc2ResourceContext(String scope, String action, String resource,
                                                            String region, String accountId, Map<String, String> form,
@@ -5390,6 +5391,13 @@ public class IamConditionContextResolver {
                 putResourceKeys(result, resourceRegion, action, parts[0], ec2Service.get()
                         .heldResources(resourceRegion, parts[0], List.of(parts[1])).get(parts[1]));
                 return result;
+            });
+            // What the request asks for goes before what EC2 holds: a policy on it is not met by the value it replaces.
+            keys.forEach((key, spec) -> {
+                String asked = spec.asked().containsKey(action) ? form.get(spec.asked().get(action)) : null;
+                if (asked != null && !asked.isBlank()) {
+                    result.put(key, List.of(asked));
+                }
             });
         }
         return result;
@@ -5597,8 +5605,9 @@ public class IamConditionContextResolver {
      * and account the structure gives included (a peering connection's {@code AccepterVpcInfo}, the accepter VPC in
      * its own Region and account). A key with an {@code alias} holds that member's value where the resource has one,
      * the member's otherwise ({@code ec2:Owner}, an image's owner alias, else its owner's account). A member with no
-     * value, or no resource held, leaves the key absent, and so does a key the Service Reference does not list on
-     * the type for {@code action} ({@code unlistedResourceKeys}).
+     * value gives the key its {@code unset} value ({@code ec2:InstanceMarketType}, {@code on-demand} on an instance
+     * with no {@code InstanceLifecycle}), or leaves one without it absent, as no resource held does, and so does a key
+     * the Service Reference does not list on the type for {@code action} ({@code unlistedResourceKeys}).
      */
     private void putResourceKeys(Map<String, List<String>> conditions, String region, String action, String type,
                                  Object held) {
@@ -5616,8 +5625,9 @@ public class IamConditionContextResolver {
             if (unlisted.contains(key)) {
                 return;
             }
-            String value = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
+            String given = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
                     : structureArn(RecordMembers.member(resource, spec.member()), spec, region, account);
+            String value = given == null || given.isBlank() ? spec.unset() : given;
             if (value != null && !value.isBlank()) {
                 conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
                         : RequestResources.idArn("ec2", spec.arn(), value, partition, region,

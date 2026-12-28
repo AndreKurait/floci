@@ -4340,6 +4340,7 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
 
 
 def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(monkeypatch):
+    monkeypatch.setattr(r, "NAMED_MEMBER_SOURCES", {})
     model = {"shapes": {
         "NetworkInterface": {"type": "structure", "members": {
             "VpcId": {"shape": "String", "documentation": "<p>The ID of the VPC.</p>"}, "SubnetId": {"shape": "String"},
@@ -4459,6 +4460,7 @@ def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_
 
 
 def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):
+    monkeypatch.setattr(r, "NAMED_MEMBER_SOURCES", {})
     model = {"shapes": {
         "Instance": {"type": "structure", "members": {
             "InstanceId": {"shape": "String"}, "Placement": {"shape": "Placement"},
@@ -4986,6 +4988,69 @@ def test_a_key_holding_an_alias_or_an_account_reads_the_member_documented_as_hol
     assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
     monkeypatch.setattr(r, "ALIAS_KEY_SOURCES", {})
     assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
+
+
+NAMED_SHAPES = {
+    "Instance": {"type": "structure", "members": {
+        "InstanceId": {"shape": "String"}, "InstanceLifecycle": {"shape": "String"},
+        "MetadataOptions": {"shape": "Options"}}},
+    "Options": {"type": "structure", "members": {"HttpTokens": {"shape": "String"}}},
+    "Launch": {"type": "structure", "members": {"MetadataOptions": {"shape": "Options"}}},
+    "Change": {"type": "structure", "members": {"InstanceId": {"shape": "String"},
+                                                "HttpTokens": {"shape": "String", "locationName": "httpTokens"}}},
+    "String": {"type": "string"}}
+NAMED_OPERATIONS = {"RunInstances": {"input": {"shape": "Launch"}}, "ChangeOptions": {"input": {"shape": "Change"}}}
+NAMED_DOCUMENT = {"Name": "ec2", "ConditionKeys": [
+    {"Name": "ec2:InstanceID", "Types": ["String"]}, {"Name": "ec2:Market", "Types": ["String"]},
+    {"Name": "ec2:Tokens", "Types": ["String"]}], "Resources": [
+        {"Name": "instance", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"],
+         "ConditionKeys": ["ec2:InstanceID", "ec2:Tokens"]}],
+    "Actions": [{"Name": "RunInstances", "Resources": [{"Name": "instance", "ConditionKeys": ["ec2:Market"]}]}]}
+
+
+def named_member_source(monkeypatch, tmp_path, *members, asked=()):
+    rows = tmp_path / "ec2-condition-keys.json"
+    rows.write_text(json.dumps({"keys": [], "members": [{"type": "instance", "shape": "Instance", **member}
+                                                        for member in members], "asked": list(asked)}))
+    monkeypatch.setattr(r, "ALIAS_KEY_SOURCES", {})
+    monkeypatch.setattr(r, "NAMED_MEMBER_SOURCES", {"ec2": rows})
+    monkeypatch.setattr(r, "load_models",
+                        lambda data, clients: {"ec2": {"shapes": NAMED_SHAPES, "operations": NAMED_OPERATIONS}})
+
+
+def test_a_key_whose_name_gives_no_member_reads_the_one_its_source_names(monkeypatch, tmp_path):
+    named_member_source(monkeypatch, tmp_path,
+                        {"key": "ec2:Market", "member": "InstanceLifecycle", "unset": "on-demand"},
+                        {"key": "ec2:Tokens", "member": "MetadataOptions.HttpTokens"},
+                        asked=[{"keys": ["ec2:Tokens"], "actions": ["ChangeOptions", "RunInstances"]}])
+    # On the type itself or on it for an action alone; and what a call asks for, by the action whose request has the
+    # member itself, not the one that makes the instance of its own options.
+    assert r.resource_keys([NAMED_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"instance": {
+        "ec2:InstanceID": {"member": "InstanceId"},
+        "ec2:Market": {"member": "InstanceLifecycle", "unset": "on-demand"},
+        "ec2:Tokens": {"member": "MetadataOptions.HttpTokens", "asked": {"ec2:ChangeOptions": "HttpTokens"}}}}}
+    # A namespace with no such source reads none of them.
+    monkeypatch.setattr(r, "NAMED_MEMBER_SOURCES", {})
+    assert r.resource_keys([NAMED_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"instance": {
+        "ec2:InstanceID": {"member": "InstanceId"}}}}
+
+
+@pytest.mark.parametrize(("key", "says"), [("ec2:Other", "which does not list it"),
+                                           ("ec2:InstanceID", "whose member it names itself")])
+def test_a_named_member_of_a_key_not_listed_or_naming_its_own_is_refused(monkeypatch, tmp_path, key, says):
+    named_member_source(monkeypatch, tmp_path, {"key": key, "member": "InstanceLifecycle"})
+    with pytest.raises(ValueError, match=f"reads {key} from ec2's instance, {says}"):
+        r.resource_keys([NAMED_DOCUMENT], Path("."), {"ec2": ["ec2"]})
+
+
+@pytest.mark.parametrize(("asked", "valid"), [
+    ({"ec2:ChangeOptions": "HttpTokens"}, True), ({}, False), ({"ec2:ChangeOptions": ""}, False),
+    ({"ec2:ChangeOptions": "Http.Tokens"}, False), ({"ssm:ChangeOptions": "HttpTokens"}, False),
+    ({"ec2:Other": "HttpTokens"}, False), (["HttpTokens"], False)])
+def test_what_a_call_asks_for_is_a_parameter_of_an_action_on_the_type(asked, valid):
+    operations = {"ec2:ChangeOptions": {"resources": [{"type": "instance"}]},
+                  "ec2:Other": {"resources": [{"type": "volume"}]}}
+    assert r._valid_asked(asked, "ec2", "instance", operations) is valid
 
 
 PARENT_SHAPES = {

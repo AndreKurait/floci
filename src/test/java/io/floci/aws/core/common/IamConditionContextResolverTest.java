@@ -60,6 +60,7 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -1928,7 +1929,8 @@ class IamConditionContextResolverTest {
                 .when(request).setProperty(anyString(), any());
         when(ec2Service.heldResources(eq("us-east-1"), eq("network-interface"), anyCollection())).thenReturn(Map.of(
                 "eni-1", networkInterface("eni-1", "vpc-a"), "eni-2", networkInterface("eni-2", "vpc-b")));
-        assertEquals(Set.of("ec2:AvailabilityZone", "ec2:NetworkInterfaceID", "ec2:Subnet", "ec2:Vpc"),
+        assertEquals(Set.of("ec2:AssociatePublicIpAddress", "ec2:AvailabilityZone", "ec2:NetworkInterfaceID",
+                        "ec2:Subnet", "ec2:Vpc"),
                 RequestResourceMembers.table().unlistedResourceKeys().get("ec2:DeleteTags").get("network-interface"));
 
         Map<String, List<String>> first = resolver.resolve("ec2", "ec2:DeleteTags", request);
@@ -3306,6 +3308,61 @@ class IamConditionContextResolverTest {
         for (String key : List.of("ec2:VolumeIops", "ec2:VolumeThroughput", "ec2:ParentSnapshot")) {
             assertFalse(volumes.get(2).containsKey(key), key);
         }
+    }
+
+    /**
+     * The keys an instance has of members none of their names gives: its market, on demand where it has no lifecycle,
+     * its profile and its metadata options.
+     */
+    @Test
+    void anInstanceHasTheKeysOfItsMarketItsProfileAndItsMetadataOptions() {
+        String profile = "arn:aws:iam::123456789012:instance-profile/web";
+        ObjectNode spot = instance("required");
+        spot.put("instanceLifecycle", "spot").putObject("iamInstanceProfile").put("arn", profile);
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-1"))))
+                .thenReturn(Map.of("i-1", instance("optional")));
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-2")))).thenReturn(Map.of("i-2", spot));
+
+        Map<String, List<String>> first = instanceKeys("ec2:AttachVolume", "i-1", Map.of());
+        assertEquals(List.of("on-demand"), first.get("ec2:InstanceMarketType"));
+        assertEquals(List.of("optional"), first.get("ec2:MetadataHttpTokens"));
+        assertEquals(List.of("enabled"), first.get("ec2:MetadataHttpEndpoint"));
+        assertEquals(List.of("2"), first.get("ec2:MetadataHttpPutResponseHopLimit"));
+        assertFalse(first.containsKey("ec2:InstanceProfile"), first.toString());
+        Map<String, List<String>> second = instanceKeys("ec2:AttachVolume", "i-2", Map.of());
+        assertEquals(List.of("spot"), second.get("ec2:InstanceMarketType"));
+        assertEquals(List.of(profile), second.get("ec2:InstanceProfile"));
+        // One EC2 holds nothing under has none of them, which its request fails on.
+        assertFalse(instanceKeys("ec2:AttachVolume", "i-3", Map.of()).containsKey("ec2:InstanceMarketType"));
+    }
+
+    /** What a request changing the metadata options asks for is read before what the instance has. */
+    @Test
+    void theMetadataOptionsARequestAsksForAreReadBeforeThoseTheInstanceHas() {
+        when(ec2Service.heldResources(anyString(), eq("instance"), eq(List.of("i-1"))))
+                .thenReturn(Map.of("i-1", instance("required")));
+        Map<String, String> asks = Map.of("InstanceId", "i-1", "HttpTokens", "optional", "HttpEndpoint", "");
+
+        Map<String, List<String>> changed = instanceKeys("ec2:ModifyInstanceMetadataOptions", "i-1", asks);
+        assertEquals(List.of("optional"), changed.get("ec2:MetadataHttpTokens"));
+        assertEquals(List.of("enabled"), changed.get("ec2:MetadataHttpEndpoint"));
+        assertEquals(List.of("2"), changed.get("ec2:MetadataHttpPutResponseHopLimit"));
+        // Another action has no such parameter.
+        assertEquals(List.of("required"), instanceKeys("ec2:AttachVolume", "i-1", asks)
+                .get("ec2:MetadataHttpTokens"));
+    }
+
+    private Map<String, List<String>> instanceKeys(String action, String id, Map<String, String> form) {
+        return resolver.withEc2ResourceContext("ec2", action, "arn:aws:ec2:us-east-1:123456789012:instance/" + id,
+                "us-east-1", "123456789012", form, Map.of());
+    }
+
+    /** An instance as EC2 answers it for IAM, whose metadata service takes {@code tokens}. */
+    private static ObjectNode instance(String tokens) {
+        ObjectNode instance = JsonNodeFactory.instance.objectNode().put("instanceType", "t3.micro");
+        instance.putObject("metadataOptions").put("httpTokens", tokens).put("httpEndpoint", "enabled")
+                .put("httpPutResponseHopLimit", 2);
+        return instance;
     }
 
     /** A gp3 volume in us-east-1a, encrypted or not, without the id it is given when made. */
