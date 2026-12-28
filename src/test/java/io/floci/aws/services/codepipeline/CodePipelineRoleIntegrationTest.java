@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,8 +55,8 @@ class CodePipelineRoleIntegrationTest {
     private static final String OWN = REGION + ":" + ACCOUNT + ":";
 
     /**
-     * An action, its configuration, what the role needs and on what, and what its service answers a role that may:
-     * nothing where the test makes the target, else that there is none.
+     * An action, its configuration, what the role needs and on what, what its service answers a role that may: nothing
+     * where the test makes the target, else that there is none, and what the role needs beside it.
      */
     enum Action {
         S3("Deploy", "S3", "'BucketName':'%1$s','ObjectKey':'out.zip','Extract':'false'", "s3:PutObject",
@@ -66,7 +67,7 @@ class CodePipelineRoleIntegrationTest {
                 "arn:aws:codebuild:" + OWN + "project/%s", "%s"),
         CODEDEPLOY("Deploy", "CodeDeploy", "'ApplicationName':'%1$s','DeploymentGroupName':'%1$s'",
                 "codedeploy:CreateDeployment", "arn:aws:codedeploy:" + OWN + "deploymentgroup:%1$s/%1$s",
-                "No application found"),
+                "No application found", "codedeploy:GetApplicationRevision"),
         CODEPIPELINE("Invoke", "CodePipeline", "'PipelineName':'%1$s-nested'", "codepipeline:StartPipelineExecution",
                 "arn:aws:codepipeline:" + OWN + "%s-nested", "Pipeline not found");
 
@@ -76,15 +77,23 @@ class CodePipelineRoleIntegrationTest {
         private final String permission;
         private final String resource;
         private final String answer;
+        private final List<String> besides;
 
         Action(String category, String provider, String configuration, String permission, String resource,
-               String answer) {
+               String answer, String... besides) {
             this.category = category;
             this.provider = provider;
             this.configuration = configuration.replace('\'', '"');
             this.permission = permission;
             this.resource = resource;
             this.answer = answer;
+            this.besides = List.of(besides);
+        }
+
+        /** The statements that allow the action's own permission on {@code resource}, and the others it needs. */
+        private String[] on(String resource) {
+            return Stream.concat(Stream.of(statement(permission, resource)),
+                    besides.stream().map(other -> statement(other, "*"))).toArray(String[]::new);
         }
     }
 
@@ -138,12 +147,18 @@ class CodePipelineRoleIntegrationTest {
     @EnumSource(Action.class)
     void anActionIsMadeOnlyByARoleAllowedTheRequestItSends(Action action) {
         createPipeline(action.category, action.provider, action.configuration.formatted(target));
-        allow(target, action.permission, action.resource.formatted("another"));
+        allowStatements(target, action.on(action.resource.formatted("another")));
 
         String refusal = failureOf("Next");
         assertTrue(refusal.contains("is not authorized to perform: " + action.permission), refusal);
 
-        allow(target, action.permission, action.resource.formatted(target));
+        for (String other : action.besides) {
+            allow(target, action.permission, action.resource.formatted(target));
+            refusal = failureOf("Next");
+            assertTrue(refusal.contains("is not authorized to perform: " + other), refusal);
+        }
+
+        allowStatements(target, action.on(action.resource.formatted(target)));
         String failure = failureOf("Next");
 
         assertTrue(action.answer.isEmpty() ? failure.isEmpty()
@@ -164,12 +179,12 @@ class CodePipelineRoleIntegrationTest {
         call("CreatePipeline", pipeline(target + "-nested", "", "Approval", "Manual", ""), OTHER);
         createPipeline(otherRole(), action.category, action.provider, action.configuration.formatted(target));
         try {
-            allowTheOtherRole(action.permission, resource);
+            allowTheOtherRole(action.on(resource));
             String refusal = failureOf("Next");
             assertTrue(refusal.contains("is not authorized to perform: " + action.permission + " on resource: "
                     + resource.replace(ACCOUNT, OTHER)), refusal);
 
-            allowTheOtherRole(action.permission, resource.replace(ACCOUNT, OTHER));
+            allowTheOtherRole(action.on(resource.replace(ACCOUNT, OTHER)));
             String failure = failureOf("Next");
             assertTrue(answer == null ? failure.isEmpty()
                     : !failure.contains("not authorized") && failure.contains(answer), failure);
@@ -315,12 +330,12 @@ class CodePipelineRoleIntegrationTest {
                 .replace("{\"name\":\"Next\",\"roleArn\"",
                         "{\"name\":\"Next\",\"region\":\"" + OTHER_REGION + "\",\"roleArn\""));
         try {
-            allow(target, action.permission, resource);
+            allowStatements(target, action.on(resource));
             String refusal = failureOf("Next");
             assertTrue(refusal.contains("is not authorized to perform: " + action.permission + " on resource: "
                     + resource.replace(REGION, OTHER_REGION)), refusal);
 
-            allow(target, action.permission, resource.replace(REGION, OTHER_REGION));
+            allowStatements(target, action.on(resource.replace(REGION, OTHER_REGION)));
             String failure = failureOf("Next");
             assertTrue(answer == null ? failure.isEmpty()
                     : !failure.contains("not authorized") && failure.contains(answer), failure);
@@ -328,6 +343,35 @@ class CodePipelineRoleIntegrationTest {
             pipelines.handle("DeletePipeline", mapper.readTree("{\"name\":\"" + target + "-nested\"}"), OTHER_REGION,
                     ACCOUNT);
             deployments.deleteApplication(OTHER_REGION, target);
+        }
+    }
+
+    /** "codedeploy:GetDeploymentConfig" is among what the CodeDeploy action's page has a role need. */
+    @Test
+    void aDeploymentIsMadeOnlyByARoleThatMayReadTheConfigurationOfItsGroup() {
+        iam.updateAssumeRolePolicy(target,
+                trust("\"Service\":[\"codepipeline.amazonaws.com\",\"codedeploy.amazonaws.com\"]"));
+        deployments.createApplication(REGION, target, "Server", List.of());
+        try {
+            deployments.createDeploymentGroup(REGION, target, target, "CodeDeployDefault.AllAtOnce",
+                    "arn:aws:iam::" + ACCOUNT + ":role/" + target, Map.of(), List.of());
+            createPipeline("Deploy", "CodeDeploy", Action.CODEDEPLOY.configuration.formatted(target));
+            String configurations = "arn:aws:codedeploy:" + OWN + "deploymentconfig:CodeDeployDefault.";
+            String[] others = Action.CODEDEPLOY.on(Action.CODEDEPLOY.resource.formatted(target));
+
+            allowStatements(target, others[0], others[1],
+                    statement("codedeploy:GetDeploymentConfig", configurations + "OneAtATime"));
+            String refusal = failureOf("Next");
+            assertTrue(refusal.contains("is not authorized to perform: codedeploy:GetDeploymentConfig on resource: "
+                    + configurations + "AllAtOnce"), refusal);
+
+            allowStatements(target, others[0], others[1],
+                    statement("codedeploy:GetDeploymentConfig", configurations + "AllAtOnce"));
+            refusal = failureOf("Next");
+            // With no input artifact CodeDeploy refuses the revision, once the role may make the request.
+            assertTrue(!refusal.contains("not authorized") && refusal.contains("An S3 bucket, key and"), refusal);
+        } finally {
+            deployments.deleteApplication(REGION, target);
         }
     }
 
@@ -428,7 +472,11 @@ class CodePipelineRoleIntegrationTest {
     }
 
     private void allowTheOtherRole(String action, String resource) {
-        RequestScopes.runAs(OTHER, () -> allow(target, action, resource));
+        allowTheOtherRole(statement(action, resource));
+    }
+
+    private void allowTheOtherRole(String... statements) {
+        RequestScopes.runAs(OTHER, () -> allowStatements(target, statements));
     }
 
     private void putSource(String owner, String bucket, String content) {

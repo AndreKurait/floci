@@ -947,6 +947,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.held() != null) {
+                if (!companion.leftOut(member ->
+                        IamConditionContextResolver.requestValues(credentialScope, member, ctx))) {
+                    continue;
+                }
                 if (companion.member() != null && !companion.replacesHeld() && !companion.setTo(
                         IamConditionContextResolver.requestValues(credentialScope, companion.member(), ctx))) {
                     continue;
@@ -1041,9 +1045,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     targetContexts, accountId, akid)) {
                 return;
             }
-            if (sets && abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope, companionOn,
-                    withCompanionKeys(targetContexts, companion, credentialScope, ctx, region), region, accountId,
-                    akid)) {
+            if (sets && abortIfEachDenied(ctx, caller, principal, companion.actions(), action, credentialScope,
+                    companionOn, withCompanionKeys(targetContexts, companion, credentialScope, ctx, region), region,
+                    accountId, akid)) {
                 return;
             }
             if (sets && companion.forwarded() != null && abortIfHeldForwardedDenied(ctx, caller, principal,
@@ -2170,6 +2174,29 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return false;
         }
         abortWith(ctx, caller, denial, credentialScope, region, accountId, akid);
+        return true;
+    }
+
+    /**
+     * As {@link #abortIfDenied}, for {@code actions} any one of which will do: one allowed on every resource lets the
+     * request through, and one refused by all of them is refused as the first is.
+     */
+    private boolean abortIfEachDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                      List<String> actions, String operationAction, String credentialScope,
+                                      List<String> resources, List<Map<String, List<String>>> targetContexts,
+                                      String region, String accountId, String akid) {
+        Denial first = null;
+        for (String action : actions) {
+            Denial denial = firstDenial(ctx, caller, principal, action, operationAction, credentialScope, resources,
+                    targetContexts, region, accountId, null);
+            if (denial == null) {
+                return false;
+            }
+            if (first == null) {
+                first = denial;
+            }
+        }
+        abortWith(ctx, caller, first, credentialScope, region, accountId, akid);
         return true;
     }
 

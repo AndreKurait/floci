@@ -3684,7 +3684,14 @@ Amazon SQS developer guide's actions on the dead-letter queue are each checked o
 `ListMessageMoveTasks` describes it. An API reference's minimum permissions give an action on each resource a request
 names: AWS Resource Explorer's `BatchGetView` needs `resource-explorer-2:GetView` on each view its `ViewArns` gives
 ("Resource: the ARN of each view you want to retrieve"), which its own script vendors
-(`tools/aws/fetch_resource_explorer_permissions.py`). An action the Service Reference lists for an operation that no
+(`tools/aws/fetch_resource_explorer_permissions.py`). The CodeDeploy user guide's
+[permissions reference](https://docs.aws.amazon.com/codedeploy/latest/userguide/auth-and-access-control-permissions-reference.html)
+says what a `CreateDeployment` needs beside its own action: `codedeploy:GetDeploymentConfig` "for the deployment
+configuration", the one the request names or else the one its deployment group has, and
+"`GetApplicationRevision` or `RegisterApplicationRevision` permissions for the application revision", checked on the
+application. A caller allowed neither of the two is refused for the first, which is Floci's choice, as the page names
+no refusal. Its own script vendors the sentence (`tools/aws/fetch_codedeploy_deployment_permissions.py`).
+An action the Service Reference lists for an operation that no
 source says when to check is not checked: the request-resource table lists each such action of the operation's
 namespace under `unreadActions`, marked `required` where AWS's Smithy model of the operation requires it
 (`tools/aws/fetch_smithy_required_actions.py`) and `listed` otherwise, and the generators read it as soon as a source

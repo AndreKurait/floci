@@ -89,7 +89,7 @@ the request each call sends:
 | Source S3 | `s3:GetObject`, or `s3:GetObjectVersion` for a version a source revision override names |
 | Deploy S3 | `s3:PutObject`, `s3:PutObjectAcl` for a `CannedACL` other than `private`, and `kms:GenerateDataKey` on the key the object is encrypted with |
 | CodeBuild | `codebuild:StartBuild` and `codebuild:BatchGetBuilds` |
-| CodeDeploy | `codedeploy:CreateDeployment` and `codedeploy:GetDeployment` |
+| CodeDeploy | `codedeploy:CreateDeployment`, `codedeploy:GetDeploymentConfig` on the deployment group's configuration, `codedeploy:RegisterApplicationRevision` or `codedeploy:GetApplicationRevision` on the application, and `codedeploy:GetDeployment` |
 | Lambda, and the `LambdaInvoke` rule | `lambda:InvokeFunction` |
 | CodePipeline | `codepipeline:StartPipelineExecution` |
 | Manual approval with a `NotificationArn` | `sns:Publish` |

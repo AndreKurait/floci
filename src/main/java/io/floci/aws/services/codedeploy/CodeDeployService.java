@@ -62,6 +62,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -3600,6 +3601,23 @@ public class CodeDeployService {
     /** The tags of an application or deployment group, which {@code aws:ResourceTag/<key>} takes as its values. */
     Map<String, String> storedTags(String arn) {
         return Map.copyOf(tags.getOrDefault(arn, Map.of()));
+    }
+
+    /**
+     * The deployment configurations of the caller's deployment groups whose ARN is {@code arn}: of one, or of each,
+     * where names holding a slash give two of them the same ARN.
+     */
+    List<String> deploymentConfigsOf(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "codedeploy")) {
+            return List.of();
+        }
+        String region = AwsArnUtils.parse(arn).region();
+        Map<String, Map<String, DeploymentGroup>> held = deploymentGroups.get(region);
+        return held == null ? List.of() : held.entrySet().stream()
+                .flatMap(application -> application.getValue().entrySet().stream()
+                        .filter(group -> arn.equals(deploymentGroupArn(region, application.getKey(), group.getKey())))
+                        .map(group -> group.getValue().getDeploymentConfigName()))
+                .filter(Objects::nonNull).distinct().toList();
     }
 
     public String applicationArn(String region, String name) {

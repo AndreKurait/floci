@@ -1418,6 +1418,12 @@ public final class IamAuthorizedActions {
      * ({@link #actsOn}), each given as the resource part of its ARN: a Data Exports CreateExport or UpdateExport
      * whose query selects from {@code table/COST_AND_USAGE_REPORT} needs {@code cur:PutReportDefinition}, as the user
      * guide says (a user without it "will be blocked from creating or updating exports of these two tables").
+     *
+     * <p>With {@code or}, any one of the action and those it names will do ({@link #actions}): a CodeDeploy
+     * CreateDeployment needs {@code codedeploy:GetApplicationRevision} or
+     * {@code codedeploy:RegisterApplicationRevision} on its application. With {@code without}, what a record holds
+     * calls for the action only for a request that leaves that member out ({@link #leftOut}): one naming no
+     * {@code deploymentConfigName} needs {@code codedeploy:GetDeploymentConfig} on its deployment group's.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
@@ -1425,7 +1431,20 @@ public final class IamAuthorizedActions {
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
                             String held, String keyResource, Map<String, String> regions, boolean namesRegion,
                             HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named,
-                            Boolean emptied) {
+                            Boolean emptied, List<String> or, String without) {
+
+        /** A companion no other action does for, needed whatever else the request gives, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                         HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named,
+                         Boolean emptied) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions,
+                    namesRegion, forwarded, actingOn, regionsAt, named, emptied, List.of(), null);
+        }
 
         /** A companion a value calls for whether it is empty or not, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -1520,6 +1539,19 @@ public final class IamAuthorizedActions {
         public boolean actsOn(List<String> resources) {
             return actingOn.isEmpty() || resources.stream().filter(AwsArnUtils::isArn)
                     .anyMatch(arn -> actingOn.contains(AwsArnUtils.parse(arn).resource()));
+        }
+
+        /** The actions any one of which will do, the one a refusal names first: its own, and those of {@code or}. */
+        public List<String> actions() {
+            return Stream.concat(Stream.of(action), or.stream()).toList();
+        }
+
+        /**
+         * Whether a request whose values of a member {@code given} reads leaves out {@code without}, so that what the
+         * resource's record holds takes its place. A blank value is none.
+         */
+        public boolean leftOut(Function<String, List<String>> given) {
+            return without == null || given.apply(without).stream().allMatch(value -> value == null || value.isBlank());
         }
 
         /**
@@ -4995,7 +5027,10 @@ public final class IamAuthorizedActions {
                             || companion.has("types") && texts(companion.path("types")).isEmpty()
                             || companion.has("regions") || companion.has("regionsAt")
                             || companion.has("namesRegion") && (member != null || !companion.has("types")
-                            || !JsonNodes.asBoolean(companion.path("namesRegion"), false))) {
+                            || !JsonNodes.asBoolean(companion.path("namesRegion"), false))
+                            || companion.has("or") || companion.has("without") && (!companion.has("types")
+                            || member != null || companion.has("keys") || companion.has("namesRegion")
+                            || JsonNodes.asText(companion.path("without"), "").isBlank())) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion a resource's record calls for that names "
                                 + "another source or no type");
@@ -5006,7 +5041,8 @@ public final class IamAuthorizedActions {
                             texts(companion.path("types")), null, values, false, null, false, false,
                             companion.has("keys") ? companionKeys(namespace.getKey() + ":" + operation.getKey(),
                                     companion.path("keys")) : Map.of(),
-                            List.of(), held, null, Map.of(), companion.has("namesRegion"), null));
+                            List.of(), held, null, Map.of(), companion.has("namesRegion"), null, List.of(), null,
+                            false, null, List.of(), JsonNodes.asText(companion.path("without"), null)));
                     continue;
                 }
                 boolean namesRegion = JsonNodes.asBoolean(companion.path("namesRegion"), false);
@@ -5139,13 +5175,22 @@ public final class IamAuthorizedActions {
                 }
                 String action = companionAction(namespace.getKey(), operation.getKey(), companion.path("action"), on,
                         texts(companion.path("types")));
+                List<String> or = new ArrayList<>();
+                companion.path("or").forEach(other ->
+                        or.add(actionOf(namespace.getKey(), operation.getKey(), other)));
+                if (companion.has("or") && (or.isEmpty() || !named || or.contains(action))
+                        || companion.has("without")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion another action will do for that names none or no "
+                            + "resource, or one no record calls for that a member stands in for");
+                }
                 needed.add(new Companion(action, member, attribute, claim, key, carried,
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, keys, on,
                         null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on),
-                        List.of(), null, named, emptied));
+                        List.of(), null, named, emptied, List.copyOf(or), null));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

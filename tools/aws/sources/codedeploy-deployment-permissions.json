@@ -1,0 +1,31 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/codedeploy/latest/userguide/auth-and-access-control-permissions-reference.html"
+    ],
+    "fetcher": "tools/aws/fetch_codedeploy_deployment_permissions.py",
+    "retrieved": "2026-12-28",
+    "note": "The sentence of the permissions reference saying what creating a deployment needs beside its own permission, copied as it stands, with the actions it names, any one of which will do, and what they are for."
+  },
+  "permissions": [
+    {
+      "operation": "CreateDeployment",
+      "needs": [
+        {
+          "actions": [
+            "GetDeploymentConfig"
+          ],
+          "on": "deployment configuration"
+        },
+        {
+          "actions": [
+            "GetApplicationRevision",
+            "RegisterApplicationRevision"
+          ],
+          "on": "application revision"
+        }
+      ],
+      "sentence": "When you specify CreateDeployment permissions, you must also specify GetDeploymentConfig permissions for the deployment configuration and GetApplicationRevision or RegisterApplicationRevision permissions for the application revision."
+    }
+  ]
+}

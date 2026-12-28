@@ -6917,7 +6917,7 @@ def test_a_member_documented_in_other_words_as_needing_a_permission_needs_it_too
 
 def test_the_table_needs_the_permissions_the_documentation_of_a_member_asks_for():
     companions = json.loads(r.OUTPUT.read_text())["companions"]
-    assert {(f"{namespace}:{operation}", companion["action"], companion["member"], *companion.get("values", []))
+    assert {(f"{namespace}:{operation}", companion["action"], companion.get("member"), *companion.get("values", []))
             for namespace, operation in (("acm-pca", "IssueCertificate"), ("cloudwatch", "PutCompositeAlarm"),
                                          ("cloudwatch", "PutMetricAlarm"), ("codedeploy", "CreateDeployment"),
                                          ("sts", "GetWebIdentityToken"))
@@ -7197,7 +7197,8 @@ def test_a_member_that_names_no_resource_an_action_passes_gives_none(held):
 
 
 @pytest.mark.parametrize("change", [{"named": False}, {"types": ["connection", "table"]}, {"on": ["a.c"]},
-                                    {"member": "a", "on": ["a"]}])
+                                    {"member": "/a", "on": ["/a"]}, {"or": []}, {"or": ["glue:PassConnection"]},
+                                    {"or": ["iam:PassRole"]}, {"without": "a"}])
 def test_a_companion_named_by_a_member_takes_the_name_from_it_and_one_type(change):
     built = anchored()
     built["companions"] = {"glue": {"CreateTableOptimizer": [
@@ -8749,6 +8750,81 @@ def test_a_request_naming_the_user_pool_to_sign_users_in_with_needs_the_guides_a
     # A reference of some namespaces only, as a verification reads, gives none without either.
     for documents in ([LOAD_BALANCING], [USER_POOLS]):
         assert r.load_balancer_cognito_companions(documents, sign_in_source(), sign_in_models()) == {}
+
+
+CODE_DEPLOY = {"Name": "codedeploy", "Actions": [
+    {"Name": "CreateDeployment", "Resources": [{"Name": "deploymentgroup"}]},
+    {"Name": "GetDeploymentConfig", "Resources": [{"Name": "deploymentconfig"}]},
+    {"Name": "GetApplicationRevision", "Resources": [{"Name": "application"}]},
+    {"Name": "RegisterApplicationRevision", "Resources": [{"Name": "application"}]},
+    {"Name": "GetDeployment", "Resources": [{"Name": "deploymentgroup"}]}], "Operations": [
+    {"Name": "CreateDeployment", "SDK": [{"Name": "codedeploy"}], "AuthorizedActions": [
+        {"Service": "codedeploy", "Name": name} for name in ("CreateDeployment", "GetDeploymentConfig",
+                                                             "GetApplicationRevision", "RegisterApplicationRevision")]}]}
+DEPLOYMENT_CONFIG = {"action": "codedeploy:GetDeploymentConfig", "types": ["deploymentconfig"],
+                     "callerPolicyWhenChained": False}
+
+
+def deployment_models(config: str = "<p>If not specified, the value configured in the deployment group is used as the "
+                                    "default.</p>", required: tuple[str, ...] = ("applicationName",)) -> dict:
+    """botocore's CreateDeployment request and those of the actions it needs, each requiring what names its resource."""
+    names = {"applicationName": {"shape": "Name"}, "revision": {"shape": "Revision"}}
+    return {"codedeploy": {
+        "operations": {name: {"input": {"shape": f"{name}Input"}} for name in (
+            "CreateDeployment", "GetDeploymentConfig", "GetApplicationRevision", "RegisterApplicationRevision",
+            "GetDeployment")},
+        "shapes": {"Name": {"type": "string"}, "Revision": {"type": "structure", "members": {}},
+                   "CreateDeploymentInput": {"type": "structure", "required": list(required), "members": {
+                       **names, "deploymentGroupName": {"shape": "Name"},
+                       "deploymentConfigName": {"shape": "Name", "documentation": config}}},
+                   "GetDeploymentConfigInput": {"type": "structure", "required": ["deploymentConfigName"],
+                                                "members": {"deploymentConfigName": {"shape": "Name"}}},
+                   "GetDeploymentInput": {"type": "structure", "required": ["deploymentId"],
+                                          "members": {"deploymentId": {"shape": "Name"}}},
+                   **{f"{name}ApplicationRevisionInput": {"type": "structure", "members": names,
+                                                          "required": ["applicationName", "revision"]}
+                      for name in ("Get", "Register")}}}}
+
+
+def deployment_source(*needs: list[str]) -> dict:
+    return {"_source": {"pages": ["https://docs.aws.amazon.com/codedeploy/latest/userguide/page.html"]},
+            "permissions": [{"operation": "CreateDeployment",
+                             "needs": [{"actions": actions, "on": "thing"} for actions in needs]}]}
+
+
+def test_a_deployment_needs_its_configuration_and_either_action_of_its_revision():
+    source = deployment_source(["GetDeploymentConfig"], ["GetApplicationRevision", "RegisterApplicationRevision"])
+    given = {**DEPLOYMENT_CONFIG, "member": "deploymentConfigName", "on": ["deploymentConfigName"], "named": True}
+    held = {**DEPLOYMENT_CONFIG, "held": "deploymentConfigName", "without": "deploymentConfigName"}
+    revision = {"action": "codedeploy:GetApplicationRevision", "or": ["codedeploy:RegisterApplicationRevision"],
+                "member": "applicationName", "on": ["applicationName"], "named": True, "types": ["application"],
+                "callerPolicyWhenChained": False}
+    assert r.deployment_companions([CODE_DEPLOY], source, deployment_models()) == {
+        "codedeploy": {"CreateDeployment": [given, held, revision]}}
+    assert all(r._companion_source_holds("codedeploy", companion) for companion in (given, held, revision))
+    # A request that has to give the configuration takes none from the deployment group.
+    models = deployment_models("", ("applicationName", "deploymentConfigName"))
+    assert r.deployment_companions([CODE_DEPLOY], source, models) == {
+        "codedeploy": {"CreateDeployment": [given, revision]}}
+    assert r.deployment_companions([CODE_DEPLOY], None, deployment_models()) == {}
+    assert r.deployment_companions([USER_POOLS], source, deployment_models()) == {}
+    for broken in ({"without": "a.b"}, {"without": None}, {"types": []}, {"member": "deploymentConfigName"}):
+        assert not r._companion_source_holds("codedeploy", {**held, **broken}), broken
+
+
+@pytest.mark.parametrize("source, models, said", [
+    # An action the reference does not list for the operation, two of different types, one whose resource no member of
+    # the request names, and a member botocore does not say the default of.
+    (deployment_source(["DeleteApplication"]), deployment_models(), "does not list"),
+    (deployment_source(["GetApplicationRevision", "GetDeploymentConfig"]), deployment_models(), "does not list"),
+    (deployment_source(["GetDeployment"]), deployment_models(), "does not list"),
+    (deployment_source(["GetDeploymentConfig"]), deployment_models("<p>The configuration.</p>"), "does not say where"),
+    (deployment_source(["GetDeploymentConfig"]), deployment_models(
+        "If not specified, the value configured in the application is used as the default."), "does not say where"),
+])
+def test_what_a_deployment_needs_that_nothing_places_fails_the_generation(source, models, said):
+    with pytest.raises(ValueError, match=said):
+        r.deployment_companions([CODE_DEPLOY], source, models)
 
 
 @pytest.mark.parametrize("source, models", [

@@ -20790,7 +20790,6 @@
     "codeconnections:CreateSyncConfiguration": {"codeconnections:PassRepository": "listed"},
     "codeconnections:UpdateRepositoryLink": {"codeconnections:PassConnection": "listed", "codeconnections:UseConnection": "listed"},
     "codeconnections:UpdateSyncConfiguration": {"codeconnections:PassRepository": "listed"},
-    "codedeploy:CreateDeployment": {"codedeploy:GetApplicationRevision": "listed", "codedeploy:GetDeploymentConfig": "listed", "codedeploy:RegisterApplicationRevision": "listed"},
     "codedeploy:PutLifecycleEventHookExecutionStatus": {"codedeploy:CreateCloudFormationDeployment": "listed"},
     "codedeploy:StopDeployment": {"codedeploy:CreateCloudFormationDeployment": "listed"},
     "codestar-connections:CreateRepositoryLink": {"codestar-connections:PassConnection": "listed", "codestar-connections:UseConnection": "listed"},

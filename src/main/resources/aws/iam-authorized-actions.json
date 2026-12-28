@@ -5779,6 +5779,42 @@
     "codedeploy": {
       "CreateDeployment": [
         {
+          "action": "codedeploy:GetDeploymentConfig",
+          "member": "deploymentConfigName",
+          "on": [
+            "deploymentConfigName"
+          ],
+          "named": true,
+          "types": [
+            "deploymentconfig"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "codedeploy:GetDeploymentConfig",
+          "held": "deploymentConfigName",
+          "types": [
+            "deploymentconfig"
+          ],
+          "without": "deploymentConfigName",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "codedeploy:GetApplicationRevision",
+          "or": [
+            "codedeploy:RegisterApplicationRevision"
+          ],
+          "member": "applicationName",
+          "on": [
+            "applicationName"
+          ],
+          "named": true,
+          "types": [
+            "application"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "codedeploy:StopDeployment",
           "member": "priority",
           "values": [

@@ -128,6 +128,12 @@ Stack deletion removes the owned configuration.
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
 | `PutLifecycleEventHookExecutionStatus` | Called by lifecycle hook Lambda to report `Succeeded` or `Failed`; a failed hook fails the deployment |
 
+With IAM enforcement enabled, `CreateDeployment` also needs `codedeploy:GetDeploymentConfig` on the deployment
+configuration it names, or on its deployment group's where it names none, and `codedeploy:GetApplicationRevision` or
+`codedeploy:RegisterApplicationRevision` on the application, as the
+[permissions reference](https://docs.aws.amazon.com/codedeploy/latest/userguide/auth-and-access-control-permissions-reference.html)
+says.
+
 Lambda deployment workers retain the requesting account and region while
 resolving deployment configurations, invoking lifecycle hooks, and shifting
 alias traffic. Identically named functions in another account remain separate.
