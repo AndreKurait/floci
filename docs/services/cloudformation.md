@@ -3848,10 +3848,13 @@ with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can 
   `UPDATE_FAILED` resources to report as `UPDATE_COMPLETE` with the reason `Resource skipped during UpdateRollback`,
   without rolling them back; a skipped resource keeps the state its failed update and rollback left it in. Once every
   other resource rolled back, the stack reaches `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and outputs
-  from before the failed update, and takes updates again. Where the skipped resource's own update had failed, Floci
+  from before the failed update, and takes updates again. Where the skipped resource's own update had succeeded, what it
+  gave stays until an update changes it: a setting that has an action of its own, as a log group's retention, and the
+  tags are written only then. Where its own update had failed, Floci
   writes it again with the next update of the stack, also when the template gives it nothing new. If that update is
   rolled back, the one after it does so. If that update fails before it writes the resource, its rollback makes up for
-  the skipped one where the caller may make those requests. Otherwise the resource stays as it is, and the stack's
+  the skipped one where the caller may make those requests, with the values from before that one, also over what was
+  changed outside the stack since. Otherwise the resource stays as it is, and the stack's
   `StackStatusReason` says `The following resource(s) are still as an earlier update left them: [<LogicalId>].` with
   what kept the rollback from it. If that update does write the resource, its rollback undoes that update alone. Where
   it undoes the skipped one with it, as for a state machine that one replaced, it takes the permissions of both. A log

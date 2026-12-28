@@ -158,8 +158,8 @@ class CloudFormationTagUpdateTest {
 
     /**
      * An update whose rollback was skipped leaves its tags to the resource, while the template the stack is back at has
-     * none. The next update changes another property and leaves them: it was not asked to take them away, and nobody
-     * was asked for the right to. A type that has no other property to change in place has no case.
+     * other ones. The next update changes another property and leaves them: it was not asked to put the tags back, and
+     * nobody was asked for the right to. A type that has no other property to change in place has no case.
      */
     @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
     @MethodSource("parts")
@@ -208,8 +208,6 @@ class CloudFormationTagUpdateTest {
         String stack = "tags" + number;
         String value = "v" + number;
         ObjectNode before = (ObjectNode) one.deepCopy();
-        ObjectNode after = (ObjectNode) one.deepCopy();
-        after.set("a", one.get("b"));
         JsonNode tagCase = deployableCases.get(type);
         String pointer = CfnHandlerRequests.tagPointer(type);
         if (given(one, pointer) == null && given(tagCase, pointer) != null) {
@@ -218,18 +216,26 @@ class CloudFormationTagUpdateTest {
         if (tagCase.has("tags")) {
             before.set("tags", tagCase.get("tags"));
         }
-        String tagged = template(type, before, stack, OTHER_CHANGE, tags("Kept", value + "kept"), false);
-        String untagged = template(type, before, stack, OTHER_CHANGE, Map.of(), false);
-        String changed = template(type, after, stack, OTHER_CHANGE, Map.of(), false);
+        ObjectNode after = before.deepCopy();
+        after.set("a", one.get("b").deepCopy());
+        if (given(before, pointer) != null) {
+            ((ObjectNode) after.get("a")).set(pointer.split("/")[1], given(before, pointer));
+        }
+        Map<String, String> left = tags("Kept", value + "kept", "Changed", value + "old");
+        Map<String, String> stated = tags("Changed", value + "new");
+        String created = template(type, before, stack, OTHER_CHANGE, left, false);
+        String previous = template(type, before, stack, OTHER_CHANGE, stated, false);
+        String changed = template(type, after, stack, OTHER_CHANGE, stated, false);
         try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(one)) {
             try {
-                String id = client.createStack(request -> request.stackName(stack).templateBody(tagged)).stackId();
+                String id = client.createStack(request -> request.stackName(stack).templateBody(created)).stackId();
                 CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
                 String resource = resource(client, stack);
-                deployedFrom(untagged, stack, one);
+                deployedFrom(previous, stack, one);
                 CfnStackWaits.updateStack(client, stack, changed, "UPDATE_COMPLETE");
-                if (held(value).values().isEmpty() && resource.equals(resource(client, stack))) {
-                    found.add(new Gap(type, OTHER_CHANGE, "missing: kept", ""));
+                Set<String> held = held(value).values().keySet();
+                if (!held.equals(Set.of("kept", "old")) && resource.equals(resource(client, stack))) {
+                    found.add(new Gap(type, OTHER_CHANGE, "has: " + held, ""));
                 }
                 delete(client, stack, id);
             } catch (RuntimeException | AssertionError failure) {

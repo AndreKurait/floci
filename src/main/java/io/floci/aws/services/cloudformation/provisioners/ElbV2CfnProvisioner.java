@@ -46,6 +46,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -556,7 +557,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).stream()
                     .filter(found -> ctx.reusesPriorEntity(found.getLoadBalancerArn())).findFirst()
                     .orElseThrow(() -> e);
-            moveToTemplateNetwork(r, lb, ipAddressType, network, securityGroups, ctx);
+            moveToTemplateNetwork(r, lb, ctx.leaves(LOAD_BALANCER, props, "IpAddressType") ? null : ipAddressType,
+                    ctx.leaves(LOAD_BALANCER, props, "SubnetMappings", "Subnets") ? null : network,
+                    ctx.leaves(LOAD_BALANCER, props, "SecurityGroups") ? List.of() : securityGroups, ctx);
             created = false;
         }
 
@@ -569,12 +572,16 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         recordUses(r, USED_SUBNET_ATTR_PREFIX, subnetIds(lb));
         recordUses(r, USED_ADDRESS_ATTR_PREFIX, elasticIps(lb));
         recordSecurityGroups(r, securityGroupIds(lb));
-        loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> restorePriorNetwork(r));
+        if (created || !ctx.leaves(LOAD_BALANCER, props, "EnablePrefixForIpv6SourceNat")) {
+            loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> restorePriorNetwork(r));
+        }
         // The attributes come last: with deletion protection on, a failed create could not be undone.
-        loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> {
-            loadBalancerSourceNat.restore(r);
-            restorePriorNetwork(r);
-        });
+        if (created || !ctx.leaves(LOAD_BALANCER, props, "LoadBalancerAttributes")) {
+            loadBalancerAttributes.apply(r, declaredAttributes, ctx, created, () -> {
+                loadBalancerSourceNat.restore(r);
+                restorePriorNetwork(r);
+            });
+        }
         reconcileTags(r, tags, ctx);
     }
 
@@ -695,10 +702,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * update cleanup can delete one the template dropped or replaced. The prior values are kept for a rollback,
      * from before each request, as one can fail after it moved the balancer. A template that names none leaves
      * the balancer where it is, and one that no longer gives a subnet an address leaves it the one it has.
+     *
+     * @param ipAddressType null, as {@code network}, where the update leaves it; {@code securityGroups} is empty then
      */
     private void moveToTemplateNetwork(StackResource r, LoadBalancer lb, String ipAddressType, TemplateNetwork network,
                                        List<String> securityGroups, ProvisionContext ctx) {
-        List<String> subnets = network.subnets();
+        List<String> subnets = network == null ? List.of() : network.subnets();
+        Map<String, SubnetAddresses> addresses = network == null ? Map.of() : network.addresses();
         String arn = lb.getLoadBalancerArn();
         List<String> onSubnets = subnetIds(lb);
         List<String> inGroups = securityGroupIds(lb);
@@ -706,7 +716,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         boolean retypes = ipAddressType != null && !ipAddressType.equals(hadType);
         Map<String, SubnetAddresses> hasAddresses = ElbV2Service.subnetAddresses(lb);
         boolean moves = changes(onSubnets, subnets)
-                || !hasAddresses.entrySet().containsAll(network.addresses().entrySet());
+                || !hasAddresses.entrySet().containsAll(addresses.entrySet());
         boolean regroups = changes(inGroups, securityGroups);
         if (moves) {
             ctx.requireUpdateCall(r, SET_SUBNETS, networkRequest(arn, "Subnets", subnets));
@@ -732,7 +742,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                     r.getAttributes().put(CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR,
                             subnetMappings(hasAddresses).toString());
                 }
-                elbV2Service.setSubnets(ctx.region(), arn, subnets, network.addresses(),
+                elbV2Service.setSubnets(ctx.region(), arn, subnets, addresses,
                         retypes ? ipAddressType : null);
             }
             if (regroups) {
@@ -823,6 +833,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("LoadBalancerArns", String.join(",", tg.getLoadBalancerArns()));
         TargetGroup group = tg;
         boolean createdGroup = created;
+        // Each of these has actions of its own, so one the update leaves is not written.
+        Predicate<String> left = property -> !createdGroup && ctx.leaves(TARGET_GROUP, props, property);
         CfnRollback.guarded(r, ctx, created,
                 () -> elbV2Service.deleteTargetGroup(ctx.region(), group.getTargetGroupArn()),
                 () -> {
@@ -831,16 +843,23 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 },
                 () -> {
                     ElbV2CfnHealthCheck health = declaredHealth.withDefaultsForDropped(group, ctx);
-                    if (ctx.reusesPriorEntity(group.getTargetGroupArn()) && !health.isEmpty()) {
+                    if (ctx.reusesPriorEntity(group.getTargetGroupArn()) && !health.isEmpty()
+                            && !ctx.leaves(TARGET_GROUP, props, ElbV2CfnHealthCheck.PROPERTIES)) {
                         recordPriorHealth(r, group);
                         elbV2Service.modifyTargetGroup(ctx.region(), group.getTargetGroupArn(), health.protocol(),
                                 health.port(), health.enabled(), health.path(), health.interval(), health.timeout(),
                                 health.healthyThreshold(), health.unhealthyThreshold(), health.httpCode(),
                                 health.grpcCode());
                     }
-                    targetGroupAttributes.apply(r, declaredAttributes, ctx, createdGroup);
-                    targetGroupControlPort.apply(r, declaredControlPort, ctx, createdGroup);
-                    reconcileTargets(r, group, targets, ctx);
+                    if (!left.test("TargetGroupAttributes")) {
+                        targetGroupAttributes.apply(r, declaredAttributes, ctx, createdGroup);
+                    }
+                    if (!left.test("TargetControlPort")) {
+                        targetGroupControlPort.apply(r, declaredControlPort, ctx, createdGroup);
+                    }
+                    if (!left.test("Targets")) {
+                        reconcileTargets(r, group, targets, ctx);
+                    }
                     reconcileTags(r, tags, ctx);
                 });
         DECLARED_TARGETS.record(r, ctx, attributesBefore, declaredRecord);
@@ -1064,9 +1083,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         nameListener(r, prior.getListenerArn());
         listenerSettings.record(r, prior);
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorListener(r), () -> {
-            elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy, certificates,
-                    defaultActions, alpnPolicy, mutualAuthentication(props, ctx));
-            listenerAttributes.apply(r, attributes, droppedAttributes, ctx, false);
+            if (!ctx.leavesAllBut(LISTENER, props, "ListenerAttributes", "Tags")) {
+                elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy,
+                        certificates, defaultActions, alpnPolicy, mutualAuthentication(props, ctx));
+            }
+            if (!ctx.leaves(LISTENER, props, "ListenerAttributes")) {
+                listenerAttributes.apply(r, attributes, droppedAttributes, ctx, false);
+            }
             reconcileTags(r, tags, ctx);
         }, () -> listenerSettings.isListenerAsBefore(r) && leftNoSnapshot(r));
     }
@@ -1128,10 +1151,13 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         nameRule(r, prior);
         listenerSettings.record(r, prior);
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorRule(r), () -> {
-            if (!String.valueOf(priority).equals(prior.getPriority())) {
+            if (!String.valueOf(priority).equals(prior.getPriority())
+                    && !ctx.leaves(LISTENER_RULE, props, "Priority")) {
                 elbV2Service.setRulePriorities(ctx.region(), Map.of(prior.getRuleArn(), priority));
             }
-            elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms);
+            if (!ctx.leavesAllBut(LISTENER_RULE, props, "Priority", "Tags")) {
+                elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms);
+            }
             reconcileTags(r, tags, ctx);
         }, () -> listenerSettings.isRuleAsBefore(r) && leftNoSnapshot(r));
     }

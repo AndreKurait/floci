@@ -133,6 +133,10 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
                 UNSET.properties().stream().filter(property -> ctx.previouslyDeclared(property.getKey()))
                         .forEach(property -> request.putIfAbsent(ApiShapeConverter.lowerFirst(property.getKey()),
                                 property.getValue()));
+                if (ctx.leaves(type, props, "RepositoryPolicy")) {
+                    // It takes an action of its own, and the template keeps what the request says nothing of.
+                    request.remove("repositoryPolicy");
+                }
             }
             answer = call(update(type), request, region);
             r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());

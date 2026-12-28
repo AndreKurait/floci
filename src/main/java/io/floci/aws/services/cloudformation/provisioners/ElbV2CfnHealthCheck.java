@@ -16,6 +16,11 @@ record ElbV2CfnHealthCheck(String protocol, String port, Boolean enabled, String
                            Integer timeout, Integer healthyThreshold, Integer unhealthyThreshold, String httpCode,
                            String grpcCode) {
 
+    /** The properties of a target group that ModifyTargetGroup writes. */
+    static final String[] PROPERTIES = {"HealthCheckEnabled", "HealthCheckIntervalSeconds", "HealthCheckPath",
+            "HealthCheckPort", "HealthCheckProtocol", "HealthCheckTimeoutSeconds", "HealthyThresholdCount", "Matcher",
+            "UnhealthyThresholdCount"};
+
     static ElbV2CfnHealthCheck declared(JsonNode props, ProvisionContext ctx) {
         String enabled = ctx.resolveOptional(props, "HealthCheckEnabled");
         JsonNode matcher = props != null && props.hasNonNull("Matcher")

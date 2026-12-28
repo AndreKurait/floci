@@ -63,13 +63,18 @@ class ApiGatewayDomainCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
+        return ctx(priorPhysicalId, null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId);
+        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", priorPhysicalId, event -> { },
+                priorProperties);
     }
 
     private static StackResource resource(String type) {
@@ -355,6 +360,33 @@ class ApiGatewayDomainCfnProvisionerTest {
                 "BASIC", CERTIFICATE_ARN, "s3://trust/old.pem", "1"), ctx(DOMAIN));
 
         verify(apiGateway, never()).updateDomainName(any(), any(), anyList());
+    }
+
+    @Test
+    void updateOfAnotherSettingLeavesTheTruststore() {
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenReturn(domainWithSettings());
+        when(apiGateway.updateDomainName(eq(REGION), eq(DOMAIN), anyList())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainPropsWithSettings("BASE_PATH_MAPPING_ONLY",
+                "STRICT", CERTIFICATE_ARN, "s3://trust/ca.pem", null), ctx(DOMAIN, domainPropsWithSettings(
+                "BASE_PATH_MAPPING_ONLY", "BASIC", CERTIFICATE_ARN, "s3://trust/ca.pem", null)));
+
+        verify(apiGateway).updateDomainName(REGION, DOMAIN, List.of(replace("/endpointAccessMode", "STRICT")));
+    }
+
+    @Test
+    void updateOfAnotherSettingCreatesADomainThatIsGoneWithItsTruststore() {
+        when(apiGateway.getDomainName(REGION, DOMAIN)).thenThrow(NOT_FOUND);
+        when(apiGateway.createDomainName(eq(REGION), anyMap())).thenReturn(regionalDomain(DOMAIN));
+
+        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), domainPropsWithSettings("BASE_PATH_MAPPING_ONLY",
+                "STRICT", CERTIFICATE_ARN, "s3://trust/ca.pem", null), ctx(DOMAIN, domainPropsWithSettings(
+                "BASE_PATH_MAPPING_ONLY", "BASIC", CERTIFICATE_ARN, "s3://trust/ca.pem", null)));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(apiGateway).createDomainName(eq(REGION), request.capture());
+        assertEquals(Map.of("truststoreUri", "s3://trust/ca.pem"), request.getValue().get("mutualTlsAuthentication"));
     }
 
     @Test

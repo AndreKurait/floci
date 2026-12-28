@@ -450,7 +450,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (!created && !ctx.reusesPriorEntity(topic.getTopicArn())) {
             throw new AwsException("AlreadyExists", "Topic creation failed because the topic already exists", 400);
         }
-        if (ctx.isUpdate() && !created) {
+        // The attributes, the subscriptions and the tags each have an action of their own, so those the update leaves
+        // are not written.
+        boolean leavesAttributes = !created
+                && ctx.leavesAllBut(TOPIC, props, "DataProtectionPolicy", "Subscription", "Tags");
+        boolean leavesSubscriptions = !created && ctx.leaves(TOPIC, props, "Subscription");
+        if (ctx.isUpdate() && !created && !leavesSubscriptions) {
             requireSubscribing(r, topic.getTopicArn(), desiredSubscriptions, ctx);
         }
         // The recorded keys are those of the topic the update started from, not of one it adopts.
@@ -467,7 +472,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // attributes itself. A property the template dropped is reset, not left standing.
         Map<String, String> desired = new HashMap<>();
         boolean displayNameUndo = false;
-        if (ctx.isUpdate()) {
+        if (ctx.isUpdate() && !leavesAttributes) {
             displayNameUndo = rememberDisplayName(r, props, ctx, creation);
             desired.putAll(attributes);
             // CloudFormation sets the archive policy only when the template changed it, so a policy
@@ -548,11 +553,15 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                     if (changesTags) {
                         reconcileTags(topic.getTopicArn(), ctx.region(), ownedTagKeys, tags);
                     }
-                    reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
-                            desiredSubscriptions, existing, peers, inline);
+                    if (!leavesSubscriptions) {
+                        reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
+                                desiredSubscriptions, existing, peers, inline);
+                    }
                 });
-        // The topic names these now, so a resource of the stack that named one before does not take it with it.
-        CfnWrittenPolicy.claim(r.getAttributes(), inline.named(), null);
+        if (!leavesSubscriptions) {
+            // The topic names these now, so a resource of the stack that named one before does not take it with it.
+            CfnWrittenPolicy.claim(r.getAttributes(), inline.named(), null);
+        }
 
         // A create that found the topic already there leaves its tags as they are, so it owns none.
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, created || ctx.isUpdate() ? tags : Map.of());

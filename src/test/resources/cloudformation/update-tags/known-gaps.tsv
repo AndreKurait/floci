@@ -12,7 +12,7 @@ AWS::Batch::JobDefinition	stack tag rollback	replaced	An update registers a new 
 AWS::Batch::JobDefinition	stack tag rollback	system tags: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobQueue	stack tag	left: stack in [batch-compute-environments 	The compute environment beside it can have no other tags than it was made with.
 AWS::Batch::JobQueue	stack tag rollback	left: stack in [batch-compute-environments 	The compute environment beside it can have no other tags than it was made with.
-AWS::CodePipeline::Webhook	other change	missing: kept	The tags of the template are a part of the definition that PutWebhook writes.
+AWS::CodePipeline::Webhook	other change	has: [new]	The tags of the template are a part of the definition that PutWebhook writes.
 AWS::EC2::EC2Fleet	change	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	drop	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	rollback	left: 	A deleted fleet is still described for a while, with its tags.

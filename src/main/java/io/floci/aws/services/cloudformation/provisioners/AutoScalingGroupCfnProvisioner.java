@@ -43,6 +43,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -79,6 +80,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static final int DEFAULT_HEARTBEAT_TIMEOUT = 3600;
     private static final String DEFAULT_HOOK_RESULT = "ABANDON";
     private static final String NOTIFICATION_CONFIGURATIONS = "NotificationConfigurations";
+    /** The properties that UpdateAutoScalingGroup does not write. */
+    private static final String[] WITH_ACTIONS_OF_THEIR_OWN = {"LifecycleHookSpecificationList", "LoadBalancerNames",
+            "MetricsCollection", NOTIFICATION_CONFIGURATIONS, "Tags", "TargetGroupARNs", "TrafficSources"};
 
     private final AutoScalingService autoScalingService;
 
@@ -590,8 +594,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             List<TrafficSourceIdentifier> priorTrafficSources = resolveTrafficSources(priorProps, ctx.priorEngine());
             List<LifecycleHookSpec> priorHooks = resolveLifecycleHooks(priorProps, ctx.priorEngine());
             List<String> touchedHooks = touchedHookNames(priorHooks, lifecycleHooks);
-            // Only a changed NotificationConfigurations acts, so what was changed outside the stack stays.
-            boolean notifies = !ctx.leaves(GROUP, props, NOTIFICATION_CONFIGURATIONS);
+            // Each of these has actions of its own and acts only where the update changes it, so what was changed
+            // outside the stack stays.
+            Predicate<String> left = property -> ctx.leaves(GROUP, props, property);
+            boolean notifies = !left.test(NOTIFICATION_CONFIGURATIONS);
             Map<String, List<String>> priorNotifications = notifies
                     ? resolveNotificationConfigurations(priorProps, ctx.priorEngine()) : Map.of();
             List<String> touchedTopics = notifies ? touchedTopics(priorNotifications, notifications) : List.of();
@@ -648,24 +654,36 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                         r.getLogicalId(), e.getMessage());
             }
 
-            autoScalingService.updateAutoScalingGroup(region, name,
-                    blankToNull(launchConfigName),
-                    blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),
-                    mixedInstancesPolicy, minSize, maxSize, desiredCapacity, cooldown,
-                    availabilityZones, subnetIds, healthCheckType, healthCheckGracePeriod, terminationPolicies,
-                    optionalFields);
-            clearDroppedFields(region, name, optionalFields, ctx);
-            if (metricsCollection != null || ctx.previouslyDeclared("MetricsCollection")) {
+            if (!ctx.leavesAllBut(GROUP, props, WITH_ACTIONS_OF_THEIR_OWN)) {
+                autoScalingService.updateAutoScalingGroup(region, name,
+                        blankToNull(launchConfigName),
+                        blankToNull(launchTemplateId), blankToNull(launchTemplateName),
+                        blankToNull(launchTemplateVersion),
+                        mixedInstancesPolicy, minSize, maxSize, desiredCapacity, cooldown,
+                        availabilityZones, subnetIds, healthCheckType, healthCheckGracePeriod, terminationPolicies,
+                        optionalFields);
+                clearDroppedFields(region, name, optionalFields, ctx);
+            }
+            if (!left.test("MetricsCollection")
+                    && (metricsCollection != null || ctx.previouslyDeclared("MetricsCollection"))) {
                 reconcileMetricsCollection(region, name, metricsCollection != null ? metricsCollection : List.of());
             }
             // What the previous template declared and this one does not goes; what was added outside the stack stays.
-            reconcileAttachments(region, name, priorList(priorProps, "TargetGroupARNs", ctx),
-                    ctx.resolveStringList(props, "TargetGroupARNs"), priorList(priorProps, "LoadBalancerNames", ctx),
-                    ctx.resolveStringList(props, "LoadBalancerNames"));
-            reconcileGroupTags(region, name, resolveAsgTags(priorProps, ctx.priorEngine()).keySet(),
-                    tags, tagPropagation);
-            reconcileTrafficSources(region, name, priorTrafficSources, trafficSources);
-            reconcileLifecycleHooks(region, name, priorHooks, lifecycleHooks);
+            reconcileAttachments(region, name,
+                    left.test("TargetGroupARNs") ? List.of() : priorList(priorProps, "TargetGroupARNs", ctx),
+                    left.test("TargetGroupARNs") ? List.of() : ctx.resolveStringList(props, "TargetGroupARNs"),
+                    left.test("LoadBalancerNames") ? List.of() : priorList(priorProps, "LoadBalancerNames", ctx),
+                    left.test("LoadBalancerNames") ? List.of() : ctx.resolveStringList(props, "LoadBalancerNames"));
+            boolean leavesTags = ctx.leavesTags(r);
+            reconcileGroupTags(region, name,
+                    leavesTags ? Set.of() : resolveAsgTags(priorProps, ctx.priorEngine()).keySet(),
+                    leavesTags ? stackTags : tags, tagPropagation);
+            if (!left.test("TrafficSources")) {
+                reconcileTrafficSources(region, name, priorTrafficSources, trafficSources);
+            }
+            if (!left.test("LifecycleHookSpecificationList")) {
+                reconcileLifecycleHooks(region, name, priorHooks, lifecycleHooks);
+            }
             if (notifies) {
                 reconcileNotificationConfigurations(region, name, priorNotifications, notifications);
             }
