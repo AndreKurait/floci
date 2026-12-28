@@ -140,15 +140,29 @@ class Ec2AddressTransferIntegrationTest {
     }
 
     @Test
+    void anAddressItsOwnerReleasedIsNotOfferedUntilTheOwnerHasItAgain() {
+        AllocateAddressResponse address = owner.allocateAddress();
+        enable(address.allocationId(), RECIPIENT);
+        owner.releaseAddress(request -> request.allocationId(address.allocationId()));
+        assertAwsError(NO_OFFER, 400, () -> accept(recipient, address.publicIp()));
+
+        String again = owner.allocateAddress(request -> request.address(address.publicIp())).allocationId();
+        enable(again, RECIPIENT);
+        AddressTransfer accepted = accept(recipient, address.publicIp());
+        release(recipient, accepted.allocationId());
+        assertEquals(again, accepted.allocationId());
+    }
+
+    @Test
     void anOfferNamesAnAddressOfTheCallerAndAnotherAccount() {
         AllocateAddressResponse address = owner.allocateAddress();
         release(owner, address.allocationId());
 
         assertAwsError("InvalidParameterValue", 400, () -> enable(address.allocationId(), OWNER));
         assertAwsError("InvalidParameterValue", 400, () -> enable(address.allocationId(), "12345"));
-        assertAwsError("InvalidAllocationID.NotFound", 400, () -> other.enableAddressTransfer(request -> request
+        assertAwsError("InvalidElasticIpID.NotFound", 400, () -> other.enableAddressTransfer(request -> request
                 .allocationId(address.allocationId()).transferAccountId(RECIPIENT)));
-        assertAwsError("InvalidAllocationID.NotFound", 400, () -> other.disableAddressTransfer(request -> request
+        assertAwsError("InvalidElasticIpID.NotFound", 400, () -> other.disableAddressTransfer(request -> request
                 .allocationId(address.allocationId())));
         assertAwsError("InvalidAddress.Malformed", 400, () -> accept(recipient, "not-an-address"));
         assertAwsError("DryRunOperation", 412, () -> owner.enableAddressTransfer(request -> request.dryRun(true)

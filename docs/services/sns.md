@@ -517,6 +517,8 @@ aws sns subscribe --topic-arn $TOPIC_ARN --protocol sqs --notification-endpoint 
   `StartingPoint` and an optional `EndingPoint`. The archived messages published from the start up to the end are
   delivered at once, in the order they were published and through the subscription's filter policy, before any message
   published later. A subscription waiting for confirmation gets them when it is confirmed.
+- `Subscribe` refuses a `ReplayPolicy` on a topic without an active archive policy with `InvalidParameter`.
+  `SetSubscriptionAttributes` stores it, and nothing is replayed.
 - After a replay with an `EndingPoint` the subscription is paused: it gets no message published at that time or later
   until its replay policy is changed, or removed with `{}`.
 - A replayed message keeps its `MessageId`, `Timestamp` and deduplication ID, and its notification has

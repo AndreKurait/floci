@@ -61,7 +61,7 @@ public class Ec2AddressTransferService {
             throw new AwsException("InvalidParameterValue", "Value (" + transferAccountId
                     + ") for parameter TransferAccountId is invalid. It must be the ID of another account.", 400);
         }
-        Address address = ec2.addressOf(region, allocationId);
+        Address address = addressOf(region, allocationId);
         if (!AMAZON_POOL.equals(address.getPublicIpv4Pool()) || address.getServiceManaged() != null) {
             throw new AwsException("OperationNotPermitted", "The Elastic IP address '" + address.getPublicIp()
                     + "' cannot be transferred: it is not from Amazon's pool of public IPv4 addresses.", 400);
@@ -74,7 +74,7 @@ public class Ec2AddressTransferService {
 
     /** Takes the offer of the address back, or says that there is none, which is the same to the caller. */
     public synchronized AddressTransfer disable(String region, String allocationId) {
-        Address address = ec2.addressOf(region, allocationId);
+        Address address = addressOf(region, allocationId);
         String key = key(region, allocationId);
         AddressTransfer offer = transfers.get(key).filter(this::isPending).orElseGet(() ->
                 new AddressTransfer(region, allocationId, address.getPublicIp(), null, null, null));
@@ -125,12 +125,22 @@ public class Ec2AddressTransferService {
         return AccountAwareStorageBackend.entriesOnceInEveryAccount(transfers,
                         regionResolver.getDefaultAccountId(), key -> key.startsWith(key(region, ""))).stream()
                 .filter(entry -> publicIp.equals(entry.value().publicIp())
-                        && recipient.equals(entry.value().transferAccountId()) && isPending(entry.value()))
+                        && recipient.equals(entry.value().transferAccountId()) && isPending(entry.value())
+                        && ec2.hasAddress(entry.accountId(), region, entry.value().allocationId()))
                 .findFirst();
     }
 
     private static AwsException noOffer(String publicIp) {
-        return new AwsException("InvalidAddress.NotFound", "Address '" + publicIp + "' not found.", 400);
+        return new AwsException("InvalidAddress.NotFound",
+                "The Elastic IP address '" + publicIp + "' does not exist or is not available.", 400);
+    }
+
+    private Address addressOf(String region, String allocationId) {
+        if (!ec2.hasAddress(region, allocationId)) {
+            throw new AwsException("InvalidElasticIpID.NotFound",
+                    "The allocation ID '" + allocationId + "' does not exist", 400);
+        }
+        return ec2.addressOf(region, allocationId);
     }
 
     private boolean isPending(AddressTransfer transfer) {

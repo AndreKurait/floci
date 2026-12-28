@@ -141,6 +141,7 @@ class SnsMessageArchiveIntegrationTest {
                 texts(notifications(subscribed(topic, replayFrom(LONG_AGO)).url())));
 
         setTopic(topic, "ArchivePolicy", "{}");
+        assertNull(topicAttributes(topic).get("ArchivePolicy"));
         assertNull(topicAttributes(topic).get("BeginningArchiveTime"));
         setTopic(topic, "ArchivePolicy", WEEK);
         assertEquals(List.of(), notifications(subscribed(topic, replayFrom(LONG_AGO)).url()));
@@ -168,6 +169,19 @@ class SnsMessageArchiveIntegrationTest {
         assertRefused("InvalidParameter", () -> sns.setSubscriptionAttributes(request -> request
                 .subscriptionArn(queue.subscription()).attributeName("ReplayStatus").attributeValue("Completed")));
         assertNull(subscriptionAttributes(queue.subscription()).get("ReplayStatus"));
+    }
+
+    @Test
+    void aNewSubscriptionReplaysOnlyATopicThatHasAnArchive() {
+        String topic = topic(Map.of("ArchivePolicy", "{}"));
+        assertNull(topicAttributes(topic).get("ArchivePolicy"));
+        assertRefused("InvalidParameter", () -> subscribed(topic, replayFrom(LONG_AGO)));
+        assertEquals(List.of(), sns.listSubscriptionsByTopic(request -> request.topicArn(topic)).subscriptions());
+
+        Queue queue = subscribed(topic, Map.of());
+        setReplay(queue.subscription(), policy(LONG_AGO, null));
+        assertEquals("Completed", subscriptionAttributes(queue.subscription()).get("ReplayStatus"));
+        assertEquals(List.of(), notifications(queue.url()));
     }
 
     @Test

@@ -859,6 +859,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         requireTagLimit(tags);
         Topic topic = new Topic(name, topicArn);
         if (attributes != null) topic.getAttributes().putAll(attributes);
+        if (!SnsMessageArchive.archives(topic)) {
+            topic.getAttributes().remove(SnsMessageArchive.ARCHIVE_POLICY);
+        }
         if (tags != null) topic.getTags().putAll(tags);
 
         if (isFifoByName(name)) {
@@ -1055,7 +1058,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             commitAttributes(topicArn, region, topic, changed -> changed.put(FIFO_TOPIC, "true"));
         } else if (SnsMessageArchive.ARCHIVE_POLICY.equals(attributeName)) {
             SnsMessageArchive.requireArchivePolicy(attributeValue, isFifo(topic));
-            commitArchivePolicy(topicArn, region, topic, attributeValue);
+            // The topic of an empty policy has none, as GetTopicAttributes answers it.
+            commitArchivePolicy(topicArn, region, topic,
+                    SnsMessageArchive.archives(attributeValue) ? attributeValue : null);
         } else {
             commitAttributes(topicArn, region, topic, changed -> changed.put(attributeName, attributeValue));
         }
@@ -1434,6 +1439,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 return subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber);
             }
             requireReplayPolicy(topicArn, attributes.get(SnsMessageArchive.REPLAY_POLICY), region);
+            requireArchiveToReplay(topicArn, attributes.get(SnsMessageArchive.REPLAY_POLICY), region);
             return archive.inOrder(topicArn, () -> {
                 SubscriptionCreation made =
                         subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber);
@@ -1946,6 +1952,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 && !findTopic(topicArn, region).map(SnsService::isFifo).orElse(true)) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: ReplayPolicy: only a subscription to a FIFO topic can replay messages", 400);
+        }
+    }
+
+    /** For a new subscription alone: SetSubscriptionAttributes takes a policy for an archive the topic gets later. */
+    private void requireArchiveToReplay(String topicArn, String policy, String region) {
+        if (SnsMessageArchive.replay(policy).isPresent()
+                && !findTopic(topicArn, region).map(SnsMessageArchive::archives).orElse(false)) {
+            throw new AwsException("InvalidParameter",
+                    "Invalid parameter: ReplayPolicy: the topic has no active ArchivePolicy", 400);
         }
     }
 
