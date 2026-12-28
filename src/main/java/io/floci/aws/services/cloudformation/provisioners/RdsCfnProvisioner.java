@@ -2847,12 +2847,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static void recordRoles(StackResource r, JsonNode props, ProvisionContext ctx,
                                     Map<String, String> attributesBefore, List<DbRoleAssociation> roles,
                                     boolean created) {
-        if (!created && ASSOCIATED_ROLES.read(attributesBefore) != null
-                && ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
-            ASSOCIATED_ROLES.clearPrior(r);
-            return;
-        }
-        ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
+        String before = ASSOCIATED_ROLES.read(attributesBefore);
+        boolean left = !created && before != null && ctx.leaves(r.getResourceType(), props, "AssociatedRoles");
+        ASSOCIATED_ROLES.record(r, ctx, attributesBefore, left ? before : associatedRolesRecord(roles));
     }
 
     /**

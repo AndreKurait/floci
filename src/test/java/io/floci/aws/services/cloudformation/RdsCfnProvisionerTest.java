@@ -4808,10 +4808,12 @@ class RdsCfnProvisionerTest {
         // overwrote on the resource, and a stack can still carry one from then. The update found one
         // record, writes another, and the rollback has to put back the one it found.
         String found = "[{\"RoleArn\":\"arn:aws:iam::000000000000:role/declared\"}]";
-        StackResource r = updateFromFirstGroup(SG_SECOND, created -> created.resource().getAttributes().putAll(Map.of(
-                "__FlociAssociatedRoles", found,
-                "__FlociAssociatedRolesPrior", "[{\"RoleArn\":\"arn:aws:iam::000000000000:role/old\"}]")));
-        assertEquals("[]", r.getAttributes().get("__FlociAssociatedRoles"));
+        String written = "[{\"RoleArn\":\"arn:aws:iam::000000000000:role/new\",\"FeatureName\":\"s3Import\"}]";
+        StackResource r = updateFromFirstGroup(
+                "{\"Engine\":\"postgres\",\"VPCSecurityGroups\":[\"sg-second\"],\"AssociatedRoles\":" + written + "}",
+                created -> created.resource().getAttributes().putAll(Map.of("__FlociAssociatedRoles", found,
+                        "__FlociAssociatedRolesPrior", "[{\"RoleArn\":\"arn:aws:iam::000000000000:role/old\"}]")));
+        assertEquals(written, r.getAttributes().get("__FlociAssociatedRoles"), r.getStatusReason());
 
         assertTrue(provisioner.rollbackUpdate(r));
 
