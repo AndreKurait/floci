@@ -122,22 +122,11 @@ public class LambdaTaskAuthorizer {
      *         {@code States.TaskFailed} for a refused assumption, and {@code deniedError} for a refused permission
      */
     void authorize(StateMachine machine, String credentialsRoleArn, String deniedError, List<Permission> permissions) {
-        authorize(machine, credentialsRoleArn, deniedError, permissions, true);
+        decide(machine, credentialsRoleArn, deniedError, permissions, null, null);
     }
 
     /**
-     * As {@link #authorize(StateMachine, String, String, List)}.
-     *
-     * @param checkExecutionRole false for an integration whose tasks do not refuse an execution role for not existing
-     *                           or not trusting Step Functions: a nested execution, which only needs the permissions
-     */
-    void authorize(StateMachine machine, String credentialsRoleArn, String deniedError, List<Permission> permissions,
-                   boolean checkExecutionRole) {
-        decide(machine, credentialsRoleArn, deniedError, permissions, checkExecutionRole, null, null);
-    }
-
-    /**
-     * As {@link #authorize(StateMachine, String, String, List, boolean)}, for the call {@code required} gives, whose
+     * As {@link #authorize(StateMachine, String, String, List)}, for the call {@code required} gives, whose
      * role also needs the requests its operation has its service make to another as the role, on what the records of
      * the resources it acts on hold ({@link IamAuthorizedActions#heldUses}): DynamoDB's {@code kms:Decrypt} on the
      * customer managed key of a table a task reads or writes. Such a request refused fails the task with
@@ -145,8 +134,8 @@ public class LambdaTaskAuthorizer {
      * directly.
      */
     void authorize(StateMachine machine, String credentialsRoleArn, TaskPermissions required) {
-        decide(machine, credentialsRoleArn, required.deniedError(), required.permissions(),
-                required.checksExecutionRole(), required.operation(), required.request());
+        decide(machine, credentialsRoleArn, required.deniedError(), required.permissions(), required.operation(),
+                required.request());
     }
 
     /**
@@ -161,7 +150,7 @@ public class LambdaTaskAuthorizer {
      *         {@code refusedError} for a refused permission
      */
     void authorizeMap(StateMachine machine, String refusedError, List<Permission> permissions) {
-        decide(machine, null, refusedError, permissions, true, null, null);
+        decide(machine, null, refusedError, permissions, null, null);
     }
 
     /**
@@ -176,20 +165,8 @@ public class LambdaTaskAuthorizer {
     }
 
     private void decide(StateMachine machine, String credentialsRoleArn, String refusedError,
-                        List<Permission> permissions, boolean checkExecutionRole, String operation,
-                        JsonNode request) {
-        AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        requireOwnAccountExecutionRole(machine);
-        if (checkExecutionRole) {
-            IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
-                    () -> new AslExecutor.FailStateException("States.Permissions",
-                            "The execution role " + machine.getRoleArn() + " does not exist."));
-            if (!trustEvaluator.allowsService(executionRole,
-                    ServicePrincipals.of("states"), machine.getStateMachineArn(), owner.accountId())) {
-                throw new AslExecutor.FailStateException("States.Permissions",
-                        "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
-            }
-        }
+                        List<Permission> permissions, String operation, JsonNode request) {
+        requireExecutionRole(machine);
         Optional<TaskRoleRefusal> refusal = taskRoleRefusal(machine, credentialsRoleArn, permissions, operation,
                 request);
         if (refusal.isPresent()) {
@@ -275,13 +252,32 @@ public class LambdaTaskAuthorizer {
     }
 
     /**
+     * Requires the execution role Step Functions makes every task's calls as, or assumes a task's {@code Credentials}
+     * role as: one of the state machine's own account ({@link #requireOwnAccountExecutionRole}) that exists and trusts
+     * Step Functions.
+     *
+     * @throws AslExecutor.FailStateException {@code States.Permissions}
+     */
+    void requireExecutionRole(StateMachine machine) {
+        requireOwnAccountExecutionRole(machine);
+        IamRole executionRole = access.role(machine.getRoleArn()).orElseThrow(
+                () -> new AslExecutor.FailStateException("States.Permissions",
+                        "The execution role " + machine.getRoleArn() + " does not exist."));
+        if (!trustEvaluator.allowsService(executionRole, ServicePrincipals.of("states"), machine.getStateMachineArn(),
+                AwsArnUtils.parse(machine.getStateMachineArn()).accountId())) {
+            throw new AslExecutor.FailStateException("States.Permissions",
+                    "The execution role " + machine.getRoleArn() + " does not trust Step Functions.");
+        }
+    }
+
+    /**
      * Refuses an execution role of another account than the state machine's, which CreateStateMachine and
      * UpdateStateMachine refuse under IAM enforcement, for a state machine stored before: a role can be passed only to
      * a service of its own account.
      *
      * @throws AslExecutor.FailStateException {@code States.Permissions}
      */
-    void requireOwnAccountExecutionRole(StateMachine machine) {
+    private void requireOwnAccountExecutionRole(StateMachine machine) {
         String roleArn = machine.getRoleArn();
         String owner = AwsArnUtils.parse(machine.getStateMachineArn()).accountId();
         if (roleArn == null || !AwsArnUtils.isArn(roleArn) || !owner.equals(AwsArnUtils.parse(roleArn).accountId())) {

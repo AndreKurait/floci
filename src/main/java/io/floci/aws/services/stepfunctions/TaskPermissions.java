@@ -45,23 +45,18 @@ import java.util.function.Predicate;
  * What a task's call to its integrated service needs from IAM. A request that names no resource
  * needs no permission here: the integrated service refuses it with its own validation error.
  *
- * @param deniedError         the error a refused permission fails the task with: the integration's prefix
- *                            and the exception the integrated service's SDK raises for an access denial
- * @param permissions         the actions the call performs
- * @param checksExecutionRole whether the task also needs its execution role to exist and to trust Step Functions,
- *                            which a nested execution does not, on the maintainer's decision to leave nested and
- *                            Lambda tasks as they are
- * @param operation           the operation the call is, as {@code <namespace>:<Operation>}, whose requests its
- *                            service makes to another as the role, on what the records of the resources it acts on
- *                            hold ({@link IamAuthorizedActions#heldUses}), the role needs as well; null where the
- *                            integration names none
- * @param request             the request the call sends for {@code operation}, by which the role also needs to have
- *                            its service create the service-linked roles it creates where the account has none yet
- *                            ({@code CreatedServiceLinkedRoles.due}); null where it creates
- *                            none
+ * @param deniedError the error a refused permission fails the task with: the integration's prefix
+ *                    and the exception the integrated service's SDK raises for an access denial
+ * @param permissions the actions the call performs
+ * @param operation   the operation the call is, as {@code <namespace>:<Operation>}, whose requests its
+ *                    service makes to another as the role, on what the records of the resources it acts on
+ *                    hold ({@link IamAuthorizedActions#heldUses}), the role needs as well; null where the
+ *                    integration names none
+ * @param request     the request the call sends for {@code operation}, by which the role also needs to have
+ *                    its service create the service-linked roles it creates where the account has none yet
+ *                    ({@code CreatedServiceLinkedRoles.due}); null where it creates none
  */
-record TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole,
-                       String operation, JsonNode request) {
+record TaskPermissions(String deniedError, List<Permission> permissions, String operation, JsonNode request) {
 
     private static final Logger LOG = Logger.getLogger(TaskPermissions.class);
     private static final String ANY_RESOURCE = "*";
@@ -95,11 +90,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             "sendTaskFailure", "describeMapRun");
 
     TaskPermissions(String deniedError, List<Permission> permissions) {
-        this(deniedError, permissions, true);
-    }
-
-    TaskPermissions(String deniedError, List<Permission> permissions, boolean checksExecutionRole) {
-        this(deniedError, permissions, checksExecutionRole, null, null);
+        this(deniedError, permissions, null, null);
     }
 
     /** These permissions, for a call that is {@code operation} ({@link #operation}). */
@@ -109,7 +100,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
 
     /** These permissions, for a call that is {@code operation} sending {@code request} ({@link #request}). */
     TaskPermissions madeAs(String operation, JsonNode request) {
-        return new TaskPermissions(deniedError, permissions, checksExecutionRole, operation, request);
+        return new TaskPermissions(deniedError, permissions, operation, request);
     }
 
     /** The permissions of an integration whose refusal is its prefix and {@code AccessDeniedException}. */
@@ -907,13 +898,9 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         return accessDenied(SFN_SDK_PREFIX, statesPermissions(operation, input, machine, stored, lookups));
     }
 
-    /**
-     * {@code states:StartExecution} on the child, without the execution role checks the other integrations make, which
-     * a nested execution has never had. A request naming no state machine is refused by the integration.
-     */
+    /** {@code states:StartExecution} on the child. A request naming no state machine is refused by the integration. */
     private static TaskPermissions nestedStartExecution(JsonNode input, StateMachine machine, RequestLookups lookups) {
-        return new TaskPermissions(NESTED_PREFIX + "AccessDeniedException",
-                statesPermissions("StartExecution", input, machine, null, lookups), false);
+        return accessDenied(NESTED_PREFIX, statesPermissions("StartExecution", input, machine, null, lookups));
     }
 
     /**

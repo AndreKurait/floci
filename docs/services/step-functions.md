@@ -211,6 +211,8 @@ The execution role itself, the state machine's `roleArn`, is one of the state ma
 enforcement on, as a role can be passed only to a service of its own account: `CreateStateMachine` and
 `UpdateStateMachine` refuse another account's with `AccessDeniedException`, and a task of a state machine stored with
 one before fails with `States.Permissions`. Another account's role is reached through a task's `Credentials`.
+Step Functions assumes the execution role for every task, so a role that does not exist or does not trust
+`states.amazonaws.com` fails the task with `States.Permissions`, whatever its policies allow.
 
 With IAM enforcement on, the execution role has to be able to assume a role in another account
 before the call: one it cannot assume fails the task with `States.TaskFailed`, or `States.Permissions`
@@ -936,8 +938,8 @@ such a task "may complete properly using events, even when the role lacks the re
 A Lambda task, given a function ARN as its `Resource` or as the `FunctionName` of
 `arn:aws:states:::lambda:invoke` or `arn:aws:states:::aws-sdk:lambda:invoke`, runs the function in the account and Region the ARN names. With
 [IAM enforcement](iam.md#resource-based-policies) on, the task invokes the function as the state
-machine's execution role, as on AWS. In the role's own account, the role's policies or the
-function's policy can allow `lambda:InvokeFunction`. For a function in another account, both have
+machine's execution role, as on AWS, which has to exist and to trust `states.amazonaws.com`. In the
+role's own account, the role's policies or the function's policy can allow `lambda:InvokeFunction`. For a function in another account, both have
 to: the role's policies, and the function's policy through, for example, `AddPermission` naming the
 role or its account. The role's permissions boundary and its account's service control policies
 apply too, and a Deny in any of them refuses the call. A task that names a version or alias is
@@ -1277,11 +1279,9 @@ example the condition matches: `ApiEndpoint` as resolved, without `QueryParamete
 actions on the secret EventBridge keeps the connection's credentials in. A connection EventBridge does not hold has no
 secret to evaluate, and the task then fails reading it.
 
-A nested `states:startExecution` task does not refuse its execution role for not existing or not
-trusting Step Functions, as a Lambda task does not. It only needs the action, which a role that does not
-exist does not have. `.sync` needs the starting call alone, not `states:DescribeExecution`, `states:StopExecution`
-or the EventBridge permissions the CDK grants for its wait. With `Credentials`, a nested task other than
-the `.waitForTaskToken` form keeps the checks and errors of
+A nested `states:startExecution` task in its `.sync` forms needs the starting call alone, not
+`states:DescribeExecution`, `states:StopExecution` or the EventBridge permissions the CDK grants for its
+wait. With `Credentials`, a nested task other than the `.waitForTaskToken` form keeps the checks and errors of
 [task credentials](#task-credentials).
 
 Every integration that evaluates a role is refused on its `.waitForTaskToken` form the same way: the refused

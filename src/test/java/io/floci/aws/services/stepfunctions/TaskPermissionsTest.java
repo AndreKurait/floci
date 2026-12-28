@@ -1606,23 +1606,21 @@ class TaskPermissionsTest {
 
     @ParameterizedTest
     @CsvSource({"startExecution,states:StartExecution", "startSyncExecution,states:StartSyncExecution"})
-    void anSdkStartIsCheckedOnTheChildWithTheExecutionRoleChecks(String api, String action) throws Exception {
+    void anSdkStartIsCheckedOnTheChild(String api, String action) throws Exception {
         String child = "arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:c";
         TaskPermissions permissions = control("aws-sdk:sfn:" + api, "{\"StateMachineArn\":\"" + child + "\"}");
 
         assertEquals("Sfn.AccessDeniedException", permissions.deniedError());
-        assertTrue(permissions.checksExecutionRole());
         assertEquals(List.of(new Permission(action, child)), permissions.permissions());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"states:startExecution", "states:startExecution.sync", "states:startExecution.sync:2"})
-    void aNestedStartIsCheckedOnTheChildWithoutTheExecutionRoleChecks(String tail) throws Exception {
+    void aNestedStartIsCheckedOnTheChild(String tail) throws Exception {
         String child = "arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:c";
         TaskPermissions permissions = control(tail, "{\"StateMachineArn\":\"" + child + "\"}");
 
         assertEquals("StepFunctions.AccessDeniedException", permissions.deniedError());
-        assertFalse(permissions.checksExecutionRole());
         assertEquals(List.of(new Permission("states:StartExecution", child)), permissions.permissions());
     }
 
