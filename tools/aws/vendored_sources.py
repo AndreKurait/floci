@@ -15,80 +15,22 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
-import urllib.error
-import urllib.request
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Callable
 
+import http_fetch
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# A page that answers 429 (too many requests), 502, 503 or 504 (its server, or one behind it, has no answer now) is
-# asked for again after the wait its Retry-After header names, or after 2, 4, 8, 16 and 32 seconds when it names none.
-# So is a page whose connection is refused or breaks. Five repeats and two minutes of waiting at most for one page: past
-# either bound the page fails, as one that cannot be read does.
-RETRY_STATUSES = (429, 502, 503, 504)
-ATTEMPTS = 6
-WAIT_LIMIT_SECONDS = 120.0
 
-
-def asked_again_when_refused(error: OSError) -> bool:
-    """Whether a failure is one a page is asked for again after: an answer with one of RETRY_STATUSES, or a connection
-    that is refused or breaks, which urlopen wraps when it happens before the request is sent."""
-    if isinstance(error, urllib.error.HTTPError):
-        return error.code in RETRY_STATUSES
-    return isinstance(error.reason if isinstance(error, urllib.error.URLError) else error, ConnectionError)
-
-
-def fetch_bytes(url: str, agent: str = "floci-tools", *, headers: dict[str, str] | None = None,
-                attempts: int = ATTEMPTS, retry: Callable[[OSError], bool] = asked_again_when_refused,
-                timeout: float = 60, opener: Callable | None = None, sleep: Callable[[float], None] | None = None,
-                now: Callable[[], float] | None = None) -> bytes:
-    """The page at `url`, asked for again within `attempts` tries and the bounds above, while `retry` says so for its
-    failure. Any other failure is raised at once, and so is the last one once the tries or the bounds are spent. A
-    Retry-After is read for RETRY_STATUSES only; any other retried failure waits as the backoff says."""
-    opener = opener or urllib.request.urlopen
-    sleep = sleep or time.sleep
-    now = now or time.time
-    waited = 0.0
-    for attempt in range(1, attempts + 1):
-        request = urllib.request.Request(url, headers={"User-Agent": agent, **(headers or {})})
-        try:
-            with opener(request, timeout=timeout) as response:
-                return response.read()
-        except OSError as error:
-            if attempt == attempts or not retry(error):
-                raise
-            wait = _wait_for(error, attempt, now)
-            if isinstance(error, urllib.error.HTTPError):
-                error.close()
-            if waited + wait > WAIT_LIMIT_SECONDS:
-                raise
-            sleep(wait)
-            waited += wait
-    raise AssertionError("unreachable: the last attempt returns or raises")
+def fetch_bytes(url: str, agent: str = "floci-tools", *, timeout: float = http_fetch.DEFAULT_TIMEOUT_SECONDS) -> bytes:
+    """The page at `url`, asked for again when it is refused or the connection is lost, as http_fetch.get does."""
+    return http_fetch.get(url, headers={"User-Agent": agent}, timeout=timeout)
 
 
 def fetch_url(url: str) -> str:
     """The text of the page at `url`, asked for again as `fetch_bytes` does."""
     return fetch_bytes(url).decode("utf-8")
-
-
-def _wait_for(error: OSError, attempt: int, now: Callable[[], float]) -> float:
-    """The seconds Retry-After names for one of RETRY_STATUSES, as a number or an HTTP date, else the try's backoff."""
-    named = None
-    if isinstance(error, urllib.error.HTTPError) and error.code in RETRY_STATUSES and error.headers is not None:
-        named = error.headers.get("Retry-After")
-    if named:
-        try:
-            return max(0.0, float(named))
-        except ValueError:
-            try:
-                return max(0.0, parsedate_to_datetime(named).timestamp() - now())
-            except (TypeError, ValueError):
-                pass
-    return float(2 ** attempt)
 
 
 def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:
