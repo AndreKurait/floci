@@ -835,6 +835,15 @@ are all it may need, more than one request takes, so Floci asks for less:
 - An action that only takes something away gives nothing: `events:RemoveTargets` does not allow a new target. An entry of
   a list with the name or ID of a former one, or its ARN where it has neither, is given again and not dropped. Where the
   entries have none of these, a changed one needs only the action that gives it.
+- An update that changes a list also moves an entry its templates do not tell of: one that both have and the resource
+  lost outside the stack is given again, and for some types one it was given there is taken. It needs the action that
+  does. An update that drops a target of an `AWS::ElasticLoadBalancingV2::TargetGroup`, whose other target was
+  deregistered outside the stack, needs `elasticloadbalancing:RegisterTargets` as well. The same holds for the
+  `Targets` of an EventBridge rule, `SshPublicKeys` of a Transfer Family user, `SubnetMappings` and
+  `AvailabilityZoneMappings` of a firewall, `ExternalConnections` of a CodeArtifact repository, `IpAddresses` of a
+  Route 53 Resolver endpoint, `ReplicaRegions` of a secret, the targets of a DB proxy target group, `Instances`,
+  `AvailabilityZones` and `Listeners` of a Classic Load Balancer, and the load balancers, target groups, traffic sources
+  and lifecycle hooks of an Auto Scaling group.
 - The handlers AWS published [take some properties away](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-logs/blob/5cc1716174e6080698648523b8c5754175592b47/aws-logs-loggroup/src/main/java/software/amazon/logs/loggroup/UpdateHandler.java#L49-L62)
   by a request of their own, so the action that writes one does not allow an update that removes it, nor the rollback of
   an update that added it. These are `RetentionInDays` and `KmsKeyId` of a log group, `EnableKeyRotation` of a KMS key,
