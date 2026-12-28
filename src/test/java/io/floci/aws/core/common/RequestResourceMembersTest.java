@@ -2051,21 +2051,26 @@ class RequestResourceMembersTest {
      * {@code named}, followed by the resource a condition key the member a {@code through} resource reads carries names
      * by its value {@code x}, as the table's key resources give it for an API of the resource's, from a request
      * encoded as that API's are, a JSON body ({@code json}) for a JSON one and a form for a Query one: an SES v2 send's
-     * {@code FromEmailAddress} carries {@code ses:FromAddress}, whose identity the key resources' tests cover. Built
-     * from the table alone, so a resource the reader adds beside them fails the test.
+     * {@code FromEmailAddress} carries {@code ses:FromAddress}, whose identity the key resources' tests cover. One read
+     * through the very member that names the operation's targets (what the instances {@code StartInstances} names
+     * record) follows the target, which is {@code *} for {@code x}, an id of none. Built from the table alone, so a
+     * resource the reader adds beside them fails the test.
      */
     private static List<String> beside(List<String> named, String operation, Resource resource,
                                        RequestResourceMembers.Table table, String namespace, boolean json) {
         if (resource.through() == null) {
             return named;
         }
+        RequestResourceMembers.Targets targets = table.targets().get(operation);
+        Stream<String> targeted = targets != null && targets.member().equals(resource.through())
+                ? Stream.of("*") : Stream.empty();
         Stream<String> keyed = table.keyResources().getOrDefault(operation, List.of()).stream()
                 .filter(read -> RequestConditionKeys.members(operation, read.key())
                         .contains(resource.through().path()))
                 .filter(read -> read.apis().stream().anyMatch(api -> resource.apis().contains(api)
                         && json == (api.startsWith("json/") || api.startsWith("rest-json/"))))
                 .map(read -> example(table.formats().get(namespace).get(read.type()).format()));
-        return Stream.concat(named.stream(), keyed).distinct().toList();
+        return Stream.of(targeted, named.stream(), keyed).flatMap(each -> each).distinct().toList();
     }
 
     /**

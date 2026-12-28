@@ -332,6 +332,8 @@ class RequestResourcesTest {
         List<String> expected = List.of(instance + "i-first", instance + "i-second", instance + "i-first", license);
         assertEquals(expected, of("ec2:StartInstances",
                 form("InstanceId.1=i-first&InstanceId.2=i-second&InstanceId.3=i-first"), stored));
+        assertEquals(expected, of("ec2:StartInstances",
+                json("{\"InstanceIds\":[\"i-first\",\"i-second\",\"i-first\"]}"), stored));
         assertEquals(expected, RequestResources.ofRequest("ec2:StartInstances", new SentRequest(null, sent), "aws",
                 "us-east-1", "000000000000", stored));
     }
