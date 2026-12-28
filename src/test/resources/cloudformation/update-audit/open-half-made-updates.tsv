@@ -1,3 +1,2 @@
-AWS::Batch::ComputeEnvironment	batch-compute-environments.unmanagedvCpus = 4	continued rollback	the value of the update stays where the template had none
 AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguration	rollback, continued rollback, next operation	the setting of the update stays where the default was
 AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	rollback, continued rollback, next operation	the value of the update stays where the template had none

@@ -346,6 +346,28 @@ public class BatchService {
         return out;
     }
 
+    /**
+     * Gives a compute environment the settings back that {@link #describeComputeEnvironments} had for it before an
+     * update. One that {@code before} does not have goes, where {@link #updateComputeEnvironment} keeps what it is not
+     * sent.
+     */
+    public synchronized void restoreComputeEnvironment(String ref, JsonNode before) {
+        BatchComputeEnvironment env = resolveComputeEnvironment(ref);
+        env.setState(text(before, "state", env.getState()));
+        env.setServiceRole(textOrNull(before, "serviceRole"));
+        env.setComputeResources(map(before.path("computeResources")));
+        env.setContext(textOrNull(before, "context"));
+        env.setUnmanagedvCpus(before.hasNonNull("unmanagedvCpus") ? before.path("unmanagedvCpus").asInt() : null);
+        env.setUpdatePolicy(mapOrNull(before.path("updatePolicy")));
+        env.setEcsSettings(mapOrNull(before.path("ecsSettings")));
+        env.setEksConfiguration(mapOrNull(before.path("eksConfiguration")));
+        computeEnvironmentStore.put(env.getComputeEnvironmentArn(), env);
+    }
+
+    private Map<String, Object> mapOrNull(JsonNode node) {
+        return node.isObject() ? map(node) : null;
+    }
+
     public synchronized ObjectNode deleteComputeEnvironment(JsonNode request) {
         String ref = requiredText(request, "computeEnvironment");
         Optional<BatchComputeEnvironment> env = resolveComputeEnvironmentOptional(ref);

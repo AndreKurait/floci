@@ -1,5 +1,4 @@
 AgentCoreHarness	both	bedrock-agentcore-harnesses	the update and its rollback each give a harness its next version
-BatchComputeEnvironment	ab	batch-compute-environments	UpdateComputeEnvironment takes no setting away
 BatchJobDefinition	both	batch-job-definitions	the version of the update stays
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.latestVersion	the update and its rollback each make a new version
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.versions	the update and its rollback each make a new version
