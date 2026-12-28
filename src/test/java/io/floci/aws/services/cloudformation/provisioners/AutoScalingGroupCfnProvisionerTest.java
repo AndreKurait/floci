@@ -34,7 +34,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -54,6 +56,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -548,7 +551,8 @@ class AutoScalingGroupCfnProvisionerTest {
                 any(), any(), any(), any(), eq(77), anyList(), anyList(), any(), eq(12), anyList(), restored.capture());
         assertEquals(true, restored.getValue().capacityRebalance());
         assertEquals(86400, restored.getValue().maxInstanceLifetime());
-        verify(autoScaling).enableMetricsCollection(REGION, "my-asg", List.of("GroupTotalInstances"), "1Minute");
+        verify(autoScaling, times(declaredBefore ? 1 : 0))
+                .enableMetricsCollection(REGION, "my-asg", List.of("GroupTotalInstances"), "1Minute");
     }
 
     @Test
@@ -1454,6 +1458,26 @@ class AutoScalingGroupCfnProvisionerTest {
 
         verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
         verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
+    }
+
+    // Catches: a rollback that puts the size, the metrics or the tags back too, which others may have changed since.
+    @Test
+    void rollbackUpdateWritesOnlyWhatTheUpdateWrote() throws Exception {
+        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(sends(TOPIC_A, LAUNCH)));
+        ObjectNode before = groupProps("EC2");
+        notify(before, TOPIC_A, LAUNCH);
+        ObjectNode after = groupProps("EC2");
+        notify(after, TOPIC_A, TERMINATE);
+        StackResource r = updateGroup(before, after);
+        clearInvocations(autoScaling);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_A, List.of(LAUNCH));
+        assertEquals(Set.of("putNotificationConfiguration"), mockingDetails(autoScaling).getInvocations().stream()
+                .map(invocation -> invocation.getMethod().getName())
+                .filter(name -> !name.startsWith("describe") && !name.equals("notificationsOf"))
+                .collect(Collectors.toSet()));
     }
 
     private static String policyDenying(String action) {
