@@ -878,4 +878,24 @@ class S3VersioningIntegrationTest {
                 .body(equalTo("older"));
     }
 
+    @Test
+    @Order(31)
+    void aVersioningBodyThatIsNotOneWholeConfigurationChangesNothing() {
+        String bucket = "versioning-broken-body";
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+
+        for (String body : List.of("<VersioningConfiguration><Status>Suspended</Status>",
+                "<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>x",
+                "<Other><Status>Suspended</Status></Other>", "Suspended")) {
+            given().body(body).when().put("/" + bucket + "?versioning").then().statusCode(400)
+                    .body("Error.Code", equalTo("MalformedXML"));
+        }
+        given().when().put("/" + bucket + "?versioning").then().statusCode(400)
+                .body("Error.Code", equalTo("MissingRequestBodyError"));
+
+        given().when().get("/" + bucket + "?versioning").then().statusCode(200)
+                .body(containsString("<Status>Enabled</Status>"));
+    }
 }
