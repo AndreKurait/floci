@@ -1088,7 +1088,8 @@ class RdsQueryHandlerTest {
         when(service.createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("omni_admin"), isNull(), eq("omni"), eq(false), isNull(),
                 isNull(), isNull(), eq(false), any(),
-                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false), any(), isNull()))
+                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false),
+                any(), isNull(), isNull()))
                 .thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
@@ -1108,7 +1109,8 @@ class RdsQueryHandlerTest {
         verify(service).createDbCluster(eq("mycluster"), eq("aurora-postgresql"), any(),
                 eq("omni_admin"), isNull(), eq("omni"), eq(false), isNull(),
                 isNull(), isNull(), eq(false), any(),
-                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false), any(), isNull());
+                isNull(), isNull(), isNull(), eq(true), eq("kms-key-1"), isNull(), eq(false), isNull(), eq(false),
+                any(), isNull(), isNull());
     }
 
     @Test
@@ -1116,7 +1118,7 @@ class RdsQueryHandlerTest {
         DbCluster cluster = makeCluster("mycluster");
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), eq(false), isNull(),
-                any(), anyBoolean(), any(), anyBoolean(), any(), isNull()))
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
                 .thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
@@ -1134,7 +1136,7 @@ class RdsQueryHandlerTest {
         DbCluster cluster = makeCluster("tagged");
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean(), any(), isNull()))
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
                 .thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
@@ -1149,7 +1151,7 @@ class RdsQueryHandlerTest {
         ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
         verify(service).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean(), tags.capture(), isNull());
+                any(), anyBoolean(), any(), anyBoolean(), tags.capture(), isNull(), isNull());
         assertEquals(Map.of("owner", "platform"), tags.getValue());
         verify(service, never()).addTagsToResource(any(), any(), any());
     }
@@ -1158,7 +1160,7 @@ class RdsQueryHandlerTest {
     void createDbClusterAnswersADockerRejectionWithANonRetryableCapacityError() {
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean(), any(), isNull()))
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
                 .thenThrow(new ContainerRejectedException(
                         new DockerException("authorization denied by plugin: --mounts is not allowed", 403)));
 
@@ -1179,7 +1181,7 @@ class RdsQueryHandlerTest {
         DbCluster cluster = makeCluster("mycluster");
         when(service.createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean(), any(), isNull()))
+                any(), anyBoolean(), any(), anyBoolean(), any(), isNull(), isNull()))
                 .thenReturn(cluster);
         // Another request associated the role between the create and the roles being added.
         when(service.addRolesToNewDbCluster(any(), eq("mycluster"), anyList()))
@@ -1217,7 +1219,7 @@ class RdsQueryHandlerTest {
         assertEquals("alias/no-such-key", settings.getValue().performanceInsightsKmsKeyId());
         verify(service, never()).createDbCluster(any(), any(), any(), any(), any(), any(), anyBoolean(), any(),
                 any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(),
-                any(), anyBoolean(), any(), anyBoolean(), any(), any());
+                any(), anyBoolean(), any(), anyBoolean(), any(), any(), any());
     }
 
     @Test

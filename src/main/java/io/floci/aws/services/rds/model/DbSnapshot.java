@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -24,6 +25,9 @@ public class DbSnapshot {
     private Integer iops;
     private Integer storageThroughput;
     private boolean dedicatedLogVolume;
+    /** How the master user of the source signs in, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String masterUserAuthenticationType;
     private String status;
     private String masterUsername;
     private String masterPassword;
@@ -102,6 +106,8 @@ public class DbSnapshot {
     public Integer getStorageThroughput() { return storageThroughput; }
     public void setStorageThroughput(Integer storageThroughput) { this.storageThroughput = storageThroughput; }
 
+    public String getMasterUserAuthenticationType() { return masterUserAuthenticationType; }
+    public void setMasterUserAuthenticationType(String type) { this.masterUserAuthenticationType = type; }
     public boolean isDedicatedLogVolume() { return dedicatedLogVolume; }
     public void setDedicatedLogVolume(boolean dedicatedLogVolume) { this.dedicatedLogVolume = dedicatedLogVolume; }
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.rds.container.RdsServerOptions;
 import io.floci.aws.services.rds.model.AdditionalStorageVolume;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceEngineOptions;
@@ -52,7 +53,8 @@ class RdsEngineOptionsTest {
         assertRefused("isn't supported", () -> RdsEngineOptions.ofNew(asked,
                 new RdsEngineOptions.Host("postgres", "16.3", "db.m5.large", "io1", true)));
 
-        DbInstance instance = instance(new DbInstanceEngineState(null, null, true, null, List.of()), "db.m5.large");
+        DbInstance instance = instance(new DbInstanceEngineState(null, null, true, null, List.of(), null),
+                "db.m5.large");
         instance.setStorageType("io1");
         assertRefused("io1 or io2", () -> RdsEngineOptions.ofModified(DbInstanceEngineOptions.NONE, instance,
                 new RdsEngineOptions.Host("postgres", "16.3", "db.m5.large", "gp3", false)));
@@ -67,8 +69,8 @@ class RdsEngineOptionsTest {
         assertEquals("Finnish_Swedish_CI_AS", state.characterSetName());
         assertEquals("W. Europe Standard Time", state.timezone());
         assertEquals(List.of("MSSQL_COLLATION=Finnish_Swedish_CI_AS", "TZ=Europe/Berlin"),
-                RdsEngineOptions.serverEnvironment(instance(state, "db.m7i.4xlarge")));
-        assertEquals(List.of(), RdsEngineOptions.serverEnvironment(new DbInstance()));
+                RdsEngineOptions.serverOptions(instance(state, "db.m7i.4xlarge")).environment());
+        assertEquals(RdsServerOptions.NONE, RdsEngineOptions.serverOptions(new DbInstance()));
 
         assertRefused("Invalid character set name", () -> RdsEngineOptions.ofNew(locale("utf8", null), SQL_SERVER));
         assertRefused("Invalid time zone", () -> RdsEngineOptions.ofNew(locale(null, "Europe/Berlin"), SQL_SERVER));
@@ -90,7 +92,7 @@ class RdsEngineOptionsTest {
         DbInstance instance = instance(created, "db.m7i.4xlarge");
 
         assertEquals(new ProcessorFeatures(5, 1), RdsEngineOptions.ofModified(
-                new DbInstanceEngineOptions(null, null, null, Map.of("coreCount", "5"), null, null), instance,
+                new DbInstanceEngineOptions(null, null, null, Map.of("coreCount", "5"), null, null, null), instance,
                 SQL_SERVER).processorFeatures());
         assertEquals(new ProcessorFeatures(6, 1),
                 RdsEngineOptions.ofModified(DbInstanceEngineOptions.NONE, instance, SQL_SERVER).processorFeatures());
@@ -99,7 +101,7 @@ class RdsEngineOptionsTest {
         assertRefused("can't have 6 CPU cores",
                 () -> RdsEngineOptions.ofModified(features("6", "1"), instance, SMALLER));
         assertEquals(DbInstanceEngineState.NONE, RdsEngineOptions.ofModified(
-                new DbInstanceEngineOptions(null, null, null, null, true, null), instance, SMALLER));
+                new DbInstanceEngineOptions(null, null, null, null, true, null, null), instance, SMALLER));
     }
 
     @ParameterizedTest
@@ -120,9 +122,9 @@ class RdsEngineOptionsTest {
     @Test
     void aNewInstanceNeedsBothProcessorFeaturesAndNoneBesideTheDefaultOnes() {
         assertRefused("needs both", () -> RdsEngineOptions.ofNew(
-                new DbInstanceEngineOptions(null, null, null, Map.of("coreCount", "4"), null, null), SQL_SERVER));
+                new DbInstanceEngineOptions(null, null, null, Map.of("coreCount", "4"), null, null, null), SQL_SERVER));
         assertRefused("can't be specified together", () -> RdsEngineOptions.ofNew(new DbInstanceEngineOptions(null,
-                null, null, Map.of("coreCount", "4", "threadsPerCore", "1"), true, null), SQL_SERVER));
+                null, null, Map.of("coreCount", "4", "threadsPerCore", "1"), true, null, null), SQL_SERVER));
     }
 
     @Test
@@ -138,7 +140,7 @@ class RdsEngineOptionsTest {
         assertEquals(List.of(new AdditionalStorageVolume("rdsdbdata3", "io2", 150, 3000, null, 200)),
                 RdsEngineOptions.ofModified(new DbInstanceEngineOptions(null, null, null, null, null, List.of(
                         volume("rdsdbdata3", null, 150, null, null, null),
-                        StorageVolumeChange.deletionOf("rdsdbdata2"))), instance, SQL_SERVER)
+                        StorageVolumeChange.deletionOf("rdsdbdata2")), null), instance, SQL_SERVER)
                         .additionalStorageVolumes());
         // Another type starts from its own IOPS.
         assertEquals(new AdditionalStorageVolume("rdsdbdata3", "gp3", 100, null, 250, 200),
@@ -149,7 +151,7 @@ class RdsEngineOptionsTest {
                 volumes(volume("rdsdbdata3", null, 50, null, null, null)), instance, SQL_SERVER));
         assertRefused("no additional storage volume rdsdbdata4", () -> RdsEngineOptions.ofModified(
                 new DbInstanceEngineOptions(null, null, null, null, null,
-                        List.of(StorageVolumeChange.deletionOf("rdsdbdata4"))), instance, SQL_SERVER));
+                        List.of(StorageVolumeChange.deletionOf("rdsdbdata4")), null), instance, SQL_SERVER));
     }
 
     @ParameterizedTest
@@ -186,16 +188,16 @@ class RdsEngineOptionsTest {
     }
 
     private static DbInstanceEngineOptions locale(String collation, String timezone) {
-        return new DbInstanceEngineOptions(collation, timezone, null, null, null, null);
+        return new DbInstanceEngineOptions(collation, timezone, null, null, null, null, null);
     }
 
     private static DbInstanceEngineOptions features(String cores, String threads) {
         return new DbInstanceEngineOptions(null, null, null,
-                Map.of("coreCount", cores, "threadsPerCore", threads), null, null);
+                Map.of("coreCount", cores, "threadsPerCore", threads), null, null, null);
     }
 
     private static DbInstanceEngineOptions volumes(StorageVolumeChange... changes) {
-        return new DbInstanceEngineOptions(null, null, null, null, null, List.of(changes));
+        return new DbInstanceEngineOptions(null, null, null, null, null, List.of(changes), null);
     }
 
     private static StorageVolumeChange volume(String name, String type, Integer size, Integer iops, Integer throughput,
@@ -207,5 +209,42 @@ class RdsEngineOptionsTest {
         AwsException refusal = assertThrows(AwsException.class, request::run);
         assertEquals(400, refusal.getHttpStatus());
         assertTrue(refusal.getMessage().contains(reason), refusal.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"postgres, true", "aurora-postgresql, true", "mysql, false", "mariadb, false", "aurora-mysql, false",
+            "sqlserver-se, false"})
+    void onlyAPostgresqlMasterUserSignsInWithIam(String engine, boolean supported) {
+        RdsEngineOptions.Host host = new RdsEngineOptions.Host(engine, "16.3", "db.m5.large", "gp3", false);
+        DbInstance held = new DbInstance();
+        if (supported) {
+            DbInstanceEngineState state = RdsEngineOptions.ofNew(masterLogin("iam-db-auth"), host);
+            assertEquals("iam-db-auth", state.masterUserAuthenticationType());
+            assertEquals(state, RdsEngineOptions.ofModified(masterLogin("iam-db-auth"), held, host));
+        } else {
+            assertRefused("isn't supported for engine " + engine,
+                    () -> RdsEngineOptions.ofNew(masterLogin("iam-db-auth"), host));
+            assertRefused("isn't supported for engine " + engine,
+                    () -> RdsEngineOptions.ofModified(masterLogin("iam-db-auth"), held, host));
+        }
+        assertEquals("password", RdsEngineOptions.ofNew(masterLogin("password"), host).masterUserAuthenticationType());
+        assertRefused("Invalid master user authentication type: IAM",
+                () -> RdsEngineOptions.ofNew(masterLogin("IAM"), host));
+    }
+
+    @Test
+    void aServerIsStartedWithTheMasterLoginOfItsInstanceWhichARequestWithoutOneKeeps() {
+        RdsEngineOptions.Host host = new RdsEngineOptions.Host("postgres", "16.3", "db.m5.large", "gp3", false);
+        DbInstance instance = instance(RdsEngineOptions.ofNew(masterLogin("iam-db-auth"), host), "db.m5.large");
+
+        assertEquals(new RdsServerOptions(List.of(), true), RdsEngineOptions.serverOptions(instance));
+        assertEquals("iam-db-auth", RdsEngineOptions.ofModified(DbInstanceEngineOptions.NONE, instance, host)
+                .masterUserAuthenticationType());
+        instance.setEngineState(RdsEngineOptions.ofModified(masterLogin("password"), instance, host));
+        assertEquals(RdsServerOptions.NONE, RdsEngineOptions.serverOptions(instance));
+    }
+
+    private static DbInstanceEngineOptions masterLogin(String type) {
+        return DbInstanceEngineOptions.NONE.withMasterUserAuthenticationType(type);
     }
 }

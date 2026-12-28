@@ -1100,7 +1100,7 @@ public class RdsQueryHandler {
                 parseOptionalBoolean(params, "DedicatedLogVolume"),
                 features,
                 creates ? null : parseOptionalBoolean(params, "UseDefaultProcessorFeatures"),
-                volumes.isEmpty() ? null : volumes);
+                volumes.isEmpty() ? null : volumes, params.getFirst("MasterUserAuthenticationType"));
     }
 
     /**
@@ -1654,6 +1654,7 @@ public class RdsQueryHandler {
             // The request's tags go into the cluster's first write: a read between the create and the response, an
             // authorization decision on the new cluster, finds them.
             Map<String, String> tags = parseTags(params);
+            String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
             DbCluster cluster;
             if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
                 cluster = service.createDbClusterInGlobalCluster(globalClusterIdentifier, id, engine,
@@ -1661,14 +1662,14 @@ public class RdsQueryHandler {
                         iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, region,
                         serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
-                        requestedPort, protectedCluster, tags, caller);
+                        requestedPort, protectedCluster, tags, caller, masterAuthentication);
             } else {
                 cluster = service.createDbCluster(id, engine, engineVersion, masterUsername,
                         masterPassword, databaseName, iamEnabled, paramGroupName,
                         dbSubnetGroupName, availabilityZone, multiAz, region,
                         serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
-                        requestedPort, protectedCluster, tags, caller);
+                        requestedPort, protectedCluster, tags, caller, masterAuthentication);
             }
             String kmsKeyId = params.getFirst("KmsKeyId");
             if (kmsKeyId != null && !kmsKeyId.isBlank()) {
@@ -1876,12 +1877,19 @@ public class RdsQueryHandler {
             }
             DbClusterEngineSettings engineSettings = clusterEngineSettings(params);
             engineSettings.validate(current.getEngineIdentifier());
+            String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
+            if (masterAuthentication != null) {
+                service.requireClusterMasterAuthentication(region, id, masterAuthentication);
+            }
             DbCluster cluster = service.modifyDbCluster(id, newPassword, iamEnabled,
                     serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
                     manageMasterUserPassword, masterUserSecretKmsKeyId,
                     params.getFirst("DBClusterParameterGroupName"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "RotateMasterUserPassword")),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "ApplyImmediately")), region, caller);
+            if (masterAuthentication != null) {
+                cluster = service.setClusterMasterAuthentication(region, id, masterAuthentication);
+            }
             if (enableHttpEndpoint != null) {
                 cluster = service.setHttpEndpoint(region, id, enableHttpEndpoint);
             }

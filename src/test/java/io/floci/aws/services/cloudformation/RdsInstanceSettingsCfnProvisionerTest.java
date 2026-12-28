@@ -407,7 +407,8 @@ class RdsInstanceSettingsCfnProvisionerTest {
                         : features == null ? held.processorFeatures()
                         : new ProcessorFeatures(Integer.parseInt(features.get("coreCount")),
                                 Integer.parseInt(features.get("threadsPerCore"))),
-                List.copyOf(volumes.values())));
+                List.copyOf(volumes.values()), sent.masterUserAuthenticationType() != null
+                        ? sent.masterUserAuthenticationType() : held.masterUserAuthenticationType()));
     }
 
     private static <T> void ifSent(T value, Consumer<T> setter) {
@@ -433,7 +434,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
 
         assertEquals(new DbInstanceEngineOptions("Latin1_General_BIN2", "UTC", false,
                 Map.of("coreCount", "4", "threadsPerCore", "1"), null, List.of(new StorageVolumeChange(
-                        new AdditionalStorageVolume("rdsdbdata2", "gp3", 50, 4000, 250, 100), false))),
+                        new AdditionalStorageVolume("rdsdbdata2", "gp3", 50, 4000, 250, 100), false)), null),
                 ((DbInstanceSettings) arguments("createDbInstance").getFirst().get(21)).engineOptions());
     }
 
@@ -448,10 +449,10 @@ class RdsInstanceSettingsCfnProvisionerTest {
         update(created, before, ENGINE_OPTIONS.formatted(true, false, DATA2.replace("50", "60") + "," + DATA3));
 
         assertEquals(List.of(new DbInstanceEngineOptions(null, null, false, null, true,
-                                List.of(StorageVolumeChange.deletionOf("rdsdbdata2"))),
+                                List.of(StorageVolumeChange.deletionOf("rdsdbdata2")), null),
                         DbInstanceEngineOptions.NONE,
                         new DbInstanceEngineOptions(null, null, null, null, null, List.of(new StorageVolumeChange(
-                                new AdditionalStorageVolume("rdsdbdata2", null, 60, 3000, null, null), false)))),
+                                new AdditionalStorageVolume("rdsdbdata2", null, 60, 3000, null, null), false)), null)),
                 arguments("modifyDbInstance").stream()
                         .map(sent -> ((DbInstanceSettings) sent.get(8)).engineOptions()).toList());
     }
@@ -476,7 +477,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
         String before = ENGINE_OPTIONS.formatted(true, false, DATA2);
         onFile.setStorageType("io2");
         onFile.setEngineState(new DbInstanceEngineState(null, null, true, null,
-                List.of(new AdditionalStorageVolume("rdsdbdata2", "gp3", 50, 3000, null, null))));
+                List.of(new AdditionalStorageVolume("rdsdbdata2", "gp3", 50, 3000, null, null)), null));
         StackResource created = createThatFollowsItsUpdates();
 
         StackResource updated = update(created, before, ENGINE_OPTIONS.formatted(false, true, """
@@ -486,7 +487,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(updated));
 
         assertEquals(new DbInstanceEngineState(null, null, true, null,
-                List.of(new AdditionalStorageVolume("rdsdbdata2", "gp3", 80, 3000, null, null))),
+                List.of(new AdditionalStorageVolume("rdsdbdata2", "gp3", 80, 3000, null, null)), null),
                 onFile.getEngineState());
     }
 
@@ -499,8 +500,52 @@ class RdsInstanceSettingsCfnProvisionerTest {
 
         assertEquals(new RequestedStorage(null, "io2", null, null, true),
                 arguments("restoreDbInstanceFromDbSnapshot").getFirst().get(11));
-        assertEquals(new DbInstanceEngineOptions(null, null, null, null, true, null),
+        assertEquals(new DbInstanceEngineOptions(null, null, null, null, true, null, null),
                 ((DbInstanceSettings) arguments("modifyDbInstance").getFirst().get(8)).engineOptions());
+    }
+
+    /** It is sent only where the template changes it, so that a change made outside the stack is kept. */
+    @Test
+    void howTheMasterUserSignsInIsSentWhereTheTemplateChangesIt() {
+        String iam = "{\"Engine\":\"postgres\",\"MasterUserAuthenticationType\":\"iam-db-auth\"}";
+        StackResource created = create(iam);
+        assertEquals("iam-db-auth", ((DbInstanceSettings) arguments("createDbInstance").getFirst().get(21))
+                .engineOptions().masterUserAuthenticationType());
+
+        update(created, iam, iam.replace("}", ",\"BackupRetentionPeriod\":9}"));
+        update(created, iam, iam.replace("iam-db-auth", "password"));
+        update(created, iam, "{\"Engine\":\"postgres\",\"BackupRetentionPeriod\":9}");
+
+        assertEquals(Arrays.asList(null, "password", null), arguments("modifyDbInstance").stream()
+                .map(sent -> ((DbInstanceSettings) sent.get(8)).engineOptions().masterUserAuthenticationType())
+                .toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"MasterUserAuthenticationType\":\"password\" | password",
+            "\"BackupRetentionPeriod\":3                    | iam-db-auth"})
+    void aRollbackPutsBackHowTheMasterUserSignedInWhereTheTemplateSaidSo(String before, String after) {
+        String previous = "{\"Engine\":\"postgres\"," + before + "}";
+        onFile.setEngineState(DbInstanceEngineState.NONE);
+        StackResource created = createThatFollowsItsUpdates();
+        onFile.setEngineState(new DbInstanceEngineState(null, null, false, null, List.of(),
+                "password".equals(after) ? "password" : null));
+
+        StackResource updated = update(created, previous,
+                "{\"Engine\":\"postgres\",\"MasterUserAuthenticationType\":\"iam-db-auth\"}");
+        assertEquals("iam-db-auth", onFile.getEngineState().masterUserAuthenticationType());
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        assertEquals(after, onFile.getEngineState().masterUserAuthenticationType());
+    }
+
+    @Test
+    void aCopyIsGivenTheMasterLoginOfItsTemplateWithTheChangeAfterIt() {
+        create("{\"DBSnapshotIdentifier\":\"snap\",\"MasterUserAuthenticationType\":\"iam-db-auth\"}");
+
+        assertEquals("iam-db-auth", ((DbInstanceSettings) arguments("modifyDbInstance").getFirst().get(8))
+                .engineOptions().masterUserAuthenticationType());
     }
 
     /** In the order AWS's handler looks at them: a point in time, the source of a replica, a snapshot. */
@@ -562,6 +607,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
             "SourceDbiResourceId | RestoreDBInstanceToPointInTime | \"DBParameterGroupName\":\"mine\" | true",
             "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MasterUserPassword\":\"false\" | true",
             "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MasterUserPassword\":0 | true",
+            "DBSnapshotIdentifier|RestoreDBInstanceFromDBSnapshot|\"MasterUserAuthenticationType\":\"password\"|true",
             "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"MonitoringInterval\":0 | false",
             "DBSnapshotIdentifier | RestoreDBInstanceFromDBSnapshot | \"DeletionProtection\":\"false\" | false"})
     void theRightToCopyAnInstanceIsNoneToChangeTheCopy(String source, String copy, String setting, boolean changes) {

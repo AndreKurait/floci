@@ -1877,6 +1877,21 @@ enforcement setting. Disabling IAM database authentication restores ordinary
 password authentication for new connections. Password attempts refused because of that membership report
 `PAM authentication failed` with SQLSTATE `28000`.
 
+`MasterUserAuthenticationType` of `CreateDBInstance`, `CreateDBCluster`, `ModifyDBInstance` and `ModifyDBCluster` says
+how the master user signs in. `iam-db-auth` makes the master user a member of `rds_iam`, in a new database before the
+first client can connect, and `password` takes that membership away.
+
+- A new master user with `iam-db-auth` needs no `MasterUserPassword`. As for every other member of `rds_iam`, its token
+  is accepted while IAM database authentication is enabled.
+- It is for PostgreSQL engines. Any other is refused `iam-db-auth` with `InvalidParameterCombination`, as the
+  [API reference](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBInstance.html) has it: "This
+  option is only valid for RDS for PostgreSQL and Aurora PostgreSQL engines."
+- The master user of an Aurora member is its cluster's, so a request for the member changes nothing here.
+- The membership is a grant in the database, so a stopped one can't be changed. It fails with `InvalidDBInstanceState`
+  or `InvalidDBClusterStateFault`.
+- A restore, a read replica, a green instance and a secondary cluster start with the setting of their source.
+- No response reports the setting, as on RDS. `rds_iam` in `pg_auth_members` does.
+
 The IAM session runs as the token's role: `current_user` and `session_user` both
 report it, and objects it creates belong to it. A missing role or a role without
 `LOGIN` is refused with an authentication failure. Native database endpoints also

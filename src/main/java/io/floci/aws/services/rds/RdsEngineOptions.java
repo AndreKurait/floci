@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.rds.container.RdsServerOptions;
 import io.floci.aws.services.rds.model.AdditionalStorageVolume;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceEngineOptions;
@@ -76,7 +77,8 @@ final class RdsEngineOptions {
                     + ProcessorFeatures.THREADS_PER_CORE + ".");
         }
         return new DbInstanceEngineState(collation, timezone, logVolume, processorFeatures(options, null, host),
-                volumes(options.additionalStorageVolumes(), List.of(), host));
+                volumes(options.additionalStorageVolumes(), List.of(), host),
+                RdsMasterAuthentication.requested(options.masterUserAuthenticationType(), host.engine()));
     }
 
     /** What {@code instance} has with {@code options} applied; {@code host} is what the request makes of the rest. */
@@ -88,6 +90,8 @@ final class RdsEngineOptions {
         if (logVolume && !(held.dedicatedLogVolume() && sameStorageType)) {
             requireLogVolume(host);
         }
+        String authentication = RdsMasterAuthentication.requested(options.masterUserAuthenticationType(),
+                host.engine());
         boolean chosen = options.processorFeatures() != null
                 || Boolean.TRUE.equals(options.useDefaultProcessorFeatures());
         if (held.processorFeatures() != null && !chosen
@@ -98,7 +102,8 @@ final class RdsEngineOptions {
         }
         return new DbInstanceEngineState(held.characterSetName(), held.timezone(), logVolume,
                 processorFeatures(options, held.processorFeatures(), host),
-                volumes(options.additionalStorageVolumes(), held.additionalStorageVolumes(), host));
+                volumes(options.additionalStorageVolumes(), held.additionalStorageVolumes(), host),
+                authentication != null ? authentication : held.masterUserAuthenticationType());
     }
 
     /** Refuses what only SQL Server takes of a restore or read replica, as neither is made of a SQL Server instance. */
@@ -111,10 +116,11 @@ final class RdsEngineOptions {
     }
 
     /**
-     * The settings a SQL Server container takes from its environment: the collation, with which it makes its system
-     * databases on its first start, and the time zone, which it needs on each.
+     * What the server of {@code instance} is started with: for SQL Server its environment, the collation, with which it
+     * makes its system databases on its first start, and the time zone, which it needs on each, and for PostgreSQL how
+     * its master user signs in from its first start on.
      */
-    static List<String> serverEnvironment(DbInstance instance) {
+    static RdsServerOptions serverOptions(DbInstance instance) {
         DbInstanceEngineState state = instance.getEngineState();
         List<String> environment = new ArrayList<>();
         if (state.characterSetName() != null) {
@@ -123,7 +129,8 @@ final class RdsEngineOptions {
         if (state.timezone() != null) {
             environment.add("TZ=" + RdsSqlServerOptions.timeZones().get(state.timezone()));
         }
-        return environment;
+        return new RdsServerOptions(environment,
+                RdsMasterAuthentication.signsInWithIam(state.masterUserAuthenticationType()));
     }
 
     static boolean hasProvisionedIops(String storageType) {

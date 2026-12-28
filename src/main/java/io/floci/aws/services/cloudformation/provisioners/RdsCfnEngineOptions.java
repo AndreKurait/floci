@@ -39,7 +39,7 @@ final class RdsCfnEngineOptions {
                 RdsCfnProvisioner.parseOptionalStrictBoolProp(props, "DedicatedLogVolume", engine),
                 processorFeatures(props, engine),
                 RdsCfnProvisioner.parseOptionalStrictBoolProp(props, "UseDefaultProcessorFeatures", engine),
-                volumes.isEmpty() ? null : volumes);
+                volumes.isEmpty() ? null : volumes, text(props, "MasterUserAuthenticationType", engine));
     }
 
     /**
@@ -61,7 +61,9 @@ final class RdsCfnEngineOptions {
                         ? null : now.dedicatedLogVolume(),
                 sameProcessor ? null : now.processorFeatures(),
                 sameProcessor ? null : now.useDefaultProcessorFeatures(),
-                changedVolumes(props, ctx));
+                changedVolumes(props, ctx),
+                Objects.equals(now.masterUserAuthenticationType(), before.masterUserAuthenticationType())
+                        ? null : now.masterUserAuthenticationType());
     }
 
     private static List<StorageVolumeChange> changedVolumes(JsonNode props, ProvisionContext ctx) {
@@ -108,10 +110,16 @@ final class RdsCfnEngineOptions {
                 }
             }
         }
+        String authentication = now.masterUserAuthenticationType();
+        if (undone.masterUserAuthenticationType() != null) {
+            authentication = before.masterUserAuthenticationType() != null
+                    ? before.masterUserAuthenticationType() : undone.masterUserAuthenticationType();
+        }
         return new DbInstanceEngineState(now.characterSetName(), now.timezone(),
                 logVolume && storageType != null && storageType.startsWith("io"),
                 processor ? before.processorFeatures() : now.processorFeatures(),
-                volumes.values().stream().sorted(Comparator.comparing(AdditionalStorageVolume::volumeName)).toList());
+                volumes.values().stream().sorted(Comparator.comparing(AdditionalStorageVolume::volumeName)).toList(),
+                authentication);
     }
 
     private static AdditionalStorageVolume withSizeOf(AdditionalStorageVolume volume, AdditionalStorageVolume grown) {
@@ -129,7 +137,8 @@ final class RdsCfnEngineOptions {
     /** Puts what an instance has of the properties that an update changes in place into {@code held}. */
     static void putHeld(ObjectNode held, DbInstanceEngineState state) {
         held.put("DedicatedLogVolume", state.dedicatedLogVolume())
-                .put("UseDefaultProcessorFeatures", state.processorFeatures() == null);
+                .put("UseDefaultProcessorFeatures", state.processorFeatures() == null)
+                .put("MasterUserAuthenticationType", state.masterUserAuthenticationType());
         ArrayNode features = held.putArray("ProcessorFeatures");
         if (state.processorFeatures() != null) {
             features.addObject().put("Name", ProcessorFeatures.CORE_COUNT)

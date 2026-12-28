@@ -17,7 +17,8 @@ import java.util.List;
  * once the cluster exists: the backup retention period, copying tags to snapshots, the log types
  * exported to CloudWatch Logs, the Performance Insights and Database Insights members, and the
  * storage, network, lifecycle and backtrack members of {@link DbClusterEngineSettings}, and the
- * Enhanced Monitoring pair, and the key that encrypts the Performance Insights data. A null member
+ * Enhanced Monitoring pair, the key that encrypts the Performance Insights data, and how the master
+ * user signs in, which a cluster that is created without a source has from the start. A null member
  * is one the template does not declare, which is left as it is; a log type list is the whole set
  * wanted, so an empty one clears it. The monitoring role is stored here without a check of who may
  * pass it: the provisioner makes that check before it sends the role, and does not make it for a
@@ -28,10 +29,10 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                             Boolean performanceInsightsEnabled, Integer performanceInsightsRetentionPeriod,
                             String databaseInsightsMode, DbClusterEngineSettings engineSettings,
                             Integer monitoringInterval, String monitoringRoleArn,
-                            String performanceInsightsKmsKeyId) {
+                            String performanceInsightsKmsKeyId, String masterUserAuthenticationType) {
 
     static final DbClusterApiSettings NONE = new DbClusterApiSettings(
-            null, null, null, null, null, null, DbClusterEngineSettings.NONE, null, null, null);
+            null, null, null, null, null, null, DbClusterEngineSettings.NONE, null, null, null, null);
 
     private static final int DEFAULT_BACKUP_RETENTION_PERIOD = 1;
 
@@ -91,7 +92,8 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                         heldIf(engine.dbClusterInstanceClass(), cluster.getDbClusterInstanceClass())),
                 heldIf(monitoringInterval, cluster.getMonitoringInterval()),
                 heldIf(monitoringRoleArn, cluster.getMonitoringRoleArn()),
-                heldIf(performanceInsightsKmsKeyId, cluster.getPerformanceInsightsKmsKeyId()));
+                heldIf(performanceInsightsKmsKeyId, cluster.getPerformanceInsightsKmsKeyId()),
+                heldIf(masterUserAuthenticationType, cluster.getMasterUserAuthenticationType()));
     }
 
     private static <T> T heldIf(Object change, T held) {
@@ -100,7 +102,7 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
 
     private static DbClusterApiSettings retentionAndLogs(int backupRetentionPeriod, List<String> logExports) {
         return new DbClusterApiSettings(backupRetentionPeriod, null, logExports, null, null, null,
-                DbClusterEngineSettings.NONE, null, null, null);
+                DbClusterEngineSettings.NONE, null, null, null, null);
     }
 
     /** These settings, with the retention period and log types of {@code other} where these declare none. */
@@ -109,7 +111,13 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                 backupRetentionPeriod != null ? backupRetentionPeriod : other.backupRetentionPeriod(),
                 copyTagsToSnapshot, logExports != null ? logExports : other.logExports(), performanceInsightsEnabled,
                 performanceInsightsRetentionPeriod, databaseInsightsMode, engineSettings, monitoringInterval,
-                monitoringRoleArn, performanceInsightsKmsKeyId);
+                monitoringRoleArn, performanceInsightsKmsKeyId, masterUserAuthenticationType);
+    }
+
+    DbClusterApiSettings withoutMasterAuthentication() {
+        return new DbClusterApiSettings(backupRetentionPeriod, copyTagsToSnapshot, logExports,
+                performanceInsightsEnabled, performanceInsightsRetentionPeriod, databaseInsightsMode, engineSettings,
+                monitoringInterval, monitoringRoleArn, performanceInsightsKmsKeyId, null);
     }
 
     DbClusterMonitoringSettings monitoring() {
@@ -128,6 +136,13 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
             RdsService.validateBackupRetentionPeriod(backupRetentionPeriod);
         }
         engineSettings.validate(engine);
+        if (masterUserAuthenticationType != null) {
+            if (create) {
+                RdsService.validateMasterAuthentication(masterUserAuthenticationType, engine);
+            } else {
+                rds.requireClusterMasterAuthentication(region, id, masterUserAuthenticationType);
+            }
+        }
         DbClusterMonitoringSettings monitoring = monitoring();
         if (monitoring.isEmpty()) {
             return;
@@ -142,6 +157,9 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
 
     /** Stores the declared members on cluster {@code id}. */
     void apply(RdsService rds, String region, String id, boolean create) {
+        if (masterUserAuthenticationType != null) {
+            rds.setClusterMasterAuthentication(region, id, masterUserAuthenticationType);
+        }
         if (backupRetentionPeriod != null) {
             rds.setBackupRetentionPeriod(region, id, backupRetentionPeriod);
         }
@@ -200,6 +218,7 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
         }
         putText(node, "monitoringRoleArn", monitoringRoleArn);
         putText(node, "performanceInsightsKmsKeyId", performanceInsightsKmsKeyId);
+        putText(node, "masterUserAuthenticationType", masterUserAuthenticationType);
     }
 
     private static void putText(ObjectNode node, String name, String value) {
@@ -243,6 +262,7 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                         text(node, "dbClusterInstanceClass")),
                 node.has("monitoringInterval") ? JsonNodes.intValue(node.get("monitoringInterval")) : null,
                 text(node, "monitoringRoleArn"),
-                text(node, "performanceInsightsKmsKeyId"));
+                text(node, "performanceInsightsKmsKeyId"),
+                text(node, "masterUserAuthenticationType"));
     }
 }

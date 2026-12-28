@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -80,6 +81,9 @@ public class DbCluster {
     private boolean copyTagsToSnapshot;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
     private String kmsKeyId;
+    /** How the master user signs in, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String masterUserAuthenticationType;
 
     private String dockerVolumeName;
     private String volumeId;
@@ -272,6 +276,8 @@ public class DbCluster {
     public boolean isDeletionProtection() { return deletionProtection; }
     public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
 
+    public String getMasterUserAuthenticationType() { return masterUserAuthenticationType; }
+    public void setMasterUserAuthenticationType(String type) { this.masterUserAuthenticationType = type; }
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
 

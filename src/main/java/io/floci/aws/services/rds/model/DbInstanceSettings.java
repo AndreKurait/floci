@@ -314,6 +314,10 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                         ? asked.dedicatedLogVolume() : sourceLogVolume && "io".equals(iopsFamily(type))));
     }
 
+    public DbInstanceSettings withMasterUserAuthenticationType(String type) {
+        return withEngineOptions(engineOptions.withMasterUserAuthenticationType(type));
+    }
+
     public DbInstanceSettings withEngineOptions(DbInstanceEngineOptions options) {
         return new DbInstanceSettings(storageEncrypted, kmsKeyId, backupRetentionPeriod,
                 preferredBackupWindow, preferredMaintenanceWindow, copyTagsToSnapshot,

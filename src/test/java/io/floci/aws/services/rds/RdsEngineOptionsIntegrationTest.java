@@ -4,6 +4,7 @@ import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.AdditionalStorageVolumeOutput;
@@ -34,7 +35,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RdsEngineOptionsIntegrationTest {
 
     private static final String ACCOUNT = "310000000231";
-    private final RdsClient rds = rdsClient("us-east-1", ACCOUNT);
+    private RdsClient rds;
+
+    @BeforeEach
+    void connect() {
+        rds = rdsClient("us-east-1", ACCOUNT);
+    }
 
     @AfterEach
     void deleteInstances() {
@@ -103,6 +109,36 @@ class RdsEngineOptionsIntegrationTest {
         assertRefused("InvalidParameterCombination", () -> create("no", "postgres", request ->
                 request.additionalStorageVolumes(volume -> volume.volumeName("rdsdbdata2"))));
         assertEquals(List.of(), rds.describeDBInstances().dbInstances());
+    }
+
+    @Test
+    void aPostgresqlMasterUserMaySignInWithIam() {
+        rds.createDBInstance(request -> request.dbInstanceIdentifier("iam").engine("postgres")
+                .dbInstanceClass("db.m7i.large").allocatedStorage(20).masterUsername("dbadmin")
+                .masterUserAuthenticationType("iam-db-auth"));
+        rds.modifyDBInstance(request -> request.dbInstanceIdentifier("iam").masterUserAuthenticationType("password")
+                .masterUserPassword("password123"));
+        rds.createDBCluster(request -> request.dbClusterIdentifier("iam-cluster").engine("aurora-postgresql")
+                .masterUsername("dbadmin").masterUserAuthenticationType("iam-db-auth"));
+        try {
+            rds.modifyDBCluster(request -> request.dbClusterIdentifier("iam-cluster")
+                    .masterUserAuthenticationType("password"));
+            assertRefused("InvalidParameterValue", () -> rds.modifyDBCluster(request ->
+                    request.dbClusterIdentifier("iam-cluster").masterUserAuthenticationType("kerberos")
+                            .backupRetentionPeriod(9)));
+            assertEquals(1, rds.describeDBClusters(request -> request.dbClusterIdentifier("iam-cluster")).dbClusters()
+                    .getFirst().backupRetentionPeriod());
+        } finally {
+            rds.deleteDBCluster(request -> request.dbClusterIdentifier("iam-cluster").skipFinalSnapshot(true));
+        }
+
+        assertRefused("InvalidParameterValue", () -> rds.modifyDBInstance(request ->
+                request.dbInstanceIdentifier("iam").masterUserAuthenticationType("iam")));
+        assertRefused("InvalidParameterCombination", () -> create("no", "mysql", request ->
+                request.masterUserAuthenticationType("iam-db-auth")));
+        assertRefused("InvalidParameterCombination", () -> rds.createDBCluster(request ->
+                request.dbClusterIdentifier("no").engine("aurora-mysql").masterUsername("dbadmin")
+                        .masterUserPassword("password123").masterUserAuthenticationType("iam-db-auth")));
     }
 
     /** Replicas, snapshots and restores have the log volume of their source, unless the request says otherwise. */

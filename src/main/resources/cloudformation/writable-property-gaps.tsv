@@ -174,7 +174,6 @@ AWS::RDS::DBCluster	EnableGlobalWriteForwarding	accepted and ignored
 AWS::RDS::DBCluster	EnableInternetAccessGateway	accepted and ignored
 AWS::RDS::DBCluster	EnableLocalWriteForwarding	accepted and ignored
 AWS::RDS::DBCluster	EnableVPCNetworking	accepted and ignored
-AWS::RDS::DBCluster	MasterUserAuthenticationType	accepted and ignored
 AWS::RDS::DBCluster	ReplicationSourceIdentifier	accepted and ignored
 AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
@@ -190,7 +189,6 @@ AWS::RDS::DBInstance	DomainDnsIps	accepted and ignored: Floci has no Active Dire
 AWS::RDS::DBInstance	DomainFqdn	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBInstance	DomainIAMRoleName	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBInstance	DomainOu	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
-AWS::RDS::DBInstance	MasterUserAuthenticationType	accepted and ignored
 AWS::RDS::DBInstance	NcharCharacterSetName	accepted and ignored: the national character set is for Oracle instances, which Floci does not have
 AWS::RDS::DBInstance	SourceDBClusterIdentifier	accepted and ignored
 AWS::RDS::DBInstance	SourceRegion	accepted and ignored: the ARN in SourceDBInstanceIdentifier names the Region of a source in another one

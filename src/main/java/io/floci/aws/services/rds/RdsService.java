@@ -36,6 +36,7 @@ import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.container.AutoPauseListener;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
+import io.floci.aws.services.rds.container.RdsServerOptions;
 import io.floci.aws.services.rds.export.SnapshotExportSource;
 import io.floci.aws.services.rds.model.BlueGreenDeployment;
 import io.floci.aws.services.rds.model.DatabaseEngine;
@@ -1113,7 +1114,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 resolveCaCertificate(settings.caCertificateIdentifier(), effectiveRegion));
         String engineAsked = !isBlank(engineParam) ? engineParam
                 : memberCluster != null ? memberCluster.getEngineIdentifier() : "postgres";
-        DbInstanceEngineState engineState = RdsEngineOptions.ofNew(settings.engineOptions(),
+        DbInstanceEngineState engineState = RdsEngineOptions.ofNew(
+                engineOptions(settings, !isBlank(dbClusterIdentifier)),
                 new RdsEngineOptions.Host(engineAsked, engineVersion, dbInstanceClass, resolvedSettings.storageType(),
                         memberCluster != null || isAuroraEngine(engineAsked)));
         boolean mock = config.services().rds().mock();
@@ -1126,7 +1128,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         boolean manageInstancePassword = manageMasterUserPassword
                 && (dbClusterIdentifier == null || dbClusterIdentifier.isBlank());
-        if (manageInstancePassword && (masterPassword == null || masterPassword.isBlank())) {
+        if (isBlank(masterPassword) && (manageInstancePassword
+                || RdsMasterAuthentication.signsInWithIam(engineState.masterUserAuthenticationType()))) {
             masterPassword = generatedMasterPassword();
         }
         String effectiveSecretKmsKeyId = manageInstancePassword
@@ -1579,15 +1582,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private RdsContainerHandle tryStartContainer(DbInstance instance, String storageResourceId, String dockerVolumeName,
                                                  String image, Map<String, String> parameters) {
-        List<String> serverEnvironment = RdsEngineOptions.serverEnvironment(instance);
+        RdsServerOptions options = RdsEngineOptions.serverOptions(instance);
         String arn = instance.getDbInstanceArn();
         String id = instance.getDbInstanceIdentifier();
-        return serverEnvironment.isEmpty()
+        return options.equals(RdsServerOptions.NONE)
                 ? containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName, instance.getEngine(), image,
                         instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(), parameters)
                 : containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName, instance.getEngine(), image,
                         instance.getMasterUsername(), instance.getMasterPassword(), instance.getDbName(), parameters,
-                        serverEnvironment);
+                        options);
     }
 
     private void startCreatedInstanceProxy(DbInstance instance, String account, String region) {
@@ -1814,6 +1817,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setIops(instance.getIops());
         snapshot.setStorageThroughput(instance.getStorageThroughput());
         snapshot.setDedicatedLogVolume(instance.getEngineState().dedicatedLogVolume());
+        snapshot.setMasterUserAuthenticationType(instance.getEngineState().masterUserAuthenticationType());
         snapshot.setDbName(instance.getDbName());
         snapshot.setSnapshotType("manual");
         snapshot.setOptionGroupName(instance.getOptionGroupName());
@@ -1970,6 +1974,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         copy.setIops(source.getIops());
         copy.setStorageThroughput(source.getStorageThroughput());
         copy.setDedicatedLogVolume(source.isDedicatedLogVolume());
+        copy.setMasterUserAuthenticationType(source.getMasterUserAuthenticationType());
         copy.setStatus(source.getStatus());
         copy.setMasterUsername(source.getMasterUsername());
         copy.setMasterPassword(source.getMasterPassword());
@@ -2141,6 +2146,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setEngineVersion(source.getEngineVersion());
         snapshot.setMasterUsername(source.getMasterUsername());
         snapshot.setMasterPassword(source.getMasterPassword());
+        snapshot.setMasterUserAuthenticationType(source.getMasterUserAuthenticationType());
         snapshot.setDbName(source.getDatabaseName());
         snapshot.setAllocatedStorage(Math.max(source.getAllocatedStorage(), MIN_INSTANCE_STORAGE));
         snapshot.setStorageEncrypted(source.isStorageEncrypted());
@@ -2235,6 +2241,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), null, null, null, null)
                 .withCopiedStorage(storage, snapshot.getStorageType(), snapshot.getIops(),
                         snapshot.getStorageThroughput(), snapshot.isDedicatedLogVolume())
+                .withMasterUserAuthenticationType(snapshot.getMasterUserAuthenticationType())
                 .withCaCertificateIdentifier(caCertificateIdentifier);
         DbInstance instance = createDbInstance(instanceId, snapshot.getEngine().name().toLowerCase(), snapshot.getEngineVersion(),
                 snapshot.getMasterUsername(), snapshot.getMasterPassword(),
@@ -2347,6 +2354,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 request.copyTagsToSnapshot())
                 .withCopiedStorage(request.storage(), source.getStorageType(), source.getIops(),
                         source.getStorageThroughput(), source.getEngineState().dedicatedLogVolume())
+                .withMasterUserAuthenticationType(source.getEngineState().masterUserAuthenticationType())
                 .withCaCertificateIdentifier(request.caCertificateIdentifier());
         DbInstance instance = createDbInstance(targetId, engineParam, source.getEngineVersion(),
                 source.getMasterUsername(), source.getMasterPassword(), dbName,
@@ -3032,6 +3040,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 copyTagsToSnapshot)
                 .withCopiedStorage(request.storage(), source.getStorageType(), source.getIops(),
                         source.getStorageThroughput(), source.getEngineState().dedicatedLogVolume())
+                .withMasterUserAuthenticationType(source.getEngineState().masterUserAuthenticationType())
                 .withCaCertificateIdentifier(request.caCertificateIdentifier());
         Map<String, String> tags = request.tags() != null ? request.tags() : Map.of();
 
@@ -3541,7 +3550,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 Boolean.TRUE.equals(iamEnabled),
                 parameterGroupName, dbSubnetGroupName, writerZone, false,
                 effectiveRegion, null, null, null, false, null, restoredMode, snapshot.isStorageEncrypted(),
-                restoredPort, deletionProtection, tags, null);
+                restoredPort, deletionProtection, tags, null, snapshot.getMasterUserAuthenticationType());
         if (!zones.isEmpty()) {
             cluster.setAvailabilityZones(zones);
             putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
@@ -3642,7 +3651,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 parameterGroupName, dbSubnetGroupName, null, false, effectiveRegion,
                 null, null, null, false, null,
                 !isBlank(engineMode) ? engineMode : source.getEngineMode(),
-                source.isStorageEncrypted(), port, deletionProtection, tags, null);
+                source.isStorageEncrypted(), port, deletionProtection, tags, null,
+                source.getMasterUserAuthenticationType());
         if (!config.services().rds().mock()) {
             try {
                 if ((retained == null && source.getContainerId() == null) || cluster.getContainerId() == null) {
@@ -3837,6 +3847,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setAvailabilityZones(new ArrayList<>(clusterAvailabilityZones(cluster)));
         snapshot.setMasterUsername(cluster.getMasterUsername());
         snapshot.setMasterPassword(cluster.getMasterPassword());
+        snapshot.setMasterUserAuthenticationType(cluster.getMasterUserAuthenticationType());
         snapshot.setDatabaseName(cluster.getDatabaseName());
         snapshot.setLicenseModel(cluster.getEngine() == DatabaseEngine.POSTGRES
                 ? "postgresql-license" : "general-public-license");
@@ -3865,6 +3876,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         copy.setAvailabilityZones(new ArrayList<>(source.getAvailabilityZones()));
         copy.setMasterUsername(source.getMasterUsername());
         copy.setMasterPassword(source.getMasterPassword());
+        copy.setMasterUserAuthenticationType(source.getMasterUserAuthenticationType());
         copy.setDatabaseName(source.getDatabaseName());
         copy.setLicenseModel(source.getLicenseModel());
         copy.setStorageEncrypted(source.isStorageEncrypted());
@@ -5341,12 +5353,17 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         } else {
             effective = effective.withStorageType(null);
         }
-        DbInstanceEngineState engineState = RdsEngineOptions.ofModified(settings.engineOptions(), instance,
+        DbInstanceEngineOptions engineOptions = engineOptions(settings, isClusterMember(instance));
+        DbInstanceEngineState engineState = RdsEngineOptions.ofModified(engineOptions, instance,
                 new RdsEngineOptions.Host(engineName(instance),
                         firstNonBlank(resolvedScaling.engineVersion(), instance.getEngineVersion()),
                         firstNonBlank(resolvedScaling.dbInstanceClass(), instance.getDbInstanceClass()),
                         firstNonBlank(effective.storageType(), instance.getStorageType()),
                         isClusterMember(instance) || isAuroraEngine(engineName(instance))));
+        boolean changesMasterLogin = !isBlank(engineOptions.masterUserAuthenticationType());
+        if (changesMasterLogin) {
+            requireMasterLoginChangeable(instance);
+        }
         validateAutoscalingMinimum(instance, effective.maxAllocatedStorage());
         if (!isBlank(settings.caCertificateIdentifier())) {
             effective = effective.withCaCertificateIdentifier(
@@ -5396,6 +5413,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     instance.getEngineVersion(), effectiveRegion);
             instance.setOptionGroupName(optionGroupName);
         }
+        // The master user gets the use of a password after the new one is set, and loses it before, so that no
+        // password works in between which neither the instance as it was nor the request allows.
+        boolean endsPassword = RdsMasterAuthentication.signsInWithIam(engineState.masterUserAuthenticationType());
+        if (changesMasterLogin && endsPassword) {
+            changeMasterLogin(instance, engineState.masterUserAuthenticationType());
+        }
         boolean passwordRotated = false;
         boolean clusterMember = instance.getDbClusterIdentifier() != null
                 && !instance.getDbClusterIdentifier().isBlank();
@@ -5415,6 +5438,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         instance.getEngine(), instance.getMasterUsername(), oldPassword, newPassword);
             }
             instance.setMasterPassword(newPassword);
+        }
+        if (changesMasterLogin && !endsPassword) {
+            changeMasterLogin(instance, engineState.masterUserAuthenticationType());
         }
         boolean iamChanged = iamEnabled != null
                 && iamEnabled != instance.isIamDatabaseAuthenticationEnabled();
@@ -5650,6 +5676,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             validateInstanceOptionGroup(prior.optionGroupName(),
                     instance.getEngine() == null ? null : instance.getEngine().name().toLowerCase(Locale.ROOT),
                     instance.getEngineVersion(), effectiveRegion);
+        }
+        String masterAuthentication = prior.engineState() == null
+                ? null : prior.engineState().masterUserAuthenticationType();
+        if (masterAuthentication != null
+                && !masterAuthentication.equals(instance.getEngineState().masterUserAuthenticationType())) {
+            requireMasterLoginChangeable(instance);
+            changeMasterLogin(instance, masterAuthentication);
         }
         boolean portChanges = !Objects.equals(instance.getRequestedPort(), prior.requestedPort());
         prior.restoreTo(instance);
@@ -6831,6 +6864,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return started;
     }
 
+    private RdsContainerHandle tryStartContainer(DbCluster cluster, String arn, String storageResourceId,
+                                                 String dockerVolumeName, String image,
+                                                 Map<String, String> parameters) {
+        String id = cluster.getDbClusterIdentifier();
+        return RdsMasterAuthentication.signsInWithIam(cluster.getMasterUserAuthenticationType())
+                ? containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName, cluster.getEngine(), image,
+                        cluster.getMasterUsername(), cluster.getMasterPassword(), cluster.getDatabaseName(), parameters,
+                        new RdsServerOptions(List.of(), true))
+                : containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName, cluster.getEngine(), image,
+                        cluster.getMasterUsername(), cluster.getMasterPassword(), cluster.getDatabaseName(),
+                        parameters);
+    }
+
     /** The {@link #startInstanceContainer} counterpart for DB clusters. */
     private RdsContainerHandle startClusterContainer(DbCluster cluster, String storageResourceId,
                                                      String dockerVolumeName, Map<String, String> engineParameters) {
@@ -6845,10 +6891,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             cluster.setBackendRefusedFirstStart(false);
             putClusterForScope(accountId, region, id, cluster);
         }
-        RdsContainerHandle started = containerManager.tryStart(arn, id, storageResourceId, dockerVolumeName,
-                cluster.getEngine(), imageForEngine(cluster.getEngine(), cluster.getEngineVersion()),
-                cluster.getMasterUsername(), cluster.getMasterPassword(), cluster.getDatabaseName(),
-                engineParameters);
+        RdsContainerHandle started = tryStartContainer(cluster, arn, storageResourceId, dockerVolumeName,
+                imageForEngine(cluster.getEngine(), cluster.getEngineVersion()), engineParameters);
         if ((neverStarted || refusedFirstStart) && started == null) {
             boolean refused = containerManager.refusedParameterGroup(arn);
             if (refused || containerManager.getActiveHandle(arn) == null) {
@@ -7955,11 +7999,34 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                      String engineMode, boolean storageEncrypted, Integer requestedPort,
                                      boolean deletionProtection, Map<String, String> tags,
                                      Caller caller) {
+        return createDbCluster(id, engineParam, engineVersion, masterUsername, masterPassword,
+                databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
+                multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
+                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller, null);
+    }
+
+    /**
+     * As above, with the {@code MasterUserAuthenticationType} of the request. The master user signs in so from the
+     * start: changing it on the new cluster would leave a time in which the password is taken.
+     */
+    public DbCluster createDbCluster(String id, String engineParam, String engineVersion,
+                                     String masterUsername, String masterPassword,
+                                     String databaseName, boolean iamEnabled,
+                                     String paramGroupName, String dbSubnetGroupName,
+                                     String availabilityZone, boolean multiAz, String region,
+                                     Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                     Integer serverlessV2SecondsUntilAutoPause,
+                                     boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                     String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                     boolean deletionProtection, Map<String, String> tags,
+                                     Caller caller, String masterUserAuthenticationType) {
         return createDbClusterWithPort(id, engineParam, engineVersion, masterUsername, masterPassword,
                 databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
                 multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                 serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
-                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller);
+                engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller,
+                masterUserAuthenticationType);
     }
 
     private DbCluster createDbClusterWithPort(String id, String engineParam, String engineVersion,
@@ -7971,7 +8038,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                               Integer serverlessV2SecondsUntilAutoPause,
                                               boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                               String engineMode, boolean storageEncrypted, Integer requestedPort,
-                                              boolean deletionProtection, Map<String, String> tags, Caller caller) {
+                                              boolean deletionProtection, Map<String, String> tags, Caller caller,
+                                              String masterUserAuthenticationType) {
         String provisioningKey = clusterProvisioningKey(effectiveRegion(region), id);
         if (!provisioningIds.add(provisioningKey)) {
             throw new AwsException("DBClusterAlreadyExistsFault",
@@ -7982,7 +8050,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     databaseName, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
                     multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                     serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
-                    engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller);
+                    engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller,
+                    masterUserAuthenticationType);
         } finally {
             provisioningIds.remove(provisioningKey);
         }
@@ -7997,7 +8066,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                         Integer serverlessV2SecondsUntilAutoPause,
                                         boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                         String engineMode, boolean storageEncrypted, Integer requestedPort,
-                                        boolean deletionProtection, Map<String, String> tags, Caller caller) {
+                                        boolean deletionProtection, Map<String, String> tags, Caller caller,
+                                        String masterUserAuthenticationType) {
         validatePasswordNotManaged(manageMasterUserPassword, masterPassword);
         validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId, false);
         String effectiveRegion = effectiveRegion(region);
@@ -8010,6 +8080,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "DB cluster " + id + " already exists.", 400);
         }
         DatabaseEngine engine = resolveEngine(engineParam);
+        String masterAuthentication = RdsMasterAuthentication.requested(masterUserAuthenticationType,
+                effectiveEngineName(engineParam).toLowerCase(Locale.ROOT));
         validateServerlessV2Engine(
                 engineParam, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                 serverlessV2SecondsUntilAutoPause);
@@ -8034,7 +8106,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 && namesResolveToInstances(effectiveEngineName(engineParam), engineMode);
         int proxyPort = endpointsInVpc ? reserveProxyPortBehindVpcEndpoint(requestedPort)
                 : reserveProxyPort(requestedPort);
-        if (manageMasterUserPassword && (masterPassword == null || masterPassword.isBlank())) {
+        if (isBlank(masterPassword)
+                && (manageMasterUserPassword || RdsMasterAuthentication.signsInWithIam(masterAuthentication))) {
             masterPassword = generatedMasterPassword();
         }
         DbEndpoint endpoint = advertised(mock ? new DbEndpoint("localhost", proxyPort) : proxyEndpoint(proxyPort),
@@ -8047,6 +8120,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setEngineMode(engineMode != null && !engineMode.isBlank() ? engineMode : "provisioned");
         cluster.setStorageEncrypted(storageEncrypted);
         cluster.setDeletionProtection(deletionProtection);
+        cluster.setMasterUserAuthenticationType(masterAuthentication);
         cluster.setContainerStorageResourceId(clusterResourceId);
         if (tags != null && !tags.isEmpty()) {
             // Before the first write, so the stored cluster, and every read of it, has them from the start.
@@ -8061,10 +8135,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 clusterVolumeId = String.format("%06x", new SecureRandom().nextInt(0xFFFFFF));
                 clusterDockerVolumeName = newVolumeName(
                         clusterVolumeId, clusterResourceId);
-                handle = containerManager.tryStart(
-                        clusterArn, id, clusterResourceId, clusterDockerVolumeName,
-                        engine, image,
-                        masterUsername, masterPassword, databaseName,
+                handle = tryStartContainer(cluster, clusterArn, clusterResourceId, clusterDockerVolumeName, image,
                         clusterEngineParameters(currentAccountId(), effectiveRegion, paramGroupName));
             } catch (RuntimeException | Error e) {
                 releaseProxyPort(proxyPort);
@@ -8627,6 +8698,76 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /** Refuses a {@code MasterUserAuthenticationType} that {@code engine}, when it is known, doesn't take. */
+    public static void validateMasterAuthentication(String type, String engine) {
+        if (!isBlank(engine)) {
+            RdsMasterAuthentication.requested(type, engine.toLowerCase(Locale.ROOT));
+        }
+    }
+
+    /**
+     * Refuses a {@code MasterUserAuthenticationType} that a modification of the cluster can't bring about, before the
+     * request changes anything. Null is a request without one.
+     */
+    public void requireClusterMasterAuthentication(String region, String id, String type) {
+        DbCluster cluster = getDbCluster(id, effectiveRegion(region));
+        if (RdsMasterAuthentication.requested(type, engineName(cluster)) != null) {
+            requireMasterLoginChangeable(cluster.getContainerId(),
+                    cluster.isBackendNeverStarted() || cluster.isBackendRefusedFirstStart(),
+                    "InvalidDBClusterStateFault", "DB cluster " + id);
+        }
+    }
+
+    /** Has the cluster's master user sign in as {@code type} says, or as before where that is null. */
+    public DbCluster setClusterMasterAuthentication(String region, String id, String type) {
+        String effectiveRegion = effectiveRegion(region);
+        return withClusterPublication(id, effectiveRegion, () -> {
+            requireClusterMasterAuthentication(effectiveRegion, id, type);
+            DbCluster cluster = getDbCluster(id, effectiveRegion);
+            String asked = RdsMasterAuthentication.requested(type, engineName(cluster));
+            if (asked != null) {
+                changeMasterLogin(cluster.getContainerId(), cluster.getDockerVolumeName(), cluster.getMasterUsername(),
+                        asked);
+                cluster.setMasterUserAuthenticationType(asked);
+                putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
+            }
+            return cluster;
+        });
+    }
+
+    private void requireMasterLoginChangeable(DbInstance instance) {
+        requireMasterLoginChangeable(instance.getContainerId(),
+                instance.isBackendNeverStarted() || instance.isBackendRefusedFirstStart(),
+                "InvalidDBInstanceState", "DB instance " + instance.getDbInstanceIdentifier());
+    }
+
+    /** How the master user signs in is a grant in the database, so one that has data has to run for a change of it. */
+    private void requireMasterLoginChangeable(String containerId, boolean yetToStart, String errorCode, String owner) {
+        if (containerId == null && !yetToStart && !config.services().rds().mock()) {
+            throw new AwsException(errorCode, "The database of " + owner
+                    + " isn't running, so its MasterUserAuthenticationType can't be changed.", 400);
+        }
+    }
+
+    private void changeMasterLogin(DbInstance instance, String type) {
+        changeMasterLogin(instance.getContainerId(), instance.getDockerVolumeName(), instance.getMasterUsername(),
+                type);
+    }
+
+    /** Makes the change in a running backend. One that is yet to start does as its record says. */
+    private void changeMasterLogin(String containerId, String containerName, String masterUsername, String type) {
+        if (containerId != null && !config.services().rds().mock()) {
+            containerManager.changeMasterLogin(containerName, containerId, masterUsername,
+                    RdsMasterAuthentication.signsInWithIam(type));
+        }
+    }
+
+    /** What a request asks for of the engine's options. How a member's master user signs in is its cluster's. */
+    private static DbInstanceEngineOptions engineOptions(DbInstanceSettings settings, boolean clusterMember) {
+        return clusterMember ? settings.engineOptions().withMasterUserAuthenticationType(null)
+                : settings.engineOptions();
+    }
+
     private DbCluster doModifyDbCluster(String id, String newPassword, Boolean iamEnabled,
                                      Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
                                      Integer serverlessV2SecondsUntilAutoPause,
@@ -9067,6 +9208,26 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                     String engineMode, boolean storageEncrypted, Integer requestedPort,
                                                     boolean deletionProtection, Map<String, String> tags,
                                                     Caller caller) {
+        return createDbClusterInGlobalCluster(globalClusterIdentifier, id, engineParam, engineVersion,
+                masterUsername, masterPassword, databaseName, iamEnabled, paramGroupName, dbSubnetGroupName,
+                availabilityZone, multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode,
+                storageEncrypted, requestedPort, deletionProtection, tags, caller, null);
+    }
+
+    /** As above, with the {@code MasterUserAuthenticationType} of the request. */
+    public DbCluster createDbClusterInGlobalCluster(String globalClusterIdentifier, String id,
+                                                    String engineParam, String engineVersion,
+                                                    String masterUsername, String masterPassword,
+                                                    String databaseName, boolean iamEnabled,
+                                                    String paramGroupName, String dbSubnetGroupName,
+                                                    String availabilityZone, boolean multiAz, String region,
+                                                    Double serverlessV2MinCapacity, Double serverlessV2MaxCapacity,
+                                                    Integer serverlessV2SecondsUntilAutoPause,
+                                                    boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
+                                                    String engineMode, boolean storageEncrypted, Integer requestedPort,
+                                                    boolean deletionProtection, Map<String, String> tags,
+                                                    Caller caller, String masterUserAuthenticationType) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         GlobalCluster global = requireGlobalCluster(accountId, globalClusterIdentifier);
@@ -9087,7 +9248,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, effectiveRegion,
                     serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
                     manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode,
-                    storageEncrypted || global.isStorageEncrypted(), requestedPort, deletionProtection, tags, caller);
+                    storageEncrypted || global.isStorageEncrypted(), requestedPort, deletionProtection, tags, caller,
+                    masterUserAuthenticationType);
         } else {
             if (hasText(masterUsername) || hasText(masterPassword) || manageMasterUserPassword) {
                 throw new AwsException("InvalidParameterCombination",
@@ -9096,6 +9258,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             if (hasText(databaseName)) {
                 throw new AwsException("InvalidParameterCombination",
                         "Cannot specify database name for cross region replication cluster", 400);
+            }
+            String primaryAuthentication = primary.getMasterUserAuthenticationType();
+            String authentication = RdsMasterAuthentication.requested(masterUserAuthenticationType,
+                    engineName(primary));
+            if (RdsMasterAuthentication.signsInWithIam(authentication)
+                    && !RdsMasterAuthentication.signsInWithIam(primaryAuthentication)) {
+                throw new AwsException("InvalidParameterCombination",
+                        "The master user of a cross region replication cluster is the one of its primary cluster, "
+                        + "which doesn't sign in with IAM.", 400);
             }
             String primaryRegion = regionResolver.regionOf(primary.getDbClusterArn());
             if (primaryRegion.equals(effectiveRegion)) {
@@ -9122,7 +9293,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     primary.getDatabaseName(), iamEnabled, paramGroupName, dbSubnetGroupName,
                     availabilityZone, multiAz, effectiveRegion, serverlessV2MinCapacity,
                     serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause, false, null,
-                    engineMode, primary.isStorageEncrypted(), requestedPort, deletionProtection, tags);
+                    engineMode, primary.isStorageEncrypted(), requestedPort, deletionProtection, tags, null,
+                    primaryAuthentication);
         }
         try {
             attachToGlobalCluster(accountId, global.getGlobalClusterIdentifier(), cluster, primary == null);
@@ -16433,7 +16605,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .withStorageType(greenStorageType)
                 .withCaCertificateIdentifier(blue.getCaCertificateIdentifier())
                 .withEngineOptions(DbInstanceEngineOptions.ofLogVolume(blue.getEngineState().dedicatedLogVolume()
-                        && RdsEngineOptions.hasProvisionedIops(greenStorageType)));
+                        && RdsEngineOptions.hasProvisionedIops(greenStorageType)))
+                .withMasterUserAuthenticationType(blue.getEngineState().masterUserAuthenticationType());
         DbInstance green = createDbInstance(greenId, engineParam, targetVersion,
                 blue.getMasterUsername(), blue.getMasterPassword(), blue.getDbName(),
                 firstNonBlank(request.targetDbInstanceClass(), blue.getDbInstanceClass()),

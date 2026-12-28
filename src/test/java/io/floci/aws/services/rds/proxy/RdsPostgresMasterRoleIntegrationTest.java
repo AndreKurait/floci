@@ -107,6 +107,63 @@ class RdsPostgresMasterRoleIntegrationTest {
     }
 
     /**
+     * A master user that signs in with IAM is refused its password from the start, in a copy of its database too, until
+     * a modification gives it the password back, also where the master granted itself {@code rds_iam} once more.
+     */
+    @Test
+    void anIamMasterSignsInWithATokenAloneUntilItIsGivenItsPasswordBack() throws Exception {
+        String id = "master-iam-" + Long.toString(System.nanoTime(), 36);
+        String snapshot = id + "-snap";
+        String restored = id + "-restored";
+        try {
+            rds("CreateDBInstance").formParam("DBInstanceIdentifier", id).formParam("Engine", "postgres")
+                    .formParam("MasterUsername", MASTER).formParam("MasterUserPassword", PASSWORD)
+                    .formParam("MasterUserAuthenticationType", "iam-db-auth").formParam("DBName", "appdb")
+                    .formParam("AllocatedStorage", "20").formParam("DBInstanceClass", "db.t3.micro")
+                    .formParam("EnableIAMDatabaseAuthentication", true).when().post("/").then().statusCode(200);
+            int port = availablePort(id);
+            assertRefused(port, "appdb", login(MASTER, PASSWORD), "28000");
+            assertSessionUser(port, token(port, MASTER), MASTER);
+            try (Connection connection = connect(port, "appdb", token(port, MASTER));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("GRANT rds_iam TO master");
+                sql.execute("CREATE TABLE owned (id int)");
+            }
+
+            rds("CreateDBSnapshot").formParam("DBInstanceIdentifier", id)
+                    .formParam("DBSnapshotIdentifier", snapshot).when().post("/").then().statusCode(200);
+            rds("RestoreDBInstanceFromDBSnapshot").formParam("DBInstanceIdentifier", restored)
+                    .formParam("DBSnapshotIdentifier", snapshot).formParam("EnableIAMDatabaseAuthentication", true)
+                    .when().post("/").then().statusCode(200);
+            int restoredPort = availablePort(restored);
+            assertRefused(restoredPort, "appdb", login(MASTER, PASSWORD), "28000");
+            assertSessionUser(restoredPort, token(restoredPort, MASTER), MASTER);
+
+            for (String instance : new String[]{id, restored}) {
+                masterAuthentication(instance, "password");
+                assertEquals("0", asSuperuser(instance, "postgres", "SELECT count(*) FROM pg_auth_members WHERE "
+                        + "roleid = 'rds_iam'::regrole AND member = 'master'::regrole"));
+            }
+            assertSessionUser(port, login(MASTER, PASSWORD), MASTER);
+            assertSessionUser(restoredPort, login(MASTER, PASSWORD), MASTER);
+            assertRefused(port, "appdb", token(port, MASTER), "28P01");
+
+            masterAuthentication(id, "iam-db-auth");
+            assertRefused(port, "appdb", login(MASTER, PASSWORD), "28000");
+            assertSessionUser(port, token(port, MASTER), MASTER);
+        } finally {
+            deleteInstance(restored);
+            rds("DeleteDBSnapshot").formParam("DBSnapshotIdentifier", snapshot).when().post("/");
+            deleteInstance(id);
+        }
+    }
+
+    private static void masterAuthentication(String id, String type) {
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", id).formParam("MasterUserAuthenticationType", type)
+                .formParam("ApplyImmediately", true).when().post("/").then().statusCode(200);
+    }
+
+    /**
      * As on RDS, where rds_superuser installs the extensions an instance supports, the master creates a trusted
      * extension in a database another role owns. Terraform's PostgreSQL provider creates such a database from
      * template0, as a member of the owner only while it does, so the database gets Floci's functions when the
