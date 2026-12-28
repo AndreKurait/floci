@@ -46,7 +46,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::SES::EmailIdentity";
     private static final String CONFIGURATION_SET_TYPE = "AWS::SES::ConfigurationSet";
     private static final String DEFAULT_KEY_LENGTH = "RSA_2048_BIT";
-    private static final String MANAGED_TAGS_ATTR = "__FlociSesManagedTags";
+    static final String MANAGED_TAGS_ATTR = "__FlociSesManagedTags";
     private static final String UPDATE_SNAPSHOT_ATTR = "__FlociSesUpdateSnapshot";
     /** The configuration set tag keys the stack owns; the suffix makes a replacement revert restore it. */
     private static final String CONFIGURATION_SET_TAG_KEYS_ATTR = "__FlociSesConfigurationSetTagKeys";

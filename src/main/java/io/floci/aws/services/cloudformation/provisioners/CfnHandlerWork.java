@@ -692,10 +692,15 @@ public final class CfnHandlerWork {
     static void keepRecords(StackResource resource, String physicalId, Map<String, String> before) {
         Set<String> added = new TreeSet<>(resource.getAttributes().keySet());
         added.removeAll(before.keySet());
-        added.removeIf(key -> NEEDED_ATTRS.contains(key) || key.endsWith("TagKeys")
+        added.removeIf(key -> NEEDED_ATTRS.contains(key) || recordsTags(key)
                 || !key.startsWith("Floci") && ReplacementCleanup.restoredOnRevert(key));
         keepEarlier(resource, physicalId, before);
         keepRecords(resource, added, before);
+    }
+
+    /** Whether the attribute holds the tags that the stack gave the resource, or their keys. */
+    static boolean recordsTags(String attribute) {
+        return attribute.endsWith("TagKeys") || SesCfnProvisioner.MANAGED_TAGS_ATTR.equals(attribute);
     }
 
     private static void keepRecords(StackResource resource, Set<String> added, Map<String, String> before) {

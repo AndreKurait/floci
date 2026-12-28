@@ -571,7 +571,7 @@ public class CfnResourceDispatcher {
             // A tag that a skipped rollback left is still there, and the record has the update that changes the tags
             // take it, so it stays as well.
             before.forEach((key, value) -> {
-                if (key.endsWith("TagKeys")) {
+                if (CfnHandlerWork.recordsTags(key)) {
                     resource.getAttributes().put(key, value);
                 }
             });
