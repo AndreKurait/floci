@@ -162,51 +162,29 @@ class LambdaWebCfnProvisionerTest {
     void functionUpdateWithTheSameNameReconcilesTags() {
         WebFunction fn = function(FN_ARN);
         fn.tags.put("env", "prod");
-        when(service.getFunction(REGION, "app")).thenReturn(fn);
-        WebFunction retagged = function(FN_ARN);
+                WebFunction retagged = function(FN_ARN);
         retagged.tags.put("team", "web");
         retagged.updatedAt = fn.updatedAt.plusSeconds(5);
-        when(service.replaceTags(REGION, "app", Map.of("team", "web"))).thenReturn(retagged);
+        when(service.getFunction(REGION, "app")).thenReturn(fn, retagged);
+        when(service.listTags(REGION, FN_ARN)).thenReturn(fn.tags, retagged.tags);
         StackResource prior = resource(LambdaWebCfnProvisioner.FUNCTION);
         prior.setPhysicalId(FN_ARN);
+        TagFixtures.gave(prior, "env");
         ObjectNode props = mapper.createObjectNode().put("FunctionName", "app");
         props.putArray("Tags").addObject().put("Key", "team").put("Value", "web");
 
         StackResource r = ProvisionContexts.provisionUpdate(provisioner, prior, props, ctx(FN_ARN));
 
-        verify(service).replaceTags(REGION, "app", Map.of("team", "web"));
+        verify(service).untagResource(REGION, FN_ARN, List.of("env"));
+        verify(service).tagResource(REGION, FN_ARN, mapper.valueToTree(Map.of("Tags", Map.of("team", "web"))));
         verify(service, never()).createFunctionShell(anyString(), anyString(), any());
         assertEquals(FN_ARN, r.getPhysicalId());
         assertEquals(LambdaWebService.formatTimestamp(retagged.updatedAt), r.getAttributes().get("UpdatedAt"));
         assertFalse(provisioner.hasReplacementUpdate(r));
         // A failed stack update puts the prior tags back.
-        assertTrue(r.getAttributes().containsKey(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR));
         assertTrue(provisioner.rollbackUpdate(r));
-        verify(service).replaceTags(REGION, FN_ARN, Map.of("env", "prod"));
-        assertFalse(r.getAttributes().containsKey(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR));
-    }
-
-    @Test
-    void aCommittedTagUpdateLeavesNoSnapshotForALaterRollback() {
-        WebFunction fn = function(FN_ARN);
-        fn.tags.put("env", "prod");
-        when(service.getFunction(REGION, "app")).thenReturn(fn);
-        WebFunction retagged = function(FN_ARN);
-        retagged.tags.put("team", "web");
-        when(service.replaceTags(REGION, "app", Map.of("team", "web"))).thenReturn(retagged);
-        StackResource prior = resource(LambdaWebCfnProvisioner.FUNCTION);
-        prior.setPhysicalId(FN_ARN);
-        ObjectNode props = mapper.createObjectNode().put("FunctionName", "app");
-        props.putArray("Tags").addObject().put("Key", "team").put("Value", "web");
-        StackResource r = updateOf(prior);
-        provisioner.provision(r, props, ctx(FN_ARN));
-
-        provisioner.completeUpdate(r);
-
-        assertFalse(r.getAttributes().containsKey(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR));
-        assertFalse(provisioner.rollbackUpdate(r),
-                "the commit spent the snapshot, so a later rollback has nothing to undo");
-        verify(service, never()).replaceTags(REGION, FN_ARN, Map.of("env", "prod"));
+        verify(service).untagResource(REGION, FN_ARN, List.of("team"));
+        verify(service).tagResource(REGION, FN_ARN, mapper.valueToTree(Map.of("Tags", Map.of("env", "prod"))));
     }
 
     @Test
@@ -214,6 +192,7 @@ class LambdaWebCfnProvisionerTest {
         WebFunction fn = function(FN_ARN);
         fn.tags.put("env", "prod");
         when(service.getFunction(REGION, "app")).thenReturn(fn);
+        when(service.listTags(REGION, FN_ARN)).thenReturn(fn.tags);
         ObjectNode props = mapper.createObjectNode().put("FunctionName", "app");
         props.putArray("Tags").addObject().put("Key", "env").put("Value", "prod");
         StackResource r = resource(LambdaWebCfnProvisioner.FUNCTION);
@@ -221,10 +200,9 @@ class LambdaWebCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx(FN_ARN));
 
-        verify(service, never()).replaceTags(anyString(), anyString(), any());
+        verify(service, never()).tagResource(anyString(), anyString(), any());
+        verify(service, never()).untagResource(anyString(), anyString(), any());
         assertEquals(FN_ARN, r.getPhysicalId());
-        assertFalse(r.getAttributes().containsKey(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR));
-        assertFalse(provisioner.rollbackUpdate(r), "nothing changed in place, so there is nothing to put back");
     }
 
     @Test

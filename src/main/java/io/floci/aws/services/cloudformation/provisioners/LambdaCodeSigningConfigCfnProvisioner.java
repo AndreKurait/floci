@@ -12,8 +12,6 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -28,8 +26,6 @@ import java.util.Set;
 public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisioner {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    /** The tags an in-place update started from, kept apart from the config snapshot: tags live in their own store. */
-    private static final String PRIOR_TAGS_ATTR = "__FlociCodeSigningConfigPriorTags";
 
     private final LambdaCodeSigningConfigService configs;
     private final LambdaService lambdaService;
@@ -51,7 +47,6 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR);
-        r.getAttributes().remove(PRIOR_TAGS_ATTR);
         JsonNode properties = props == null ? MAPPER.missingNode() : props;
         Map<String, String> tags = ctx.resolveTags(properties, "Tags");
         String description = Objects.requireNonNullElse(ctx.resolveOptional(properties, "Description"), "");
@@ -73,13 +68,9 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
                 ? configs.withConfigLock(prior, () -> {
                     r.getAttributes().put(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR,
                             MAPPER.valueToTree(configs.get(ctx.region(), prior)).toString());
-                    r.getAttributes().put(PRIOR_TAGS_ATTR,
-                            MAPPER.valueToTree(listTags(prior)).toString());
                     CodeSigningConfig updated = ctx.changesTagsAlone(r) ? configs.get(ctx.region(), prior)
                             : configs.update(ctx.region(), prior, description, publishers, policies);
-                    if (!ctx.leavesTags(r)) {
-                        reconcileTags(prior, tags);
-                    }
+                    MovedTags.move(r, props, ctx, prior, this::tagCalls);
                     return updated;
                 })
                 : configs.create(ctx.region(), ctx.accountId(), description, publishers, policies, tags);
@@ -123,34 +114,15 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
         String region = AwsArnUtils.parse(arn).region();
         configs.withConfigLock(arn, () -> configs.update(region, arn, prior.getDescription(),
                 prior.getAllowedPublishers(), prior.getCodeSigningPolicies()));
-        JsonNode priorTags = CfnRollback.updateSnapshot(resource, PRIOR_TAGS_ATTR);
-        if (priorTags != null) {
-            Map<String, String> restored = new LinkedHashMap<>();
-            priorTags.properties().forEach(entry -> restored.put(entry.getKey(), entry.getValue().asString()));
-            reconcileTags(arn, restored);
-        }
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR);
-        resource.getAttributes().remove(PRIOR_TAGS_ATTR);
         return true;
     }
 
-    private Map<String, String> listTags(String arn) {
-        return configs.listTags(AwsArnUtils.parse(arn).accountId(), arn);
-    }
-
-    /**
-     * Drives the config's tags to {@code desired}, which is what CloudFormation does on update: a key
-     * the template drops is untagged, and a template with no {@code Tags} leaves the config untagged.
-     */
-    private void reconcileTags(String arn, Map<String, String> desired) {
+    private MovedTags.Calls tagCalls(String arn, String region) {
         String accountId = AwsArnUtils.parse(arn).accountId();
-        List<String> stale = ProvisionContext.staleTagKeys(configs.listTags(accountId, arn), desired);
-        if (!stale.isEmpty()) {
-            configs.untagResource(accountId, arn, stale);
-        }
-        if (!desired.isEmpty()) {
-            configs.tagResource(accountId, arn, desired);
-        }
+        return new MovedTags.Calls(() -> configs.listTags(accountId, arn),
+                keys -> configs.untagResource(accountId, arn, keys), tags -> configs.tagResource(accountId, arn, tags));
     }
 
     @Override

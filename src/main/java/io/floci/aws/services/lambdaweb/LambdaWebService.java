@@ -1426,14 +1426,6 @@ public class LambdaWebService implements Resettable, AccountPurgeable {
         }
     }
 
-    /** Sets the stored tags to exactly {@code desired}, for AWS::Lambda::WebFunction. */
-    public WebFunction replaceTags(String region, String functionNameOrArn, Map<String, String> desired) {
-        LambdaWebValidation validation = new LambdaWebValidation();
-        validateTagsShape(validation, "tags", desired);
-        validation.throwIfAny();
-        return writeTags(region, functionNameOrArn, desired, fn -> fn.tags = new LinkedHashMap<>(desired));
-    }
-
     private WebFunction writeTags(String region, String functionNameOrArn, Map<String, String> tags,
                                   Consumer<WebFunction> write) {
         requireValidTags(tags);

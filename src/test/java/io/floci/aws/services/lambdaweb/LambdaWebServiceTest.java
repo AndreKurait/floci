@@ -303,8 +303,6 @@ class LambdaWebServiceTest {
         assertEquals(tags, service.storedTags(ARN));
         assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, ARN, List.of("owner", "env")));
         assertEquals(tags, service.storedTags(ARN));
-        assertThrows(IllegalStateException.class, () -> service.replaceTags(REGION, "app", Map.of("other", "x")));
-        assertEquals(tags, service.storedTags(ARN));
         assertEquals(tags, service.listTags(REGION, ARN));
     }
 
