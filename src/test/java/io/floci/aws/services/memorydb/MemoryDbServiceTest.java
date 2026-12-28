@@ -237,9 +237,17 @@ class MemoryDbServiceTest {
         assertEquals(Map.of("team", "red"), service.listTags(aclArn));
 
         service.tagResource(userArn, Map.of("env", "dev"));
-        service.untagResource(aclArn, List.of("team"));
+        assertEquals(Map.of(), service.untagResource(aclArn, List.of("team")));
         assertEquals(Map.of("team", "red", "env", "dev"), service.listTags(userArn));
         assertEquals(Map.of(), service.listTags(aclArn));
+
+        AwsException absent = assertThrows(AwsException.class,
+                () -> service.untagResource(userArn, List.of("team", "absent")));
+        assertEquals("TagNotFoundFault", absent.jsonType());
+        assertEquals("Failing request. These tags are not present : absent", absent.getMessage());
+        assertEquals(400, absent.getHttpStatus());
+        assertEquals(Map.of("team", "red", "env", "dev"), service.listTags(userArn));
+        assertEquals(Map.of("env", "dev"), service.untagResource(userArn, List.of("team")));
     }
 
     @Test
