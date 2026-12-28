@@ -121,6 +121,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -1966,10 +1967,15 @@ public class Ec2QueryHandler {
                     .elem("name", "reachability").elem("status", "passed")
                     .end("item").end("details")
                     .end("systemStatus")
-                    .start("instanceStatus")
-                    .elem("status", "ok")
-                    .start("details").start("item")
-                    .elem("name", "reachability").elem("status", "passed")
+                    .start("instanceStatus");
+            Instant impairedSince = service.statusCheckFailure(inst.getInstanceId())
+                    .map(Ec2InstanceStatusChecks.Failure::since).orElse(null);
+            xml.elem("status", impairedSince == null ? "ok" : "impaired")
+                    .start("details").start("item");
+            if (impairedSince != null) {
+                xml.elem("impairedSince", impairedSince.truncatedTo(ChronoUnit.MILLIS).toString());
+            }
+            xml.elem("name", "reachability").elem("status", impairedSince == null ? "passed" : "failed")
                     .end("item").end("details")
                     .end("instanceStatus")
                     .end("item");

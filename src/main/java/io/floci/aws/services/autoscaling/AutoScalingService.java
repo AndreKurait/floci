@@ -81,6 +81,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.ToIntFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -98,6 +99,8 @@ public class AutoScalingService implements PassedRoleLookup {
     /** How long a request waits for its instances at most: less than an SDK waits for an answer. */
     private static final Duration INSTANCES_WAIT = Duration.ofSeconds(25);
     private static final Duration INSTANCES_POLL = Duration.ofMillis(50);
+    /** The status checks, one a minute, that an instance fails in a row before its group replaces it. */
+    private static final int FAILED_STATUS_CHECKS = 3;
 
     private static final Set<String> DETACHABLE_STATES = Set.of("InService", "Standby", "Pending:Retained",
             "Terminating:Retained", "Warmed:Pending:Retained", "Warmed:Terminating:Retained");
@@ -1645,7 +1648,10 @@ public class AutoScalingService implements PassedRoleLookup {
                     .findFirst()
                     .filter(instance -> "Healthy".equals(healthStatus) || !shouldRespectGracePeriod
                             || !inGracePeriod(asg, instance))
-                    .ifPresentOrElse(instance -> instance.setHealthStatus(healthStatus),
+                    .ifPresentOrElse(instance -> {
+                                instance.setHealthStatus(healthStatus);
+                                instance.setUnhealthyCause(null);
+                            },
                             () -> LOG.debugv("ASG {0}: {1} is not marked as unhealthy within its grace period of {2} s",
                                     asg.getAutoScalingGroupName(), instanceId, asg.getHealthCheckGracePeriod()));
         });
@@ -1662,6 +1668,32 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /**
+     * Marks members in service whose EC2 status checks fail as unhealthy. AWS "waits a few minutes" before it does so,
+     * without a number; here that is {@link #FAILED_STATUS_CHECKS} checks in a row. As on AWS, a member has its grace
+     * period, a suspended HealthCheck process keeps all, and a group replaces one member or a tenth of its capacity
+     * at a time.
+     *
+     * @param failedChecks the failed status checks in a row of an instance
+     */
+    void markImpairedInstances(AutoScalingGroup asg, ToIntFunction<String> failedChecks) {
+        if (asg.getSuspendedProcesses().contains("HealthCheck")) {
+            return;
+        }
+        List<AsgInstance> healthy = asg.getInstances().stream()
+                .filter(instance -> "InService".equals(instance.getLifecycleState())
+                        && !"Unhealthy".equals(instance.getHealthStatus())).toList();
+        List<AsgInstance> impaired = healthy.stream()
+                .filter(instance -> failedChecks.applyAsInt(instance.getInstanceId()) >= FAILED_STATUS_CHECKS).toList();
+        int missing = Math.max(0, asg.getDesiredCapacity() - healthy.size());
+        impaired.stream().filter(instance -> !inGracePeriod(asg, instance))
+                .limit(Math.max(0, Math.max(1, asg.getDesiredCapacity() / 10) - missing))
+                .forEach(instance -> {
+                    instance.setHealthStatus("Unhealthy");
+                    instance.setUnhealthyCause("an EC2 instance status check failure");
+                });
+    }
+
+    /**
      * Selects every member in service that is marked as unhealthy for termination, so that the group replaces it. As on
      * AWS, only a suspended ReplaceUnhealthy or Terminate process keeps it, until the process is resumed. Protection
      * from scale-in does not, and a suspended HealthCheck process only stops the checks that would mark a member.
@@ -1674,7 +1706,8 @@ public class AutoScalingService implements PassedRoleLookup {
             if ("InService".equals(instance.getLifecycleState()) && "Unhealthy".equals(instance.getHealthStatus())) {
                 selectForTermination(asg, instance);
                 recordTermination(asg, instance, "At " + clock.instant().truncatedTo(ChronoUnit.SECONDS)
-                        + " an instance was taken out of service in response to a user health-check.");
+                        + " an instance was taken out of service in response to "
+                        + Objects.requireNonNullElse(instance.getUnhealthyCause(), "a user health-check") + ".");
             }
         }
     }

@@ -19,6 +19,7 @@ import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.EbsKeyUser;
 import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
+import io.floci.aws.services.ec2.Ec2InstanceStatusChecks;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
@@ -243,6 +244,8 @@ public class AutoScalingReconciler {
         asgService.reconcileIfPresent(asg, () -> {
             settleStandbyMoves(asg);
             asgService.settleLaunchLifecycleActions(asg, clock.instant());
+            asgService.markImpairedInstances(asg, instanceId -> ec2Service.statusCheckFailure(instanceId)
+                    .map(Ec2InstanceStatusChecks.Failure::inARow).orElse(0));
             asgService.selectUnhealthyInstances(asg);
             removeTerminatingInstances(asg);
             removeStaleInstances(asg);
