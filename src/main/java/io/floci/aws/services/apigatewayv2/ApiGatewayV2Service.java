@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -146,8 +147,8 @@ public class ApiGatewayV2Service {
         api.setDescription(description);
         api.setApiKeySelectionExpression(apiKeySelectionExpression);
         api.setVersion((String) request.get("version"));
-        api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
-        api.setDisableSchemaValidation(booleanValue(request.get("disableSchemaValidation")));
+        api.setDisableExecuteApiEndpoint(booleanValue(request, "disableExecuteApiEndpoint"));
+        api.setDisableSchemaValidation(booleanValue(request, "disableSchemaValidation"));
         api.setIpAddressType(ipAddressType(request));
 
         api.setApiEndpoint(apiEndpointFormatter.format(api.getApiId(), region, "WEBSOCKET".equals(protocolType)));
@@ -383,10 +384,10 @@ public class ApiGatewayV2Service {
         }
         if (request.containsKey("disableExecuteApiEndpoint")
                 && request.get("disableExecuteApiEndpoint") != null) {
-            api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
+            api.setDisableExecuteApiEndpoint(booleanValue(request, "disableExecuteApiEndpoint"));
         }
         if (request.get("disableSchemaValidation") != null) {
-            api.setDisableSchemaValidation(booleanValue(request.get("disableSchemaValidation")));
+            api.setDisableSchemaValidation(booleanValue(request, "disableSchemaValidation"));
         }
         if (ipAddressType != null) {
             api.setIpAddressType(ipAddressType);
@@ -428,8 +429,23 @@ public class ApiGatewayV2Service {
         return (String) value;
     }
 
-    private static boolean booleanValue(Object value) {
-        return value != null && Boolean.parseBoolean(String.valueOf(value));
+    /**
+     * The boolean {@code member} holds, false where it is left out or blank: a JSON boolean, or a string naming one as
+     * IAM reads it for the member's condition key ({@link JsonBooleanCoercion#named}). Any other value is refused, as
+     * for a REST API: the key holds nothing for it, so no policy has decided what it would set.
+     */
+    private static boolean booleanValue(Map<String, Object> request, String member) {
+        Object value = request.get(member);
+        if (value == null || value instanceof String text && text.isBlank()) {
+            return false;
+        }
+        Boolean named = value instanceof Boolean given ? given
+                : value instanceof String text ? JsonBooleanCoercion.named(text) : null;
+        if (named == null) {
+            throw new AwsException("BadRequestException", "Invalid value for " + member + ": expected true or false.",
+                    400);
+        }
+        return named;
     }
 
     private static Api.Cors toCors(Map<String, Object> m) {
@@ -772,7 +788,7 @@ public class ApiGatewayV2Service {
      */
     private static void setRequestSettings(Route route, Map<String, Object> request) {
         if (request.get("apiKeyRequired") != null) {
-            route.setApiKeyRequired(booleanValue(request.get("apiKeyRequired")));
+            route.setApiKeyRequired(booleanValue(request, "apiKeyRequired"));
         }
         if (request.get("modelSelectionExpression") != null) {
             route.setModelSelectionExpression(String.valueOf(request.get("modelSelectionExpression")));

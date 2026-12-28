@@ -703,6 +703,15 @@ class IamConditionContextResolverTest {
                 resolver.resolve("kms", "kms:Encrypt", request));
     }
 
+    /** A blank value is none, so a key with a value of its own for a request without the member holds that one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"authorizationType\":null}", "{\"authorizationType\":\"\"}",
+            "{\"authorizationType\":\" \"}"})
+    void aMethodWithABlankAuthorizationTypeIsCheckedAsAnOpenOne(String body) {
+        assertEquals(List.of("NONE"), IamConditionContextResolver.requestConditionsOfBody("apigateway:PutMethod",
+                json(body), null).get("apigateway:Request/RouteAuthorizationType"));
+    }
+
     /**
      * MemoryDB's keys hold what the Service Authorization Reference's rows say: {@code memorydb:TLSEnabled} "the
      * TLSEnabled parameter present in the request or defaults to true value if parameter is not present", so true on

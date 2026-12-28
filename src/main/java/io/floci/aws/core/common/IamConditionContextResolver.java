@@ -2580,9 +2580,9 @@ public class IamConditionContextResolver {
         };
         // A member is carried where the request holds a value of it, one its service refuses as no boolean included, so
         // a key's default is not taken in its place ("if parameter is not present").
-        Predicate<String> carried = member -> !formattedValues(entry, member, values).isEmpty()
+        Predicate<String> carried = member -> holdsValue(formattedValues(entry, member, values))
                 || routed == null && !unselected.contains(member) && !otherApis.contains(member)
-                && !raw.apply(member).isEmpty();
+                && holdsValue(raw.apply(member));
         String region = requestRegion();
         Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
                 entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
@@ -2614,8 +2614,8 @@ public class IamConditionContextResolver {
                     : memberValues(element, member.substring(field.length()),
                             "boolean".equals(RequestConditionKeys.type(entry, member)), JSON_DOCUMENTS);
             Predicate<String> ownCarried = member -> !member.startsWith(field) ? carried.test(member)
-                    : !formattedValues(entry, member, own).isEmpty() || !unselected.contains(member)
-                    && !memberValues(element, member.substring(field.length()), false, JSON_DOCUMENTS).isEmpty();
+                    : holdsValue(formattedValues(entry, member, own)) || !unselected.contains(member)
+                    && holdsValue(memberValues(element, member.substring(field.length()), false, JSON_DOCUMENTS));
             // An entry giving none of the keys (no Source and no DetailType) is read as giving none of them.
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
                     filled, has, named, found, spelling, ownCarried), Map.of()));
@@ -3104,7 +3104,16 @@ public class IamConditionContextResolver {
                                                                ValueArns valueArns,
                                                                RequestConditionSpelling spelling) {
         return requestConditions(action, values, filled, has, resourceArns, valueArns, spelling,
-                member -> !values.apply(member).isEmpty());
+                member -> holdsValue(values.apply(member)));
+    }
+
+    /**
+     * Whether one of {@code values} is a value a key could hold. A blank one is none, as {@link #addConditions} gives a
+     * key none: a PutMethod with a blank {@code authorizationType} makes the open method one without it makes, so
+     * {@code apigateway:Request/RouteAuthorizationType} is {@code NONE} for both.
+     */
+    private static boolean holdsValue(List<String> values) {
+        return values.stream().anyMatch(value -> value != null && !value.isBlank());
     }
 
     /**

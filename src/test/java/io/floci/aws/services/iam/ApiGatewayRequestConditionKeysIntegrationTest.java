@@ -280,6 +280,28 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         send(user, "PATCH", api, patch(replace("/securityPolicy", "TLS_1_2"))).statusCode(200);
     }
 
+    /**
+     * An HTTP API's default endpoint is on or off as the key said it would be: a text is read as the key reads it, and
+     * a value the key holds nothing for, which passes a Deny on {@code false}, is refused.
+     */
+    @Test
+    void anHttpApiHasItsDefaultEndpointOnlyAsTheKeySaidIt() {
+        String user = user("apigw-keys-v2-endpoint");
+        policy(user, allow("apigateway:POST") + "," + denyWhen("apigateway:POST", "Bool",
+                "apigateway:Request/DisableExecuteApiEndpoint", "false"));
+        String api = "{\"name\":\"" + name() + "\",\"protocolType\":\"HTTP\"%s}";
+
+        refused(send(user, "POST", "/v2/apis", api.formatted("")));
+        refused(send(user, "POST", "/v2/apis", api.formatted(",\"disableExecuteApiEndpoint\":\"\"")));
+        refused(send(user, "POST", "/v2/apis", api.formatted(",\"disableExecuteApiEndpoint\":\"no\"")));
+        for (String value : List.of("0", "1", "\"maybe\"")) {
+            send(user, "POST", "/v2/apis", api.formatted(",\"disableExecuteApiEndpoint\":" + value))
+                    .statusCode(400).body(containsString("disableExecuteApiEndpoint: expected true or false"));
+        }
+        created(send(user, "POST", "/v2/apis", api.formatted(",\"disableExecuteApiEndpoint\":\"yes\""))
+                .body("disableExecuteApiEndpoint", equalTo(true)), "/v2/apis/", "apiId");
+    }
+
     @Test
     void aRestApiIsUpdatedToHaveItsDefaultEndpointOnlyByWhoMayGiveItThat() {
         String user = user("apigw-keys-update");
@@ -306,9 +328,12 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
         String method = "/restapis/" + restApiId + "/resources/" + rootId + "/methods/GET";
         refused(send(user, "PUT", method, "{\"authorizationType\":\"NONE\"}"));
         refused(send(user, "PUT", method, "{}"));
+        // A blank type makes the open method that none makes, so the key is NONE for it too.
+        refused(send(user, "PUT", method, "{\"authorizationType\":\"\"}"));
         send(user, "PUT", method, "{\"authorizationType\":\"AWS_IAM\"}").statusCode(201);
         refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"NONE\"}"));
         refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\"}"));
+        refused(send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"\"}"));
         send(user, "POST", routes, "{\"routeKey\":\"GET /a\",\"authorizationType\":\"AWS_IAM\"}").statusCode(201);
     }
 
