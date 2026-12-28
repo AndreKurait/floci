@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.s3.model.BucketCannedACL;
 import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
 import software.amazon.awssdk.services.s3.model.ExpirationStatus;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
+import software.amazon.awssdk.services.s3.model.Tag;
 
 import java.util.List;
 import java.util.Map;
@@ -63,8 +64,10 @@ class CloudFormationUnchangedSettingsIamIntegrationTest extends CloudFormationEn
                         filter.prefix("")).expiration(expiration -> expiration.days(90)))));
         s3.putBucketAccelerateConfiguration(request -> request.bucket(name)
                 .accelerateConfiguration(accelerate -> accelerate.status(BucketAccelerateStatus.SUSPENDED)));
-        s3.putBucketTagging(request -> request.bucket(name)
-                .tagging(tagging -> tagging.tagSet(tag -> tag.key("team").value("blue"))));
+        // PutBucketTagging writes the whole set, so it has to give back the tags that CloudFormation gave the bucket.
+        List<Tag> tags = s3.getBucketTagging(request -> request.bucket(name)).tagSet().stream()
+                .map(tag -> "team".equals(tag.key()) ? tag.toBuilder().value("blue").build() : tag).toList();
+        s3.putBucketTagging(request -> request.bucket(name).tagging(tagging -> tagging.tagSet(tags)));
         s3.putBucketCors(request -> request.bucket(name).corsConfiguration(cors -> cors.corsRules(rule ->
                 rule.allowedMethods("GET").allowedOrigins("https://example.com"))));
         s3.deleteBucketMetricsConfiguration(request -> request.bucket(name).id("all"));
