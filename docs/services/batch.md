@@ -96,13 +96,15 @@ A job queue's `jobStateTimeLimitActions` do not end a job that waits.
 
 ## Image pulls under IAM enforcement
 
-With IAM enforcement on, a job whose image is in a private ECR repository pulls it with the role AWS Batch pulls
-with, fixed when the job is submitted: the container's `executionRoleArn` for a Fargate job (each node range's own
-for a multi-node job) and the single role of the instance profile named by the `instanceRole` of the job queue's first
-compute environment that names one for an EC2 job. The role must trust the service (`ecs-tasks.amazonaws.com` or
-`ec2.amazonaws.com`), and the role's ECR permissions and the repository policy are evaluated for the pull. A job whose
-role is missing or cannot be resolved fails with `AccessDeniedException` naming what is missing, and its image is not
-taken from the local image cache. Images outside ECR are unaffected.
+With IAM enforcement on, a job whose image is in a private ECR repository pulls it with the role AWS Batch pulls with,
+fixed when the job is submitted: the container's `executionRoleArn` for a Fargate job (each node range's own for a
+multi-node job) and the single role of the instance profile named by the `instanceRole` of the job queue's first compute
+environment that names one for an EC2 job. The role must trust the service (`ecs-tasks.amazonaws.com` or
+`ec2.amazonaws.com`), and the role's ECR permissions and the repository policy are evaluated for the pull. For
+`ecs-tasks.amazonaws.com`, the `aws:SourceArn` of the trust policy is `arn:aws:ecs:<region>:<account-id>:*`, as for the
+[job role](#job-role); so it is where the execution role writes the job's log or reads its secrets. A job whose role is
+missing or cannot be resolved fails with `AccessDeniedException` naming what is missing, and its image is not taken from
+the local image cache. Images outside ECR are unaffected.
 
 ## Job logs under IAM enforcement
 
@@ -142,6 +144,7 @@ as ECS gives them to a task's container:
   attempt's container; it can be mounted at one path. EFS and S3 Files volumes are not mounted.
 - `privileged`.
 - [`secrets`](#job-secrets), as environment variables.
+- [`jobRoleArn`](#job-role), whose credentials the container gets.
 - [`logConfiguration`](#job-logs) of the `awslogs` driver.
 
 `repositoryCredentials`, the options of other log drivers and `secretOptions` are returned but not applied.
@@ -157,6 +160,22 @@ What reaches the Docker host fails the job, with the reason in its container's `
 
 The settings of ECS with the same names do not apply to jobs. In `immediate` mode no container runs, and nothing is
 refused.
+
+### Job role
+
+In `docker` mode, the container of a job with a `jobRoleArn` (each node's, for a multi-node job) calls AWS as that role,
+in the job's account, [as a task of Amazon ECS does](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html):
+`GetCallerIdentity` answers `assumed-role/<role-name>/<job-id>`. The AWS SDKs and the AWS CLI read the credentials from
+the endpoint that `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` names, and renew them there. Where the container's Docker
+network cannot serve the endpoint, as on the default bridge, the container gets them as `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, which are not renewed. They end with the attempt. Keys that the job sets
+in its own environment are used instead.
+
+With IAM enforcement on, the role must exist in the job's account and let `ecs-tasks.amazonaws.com` assume it. The
+`aws:SourceArn` of its trust policy is `arn:aws:ecs:<region>:<account-id>:*`, as the ECS guide has it. Otherwise the job
+fails before its container starts, with "ECS was unable to assume the role ..." as its `statusReason`. With enforcement
+off the trust policy is not evaluated, and a job whose role does not exist runs as before, with the placeholder keys
+that a job without a role gets.
 
 ### Job secrets
 
@@ -211,9 +230,15 @@ Supported `SubmitJob` fields:
 - `timeout.attemptDurationSeconds`
 - `retryStrategy.attempts`, [`retryStrategy.evaluateOnExit`](#retries)
 - `consumableResourcePropertiesOverride`
+- [`dependsOn`](#job-dependencies)
+- `shareIdentifier`, `schedulingPriorityOverride`, `propagateTags`
 - `tags`
 
-`containerOverrides.command` replaces the job-definition command. Command entries like `Ref::inputKey` are resolved from the merged parameter map before execution. Submit-time environment overrides merge over job-definition environment variables, and a resource requirement replaces the job definition's of the same type. `dependsOn` (job dependencies) is not supported.
+`containerOverrides.command` replaces the job-definition command. Command entries like `Ref::inputKey` are resolved from the merged parameter map before execution. Submit-time environment overrides merge over job-definition environment variables, and a resource requirement replaces the job definition's of the same type.
+
+As [AWS's page](https://docs.aws.amazon.com/batch/latest/APIReference/API_SubmitJob.html) says, a job for a queue with a
+scheduling policy must have a `shareIdentifier`, and one for another queue can't. `ListJobs` finds jobs by it with the
+`SHARE_IDENTIFIER` filter. Shares, priorities and `propagateTags` are returned and have no effect in Floci.
 
 Jobs move through these local statuses:
 
@@ -240,10 +265,30 @@ its start when it ends with `*`. In `docker` mode the conditions see:
 
 `onReason` `*` also matches an attempt without a reason. `DescribeJobs` returns the same values for each attempt.
 
+### Job dependencies
+
+A job with `dependsOn` stays `PENDING` until the jobs it names have succeeded, and fails as soon as one of them has
+failed, [as on AWS](https://docs.aws.amazon.com/batch/latest/userguide/job_dependencies.html). A dependency that is
+retried has failed only after its last attempt, and one on an array job ends with the last of its children.
+
+[For array jobs](https://docs.aws.amazon.com/batch/latest/userguide/array_jobs.html), `"type": "SEQUENTIAL"` without a
+`jobId` runs the children one after the other, and `"type": "N_TO_N"` with one has each child wait for the child with
+its index. Where one child fails, those that wait for it fail too.
+
+AWS's pages leave these open, and Floci does this:
+
+- A `jobId` that names no job of the account and Region is refused with `ClientException`, and so is an `N_TO_N`
+  dependency on a job that is no array or has fewer children.
+- `SEQUENTIAL` with a `jobId` is a dependency on that job, as without a type.
+- The `statusReason` of a job that fails with a dependency is "Dependent Job failed".
+- `DescribeJobs` returns the `dependsOn` of the request for the children of an array too.
+
 ## Job Control
 
 `CancelJob` accepts jobs in `SUBMITTED`, `PENDING`, or `RUNNABLE` and moves them to `FAILED` with
-the requested reason. Jobs that already reached `STARTING` or `RUNNING` are left unchanged, matching
+the requested reason. A job that is `PENDING` for its [dependencies](#job-dependencies) moves there once all of them
+have ended, as [on AWS](https://docs.aws.amazon.com/batch/latest/APIReference/API_CancelJob.html), and does not run;
+until then `isCancelled` or `isTerminated` shows that the request was accepted. Jobs that already reached `STARTING` or `RUNNING` are left unchanged, matching
 AWS behavior. `TerminateJob` moves any nonterminal job to `FAILED`; in Docker mode it also stops and
 removes the running container. Both operations are idempotent for terminal jobs and require `jobId`
 and `reason`.
@@ -276,7 +321,9 @@ normally runs to completion, while `TerminateJob` stops all running nodes. A nat
 does not yet preempt the remaining nodes (see Limitations). `DescribeJobs`/queue-level `ListJobs`
 return one entry for the whole
 job (with `nodeProperties`, no per-node `container`); pass `multiNodeJobId` to `ListJobs` for a
-one-entry-per-node breakdown with each node's own `container` and `nodeProperties.nodeIndex`.
+one-entry-per-node breakdown with each node's own `container` and `nodeProperties.nodeIndex`. A node's `jobId` is
+`<job-id>#<index>`, [which `DescribeJobs` takes](https://docs.aws.amazon.com/batch/latest/userguide/multi-node-parallel-jobs.html)
+to return that node's `container` and `nodeDetails`.
 Use `maxResults` and `nextToken` to page this breakdown, with up to 1,000 nodes per page.
 The final page omits `nextToken`.
 `containerOverrides` and array jobs are not supported on MNP job definitions; use `nodeOverrides`
@@ -347,11 +394,10 @@ Fargate declarations, log configuration and ephemeral storage are accepted as me
   `SerializationException`.
 - A `SubmitJob` request is checked on the consumable resources it names itself, not on those of its job definition,
   which `RegisterJobDefinition` was checked on.
-- A job's `jobRoleArn` is not vended: with IAM enforcement on, a job's container gets no AWS credentials from Floci
+- With IAM enforcement on, the container of a job without a `jobRoleArn` gets no AWS credentials from Floci
   (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 - Security groups are not enforced, and only `docker` mode places jobs on their VPC's network.
 - No AWS-faithful capacity scheduling.
-- No job dependencies (`dependsOn`).
 - EventBridge input transformers work through the existing EventBridge target input path; full Batch-specific input-transformer parity is not implemented.
 - An MNP job does not finish the instant its main node exits. AWS stops the job (and its remaining
   child nodes) as soon as the main node exits; Floci instead waits for every node's container to

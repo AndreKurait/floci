@@ -645,6 +645,39 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(policy, "AWS::ApiGatewayV2::Route", route.formatted(signed)));
     }
 
+    /** ECS Exec is off for a service that leaves it out, and its key says so, as for a direct CreateService. */
+    @Test
+    void aServiceIsMadeWithTheKeyOfEcsExecAlsoWhereItLeavesItOut() {
+        String condition = """
+                {"Effect": "%s", "Action": "ecs:CreateService", "Resource": "*",
+                 "Condition": {"StringEquals": {"ecs:enable-execute-command": "false"}}}""";
+        String allowed = condition.formatted("Allow");
+        String denied = statement("Allow", "*") + "," + condition.formatted("Deny");
+        String service = "{\"Cluster\": \"prod\", \"ServiceName\": \"orders\"%s}";
+        String on = service.formatted(", \"EnableExecuteCommand\": true");
+        String type = "AWS::ECS::Service";
+
+        for (String off : List.of("", ", \"EnableExecuteCommand\": false")) {
+            assertDoesNotThrow(() -> create(allowed, type, service.formatted(off)));
+            assertRefused(() -> create(denied, type, service.formatted(off)));
+        }
+        assertRefused(() -> create(allowed, type, on));
+        assertDoesNotThrow(() -> create(denied, type, on));
+    }
+
+    @Test
+    void aClusterIsMadeWithTheKeyOfItsEphemeralStorage() {
+        String allowed = """
+                {"Effect": "Allow", "Action": "ecs:CreateCluster", "Resource": "*",
+                 "Condition": {"StringEquals": {"ecs:fargate-ephemeral-storage-kms-key": "a1b2"}}}""";
+        String cluster = "{\"ClusterName\": \"prod\", \"Configuration\": {\"ManagedStorageConfiguration\": "
+                + "{\"FargateEphemeralStorageKmsKeyId\": \"%s\"}}}";
+
+        assertDoesNotThrow(() -> create(allowed, "AWS::ECS::Cluster", cluster.formatted("a1b2")));
+        assertRefused(() -> create(allowed, "AWS::ECS::Cluster", cluster.formatted("c3d4")));
+        assertRefused(() -> create(allowed, "AWS::ECS::Cluster", "{\"ClusterName\": \"prod\"}"));
+    }
+
     /** The policies the AWS WAF guide gives: only the web ACL is named, and an API's own action on it lets it go. */
     @Test
     void anAssociationNeedsWhatTheGuidesPoliciesGive() {

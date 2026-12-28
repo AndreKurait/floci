@@ -23,10 +23,10 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Mints, rotates, and revokes the IAM sessions vended through the container credentials endpoint
- * ({@code AWS_CONTAINER_CREDENTIALS_RELATIVE_URI}), for an ECS task's role and for a CodeBuild
- * build's service role alike. Modeled on {@code Ec2InstanceCredentials}: unlike a persisted STS
- * session, such a credential is owned by one exact workload, a task or a build, keyed by its ARN,
- * and cannot outlive it or a Floci restart.
+ * ({@code AWS_CONTAINER_CREDENTIALS_RELATIVE_URI}), for an ECS task's role, a CodeBuild build's
+ * service role and a Batch job's role alike. Modeled on {@code Ec2InstanceCredentials}: unlike a
+ * persisted STS session, such a credential is owned by one exact workload, a task, a build or an
+ * attempt of a job, keyed by its ARN, and cannot outlive it or a Floci restart.
  *
  * <p>A workload issued its sessions with a renewal check has each session after its first minted only while the check
  * holds, as a service that assumes the role again for each session is refused the next one once the role's trust no

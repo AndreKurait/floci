@@ -2254,17 +2254,24 @@ def test_a_create_does_not_make_what_it_may_make_its_own_from():
     named = [dict(source, made=True), scope]
     pool = {"type": "ipam-pool", "fill": {}, "made": True}
 
-    def models(name: str, *required: str) -> dict[str, dict]:
-        return {"ec2": {"operations": {name: {"input": {"shape": "Request"}}}, "shapes": {"Request": {
-            "type": "structure", "required": list(required), "members": {"SourceIpamPoolId": {"shape": "String"}}}}}}
+    def models(answered: str, *required: str) -> dict[str, dict]:
+        text = {"shape": "String"}
+        return {"ec2": {"metadata": {"protocol": "ec2"}, "operations": {
+            "CreateIpamPool": {"input": {"shape": "Request"}, "output": {"shape": "Result"}}}, "shapes": {
+                "String": {"type": "string"},
+                "Request": {"type": "structure", "required": list(required), "members": {"SourceIpamPoolId": text}},
+                "Result": {"type": "structure", "members": {"IpamPool": {"shape": "IpamPool"}}},
+                "IpamPool": {"type": "structure", "members": {"SourceIpamPoolId": text, answered: text}}}}}
+
+    def required_made(kinds: set[str], models: dict[str, dict]) -> list[dict]:
+        return r.with_required_made(named, "ec2:CreateIpamPool", kinds, models)
 
     kinds = {"ipam-pool", "ipam-scope"}
-    of_pool = models("CreateIpamPool", "IpamScopeId")
-    assert r.with_required_made(named, "ec2:CreateIpamPool", kinds, of_pool) == [source, scope, pool]
-    # The reference requires no pool, every request names the source, or the operation copies what it names.
-    assert r.with_required_made(named, "ec2:CreateIpamPool", {"ipam-scope"}, of_pool) == named
-    assert r.with_required_made(named, "ec2:CreateIpamPool", kinds, models("CreateIpamPool", "SourceIpamPoolId")) == named
-    assert r.with_required_made(named, "ec2:CopyIpamPool", kinds, models("CopyIpamPool")) == named
+    assert required_made(kinds, models("IpamPoolId")) == [source, scope, pool]
+    # The reference requires no pool, every request names the source, or the answer gives no other pool.
+    assert required_made({"ipam-scope"}, models("IpamPoolId")) == named
+    assert required_made(kinds, models("IpamPoolId", "SourceIpamPoolId")) == named
+    assert required_made(kinds, models("State")) == named
 
 
 def test_the_vendored_table_checks_a_new_ipam_pool_beside_its_source():

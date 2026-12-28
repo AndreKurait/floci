@@ -9015,7 +9015,7 @@ def with_required_made(resources: list[dict], operation: str, required: set[str]
     name = operation.split(":", 1)[1]
     if not CREATING_RE.match(name):
         return resources
-    sources = [name.startswith("Create") and names_source(resource, name, models or {}) for resource in resources]
+    sources = [names_source(resource, name, models or {}) for resource in resources]
     named = {kind for resource, source in zip(resources, sources) if not source for kind in _kinds(resource)}
     return [{key: value for key, value in resource.items() if key != "made"} if source and required - named
             else resource for resource, source in zip(resources, sources)] \
@@ -9023,13 +9023,15 @@ def with_required_made(resources: list[dict], operation: str, required: set[str]
 
 
 def names_source(resource: dict, name: str, models: dict[str, dict]) -> bool:
-    """Whether the resource is named by the variable of its own type after the word `Source`, by a member that the
-    request of the operation of that name may leave out: `SourceIpamPoolId`. Which of the two a type required once is
-    where every request names a source isn't said: CreateCapacityReservationBySplitting's."""
-    optional = {member for model in models.values() if "input" in model["operations"].get(name, {})
-                for shape in [model["shapes"][model["operations"][name]["input"]["shape"]]]
-                for member in set(shape.get("members", {})) - set(shape.get("required", []))}
-    return any(member == f"Source{variable}" and member in optional
+    """Whether a member that the request of the operation of that name may leave out names the resource, while its
+    answer gives another by the variable of the type's ARN: CreateIpamPool takes a `SourceIpamPoolId` and answers the
+    `IpamPoolId` of the pool it made."""
+    answered = {member for model in models.values() if "output" in model["operations"].get(name, {})
+                for shape in reached([model["operations"][name]["output"]["shape"]],
+                                     lambda shape, shapes=model["shapes"]: referred(shapes[shape]))
+                for member in model["shapes"][shape].get("members", {})}
+    optional = optional_members(models, name)
+    return any(member != variable and member in optional and variable in answered
                for variable, member in resource.get("fill", {}).items())
 
 

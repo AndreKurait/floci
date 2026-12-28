@@ -448,6 +448,13 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Drops what {@link #rollbackUpdate} undoes the last update of the resource from. That one is done, and what it set
+     * is not taken back by the rollback of a later one. What is still owed a delete stays.
+     */
+    default void forgetUndo(StackResource resource) {
+    }
+
+    /**
      * Ends the resource's part of an update that another resource failed and that stays as it is. Nothing it replaced
      * is deleted, as the stack may still go back to that: the next update that gets through owes the delete, or the
      * stack's delete does. The default is for a record that {@link #clearUpdate} leaves with what is still owed.

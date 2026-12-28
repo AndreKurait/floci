@@ -1443,7 +1443,8 @@
       "ecs:propagate-tags"
     ],
     "ecs:CreateCluster": [
-      "ecs:capacity-provider"
+      "ecs:capacity-provider",
+      "ecs:fargate-ephemeral-storage-kms-key"
     ],
     "ecs:CreateDaemon": [
       "ecs:enable-ecs-managed-tags",
@@ -1451,9 +1452,11 @@
       "ecs:propagate-tags"
     ],
     "ecs:CreateExpressGatewayService": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:subnet"
     ],
     "ecs:CreateGateway": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:propagate-tags"
     ],
     "ecs:CreateService": [
@@ -1538,6 +1541,9 @@
       "ecs:instance-metadata-tags-propagation",
       "ecs:propagate-tags"
     ],
+    "ecs:UpdateCluster": [
+      "ecs:fargate-ephemeral-storage-kms-key"
+    ],
     "ecs:UpdateContainerAgent": [
       "ecs:cluster"
     ],
@@ -1550,9 +1556,11 @@
       "ecs:propagate-tags"
     ],
     "ecs:UpdateExpressGatewayService": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:subnet"
     ],
     "ecs:UpdateGateway": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:propagate-tags"
     ],
     "ecs:UpdateService": [
@@ -4980,17 +4988,27 @@
     "sts:AssumeRoleWithWebIdentity": [
       "sts:SourceIdentity"
     ],
+    "sts:AssumeRoot": [
+      "sts:TaskPolicyArn"
+    ],
     "sts:GetScopedCredentials": [
       "sts:DurationSeconds"
     ],
     "sts:GetWebIdentityToken": [
       "sts:DurationSeconds",
+      "sts:IdentityTokenAudience",
+      "sts:IdentityTokenScope",
       "sts:SigningAlgorithm",
       "sts:SubjectMode",
       "sts:TokenType"
     ],
     "sts:SetSourceIdentity": [
       "sts:SourceIdentity"
+    ],
+    "sts:SetWebIdentityTokenScope": [
+      "sts:IdentityTokenAudience",
+      "sts:IdentityTokenScope",
+      "sts:SubjectMode"
     ],
     "swf:RegisterActivityType": [
       "swf:version"
@@ -6352,6 +6370,9 @@
     "ecs:enable-execute-command": [
       "String"
     ],
+    "ecs:fargate-ephemeral-storage-kms-key": [
+      "String"
+    ],
     "ecs:instance-metadata-tags-propagation": [
       "Bool"
     ],
@@ -7495,6 +7516,12 @@
     "sts:ExternalId": [
       "String"
     ],
+    "sts:IdentityTokenAudience": [
+      "ArrayOfString"
+    ],
+    "sts:IdentityTokenScope": [
+      "ArrayOfString"
+    ],
     "sts:RoleSessionName": [
       "String"
     ],
@@ -7506,6 +7533,9 @@
     ],
     "sts:SubjectMode": [
       "String"
+    ],
+    "sts:TaskPolicyArn": [
+      "ARN"
     ],
     "sts:TokenType": [
       "String"
@@ -11672,6 +11702,9 @@
     "ecs:CreateCluster": {
       "ecs:capacity-provider": [
         "defaultCapacityProviderStrategy.*.capacityProvider"
+      ],
+      "ecs:fargate-ephemeral-storage-kms-key": [
+        "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"
       ]
     },
     "ecs:CreateDaemon": {
@@ -11851,6 +11884,11 @@
       ],
       "ecs:propagate-tags": [
         "managedInstancesProvider.propagateTags"
+      ]
+    },
+    "ecs:UpdateCluster": {
+      "ecs:fargate-ephemeral-storage-kms-key": [
+        "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"
       ]
     },
     "ecs:UpdateContainerAgent": {
@@ -17264,6 +17302,11 @@
         "TransitiveTagKeys.member.*"
       ]
     },
+    "sts:AssumeRoot": {
+      "sts:TaskPolicyArn": [
+        "TaskPolicyArn.arn"
+      ]
+    },
     "sts:GetScopedCredentials": {
       "sts:DurationSeconds": [
         "DurationSeconds"
@@ -17272,6 +17315,12 @@
     "sts:GetWebIdentityToken": {
       "sts:DurationSeconds": [
         "DurationSeconds"
+      ],
+      "sts:IdentityTokenAudience": [
+        "Audience.*"
+      ],
+      "sts:IdentityTokenScope": [
+        "Scope"
       ],
       "sts:SigningAlgorithm": [
         "SigningAlgorithm"
@@ -17468,6 +17517,9 @@
     },
     "autoscaling:UpdateAutoScalingGroup": {
       "VPCZoneIdentifier": ","
+    },
+    "sts:GetWebIdentityToken": {
+      "Scope": " "
     }
   },
   "memberShapes": {
@@ -18939,6 +18991,7 @@
       "managedInstancesProvider.propagateTags": "PropagateMITags"
     },
     "ecs:CreateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "String",
       "defaultCapacityProviderStrategy.*.capacityProvider": "String"
     },
     "ecs:CreateDaemon": {
@@ -19033,6 +19086,9 @@
     "ecs:UpdateCapacityProvider": {
       "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "BoxedBoolean",
       "managedInstancesProvider.propagateTags": "PropagateMITags"
+    },
+    "ecs:UpdateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "String"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "String"
@@ -21682,11 +21738,16 @@
       "SourceIdentity": "sourceIdentityType",
       "TransitiveTagKeys.member.*": "tagKeyType"
     },
+    "sts:AssumeRoot": {
+      "TaskPolicyArn.arn": "arnType"
+    },
     "sts:GetScopedCredentials": {
       "DurationSeconds": "scopedCredentialDurationSecondsType"
     },
     "sts:GetWebIdentityToken": {
+      "Audience.*": "webIdentityTokenAudienceStringType",
       "DurationSeconds": "webIdentityTokenDurationSecondsType",
+      "Scope": "webIdentityTokenScopeType",
       "SigningAlgorithm": "jwtAlgorithmType",
       "SubjectMode": "webIdentityTokenSubjectModeType",
       "TokenType": "webIdentityTokenTypeType"
@@ -23259,6 +23320,7 @@
       "managedInstancesProvider.propagateTags": "string"
     },
     "ecs:CreateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "string",
       "defaultCapacityProviderStrategy.*.capacityProvider": "string"
     },
     "ecs:CreateDaemon": {
@@ -23353,6 +23415,9 @@
     "ecs:UpdateCapacityProvider": {
       "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "boolean",
       "managedInstancesProvider.propagateTags": "string"
+    },
+    "ecs:UpdateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "string"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "string"
@@ -26002,11 +26067,16 @@
       "SourceIdentity": "string",
       "TransitiveTagKeys.member.*": "string"
     },
+    "sts:AssumeRoot": {
+      "TaskPolicyArn.arn": "string"
+    },
     "sts:GetScopedCredentials": {
       "DurationSeconds": "integer"
     },
     "sts:GetWebIdentityToken": {
+      "Audience.*": "string",
       "DurationSeconds": "integer",
+      "Scope": "string",
       "SigningAlgorithm": "string",
       "SubjectMode": "string",
       "TokenType": "string"
@@ -27045,6 +27115,7 @@
     "ecs:StartTask": "json",
     "ecs:StopTask": "json",
     "ecs:UpdateCapacityProvider": "json",
+    "ecs:UpdateCluster": "json",
     "ecs:UpdateContainerAgent": "json",
     "ecs:UpdateContainerInstancesState": "json",
     "ecs:UpdateDaemon": "json",
@@ -27593,6 +27664,7 @@
     "states:StartSyncExecution": "json",
     "states:UpdateStateMachineAlias": "json",
     "sts:AssumeRole": "query",
+    "sts:AssumeRoot": "query",
     "sts:GetScopedCredentials": "query",
     "sts:GetWebIdentityToken": "query",
     "swf:RegisterActivityType": "json",
@@ -27641,6 +27713,15 @@
     },
     "apigateway:PutMethod": {
       "apigateway:Request/RouteAuthorizationType": "NONE"
+    },
+    "ecs:CreateService": {
+      "ecs:enable-execute-command": "false"
+    },
+    "ecs:RunTask": {
+      "ecs:enable-execute-command": "false"
+    },
+    "ecs:StartTask": {
+      "ecs:enable-execute-command": "false"
     },
     "kms:Decrypt": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
@@ -27857,6 +27938,16 @@
     },
     "s3:UploadPartCopy": {
       "s3:ObjectCreationOperation": "false"
+    },
+    "sts:GetWebIdentityToken": {
+      "sts:SubjectMode": "AWSIdentity"
+    }
+  },
+  "defaultExceptions": {
+    "sts:GetWebIdentityToken": {
+      "sts:SubjectMode": {
+        "TokenType": "JWT_SVID"
+      }
     }
   },
   "memberValues": {

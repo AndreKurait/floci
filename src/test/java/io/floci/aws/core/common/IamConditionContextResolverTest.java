@@ -558,6 +558,48 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * ECS's keys whose members its documentation names: {@code ecs:enable-execute-command}, the ECS Exec page's
+     * {@code --enable-execute-command} flag, as a string; {@code ecs:enable-ecs-managed-tags}, the
+     * {@code enableECSManagedTags} the Service Authorization Reference's row names; and
+     * {@code ecs:fargate-ephemeral-storage-kms-key}, the {@code fargateEphemeralStorageKmsKeyId} the page on Fargate
+     * ephemeral storage names. A request carrying none of them, or a null one, gives none, but for a launch leaving
+     * out ECS Exec, which has it off: botocore models RunTask's {@code enableExecuteCommand} as a boolean that is not
+     * boxed, and UpdateService's as one that is, which keeps the service's value.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void ecsRequestIsCheckedWithTheMembersItsDocumentationNames() {
+        // ECS's cluster key is looked up among the stored resources, of which there are none here.
+        Instance<StoredResourceArns> stored = mock(Instance.class);
+        when(stored.iterator()).thenAnswer(invocation -> List.<StoredResourceArns>of().iterator());
+        IamConditionContextResolver resolver = new IamConditionContextResolver(mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class), spellings(),
+                stored, requestContext, new RegionResolver("us-east-1", "123456789012"), config, null, serviceCatalog,
+                Clock.systemUTC());
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"cluster":"prod","taskDefinition":"web","enableExecuteCommand":true,"enableECSManagedTags":false}"""));
+        Map<String, List<String>> task = resolver.resolve("ecs", "ecs:RunTask", request);
+        assertEquals(List.of("true"), task.get("ecs:enable-execute-command"));
+        Map<String, List<String>> service = resolver.resolve("ecs", "ecs:CreateService", request);
+        assertEquals(List.of("true"), service.get("ecs:enable-execute-command"));
+        assertEquals(List.of("false"), service.get("ecs:enable-ecs-managed-tags"));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"clusterName":"prod","configuration":{"managedStorageConfiguration":\
+                {"fargateEphemeralStorageKmsKeyId":"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111"}}}"""));
+        assertEquals(Map.of("ecs:fargate-ephemeral-storage-kms-key", List.of("a1b2c3d4-5678-90ab-cdef-EXAMPLE11111")),
+                resolver.resolve("ecs", "ecs:CreateCluster", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"clusterName":"prod","configuration":{"managedStorageConfiguration":\
+                {"fargateEphemeralStorageKmsKeyId":null}},"enableExecuteCommand":null}"""));
+        assertNull(resolver.resolve("ecs", "ecs:CreateCluster", request));
+        assertEquals(Map.of("ecs:enable-execute-command", List.of("false")),
+                resolver.resolve("ecs", "ecs:RunTask", request));
+        Map<String, List<String>> kept = resolver.resolve("ecs", "ecs:UpdateService", request);
+        assertTrue(kept == null || !kept.containsKey("ecs:enable-execute-command"), String.valueOf(kept));
+    }
+
+    /**
      * The keys of an attestation document hold what the service's own reader gives of it, asked once for all of them;
      * one it refuses gives none.
      */
@@ -1246,6 +1288,32 @@ class IamConditionContextResolverTest {
         assertEquals(Map.of("sts:RoleSessionName", List.of("alice")), resolver.resolve("sts", "sts:AssumeRole",
                 formRequest("Action=AssumeRole&RoleSessionName=alice")), "no ExternalId, no sts:ExternalId");
         assertNull(resolver.resolve("sts", "sts:GetCallerIdentity", formRequest("Action=GetCallerIdentity")));
+    }
+
+    @Test
+    void aWebIdentityTokenRequestCarriesItsAudiencesEachOfItsScopesAndItsSubjectMode() {
+        assertEquals(Map.of("sts:IdentityTokenAudience", List.of("one", "two"),
+                        "sts:IdentityTokenScope", List.of("read", "write"), "sts:SubjectMode", List.of("OriginIdentity")),
+                resolver.resolve("sts", "sts:GetWebIdentityToken", formRequest("Action=GetWebIdentityToken"
+                        + "&Audience.member.1=one&Audience.member.2=two&Scope=read+write"
+                        + "&SubjectMode=OriginIdentity")));
+        assertEquals(Map.of("sts:IdentityTokenAudience", List.of("one"), "sts:SubjectMode", List.of("AWSIdentity")),
+                resolver.resolve("sts", "sts:GetWebIdentityToken",
+                        formRequest("Action=GetWebIdentityToken&Audience.member.1=one")),
+                "no Scope, no sts:IdentityTokenScope, and the subject mode STS sets where none is given");
+        assertEquals(Map.of("sts:TokenType", List.of("JWT_SVID")), resolver.resolve("sts", "sts:GetWebIdentityToken",
+                formRequest("Action=GetWebIdentityToken&TokenType=JWT_SVID")), "a JWT-SVID has no subject mode");
+        assertEquals(Map.of("sts:TokenType", List.of("JWT_SVID"), "sts:SubjectMode", List.of("OriginIdentity")),
+                resolver.resolve("sts", "sts:GetWebIdentityToken",
+                        formRequest("Action=GetWebIdentityToken&TokenType=JWT_SVID&SubjectMode=OriginIdentity")));
+    }
+
+    @Test
+    void anAssumeRootRequestCarriesTheArnOfItsTaskPolicy() {
+        String policy = "arn:aws:iam::aws:policy/root-task/IAMAuditRootUserCredentials";
+        assertEquals(Map.of("sts:TaskPolicyArn", List.of(policy)), resolver.resolve("sts", "sts:AssumeRoot",
+                formRequest("Action=AssumeRoot&TargetPrincipal=111111111111&TaskPolicyArn.arn="
+                        + URLEncoder.encode(policy, StandardCharsets.UTF_8))));
     }
 
     @Test

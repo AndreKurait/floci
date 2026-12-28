@@ -77,7 +77,7 @@ public class BatchJobSecrets {
             throw denied("The job identity is unavailable.");
         }
         return new ServiceRole(role, AwsArnUtils.parse(job.getJobArn()).accountId(),
-                ServicePrincipals.of("ecs-tasks"), job.getJobArn());
+                ServicePrincipals.of("ecs-tasks"), BatchJobRoleCredentials.taskArn(job));
     }
 
     private static AwsException denied(String reason) {

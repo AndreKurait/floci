@@ -497,6 +497,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
   through Floci's bridge gateway relay is the container's, in `X-Forwarded-For` and in the access logs.
 - `X-Forwarded-Proto` uses the effective client connection after configured proxy handling.
   `X-Forwarded-Port` uses the original listener port. Both replace any value the client sent.
+- `RegisterTargets` and `DeregisterTargets` run one at a time per target group and give it a new list of registrations, so overlapping calls keep every target each of them accepted, and a forwarded request or `DescribeTargetHealth` beside them reads one whole list. A list an earlier version persisted with a missing entry in it is read back without that entry, instead of failing every call that reads the group.
 - `RegisterTargets` rejects link-local and cloud instance-metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`) with `InvalidTarget`, and the load balancer and its health checks refuse to connect to them. Loopback and private addresses stay reachable so a load balancer can front a neighbouring container.
 - Requests forwarded to a target carry `X-Amzn-Trace-Id`. A request without the header gets a new `Root` field, a request with a `Root` field gets a new `Self` field, and an existing `Self` field is updated. Other fields are kept. Above 7 KB of request headers the header is rewritten to a new `Root` field. Floci does not send these traces to X-Ray.
 

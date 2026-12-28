@@ -221,6 +221,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public void forgetUndo(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         ReplacementCleanup.clear(resource);
     }

@@ -17501,6 +17501,7 @@
               "clusterName": "ClusterName"
             },
             "conditions": {
+              "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "Configuration/ManagedStorageConfiguration/FargateEphemeralStorageKmsKeyId",
               "defaultCapacityProviderStrategy[].capacityProvider": "DefaultCapacityProviderStrategy[]/CapacityProvider"
             },
             "requestTags": true
@@ -17520,6 +17521,9 @@
             "call": "ecs:UpdateCluster",
             "members": {
               "cluster": "ClusterName"
+            },
+            "changed": {
+              "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "Configuration/ManagedStorageConfiguration/FargateEphemeralStorageKmsKeyId"
             }
           },
           {

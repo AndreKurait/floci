@@ -2,6 +2,7 @@ package io.floci.aws.services.batch;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.KmsService;
@@ -127,6 +128,20 @@ class BatchJobSecretsIntegrationTest {
         assertDenied(secret, job(role), null);
     }
 
+    /** The condition is the one the Amazon ECS guide has in the trust policy of a task's role. */
+    @Test
+    void aRoleIsAssumedForTheTaskThatRunsTheJob() {
+        String secret = fixture.secret(ACCOUNT, "hidden-value");
+        String role = fixture.role(ECS_TASKS, statement("Allow", GET_SECRET_VALUE, secret));
+
+        trustTasksOf(role, REGION);
+        assertEquals(List.of("VALUE=hidden-value"),
+                jobSecrets.environment(job(role), List.of(secret("VALUE", secret)), null));
+
+        trustTasksOf(role, "us-west-2");
+        assertDenied(secret, job(role), null);
+    }
+
     @Test
     void aNodeReadsAsTheRoleOfItsOwnContainer() {
         String secret = fixture.secret(ACCOUNT, "hidden-value");
@@ -168,6 +183,17 @@ class BatchJobSecretsIntegrationTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> unchecked.environment(job(null), List.of(secret("SECRET", missing)), null));
         assertTrue(refused.getMessage().startsWith(UNREADABLE + missing + ": "), refused.getMessage());
+    }
+
+    private void trustTasksOf(String role, String region) {
+        String trust = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                  "Principal":{"Service":"%s"},
+                  "Condition":{"ArnLike":{"aws:SourceArn":"arn:aws:ecs:%s:%s:*"},
+                               "StringEquals":{"aws:SourceAccount":"%s"}}}]}""".formatted(ECS_TASKS, region, ACCOUNT,
+                ACCOUNT);
+        RequestScopes.runAs(ACCOUNT, REGION,
+                () -> iam.updateAssumeRolePolicy(role.substring(role.lastIndexOf('/') + 1), trust));
     }
 
     private void assertDenied(String valueFrom, BatchJob job, String nodeRole) {

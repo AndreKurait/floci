@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.batch.BatchJobRoleCredentials.JobCredentials;
 import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchKeyValue;
@@ -85,6 +86,8 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     private final BatchImagePullService imagePulls;
     /** Reads the secrets a job's container names; null only where a test builds the runner without them. */
     private final BatchJobSecrets jobSecrets;
+    /** Hands a job's container its job role; null only where a test builds the runner without it. */
+    private final BatchJobRoleCredentials jobRoles;
     private final BatchContainerSettings containerSettings;
 
     @Inject
@@ -96,22 +99,24 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                              RegionResolver regionResolver,
                              Ec2Service ec2Service,
                              BatchImagePullService imagePulls,
-                             BatchJobSecrets jobSecrets) {
+                             BatchJobSecrets jobSecrets,
+                             BatchJobRoleCredentials jobRoles) {
         this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector,
-                regionResolver, ec2Service, RunTimer.SYSTEM, imagePulls, jobSecrets);
+                regionResolver, ec2Service, RunTimer.SYSTEM, imagePulls, jobSecrets, jobRoles);
     }
 
     BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                       ContainerLogStreamer logStreamer, EmulatorConfig config,
                       ContainerDetector containerDetector, RegionResolver regionResolver, Ec2Service ec2Service) {
         this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, regionResolver, ec2Service,
-                RunTimer.SYSTEM, null, null);
+                RunTimer.SYSTEM, null, null, null);
     }
 
     BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                       ContainerLogStreamer logStreamer, EmulatorConfig config,
                       ContainerDetector containerDetector, RunTimer timer) {
-        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, null, null, timer, null, null);
+        this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, null, null, timer, null, null,
+                null);
     }
 
     BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
@@ -119,14 +124,14 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                       ContainerDetector containerDetector, RegionResolver regionResolver,
                       Ec2Service ec2Service, RunTimer timer) {
         this(containerBuilder, lifecycleManager, logStreamer, config, containerDetector, regionResolver,
-                ec2Service, timer, null, null);
+                ec2Service, timer, null, null, null);
     }
 
     BatchDockerRunner(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                       ContainerLogStreamer logStreamer, EmulatorConfig config,
                       ContainerDetector containerDetector, RegionResolver regionResolver,
                       Ec2Service ec2Service, RunTimer timer, BatchImagePullService imagePulls,
-                      BatchJobSecrets jobSecrets) {
+                      BatchJobSecrets jobSecrets, BatchJobRoleCredentials jobRoles) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -138,6 +143,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         this.timer = timer;
         this.imagePulls = imagePulls;
         this.jobSecrets = jobSecrets;
+        this.jobRoles = jobRoles;
         this.containerSettings = new BatchContainerSettings(config);
     }
 
@@ -217,6 +223,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         Closeable logHandle = null;
         String containerId = null;
         boolean started = false;
+        String linkLocalAddress = null;
 
         try {
             // Recorded before the purge is read, so a purge that runs between the two finds this run, and one that ran
@@ -230,12 +237,19 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 return failed(startedAt, logStreamName, missingImageMessage);
             }
 
+            JobCredentials credentials;
+            try {
+                credentials = roleCredentials(job, containerName, container);
+            } catch (AwsException refused) {
+                return failed(startedAt, logStreamName, refused.getMessage());
+            }
+            linkLocalAddress = credentials.linkLocalAddress();
             // The last value of a name counts, as for the container of an ECS task: a secret replaces a variable of the
             // job definition, and a variable the job was submitted with replaces a secret.
             List<String> env = new ArrayList<>(environment);
             env.addAll(secretEnvironment(job, container, executionRoleArn));
             appendEnvironment(env, overrides);
-            env = lastOfEachName(env);
+            env = lastOfEachName(withCredentials(credentials, env));
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(containerName)
                     .withEnv(env)
@@ -252,6 +266,9 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 builder.inVpc(VpcNetworkOwner.UNKNOWN);
             }
 
+            if (linkLocalAddress != null) {
+                builder.withLinkLocalIp(linkLocalAddress);
+            }
             if (command != null && !command.isEmpty()) {
                 builder.withCmd(command);
             }
@@ -299,7 +316,59 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                     ? failed(startedAt, logStreamName, e.getMessage())
                     : notStarted(startedAt, logStreamName, e.getMessage());
         } finally {
+            if (jobRoles != null) {
+                jobRoles.revoke(containerName);
+                if (linkLocalAddress != null && isGone(containerId)) {
+                    jobRoles.releaseAddress(containerName);
+                }
+            }
             activeRuns.remove(inFlightKey);
+        }
+    }
+
+    /** The session of the job role that {@code container} names, for the attempt that runs as {@code containerName}. */
+    private JobCredentials roleCredentials(BatchJob job, String containerName, BatchContainerProperties container) {
+        if (jobRoles == null || container == null) {
+            return JobCredentials.NONE;
+        }
+        return jobRoles.provision(job, containerName, container.getJobRoleArn(),
+                containerBuilder.resolveDockerNetwork(config.services().batch().dockerNetwork()));
+    }
+
+    /**
+     * {@code own}, a container's variables, after those that give it credentials: its role's, and Floci's placeholder
+     * keys for a job without one. Keys that the job sets itself are its owner's and are not mixed with the role's.
+     */
+    private List<String> withCredentials(JobCredentials credentials, List<String> own) {
+        boolean enforced = LaunchedContainerAwsEnv.iamEnforced(config);
+        List<String> env = new ArrayList<>();
+        if (credentials.env().isEmpty()) {
+            env.addAll(LaunchedContainerAwsEnv.placeholderCredentials(enforced, "test"));
+        } else {
+            env.addAll(LaunchedContainerAwsEnv.instanceMetadataEnv(enforced, false));
+            if (own.stream().noneMatch(entry -> credentials.env().containsKey(entry.split("=", 2)[0]))) {
+                credentials.env().forEach((name, value) -> env.add(name + "=" + value));
+            }
+        }
+        env.addAll(own);
+        return env;
+    }
+
+    /** Whether Docker no longer has the container. One that it cannot tell of may still hold its address. */
+    private boolean isGone(String containerId) {
+        if (containerId == null) {
+            return true;
+        }
+        try {
+            lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
+            LOG.warnv("Batch job container {0} is still there after its removal and keeps its address", containerId);
+            return false;
+        } catch (NotFoundException expected) {
+            return true;
+        } catch (RuntimeException e) {
+            LOG.warnv("Batch job container {0}: Docker cannot tell whether it is gone ({1}); it keeps its address",
+                    containerId, e.getMessage());
+            return false;
         }
     }
 
@@ -509,8 +578,6 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         List<String> env = new ArrayList<>();
         env.add("AWS_REGION=" + job.getRegion());
         env.add("AWS_DEFAULT_REGION=" + job.getRegion());
-        boolean iamEnforced = LaunchedContainerAwsEnv.iamEnforced(config);
-        env.addAll(LaunchedContainerAwsEnv.placeholderCredentials(iamEnforced, "test"));
         String hostname = resolveEndpointHostname();
         String endpoint = "http://" + hostname + ":" + config.port();
         env.add("FLOCI_ENDPOINT=" + endpoint);

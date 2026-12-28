@@ -1144,7 +1144,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .body("ErrorResponse.Error.Message", equalTo("Response signature invalid"));
     }
 
-    private static Transform enveloped(XMLSignatureFactory factory) {
+    static Transform enveloped(XMLSignatureFactory factory) {
         return transform(factory, Transform.ENVELOPED, null);
     }
 

@@ -2180,6 +2180,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     msg.setDeadLetterQueueSourceArn(ownedQueueArn(queue, region));
                     if (queue.isFifo()) {
                         msg.setRetentionStartTimestamp(timing.clock().instant());
+                        // As AWS does, so that messages sent under one deduplication ID stay distinct there.
+                        msg.setMessageDeduplicationId(msg.getMessageId());
                     }
                 }
                 String dlqStorageKey = regionKey(region, dlqUrl);
@@ -2202,10 +2204,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private record DlqMessageState(Message message, Instant visibleAt, String receiptHandle, int receiveCountOnArrival,
-                                   String deadLetterQueueSourceArn, Instant retentionStartTimestamp) {
+                                   String deadLetterQueueSourceArn, Instant retentionStartTimestamp,
+                                   String messageDeduplicationId) {
         DlqMessageState(Message message) {
             this(message, message.getVisibleAt(), message.getReceiptHandle(), message.getReceiveCountOnArrival(),
-                    message.getDeadLetterQueueSourceArn(), message.getRetentionStartTimestamp());
+                    message.getDeadLetterQueueSourceArn(), message.getRetentionStartTimestamp(),
+                    message.getMessageDeduplicationId());
         }
 
         void restore() {
@@ -2214,6 +2218,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             message.setReceiveCountOnArrival(receiveCountOnArrival);
             message.setDeadLetterQueueSourceArn(deadLetterQueueSourceArn);
             message.setRetentionStartTimestamp(retentionStartTimestamp);
+            message.setMessageDeduplicationId(messageDeduplicationId);
         }
     }
 

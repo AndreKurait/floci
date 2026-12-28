@@ -5159,6 +5159,11 @@ public class CloudFormationService implements ResourceProvider {
                         resource = null;
                     }
                     StackResource previousResource = resource;
+                    if (previousResource != null && isDone(previousResource)
+                            && previous.left().path(logicalId).isMissingNode()) {
+                        // A stack stored by an earlier version may still have it.
+                        dispatcher.forgetUndo(previousResource);
+                    }
                     String priorId = previousResource != null ? previousResource.getPhysicalId() : null;
                     Map<String, String> priorAttrs = new HashMap<>();
                     if (previousResource != null && previousResource.getAttributes() != null) {
@@ -5202,6 +5207,10 @@ public class CloudFormationService implements ResourceProvider {
                         signals = resourceSignals.begin(stack.getStackId(), logicalId, type, creationPolicy,
                                 creationPolicy == null ? null : engine.resolveNode(props));
                     } catch (AwsException invalidPolicy) {
+                        if (!creating) {
+                            resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR,
+                                    CfnRollback.WROTE_NOTHING);
+                        }
                         resource.setStatus(creating ? "CREATE_FAILED" : "UPDATE_FAILED");
                         resource.setStatusReason(invalidPolicy.getMessage());
                         addEvent(stack, logicalId, resource.getPhysicalId(), type,
@@ -7323,9 +7332,7 @@ public class CloudFormationService implements ResourceProvider {
      */
     private boolean undoEarlier(Stack stack, StackResource resource, StackResource previous, String region,
                                 RollbackDeployment deployment) {
-        boolean isLeft = SKIPPED_RESOURCE_REASON.equals(previous.getStatusReason())
-                || dispatcher.requiresUpdateRecovery(previous);
-        if (!isLeft || !dispatcher.keepsUndo(resource)) {
+        if (!isLeft(previous) || !dispatcher.keepsUndo(resource)) {
             return false;
         }
         String failure = null;
@@ -7344,6 +7351,16 @@ public class CloudFormationService implements ResourceProvider {
             resource.getAttributes().put(CfnRollback.EARLIER_UNDO_FAILURE_ATTR, failure);
         }
         return false;
+    }
+
+    /** Whether a rollback skipped the resource, or its last update is still to be undone. */
+    private boolean isLeft(StackResource resource) {
+        return SKIPPED_RESOURCE_REASON.equals(resource.getStatusReason()) || dispatcher.requiresUpdateRecovery(resource);
+    }
+
+    /** Whether nothing of the last update of the resource is to be undone any more. */
+    private boolean isDone(StackResource resource) {
+        return resource.getStatus() != null && resource.getStatus().endsWith("_COMPLETE") && !isLeft(resource);
     }
 
     private static String onlyAnUpdateUndoes(StackResource resource) {
