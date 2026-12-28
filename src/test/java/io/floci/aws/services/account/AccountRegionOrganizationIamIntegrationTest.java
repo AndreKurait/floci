@@ -2,10 +2,12 @@ package io.floci.aws.services.account;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +24,7 @@ import software.amazon.awssdk.services.organizations.model.Organization;
 import software.amazon.awssdk.services.organizations.model.OrganizationsException;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,6 +45,8 @@ class AccountRegionOrganizationIamIntegrationTest {
     private static final String PRINCIPAL = "account.amazonaws.com";
     @TestHTTPResource("/")
     URI endpoint;
+    @Inject
+    MutableClock clock;
     private final List<IamUserFixture> users = new ArrayList<>();
     private final Map<String, AccountClient> accounts = new LinkedHashMap<>();
     private final Map<String, Map<String, String>> baselines = new LinkedHashMap<>();
@@ -257,12 +262,7 @@ class AccountRegionOrganizationIamIntegrationTest {
             if (!Set.of("ENABLING", "DISABLING").contains(state)) {
                 return state;
             }
-            try {
-                Thread.sleep(25);
-            } catch (InterruptedException failure) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(failure);
-            }
+            clock.advance(Duration.ofMillis(25));
         }
         throw new AssertionError("Owned Region did not settle");
     }
