@@ -284,6 +284,9 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             codeDeployService.replaceDeploymentGroupSettings(region, application, name,
                     JsonNodes.asText(group.path("deploymentConfigName"), null),
                     JsonNodes.asText(group.path("serviceRoleArn"), null), fields);
+        } else {
+            // Tags of a group that is gone would be those of the next one with its name.
+            codeDeployService.getDeploymentGroup(region, application, name);
         }
         reconcileTags(codeDeployService.deploymentGroupArn(region, application, name), Ec2Tags.touchedKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot));

@@ -355,7 +355,10 @@ public class LakeFormationCfnProvisioner extends InPlaceCfnLifecycle {
             case SETTINGS -> lakeFormation.restoreDataLakeSettings(region, held.path("settings").isObject()
                     ? Optional.of(MAPPER.convertValue(held.path("settings"), DataLakeSettings.class))
                     : Optional.empty());
-            case LOCATION -> lakeFormation.restoreResource(region, MAPPER.convertValue(held, ResourceInfo.class));
+            case LOCATION -> {
+                requireHeld(resourceType, physicalId, region);
+                lakeFormation.restoreResource(region, MAPPER.convertValue(held, ResourceInfo.class));
+            }
             case TAG -> setTagValues(physicalId, held.valueStream().map(JsonNodes::asText).toList(), region);
             default -> {
                 List<LFTagPair> before = held.valueStream()

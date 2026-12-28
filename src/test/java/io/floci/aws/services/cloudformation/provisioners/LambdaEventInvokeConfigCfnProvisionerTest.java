@@ -468,10 +468,11 @@ class LambdaEventInvokeConfigCfnProvisionerTest {
                 {"FunctionName": "orders", "Qualifier": "live", "MaximumRetryAttempts": 0}
                 """, "orders|live");
         doThrow(new AwsException("ResourceNotFoundException", "Alias not found: live", 404))
-                .when(lambda).restoreEventInvokeConfig(eq(REGION), eq("orders"), eq("live"), anyMap());
+                .when(lambda).getFunction(REGION, "orders", "live");
 
         assertTrue(provisioner.rollbackUpdate(r));
 
+        verify(lambda, never()).restoreEventInvokeConfig(anyString(), anyString(), anyString(), anyMap());
         assertFalse(r.getAttributes().containsKey(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR));
     }
 

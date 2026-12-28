@@ -3204,6 +3204,19 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     // ── Tags ──────────────────────────────────────────────────────────────────
 
+    /** Refuses the ARN of a load balancer, target group, listener, rule or trust store that is not there. */
+    public void requireTaggable(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String region = parsed.region();
+        switch (parsed.resource().split("/", 2)[0]) {
+            case "targetgroup" -> requireTargetGroup(region, arn);
+            case "listener" -> requireListener(region, arn);
+            case "listener-rule" -> requireRule(region, arn);
+            case "truststore" -> requireTrustStores().require(region, arn);
+            default -> requireLoadBalancer(region, arn);
+        }
+    }
+
     /**
      * Gives each resource a new map holding its tags and {@code newTags}. Tag calls run one at a time, so two of them
      * never lose one's tags, and a lookup reads one whole set.

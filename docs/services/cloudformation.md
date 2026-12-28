@@ -4038,6 +4038,13 @@ with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can 
   which a skipped rollback may have left a second one, under the name the failed update gave or took away, takes no
   other update until that one is deleted.
 
+The rollback of an update in place does not make a resource again that was deleted outside the stack since. As
+[on AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html),
+it fails with the service's error until the resource is there again or `ResourcesToSkip` names it. Some types end in
+`UPDATE_ROLLBACK_COMPLETE` without the resource. Only a rollback that asks for the action that makes the resource makes
+it again: that of a type rolled back by writing its previous properties, and that of an update which needs this action
+itself, as one of an `AWS::Glue::SecurityConfiguration` does.
+
 A replacement that the rollback cannot delete does not fail it: the original is the resource again, the stack ends in
 `UPDATE_ROLLBACK_COMPLETE`, and a `DELETE_FAILED` event names the replacement and the reason. It is deleted by the next
 successful update, also one that removes the resource, or with the stack. AWS

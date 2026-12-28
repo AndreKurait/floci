@@ -269,7 +269,10 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             publishBusAttributes(r, service.restoreEventBus(snapshot, AwsArnUtils.parse(snapshot.getArn()).region()));
         } else {
             SubscriberV2 snapshot = readSnapshot(r, raw, SubscriberV2.class);
-            publishSubscriberAttributes(r, service.restoreSubscriber(snapshot, AwsArnUtils.parse(snapshot.getArn()).region()));
+            String region = AwsArnUtils.parse(snapshot.getArn()).region();
+            // One that was deleted since is not made again: who may only update it was not asked for more.
+            service.requireSubscriber(snapshot.getArn(), region);
+            publishSubscriberAttributes(r, service.restoreSubscriber(snapshot, region));
         }
         r.getAttributes().remove(UPDATED_PRIOR_ATTR);
     }

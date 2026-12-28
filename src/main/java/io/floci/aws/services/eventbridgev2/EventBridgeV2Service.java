@@ -2249,7 +2249,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
                 "Event bus " + eventBusArn + " does not exist.", 404));
     }
 
-    private SubscriberV2 requireSubscriber(String subscriberArn, String region) {
+    public SubscriberV2 requireSubscriber(String subscriberArn, String region) {
         return findSubscriber(subscriberArn, region).orElseThrow(() -> new AwsException("ResourceNotFoundException",
                 "Subscriber " + subscriberArn + " does not exist.", 404));
     }

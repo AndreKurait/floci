@@ -693,6 +693,11 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
             return true;
         }
+        String name = JsonNodes.asText(snapshot.path("identity").path("Identity"));
+        if (identityService.find(name, region).isEmpty()) {
+            // One that was deleted since is not made again: who may only update it was not asked for more.
+            throw new AwsException("NotFoundException", "Email identity " + name + " does not exist.", 404);
+        }
         try {
             Identity previous = MAPPER.treeToValue(snapshot.path("identity"), Identity.class);
             identityService.save(previous, region);

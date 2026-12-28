@@ -330,6 +330,10 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
             call("CreateCustomEntityType", held, region);
             return;
         }
+        if (!SECURITY_CONFIGURATION.equals(resourceType)) {
+            // Glue has no update call for that one, so an update that failed may have deleted it.
+            requireHeld(resourceType, name, region);
+        }
         if (CONNECTION.equals(resourceType)) {
             ObjectNode definition = MAPPER.convertValue(held, ObjectNode.class);
             JsonNode passwords = definition.remove(PASSWORDS_MEMBER);

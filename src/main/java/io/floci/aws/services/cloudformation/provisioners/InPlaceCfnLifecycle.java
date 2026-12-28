@@ -46,6 +46,15 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     /** Puts back {@code held}, a definition {@link #held} gave before an update. */
     abstract void restore(String resourceType, String physicalId, JsonNode held, String region);
 
+    /**
+     * Fails as {@link #held} does where the resource was deleted since. CloudFormation makes none again to roll back
+     * (docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html),
+     * and who may only update it was not asked for more.
+     */
+    void requireHeld(String resourceType, String physicalId, String region) {
+        release(MAPPER.valueToTree(held(resourceType, physicalId, region)));
+    }
+
     /** As {@link #restore} after an update of the tags alone, for a type whose tags are part of the definition. */
     void restoreTags(String resourceType, String physicalId, JsonNode held, String region) {
         restore(resourceType, physicalId, held, region);

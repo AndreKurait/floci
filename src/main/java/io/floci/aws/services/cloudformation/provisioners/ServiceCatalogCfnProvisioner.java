@@ -313,7 +313,12 @@ public class ServiceCatalogCfnProvisioner extends InPlaceCfnLifecycle {
             case PRODUCT -> catalog.restoreProduct(before);
             case TAG_OPTION -> catalog.restoreTagOption(before);
             case ACTION -> catalog.restoreServiceAction(before);
-            case SHARE -> catalog.updatePortfolioShare(before);
+            case SHARE -> {
+                if (sharedWith(text(before, "PortfolioId"), text(before, "AccountId")) == null) {
+                    throw new AwsException("ResourceNotFoundException", "Unknown portfolio share: " + physicalId, 400);
+                }
+                catalog.updatePortfolioShare(before);
+            }
             default -> throw new IllegalArgumentException("Unhandled resource type " + resourceType);
         }
     }

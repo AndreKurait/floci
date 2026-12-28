@@ -568,6 +568,50 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /**
+     * The rollback of an update makes nothing again that was deleted since, as nobody was asked for the right to make
+     * it. It fails until the resource is there again or is skipped, see "Continue rolling back an update" in the
+     * CloudFormation user guide. Whoever may not update the resource hears that, and not that it is gone.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::Glue::Classifier | "JsonClassifier": {"Name": "gone", "JsonPath": "$.%s"} | glue AWSGlue.%sClassifier | {"Name": "gone"} | {"JsonClassifier": {"Name": "gone", "JsonPath": "$.%s"}} | glue:UpdateClassifier
+            AWS::Athena::PreparedStatement | "StatementName": "gone", "WorkGroup": "primary", "QueryStatement": "SELECT '%s'" | athena AmazonAthena.%sPreparedStatement | {"StatementName": "gone", "WorkGroup": "primary"} | {"StatementName": "gone", "WorkGroup": "primary", "QueryStatement": "SELECT '%s'"} | athena:UpdatePreparedStatement
+            """)
+    void theRollbackOfWhatIsGoneFailsUntilItIsThereAgain(String type, String properties, String call, String named,
+                                                         String made, String update) {
+        String get = call.formatted("Get") + " " + named;
+        String delete = call.formatted("Delete") + " " + named;
+        String changed = failingAfter("Resource", resource(type, properties.formatted("second")));
+        deploy("CreateStack", root, resource(type, properties.formatted("first")), "CREATE_COMPLETE");
+
+        updateWithoutRollback(caller(ALL, NO_TOPIC), changed, "UPDATE_FAILED");
+        assertThat(read(get), containsString("second"));
+        read(delete);
+        cfn("RollbackStack", caller(ALL, statement("Deny", update, "*"))).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
+        String refused = "is not authorized to perform: " + update;
+        assertThat(stackEvents(), containsString(refused));
+        int refusals = stackEvents().split(refused, -1).length;
+        continueRollback(root, "UPDATE_ROLLBACK_FAILED");
+        assertEquals(refusals, stackEvents().split(refused, -1).length);
+        assertThat(read(get), not(containsString("first")));
+
+        read(call.formatted("Create") + " " + made.formatted("third"));
+        assertThat(read(get), containsString("third"));
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(read(get), containsString("first"));
+
+        updateWithoutRollback(caller(ALL, NO_TOPIC), changed, "UPDATE_FAILED");
+        read(delete);
+        cfn("RollbackStack", root).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertThat(read(get), not(containsString("first")));
+        deleteStack(root);
+    }
+
     private static String site(String template) {
         return template.replace("{\"Resources\":{", """
                 {"Resources": {"Site": {"Type": "AWS::CloudFront::Distribution", "Properties": {"DistributionConfig": {

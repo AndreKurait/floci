@@ -1438,8 +1438,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         Authorizer prior = objectMapper.convertValue(snapshot.required("authorizer"), Authorizer.class);
-        apiGatewayV2Service.restoreAuthorizer(JsonNodes.asText(snapshot.required("region")),
-                JsonNodes.asText(snapshot.required("apiId")), prior);
+        String region = JsonNodes.asText(snapshot.required("region"));
+        String apiId = JsonNodes.asText(snapshot.required("apiId"));
+        // One that was deleted since is not made again: who may only update it was not asked for more.
+        apiGatewayV2Service.getAuthorizer(region, apiId, prior.getAuthorizerId());
+        apiGatewayV2Service.restoreAuthorizer(region, apiId, prior);
         resource.getAttributes().remove(snapshotKey);
         return true;
     }
@@ -1566,9 +1569,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        apiGatewayV2Service.restoreRoute(JsonNodes.asText(snapshot.required("region")),
-                JsonNodes.asText(snapshot.required("apiId")),
-                objectMapper.convertValue(snapshot.required("route"), Route.class));
+        Route prior = objectMapper.convertValue(snapshot.required("route"), Route.class);
+        String region = JsonNodes.asText(snapshot.required("region"));
+        String apiId = JsonNodes.asText(snapshot.required("apiId"));
+        // One that was deleted since is not made again, as for an authorizer.
+        apiGatewayV2Service.getRoute(region, apiId, prior.getRouteId());
+        apiGatewayV2Service.restoreRoute(region, apiId, prior);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(ROUTE_SNAPSHOT);
         return true;
@@ -1694,9 +1700,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        apiGatewayV2Service.restoreIntegration(JsonNodes.asText(snapshot.required("region")),
-                JsonNodes.asText(snapshot.required("apiId")),
-                objectMapper.convertValue(snapshot.required("integration"), Integration.class));
+        Integration prior = objectMapper.convertValue(snapshot.required("integration"), Integration.class);
+        String region = JsonNodes.asText(snapshot.required("region"));
+        String apiId = JsonNodes.asText(snapshot.required("apiId"));
+        // One that was deleted since is not made again, as for an authorizer.
+        apiGatewayV2Service.getIntegration(region, apiId, prior.getIntegrationId());
+        apiGatewayV2Service.restoreIntegration(region, apiId, prior);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(INTEGRATION_SNAPSHOT);
         return true;

@@ -606,6 +606,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         List<String> arn = List.of(resource.getPhysicalId());
+        elbV2Service.requireTaggable(resource.getPhysicalId());
         List<String> touched = new ArrayList<>();
         saved.path("touched").forEach(key -> touched.add(key.asString()));
         CfnRollback.reconcileTags(touched, CfnRollback.snapshotTags(saved), keys -> elbV2Service.removeTags(arn, keys),

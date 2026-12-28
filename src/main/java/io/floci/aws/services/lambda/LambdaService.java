@@ -6652,8 +6652,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * Puts the former settings back for a stack whose update failed. The role is not asked for their destinations
-     * again: the stack may not have put the role's policy back yet.
+     * Puts the former settings back for a stack whose update failed, where there are some. The role is not asked for
+     * their destinations again: the stack may not have put the role's policy back yet.
      */
     public FunctionEventInvokeConfig restoreEventInvokeConfig(String region, String functionName,
                                                               String qualifier, Map<String, Object> request) {
@@ -6670,6 +6670,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             fn = getFunction(region, functionName);
             String role = configuredTarget(region, fn, named).getRole();
             String key = eventInvokeKey(region, fn.getFunctionArn(), named);
+            if (restores) {
+                getEventInvokeConfig(region, functionName, qualifier);
+            }
             FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
             cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), named));
             cfg.setLastModified(System.currentTimeMillis());

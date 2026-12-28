@@ -349,18 +349,22 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
 
     /**
      * Puts the settings back. A put names a version or alias that exists, so one the stack has removed since
-     * the snapshot (its settings went with it) is not made again to hold them.
+     * the snapshot (its settings went with it) is not made again to hold them. Settings that alone were deleted since
+     * are not made again either, and fail the rollback: who may only update them was not asked for more.
      */
     private void restore(String region, String functionName, String qualifier, Map<String, Object> settings) {
         try {
-            functions.call("PutFunctionEventInvokeConfig", region, functionName, Map.of("Qualifier", qualifier),
-                    () -> lambdaService.restoreEventInvokeConfig(region, functionName, qualifier, settings));
+            functions.actingIn(region, functionName,
+                    () -> lambdaService.getFunction(region, functionName, qualifier));
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
             }
             LOG.debugv("Event invoke config of {0}:{1} not restored: {2}", functionName, qualifier, e.getMessage());
+            return;
         }
+        functions.call("PutFunctionEventInvokeConfig", region, functionName, Map.of("Qualifier", qualifier),
+                () -> lambdaService.restoreEventInvokeConfig(region, functionName, qualifier, settings));
     }
 
     private static Map<String, Object> settingsFrom(JsonNode settings) {
