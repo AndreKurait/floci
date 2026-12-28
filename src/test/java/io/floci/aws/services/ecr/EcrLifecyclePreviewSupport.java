@@ -56,6 +56,8 @@ final class EcrLifecyclePreviewSupport implements AutoCloseable {
             registry.delete(call.getArgument(0));
             return null;
         }).when(manager).deleteRepositoryStorageByInternalName(anyString());
+        when(manager.heldManifestDigests(anyString()))
+                .thenAnswer(call -> registry.imageBodies(call.getArgument(0)).keySet());
         repositories = new AccountAwareStorageBackend<>(rawRepositories, null, ACCOUNT);
         metadata = new AccountAwareStorageBackend<>(rawMetadata, null, ACCOUNT);
         service = new EcrService(repositories, metadata, new InMemoryStorage<>(), manager,

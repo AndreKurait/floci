@@ -75,6 +75,8 @@ class EcrLifecyclePreviewIamIntegrationTest {
             registry.delete(call.getArgument(0));
             return null;
         }).when(manager).deleteRepositoryStorageByInternalName(anyString());
+        when(manager.heldManifestDigests(anyString()))
+                .thenAnswer(call -> registry.imageBodies(call.getArgument(0)).keySet());
         user = "PreviewIam" + UUID.randomUUID().toString().substring(0, 10);
         iam.createUser(user, "/");
         access = iam.createAccessKey(user);

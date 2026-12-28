@@ -14,55 +14,48 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class NatGatewayCopyTest {
 
     @Test
-    void copiedGatewayRetainsBothCreationFingerprintsAndOriginalRequestMetadata() {
+    void copiedGatewayRetainsItsCreationFingerprints() {
         NatGateway source = new NatGateway();
         source.setClientToken(" Case-sensitive token ");
         source.setCreationAccountId("111122223333");
         source.setCreationAvailabilityZone("us-east-1a");
-        source.setCreationParameters(Map.of("SubnetId", List.of("subnet-1")));
-        source.setRequestParameters(Arrays.asList("subnet-1", null, "public"));
-        source.setRequestTags(Map.of("name", "original"));
+        source.setCreationParameters(Map.of("SubnetId", List.of("subnet-1"), "Tags", List.of("name", "original")));
 
         NatGateway copied = new NatGateway(source);
 
         assertEquals(" Case-sensitive token ", copied.getClientToken());
         assertEquals("111122223333", copied.getCreationAccountId());
         assertEquals("us-east-1a", copied.getCreationAvailabilityZone());
-        assertEquals(Map.of("SubnetId", List.of("subnet-1")), copied.getCreationParameters());
-        assertEquals(Arrays.asList("subnet-1", null, "public"), copied.getRequestParameters());
-        assertEquals(Map.of("name", "original"), copied.getRequestTags());
+        assertEquals(Map.of("SubnetId", List.of("subnet-1"), "Tags", List.of("name", "original")),
+                copied.getCreationParameters());
     }
 
     @Test
-    void changingTheSourceOrCopyCannotChangeTheOthersRequestMetadata() {
+    void changingTheSourceOrCopyCannotChangeTheOthersCreationParameters() {
         NatGateway source = new NatGateway();
-        source.setRequestParameters(Arrays.asList("subnet-1", null));
-        source.setRequestTags(Map.of("name", "original"));
+        source.setCreationParameters(Map.of("SubnetId", List.of("subnet-1")));
         NatGateway copied = new NatGateway(source);
 
-        source.getRequestParameters().set(0, "source-change");
-        source.getRequestTags().put("name", "source-change");
-        assertEquals(Arrays.asList("subnet-1", null), copied.getRequestParameters());
-        assertEquals(Map.of("name", "original"), copied.getRequestTags());
+        source.getCreationParameters().get("SubnetId").set(0, "source-change");
+        assertEquals(List.of("subnet-1"), copied.getCreationParameters().get("SubnetId"));
 
-        copied.getRequestTags().put("copy-only", "value");
-        copied.getRequestParameters().add("copy-only");
-        assertFalse(source.getRequestTags().containsKey("copy-only"));
-        assertEquals(Arrays.asList("source-change", null), source.getRequestParameters());
+        copied.getCreationParameters().put("copy-only", new ArrayList<>(List.of("value")));
+        assertFalse(source.getCreationParameters().containsKey("copy-only"));
+        assertEquals(List.of("source-change"), source.getCreationParameters().get("SubnetId"));
     }
 
     @Test
-    void requestMetadataSettersDetachTheCallersMutableCollections() {
-        List<String> parameters = new ArrayList<>(Arrays.asList("subnet-1", null));
-        Map<String, String> tags = new LinkedHashMap<>(Map.of("name", "original"));
+    void creationParameterSettersDetachTheCallersMutableCollections() {
+        List<String> subnets = new ArrayList<>(Arrays.asList("subnet-1", null));
+        Map<String, List<String>> parameters = new LinkedHashMap<>();
+        parameters.put("SubnetId", subnets);
         NatGateway gateway = new NatGateway();
-        gateway.setRequestParameters(parameters);
-        gateway.setRequestTags(tags);
+        gateway.setCreationParameters(parameters);
 
-        parameters.set(0, "external-change");
-        tags.put("name", "external-change");
+        subnets.set(0, "external-change");
+        parameters.put("Tags", List.of("external-change"));
 
-        assertEquals(Arrays.asList("subnet-1", null), gateway.getRequestParameters());
-        assertEquals(Map.of("name", "original"), gateway.getRequestTags());
+        assertEquals(Arrays.asList("subnet-1", null), gateway.getCreationParameters().get("SubnetId"));
+        assertFalse(gateway.getCreationParameters().containsKey("Tags"));
     }
 }

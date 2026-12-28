@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -48,21 +47,25 @@ class EventBridgeLegacyKeysAtLoadTest {
      * The move runs from the service's start-up hook, over each of its stores that predate per-account storage: not
      * the connections and API destinations, which were first saved after it.
      */
+    /**
+     * A resource saved under a bare key is still found by the account that owns it, through the API, after start-up:
+     * the store reads it under its owner. Another account finds only its own bus of the same name.
+     */
     @Test
-    void legacyResourcesMoveIntoTheDefaultAccountAtLoad() {
+    void legacyResourcesAreFoundByTheirOwnerThroughTheApiAfterStartUp() {
         saveLegacyResources();
         EventBus othersBus = new EventBus("orders",
                 "arn:aws:events:" + REGION + ":" + OTHER + ":event-bus/orders", null, Instant.now());
         buses.put(OTHER + "/" + BUS_KEY, othersBus);
 
-        service(ACCOUNT).init();
+        EventBridgeService own = service(ACCOUNT);
+        own.init();
 
-        assertEquals(Set.of(ACCOUNT + "/" + BUS_KEY, OTHER + "/" + BUS_KEY), buses.keys());
-        assertEquals(Set.of(ACCOUNT + "/" + RULE_KEY), rules.keys());
-        assertEquals(Set.of(ACCOUNT + "/" + ARCHIVE_KEY), archives.keys());
-        assertEquals(Set.of(ACCOUNT + "/" + REPLAY_KEY), replays.keys());
-        assertEquals(Set.of(ACCOUNT + "/" + TARGET_KEY), targets.keys());
-        assertEquals(Set.of(ACCOUNT + "/" + ARCHIVED_EVENTS_KEY), archivedEvents.keys());
+        assertEquals("billing", own.describeArchive("billing", REGION).getArchiveName());
+        assertEquals("rerun", own.describeReplay("rerun", REGION).getReplayName());
+        assertEquals("nightly", own.describeRule("nightly", null, REGION).getName());
+        assertEquals("orders", own.describeEventBus("orders", REGION).getName());
+        assertEquals("orders", service(OTHER).describeEventBus("orders", REGION).getName());
     }
 
     @Test

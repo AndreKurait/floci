@@ -2,15 +2,11 @@ package io.floci.aws.services.glue;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.Job;
 import io.floci.aws.services.glue.model.JobCommand;
 import io.floci.aws.services.glue.model.JobRun;
 import io.floci.aws.services.glue.model.JobRunBookkeeping;
-import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
-import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
-import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.GlueServiceFixtures;
 import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,7 +22,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
-import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -55,16 +50,9 @@ class GlueScriptRunTest {
 
     @BeforeEach
     void setUp() {
-        regionResolver = new RegionResolver(REGION, ACCOUNT_ID) {
-            @Override
-            public String getAccountId() {
-                return callingAccount;
-            }
-        };
-        StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
-        glueService = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
-                regionResolver, new ResourceGroupsTaggingService(storageFactory),
-                anyPasswordKey(new KmsService(storageFactory, regionResolver)));
+        GlueServiceFixtures.Wiring wiring = GlueServiceFixtures.inMemory();
+        glueService = wiring.glue();
+        regionResolver = wiring.regions();
         clock = new MutableClock();
         runStore = new InMemoryStorage<>();
         bookkeeping = new InMemoryStorage<>();

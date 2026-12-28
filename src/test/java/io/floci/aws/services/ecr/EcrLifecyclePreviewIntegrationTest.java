@@ -75,6 +75,8 @@ class EcrLifecyclePreviewIntegrationTest {
             registry.delete(call.getArgument(0));
             return null;
         }).when(manager).deleteRepositoryStorageByInternalName(anyString());
+        when(manager.heldManifestDigests(anyString()))
+                .thenAnswer(call -> registry.imageBodies(call.getArgument(0)).keySet());
     }
 
     @AfterEach

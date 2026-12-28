@@ -94,8 +94,6 @@ class Ec2CapacityReservationAssociationServiceTest {
         try (Fixture fixture = new Fixture("memory", directory)) {
             CapacityReservation original = fixture.createWithToken(REGION);
             CapacityReservation stored = fixture.store.get(REGION + "::" + original.getCapacityReservationId()).orElseThrow();
-            stored.setRequestParameters(List.of());
-            stored.setRequestTags(Map.of());
             fixture.store.put(REGION + "::" + original.getCapacityReservationId(), stored);
             fixture.service.modifyCapacityReservation(REGION, original.getCapacityReservationId(), 3, null, null, null);
             fixture.service.createTags(REGION, List.of(original.getCapacityReservationId()),
@@ -298,7 +296,8 @@ class Ec2CapacityReservationAssociationServiceTest {
             CapacityReservation reservation = fixture.scheduleWithTags(start,
                     List.of(new Tag("Name", "original"), new Tag("team", "one")));
             id = reservation.getCapacityReservationId();
-            assertEquals(Map.of("Name", "original", "team", "one"), reservation.getRequestTags());
+            assertEquals("original", reservation.getCreationParameters().get("Tag.Name"));
+            assertEquals("one", reservation.getCreationParameters().get("Tag.team"));
             assertEquals(2, fixture.service.describeTags(REGION, Map.of("resource-id", List.of(id))).size());
             fixture.service.createTags(REGION, List.of(id), List.of(new Tag("Name", "edited")));
             CapacityReservation replay = fixture.scheduleWithTags(start,
