@@ -44,7 +44,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * CloudFormation provisioning for EFS: {@code AWS::EFS::FileSystem}, {@code AWS::EFS::MountTarget}
@@ -194,7 +196,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         if (raw == null) {
             return false;
         }
-        restoreFrom(resource.getResourceType(), readSnapshot(raw, resource));
+        restoreFrom(resource, readSnapshot(raw, resource));
         resource.getAttributes().remove(attribute);
         return true;
     }
@@ -250,7 +252,13 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, !reuse,
                 () -> efsService.deleteFileSystem(region, fileSystemId),
                 () -> undoInPlace(r),
-                () -> reconcile(fileSystemId, desired, reuse, region));
+                () -> {
+                    reconcile(fileSystemId, desired, reuse, region);
+                    if (reuse) {
+                        MovedTags.move(r, props, ctx, fileSystemId, fileSystemTags());
+                    }
+                    replications.reconcile(region, fileSystemId, desired.replication());
+                });
     }
 
     private void provisionMountTarget(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -338,8 +346,6 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             ObjectNode snapshot = MAPPER.createObjectNode();
             snapshot.put("region", region);
             snapshot.put("accessPointId", prior.getAccessPointId());
-            ObjectNode priorTags = snapshot.putObject("tags");
-            tagMap(prior.getTags()).forEach(priorTags::put);
             r.getAttributes().put(CfnRollback.EFS_ACCESS_POINT_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         } else {
             CreateAccessPointRequest request = new CreateAccessPointRequest();
@@ -361,7 +367,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                 () -> undoInPlace(r),
                 () -> {
                     if (reuse) {
-                        applyTags(accessPointId, tagMap(accessPoint.getTags()), tags, region);
+                        MovedTags.move(r, props, ctx, accessPointId, accessPointTags());
                     }
                 });
     }
@@ -470,18 +476,6 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         snapshot.path("securityGroups").forEach(group -> securityGroups.add(JsonNodes.asText(group)));
         modifySecurityGroups(JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(snapshot.path("mountTargetId")),
                 securityGroups);
-    }
-
-    private void restoreAccessPoint(JsonNode snapshot) {
-        String region = JsonNodes.asText(snapshot.path("region"));
-        String accessPointId = JsonNodes.asText(snapshot.path("accessPointId"));
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        AccessPointDescription accessPoint = findAccessPoint(accessPointId, region);
-        if (accessPoint == null) {
-            throw EfsException.accessPointNotFound(accessPointId);
-        }
-        applyTags(accessPointId, tagMap(accessPoint.getTags()), tags, region);
     }
 
     /**
@@ -614,7 +608,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Drives an existing file system to the template's desired state, and sets what creation does
-     * not take (lifecycle, policy, protection, replication) on a new one. A null member of {@code desired} is
+     * not take (lifecycle, policy, protection) on a new one. A null member of {@code desired} is
      * left alone.
      */
     private void reconcile(String fileSystemId, Desired desired, boolean existing, String region) {
@@ -646,10 +640,6 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             protection.setReplicationOverwriteProtection(desired.protection());
             efsService.updateFileSystemProtection(region, fileSystemId, protection);
         }
-        if (existing && desired.tags() != null) {
-            reconcileTags(fileSystemId, desired.tags(), region);
-        }
-        replications.reconcile(region, fileSystemId, desired.replication());
     }
 
     private static boolean replicating(FileSystem fileSystem) {
@@ -657,23 +647,29 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                 .getReplicationOverwriteProtection() == ReplicationOverwriteProtection.REPLICATING;
     }
 
-    /** Drives the tags to the template's set: a dropped key is untagged, as CloudFormation does. */
-    private void reconcileTags(String fileSystemId, Map<String, String> desired, String region) {
-        applyTags(fileSystemId, tagMap(efsService.getFileSystem(region, fileSystemId).getTags()), desired, region);
+    private BiFunction<String, String, MovedTags.Calls> fileSystemTags() {
+        return (id, region) -> tagCalls(id, region, () -> efsService.getFileSystem(region, id).getTags());
     }
 
-    private void applyTags(String resourceId, Map<String, String> current, Map<String, String> desired,
-                           String region) {
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            efsService.untagResource(region, resourceId, stale);
-        }
-        if (!desired.isEmpty()) {
-            TagResourceRequest request = new TagResourceRequest();
-            request.setResourceId(resourceId);
-            request.setTags(toTags(desired));
-            efsService.tagResource(region, request);
-        }
+    private BiFunction<String, String, MovedTags.Calls> accessPointTags() {
+        return (id, region) -> tagCalls(id, region, () -> {
+            AccessPointDescription accessPoint = findAccessPoint(id, region);
+            if (accessPoint == null) {
+                throw EfsException.accessPointNotFound(id);
+            }
+            return accessPoint.getTags();
+        });
+    }
+
+    private MovedTags.Calls tagCalls(String resourceId, String region, Supplier<List<Tag>> held) {
+        return new MovedTags.Calls(() -> tagMap(held.get()),
+                keys -> efsService.untagResource(region, resourceId, keys),
+                tags -> {
+                    TagResourceRequest request = new TagResourceRequest();
+                    request.setResourceId(resourceId);
+                    request.setTags(toTags(tags));
+                    efsService.tagResource(region, request);
+                });
     }
 
     private ObjectNode snapshot(FileSystem fileSystem, String region) {
@@ -699,10 +695,6 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                 && fileSystem.getFileSystemProtection().getReplicationOverwriteProtection() != null) {
             snapshot.put("protection",
                     fileSystem.getFileSystemProtection().getReplicationOverwriteProtection().name());
-        }
-        ObjectNode tags = snapshot.putObject("tags");
-        for (Tag tag : fileSystem.getTags()) {
-            tags.put(tag.getKey(), tag.getValue());
         }
         return snapshot;
     }
@@ -746,9 +738,6 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
                     ReplicationOverwriteProtection.valueOf(JsonNodes.asText(snapshot.get("protection"))));
             efsService.updateFileSystemProtection(region, fileSystemId, protection);
         }
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileTags(fileSystemId, tags, region);
     }
 
     private void undoInPlace(StackResource r) {
@@ -757,16 +746,19 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         if (raw == null) {
             return;
         }
-        restoreFrom(r.getResourceType(), readSnapshot(raw, r));
+        restoreFrom(r, readSnapshot(raw, r));
         r.getAttributes().remove(attribute);
     }
 
-    private void restoreFrom(String resourceType, JsonNode snapshot) {
-        switch (resourceType) {
-            case FILE_SYSTEM -> restore(snapshot);
+    private void restoreFrom(StackResource resource, JsonNode snapshot) {
+        switch (resource.getResourceType()) {
+            case FILE_SYSTEM -> {
+                restore(snapshot);
+                MovedTags.restore(resource, fileSystemTags());
+            }
             case MOUNT_TARGET -> restoreMountTarget(snapshot);
-            case ACCESS_POINT -> restoreAccessPoint(snapshot);
-            default -> throw new IllegalStateException("EfsCfnProvisioner cannot handle " + resourceType);
+            case ACCESS_POINT -> MovedTags.restore(resource, accessPointTags());
+            default -> throw new IllegalStateException("EfsCfnProvisioner cannot handle " + resource.getResourceType());
         }
     }
 
