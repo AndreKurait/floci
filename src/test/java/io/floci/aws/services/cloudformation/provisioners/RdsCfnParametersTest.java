@@ -29,7 +29,6 @@ class RdsCfnParametersTest {
             "DBClusterParameterGroup | a=9 b=2 | a=1 b=2 | a=9 b=2",
             "DBClusterParameterGroup | a=9 b=2 | a=1     | a=1",
             "DBClusterParameterGroup | a=1 b=9 | a=3     | a=3 b=9",
-            "DBClusterParameterGroup | a=9 b=2 | none    | a=9",
             "DBClusterParameterGroup | a=1 c=3 | ''      | c=3"})
     void anUpdateTakesWhatTheAwsHandlerWouldAndItsRecordNamesWhatItTouched(String kind, String holds, String template,
                                                                             String after) {

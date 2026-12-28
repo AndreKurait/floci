@@ -122,10 +122,10 @@ final class RdsCfnParameters {
 
     /**
      * What takes a group that holds {@code held} from the parameters of the previous template, {@code before}, to
-     * {@code template}, null for one without {@code Parameters}. As the AWS handlers do, a DB parameter group then
-     * keeps them all, and gets back a declared value that was changed outside the stack with every update; a DB cluster
-     * parameter group does so only when the template's parameters change, and keeps a dropped one whose value was
-     * changed outside the stack.
+     * {@code template}, null for a DB parameter group's without {@code Parameters}. As the AWS handlers do, that
+     * group then keeps them all, and gets back a declared value that was changed outside the stack with every update;
+     * a DB cluster parameter group, which has to declare them, does so only when the template's parameters change, and
+     * keeps a dropped one whose value was changed outside the stack.
      */
     static Change change(String resourceType, Map<String, String> held, Map<String, String> before,
                          Map<String, String> template) {

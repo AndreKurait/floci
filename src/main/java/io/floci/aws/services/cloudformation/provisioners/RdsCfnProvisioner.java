@@ -1103,6 +1103,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "Managed by CloudFormation");
         RdsCfnParameters.dropUndo(r);
         Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
+        if (parameters == null) {
+            throw CfnPropertyTypes.modelValidation("#: required key [Parameters] not found)");
+        }
 
         // Same immutability rationale as provisionDbParameterGroup above.
         DbClusterParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,

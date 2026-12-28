@@ -1356,7 +1356,8 @@ class RdsCfnProvisionerTest {
                 when(rdsService.createDbClusterParameterGroup(any(), any(), any(), anyMap(), any()))
                         .thenReturn(group);
                 yield """
-                        {"DBClusterParameterGroupName":"new-group","Family":"aurora-postgresql16"}""";
+                        {"DBClusterParameterGroupName":"new-group","Family":"aurora-postgresql16",
+                         "Parameters":{}}""";
             }
             default -> throw new IllegalArgumentException(type);
         };
@@ -1589,7 +1590,7 @@ class RdsCfnProvisionerTest {
                 """);
         provision("Cpg", "AWS::RDS::DBClusterParameterGroup", """
                 {"DBClusterParameterGroupName":"tagged-cpg","Family":"aurora-postgresql16","Description":"params",
-                 "Tags":[{"Key":"team","Value":"data"}]}
+                 "Parameters":{},"Tags":[{"Key":"team","Value":"data"}]}
                 """);
 
         verify(rdsService).createDbParameterGroup("tagged-pg", "postgres16", "params",
@@ -1874,6 +1875,17 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void aDbClusterParameterGroupWithoutParametersIsRefused() {
+        StackResource r = provision("Cpg", "AWS::RDS::DBClusterParameterGroup", """
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [Parameters] not found)", r.getStatusReason());
+        verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), anyMap(), any());
+    }
+
+    @Test
     void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
         StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """
                 {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
@@ -2064,7 +2076,8 @@ class RdsCfnProvisionerTest {
         Map<String, String> parameters = Map.of(
                 "same", ", \"Parameters\": {\"work_mem\": \"1\", \"log_statement\": \"all\"}",
                 "less", ", \"Parameters\": {\"work_mem\": \"1\"}",
-                "none", "");
+                // A DB cluster parameter group has to have the property.
+                "none", kind.equals("DBClusterParameterGroup") ? ", \"Parameters\": {}" : "");
         Set<String> allowed = Stream.of(actions.split(" ")).map(action -> "rds:" + action).collect(Collectors.toSet());
 
         return dispatcherAllowing(allowed, arn).provision("Pg", "AWS::RDS::" + kind,
@@ -2147,7 +2160,8 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbClusterParameterGroup("my-cpg", "us-east-1")).thenReturn(existing);
 
         StackResource r = provisionUpdate("Cpg", "AWS::RDS::DBClusterParameterGroup", """
-                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params",
+                 "Parameters":{}}
                 """, "my-cpg");
 
         assertEquals("my-cpg", r.getPhysicalId());
