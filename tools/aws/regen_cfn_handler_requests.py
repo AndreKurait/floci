@@ -1236,12 +1236,12 @@ PAGES = {
     ("AWS::RDS::DBInstance", CREATE): reference("rds", **INSTANCE_ROLES, AutomaticBackupReplicationRegion=(
         "rds:StartDBInstanceAutomatedBackupsReplication",)) | {"with": {
         "rds:RestoreDBInstanceFromDBSnapshot": ("DBSnapshotIdentifier", "DBClusterSnapshotIdentifier"),
-        "rds:CreateDBInstanceReadReplica": ("SourceDBInstanceIdentifier",),
+        "rds:CreateDBInstanceReadReplica": ("SourceDBInstanceIdentifier", "SourceDBClusterIdentifier"),
         "rds:RestoreDBInstanceToPointInTime": INSTANCE_IN_TIME},
-        # "Read replica" and "Restore from snapshot" are each "without the following properties". Floci does not read the
-        # SourceDBClusterIdentifier of a replica, so what it makes with one is what the others say.
+        # "Read replica" and "Restore from snapshot" are each "without the following properties".
         "without": {"rds:CreateDBInstanceReadReplica": INSTANCE_IN_TIME,
-                    "rds:RestoreDBInstanceFromDBSnapshot": (*INSTANCE_IN_TIME, "SourceDBInstanceIdentifier")}},
+                    "rds:RestoreDBInstanceFromDBSnapshot": (
+                        *INSTANCE_IN_TIME, "SourceDBInstanceIdentifier", "SourceDBClusterIdentifier")}},
     ("AWS::RDS::DBCluster", CREATE): {"page": TEMPLATE.format("rds-dbcluster"), "with": {
         **RESTORED_CLUSTER["with"],
         "rds:RestoreDBClusterToPointInTime": ("SourceDBClusterIdentifier", "SourceDbClusterResourceId")},

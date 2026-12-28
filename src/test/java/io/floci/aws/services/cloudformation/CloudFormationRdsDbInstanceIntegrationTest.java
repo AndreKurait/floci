@@ -379,6 +379,30 @@ class CloudFormationRdsDbInstanceIntegrationTest {
     }
 
     @Test
+    void aReplicaOfAMultiAzClusterIsLinkedToItUntilItsTemplateDropsTheCluster() {
+        String template = """
+                {"Resources": {
+                  "Pool": {"Type": "AWS::RDS::DBCluster", "Properties": {"Engine": "postgres", "AllocatedStorage": 100,
+                    "DBClusterInstanceClass": "db.m5d.large", "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123"}},
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {%s"DBInstanceClass": "db.m5d.xlarge"}}},
+                 "Outputs": {"PoolId": {"Value": {"Ref": "Pool"}}, "DbId": {"Value": {"Ref": "Db"}}}}""";
+        Stack created = stack.create(template.formatted("\"SourceDBClusterIdentifier\": {\"Ref\": \"Pool\"}, "));
+        String pool = output(created, "PoolId");
+        String replica = output(created, "DbId");
+        assertEquals(pool, instance(replica).readReplicaSourceDBClusterIdentifier());
+        assertEquals("dbadmin", instance(replica).masterUsername());
+        assertEquals("db.m5d.xlarge", instance(replica).dbInstanceClass());
+        assertEquals(List.of(replica), rds().describeDBClusters(request -> request.dbClusterIdentifier(pool))
+                .dbClusters().getFirst().readReplicaIdentifiers());
+
+        assertEquals(replica, output(stack.update(template.formatted(""), "UPDATE_COMPLETE"), "DbId"));
+        assertNull(instance(replica).readReplicaSourceDBClusterIdentifier());
+        assertEquals(List.of(), rds().describeDBClusters(request -> request.dbClusterIdentifier(pool))
+                .dbClusters().getFirst().readReplicaIdentifiers());
+    }
+
+    @Test
     void theAutomatedBackupsAreReplicatedWhereTheTemplateSaysAndARollbackPutsThatBack() {
         String west = ", \"BackupRetentionPeriod\": 3, \"AutomaticBackupReplicationRegion\": \"us-west-2\"";
         String id = output(stack.create(withSettings(west, false)), "DbId");

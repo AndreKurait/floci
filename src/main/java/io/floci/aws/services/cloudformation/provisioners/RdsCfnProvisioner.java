@@ -178,8 +178,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /** The properties that name what a DB instance gets its data from, next to {@code UseLatestRestorableTime}. */
     private static final List<String> DB_INSTANCE_SOURCES = List.of("DBSnapshotIdentifier",
-            "DBClusterSnapshotIdentifier", "SourceDBInstanceIdentifier", "SourceDbiResourceId",
-            "SourceDBInstanceAutomatedBackupsArn", "RestoreTime");
+            "DBClusterSnapshotIdentifier", "SourceDBInstanceIdentifier", "SourceDBClusterIdentifier",
+            "SourceDbiResourceId", "SourceDBInstanceAutomatedBackupsArn", "RestoreTime");
+    /** The source of a read replica, which an update that drops it makes an instance of its own. */
+    private static final List<String> REPLICA_SOURCES = List.of("SourceDBInstanceIdentifier",
+            "SourceDBClusterIdentifier");
 
     /**
      * What AWS's handler changes on a DB instance it gave the data of another with a ModifyDBInstance request, which
@@ -1369,8 +1372,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     ? null : parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
             boolean changesPassword = !ctx.leaves(r.getResourceType(), props, "MasterUserPassword");
             // A template that drops the source of a read replica makes it an instance of its own.
-            boolean promotes = ctx.previouslyDeclared("SourceDBInstanceIdentifier") && instance.hasReadReplicaSource()
-                    && blankToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine)) == null;
+            boolean promotes = instance.hasReadReplicaSource() && REPLICA_SOURCES.stream().anyMatch(name ->
+                    ctx.previouslyDeclared(name) && blankToNull(resolveOptional(props, name, engine)) == null);
             if (replication != null && replicationChanges) {
                 Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
                 int retention = declared != null ? declared : promotes ? 1 : instance.getBackupRetentionPeriod();
@@ -1518,6 +1521,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         // A source of spaces is one that was named, and authorized as such: the service refuses it.
         String source = emptyToNull(resolveOptional(props, "SourceDBInstanceIdentifier", engine));
+        String sourceCluster = emptyToNull(resolveOptional(props, "SourceDBClusterIdentifier", engine));
         String sourceResourceId = emptyToNull(resolveOptional(props, "SourceDbiResourceId", engine));
         String sourceBackups = emptyToNull(resolveOptional(props, "SourceDBInstanceAutomatedBackupsArn", engine));
         Instant restoreTime = restoreTime("RestoreTime", blankToNull(resolveOptional(props, "RestoreTime", engine)));
@@ -1548,11 +1552,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     groups, null, iamAuthentication, null, null, null, tags, storage.storageType(), null,
                     allocatedStorage, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume()),
                     region);
-        } else if (source != null) {
+        } else if (source != null || sourceCluster != null) {
             rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass, availabilityZone,
                     multiAz, null, null, null, publiclyAccessible, subnetGroup, groups, null, iamAuthentication,
                     allocatedStorage, resolveOptional(props, "ReplicaMode", engine), tags, storage.storageType(), null,
-                    port, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume()), region);
+                    port, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume(), sourceCluster),
+                    region);
         } else {
             String snapshot = blankToNull(resolveOptional(props, "DBSnapshotIdentifier", engine));
             String clusterSnapshot = blankToNull(resolveOptional(props, "DBClusterSnapshotIdentifier", engine));
@@ -1572,7 +1577,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // A replica has the windows of its source. A restored instance has the default ones, so where the template gives
         // one of the two, the other goes clear of it, as on a create.
         boolean oneWindow = settings.preferredBackupWindow() == null != (settings.preferredMaintenanceWindow() == null);
-        if (oneWindow && (pointInTime || source == null)) {
+        if (oneWindow && (pointInTime || source == null && sourceCluster == null)) {
             String[] windows = BackupWindows.effectiveWindows(true, settings.preferredBackupWindow(),
                     settings.preferredMaintenanceWindow(), null, null);
             settings = settings.withWindows(windows[0], windows[1]);
@@ -1910,7 +1915,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         static DbInstanceInPlaceState of(DbInstance instance) {
             return new DbInstanceInPlaceState(instance.getDbInstanceClass(), instance.getMasterPassword(),
                     instance.isIamDatabaseAuthenticationEnabled(), instance.getDbSubnetGroupName(),
-                    instance.getReadReplicaSourceDbInstanceIdentifier(), instance.getVpcId(),
+                    instance.getReadReplicaSourceDbClusterIdentifier() != null
+                            ? instance.getReadReplicaSourceDbClusterIdentifier()
+                            : instance.getReadReplicaSourceDbInstanceIdentifier(), instance.getVpcId(),
                     List.copyOf(instance.getAssociatedRoles()), List.copyOf(instance.getVpcSecurityGroupIds()),
                     DbInstanceStoredSettings.of(instance));
         }

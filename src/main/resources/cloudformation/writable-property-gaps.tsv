@@ -190,7 +190,6 @@ AWS::RDS::DBInstance	DomainFqdn	accepted and ignored: Floci has no Active Direct
 AWS::RDS::DBInstance	DomainIAMRoleName	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBInstance	DomainOu	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBInstance	NcharCharacterSetName	accepted and ignored: the national character set is for Oracle instances, which Floci does not have
-AWS::RDS::DBInstance	SourceDBClusterIdentifier	accepted and ignored
 AWS::RDS::DBInstance	SourceRegion	accepted and ignored: the ARN in SourceDBInstanceIdentifier names the Region of a source in another one
 AWS::RDS::Integration	DataRules	accepted and ignored: CreateIntegration in Floci takes no data rules
 AWS::RUM::AppMonitor	ResourcePolicy	accepted and ignored: Floci has no PutResourcePolicy of RUM

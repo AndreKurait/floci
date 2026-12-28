@@ -119,7 +119,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `StopDBCluster` | Stop a cluster and its member instances |
 | `StartDBCluster` | Start a stopped cluster and its members |
 | `RebootDBCluster` | Restart a cluster's database and its members' proxies |
-| `CreateDBInstanceReadReplica` | Create a read replica of a PostgreSQL, MySQL or MariaDB instance, initialised from a copy of the source; see [Read replicas](#read-replicas) |
+| `CreateDBInstanceReadReplica` | Create a read replica of a PostgreSQL, MySQL or MariaDB instance or Multi-AZ DB cluster, initialised from a copy of the source; see [Read replicas](#read-replicas) |
 | `PromoteReadReplica` | Detach a read replica into a standalone instance and turn automated backups on |
 | `SwitchoverReadReplica` | Refused with `InvalidDBInstanceState`: AWS supports switchover only for Oracle and SQL Server replicas, neither of which is emulated |
 | `PromoteReadReplicaDBCluster` | Refused with `InvalidDBClusterStateFault`: no cluster is created as a replica of an instance |
@@ -1146,6 +1146,13 @@ and a `StatusInfos` entry of type `read replication`, the source lists it under
 it is the ARN. A `DBSubnetGroupName` with a source given by plain identifier is refused with
 `DBSubnetGroupNotAllowedFault`, as on AWS.
 
+`SourceDBClusterIdentifier` makes the replica from a Multi-AZ DB cluster of the same region, one of engine
+`postgres`, `mysql` or `mariadb`, by identifier or ARN. It takes `DBClusterInstanceClass`, storage and the rest from
+the cluster, but the default parameter group, and a `DBSubnetGroupName` may be given. The replica carries
+`ReadReplicaSourceDBClusterIdentifier` and the cluster lists it under `ReadReplicaIdentifiers`. An Aurora cluster is
+refused with `InvalidParameterValue`, and one that isn't available or has no automated backups with
+`InvalidDBClusterStateFault`.
+
 The replica's database is initialised from a dump of the source taken when the replica is
 created, the same mechanism `CreateDBSnapshot` and `RestoreDBInstanceFromDBSnapshot` use, so it
 holds the source's data as of that moment. Writes made to the source afterwards are not streamed to
@@ -1156,7 +1163,7 @@ off (`BackupRetentionPeriod` 0) is refused with the same error AWS uses.
 `PromoteReadReplica` clears the link on both ends, sets the requested `BackupRetentionPeriod`
 (one day when omitted) and `PreferredBackupWindow`, and reboots the instance as AWS does, so open
 connections drop while the container, endpoint and data stay. Deleting a source promotes its
-same-region replicas; a cross-region replica keeps its link with the replication status
+same-region replicas, a cluster's too; a cross-region replica keeps its link with the replication status
 `terminated` until it is promoted or deleted, which is what AWS does for PostgreSQL. Deleting a
 replica drops it from its source's list.
 

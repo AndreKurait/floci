@@ -30043,7 +30043,8 @@
               "SourceDBInstanceIdentifier": "SourceDBInstanceIdentifier"
             },
             "with": [
-              "SourceDBInstanceIdentifier"
+              "SourceDBInstanceIdentifier",
+              "SourceDBClusterIdentifier"
             ],
             "without": [
               "RestoreTime",
@@ -30085,7 +30086,8 @@
               "UseLatestRestorableTime",
               "SourceDbiResourceId",
               "SourceDBInstanceAutomatedBackupsArn",
-              "SourceDBInstanceIdentifier"
+              "SourceDBInstanceIdentifier",
+              "SourceDBClusterIdentifier"
             ],
             "requestTags": true
           },

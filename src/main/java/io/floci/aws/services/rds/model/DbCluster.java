@@ -25,6 +25,9 @@ public class DbCluster {
     private boolean iamDatabaseAuthenticationEnabled;
     private boolean httpEndpointEnabled;
     private List<String> dbClusterMembers = new ArrayList<>();
+    /** The DB instances that are read replicas of this Multi-AZ DB cluster. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<String> readReplicaIdentifiers = new ArrayList<>();
     // The member that holds the writer role. Null on a cluster persisted before the role was
     // modelled, in which case the first member is the writer, as it always was reported.
     private String clusterWriterIdentifier;
@@ -189,6 +192,12 @@ public class DbCluster {
 
     public String getParameterGroupName() { return parameterGroupName; }
     public void setParameterGroupName(String parameterGroupName) { this.parameterGroupName = parameterGroupName; }
+
+    public List<String> getReadReplicaIdentifiers() { return readReplicaIdentifiers; }
+    public void setReadReplicaIdentifiers(List<String> readReplicaIdentifiers) {
+        this.readReplicaIdentifiers = readReplicaIdentifiers != null
+                ? new ArrayList<>(readReplicaIdentifiers) : new ArrayList<>();
+    }
 
     public String getDbSubnetGroupName() { return dbSubnetGroupName; }
     public void setDbSubnetGroupName(String dbSubnetGroupName) { this.dbSubnetGroupName = dbSubnetGroupName; }

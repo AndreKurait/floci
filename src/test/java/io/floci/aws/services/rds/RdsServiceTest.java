@@ -141,6 +141,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.logging.LogRecord;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.Ec2ServiceFixtures.securityGroup;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
@@ -17248,5 +17249,87 @@ class RdsServiceTest {
 
         verify(containerManager).changeMasterLogin("volume-1", "container-1", "admin", true);
         assertEquals("iam-db-auth", rdsService.getDbInstance("mydb").getEngineState().masterUserAuthenticationType());
+    }
+
+    // ── Read replicas of a Multi-AZ DB cluster ────────────────────────────────
+
+    private DbCluster multiAzCluster(String id) {
+        DbCluster cluster = createClusterWithLogin(id, "postgres", "password", null);
+        cluster.setContainerId("cont-" + id);
+        cluster.setDbClusterInstanceClass("db.m5d.large");
+        cluster.setAllocatedStorage(100);
+        cluster.setStorageType("io1");
+        cluster.setIops(3000);
+        return cluster;
+    }
+
+    private DbInstance replicaOfCluster(String id, String cluster) {
+        return rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, Map.of(), null, null, null, null, null, null,
+                cluster), null);
+    }
+
+    @Test
+    void aReadReplicaOfAMultiAzClusterHasItsDataAndIsListedByIt() {
+        DbCluster cluster = multiAzCluster("pool");
+        when(containerManager.createPostgresSnapshot("cont-pool", "admin")).thenReturn("DUMP");
+
+        DbInstance replica = replicaOfCluster("replica", cluster.getDbClusterArn());
+
+        assertEquals("pool", replica.getReadReplicaSourceDbClusterIdentifier());
+        assertNull(replica.getReadReplicaSourceDbInstanceIdentifier());
+        assertNull(replica.getDbClusterIdentifier());
+        assertEquals(List.of("postgres", "admin", "password", "appdb", "db.m5d.large", "io1", 100, 3000, 0),
+                List.of(replica.getEngineIdentifier(), replica.getMasterUsername(), replica.getMasterPassword(),
+                        replica.getDbName(), replica.getDbInstanceClass(), replica.getStorageType(),
+                        replica.getAllocatedStorage(), replica.getIops(), replica.getBackupRetentionPeriod()));
+        assertEquals(cluster.getVpcSecurityGroupIds(), replica.getVpcSecurityGroupIds());
+        assertEquals(DbInstanceStatus.AVAILABLE, replica.getStatus());
+        assertEquals(List.of("replica"), rdsService.getDbCluster("pool").getReadReplicaIdentifiers());
+        verify(containerManager).restorePostgresSnapshot("cont-id", "admin", "DUMP");
+        assertEquals("InvalidDBInstanceState", assertThrows(AwsException.class,
+                () -> rdsService.stopDbInstance("replica", null, null)).getErrorCode());
+    }
+
+    /** An instance may have the name of a cluster, and the link follows either end to its new name. */
+    @Test
+    void theLinkOfAReplicaToItsClusterFollowsNewNamesAndEndsWithEither() {
+        multiAzCluster("pool");
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+        replicaOfCluster("pool", "pool");
+        replicaOfCluster("second", "pool");
+        replicaOfCluster("third", "pool");
+
+        rdsService.renameDbInstance("pool", "first", "us-east-1");
+        rdsService.renameDbCluster("pool", "renamed", "us-east-1");
+        assertEquals(List.of("first", "second", "third"),
+                rdsService.getDbCluster("renamed").getReadReplicaIdentifiers());
+        assertEquals("renamed", rdsService.getDbInstance("first").getReadReplicaSourceDbClusterIdentifier());
+
+        assertFalse(rdsService.promoteReadReplica("first", 3, null, null).hasReadReplicaSource());
+        rdsService.deleteDbInstance("second", "us-east-1");
+        assertEquals(List.of("third"), rdsService.getDbCluster("renamed").getReadReplicaIdentifiers());
+
+        rdsService.deleteDbCluster("renamed", "us-east-1");
+        assertFalse(rdsService.getDbInstance("third").hasReadReplicaSource(), "it is promoted");
+    }
+
+    @Test
+    void aReadReplicaTakesOneSourceAndOfClustersAMultiAzOneWithBackups() {
+        createPostgresSource("primary");
+        createClusterWithLogin("aurora", "aurora-postgresql", "password", null);
+        multiAzCluster("no-backups").setBackupRetentionPeriod(0);
+        multiAzCluster("stopped").setStatus(DbInstanceStatus.STOPPED);
+
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> rdsService
+                .createDbInstanceReadReplica(new ReadReplicaRequest("no", "primary", null, null, null, null, null,
+                        null, null, null, null, null, null, null, null, Map.of(), null, null, null, null, null, null,
+                        "no-backups"), null)).getErrorCode());
+        assertEquals(List.of("InvalidParameterCombination", "InvalidParameterValue", "InvalidDBClusterStateFault",
+                "InvalidDBClusterStateFault", "DBClusterNotFoundFault"),
+                Stream.of(" ", "aurora", "no-backups", "stopped", "none").map(cluster -> assertThrows(
+                        AwsException.class, () -> replicaOfCluster("no", cluster)).getErrorCode()).toList());
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("no")).getErrorCode());
     }
 }

@@ -223,6 +223,8 @@ def test_a_create_gives_the_member_naming_the_source_whose_value_a_key_takes_whe
     # One that names the resource the request is checked on is a member of it already.
     assert "DBSnapshotIdentifier" not in restores["rds:RestoreDBInstanceFromDBSnapshot"]["conditions"]
     assert "SourceDBInstanceIdentifier" not in restores["rds:CreateDBInstance"]["conditions"]
+    assert restores["rds:CreateDBInstanceReadReplica"]["with"] == [
+        "SourceDBInstanceIdentifier", "SourceDBClusterIdentifier"]
 
 
 def test_an_update_gives_the_member_associating_its_resource_with_another_and_any_other_where_it_changes():

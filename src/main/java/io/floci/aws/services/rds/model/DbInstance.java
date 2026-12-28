@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -104,6 +105,9 @@ public class DbInstance {
     // gone.
     private String readReplicaSourceDbInstanceIdentifier;
     private List<String> readReplicaDbInstanceIdentifiers = new ArrayList<>();
+    /** The Multi-AZ DB cluster this instance is a read replica of, instead of an instance. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String readReplicaSourceDbClusterIdentifier;
     /** The ARNs of this instance's automated backups replicated to other Regions. */
     private List<String> automatedBackupReplicationArns = new ArrayList<>();
     private String readReplicationStatus;
@@ -297,6 +301,11 @@ public class DbInstance {
         this.readReplicaSourceDbInstanceIdentifier = readReplicaSourceDbInstanceIdentifier;
     }
 
+    public String getReadReplicaSourceDbClusterIdentifier() { return readReplicaSourceDbClusterIdentifier; }
+    public void setReadReplicaSourceDbClusterIdentifier(String readReplicaSourceDbClusterIdentifier) {
+        this.readReplicaSourceDbClusterIdentifier = readReplicaSourceDbClusterIdentifier;
+    }
+
     public List<String> getAutomatedBackupReplicationArns() { return automatedBackupReplicationArns; }
     public void setAutomatedBackupReplicationArns(List<String> automatedBackupReplicationArns) {
         this.automatedBackupReplicationArns = automatedBackupReplicationArns != null
@@ -314,8 +323,8 @@ public class DbInstance {
 
     // Not a bean getter on purpose: the persisted form must carry only settable properties.
     public boolean hasReadReplicaSource() {
-        return readReplicaSourceDbInstanceIdentifier != null
-                && !readReplicaSourceDbInstanceIdentifier.isBlank();
+        return readReplicaSourceDbInstanceIdentifier != null && !readReplicaSourceDbInstanceIdentifier.isBlank()
+                || readReplicaSourceDbClusterIdentifier != null;
     }
 
     public List<DbRoleAssociation> getAssociatedRoles() { return associatedRoles; }

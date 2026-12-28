@@ -42,6 +42,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -554,6 +555,7 @@ class RdsInstanceSettingsCfnProvisionerTest {
             "\"DBSnapshotIdentifier\":\"snap\"                                        | restoreDbInstanceFromDbSnapshot",
             "\"DBClusterSnapshotIdentifier\":\"snap\"                          | restoreDbInstanceFromDbClusterSnapshot",
             "\"SourceDBInstanceIdentifier\":\"primary\",\"DBSnapshotIdentifier\":\"s\"  | createDbInstanceReadReplica",
+            "\"SourceDBClusterIdentifier\":\"pool\",\"DBSnapshotIdentifier\":\"s\"    | createDbInstanceReadReplica",
             "\"SourceDBInstanceIdentifier\":\"p\",\"UseLatestRestorableTime\":true      | restoreDbInstanceToPointInTime",
             "\"SourceDbiResourceId\":\"db-1\",\"RestoreTime\":\"2026-01-02T03:04:05Z\"  | restoreDbInstanceToPointInTime",
             "\"SourceDBInstanceAutomatedBackupsArn\":\"arn\"                          | restoreDbInstanceToPointInTime",
@@ -704,6 +706,24 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals(created.getPhysicalId(), updated.getPhysicalId());
         verify(rds).promoteReadReplica(created.getPhysicalId(), 2, null, "us-east-1");
         assertFalse(provisioner.rollbackUpdate(updated), "the instance stays promoted");
+    }
+
+    @Test
+    void aReplicaOfAClusterIsMadeOfItAndPromotedWithoutIt() {
+        String before = "{\"SourceDBClusterIdentifier\":\"pool\",\"DBInstanceClass\":\"db.m5d.large\"}";
+        StackResource created = create(before);
+        ReadReplicaRequest asked = (ReadReplicaRequest) arguments("createDbInstanceReadReplica").getFirst().getFirst();
+        assertEquals("pool", asked.sourceDbClusterIdentifier());
+        assertNull(asked.sourceDbInstanceIdentifier());
+        assertEquals("db.m5d.large", asked.dbInstanceClass());
+        onFile.setReadReplicaSourceDbClusterIdentifier("pool");
+
+        StackResource moved = update(created, before, before.replace("pool", "other"));
+        assertNotEquals(created.getPhysicalId(), moved.getPhysicalId());
+
+        StackResource promoted = update(created, before, "{\"DBInstanceClass\":\"db.m5d.large\"}");
+        assertEquals(created.getPhysicalId(), promoted.getPhysicalId());
+        verify(rds).promoteReadReplica(created.getPhysicalId(), null, null, "us-east-1");
     }
 
     @Test

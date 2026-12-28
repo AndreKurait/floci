@@ -161,6 +161,39 @@ class RdsRestoreSourceIamIntegrationTest {
         removeTarget();
     }
 
+    /** The replica is checked with the class of its cluster and on the cluster, and a stack's as the request is. */
+    @Test
+    void aReadReplicaOfAClusterIsCheckedWithTheClusterAndItsClass() {
+        String cluster = source + "-pool";
+        String arn = root.createDBCluster(request -> request.dbClusterIdentifier(cluster).engine("postgres")
+                .dbClusterInstanceClass("db.m5d.large").allocatedStorage(100).masterUsername("dbadmin")
+                .masterUserPassword("Password12345")).dbCluster().dbClusterArn();
+        try {
+            Runnable replicate = () -> limited.createDBInstanceReadReplica(request -> request
+                    .dbInstanceIdentifier(target).sourceDBClusterIdentifier(cluster));
+            refuse(CLASS, "db.m5d.large");
+            denied(replicate);
+            String reasons = stack("SourceDBClusterIdentifier", cluster, "", "ROLLBACK_COMPLETE");
+            assertTrue(reasons.contains("is not authorized to perform: rds:CreateDBInstanceReadReplica"), reasons);
+            refuseOn(arn);
+            denied(replicate);
+            stack("SourceDBClusterIdentifier", cluster, "", "ROLLBACK_COMPLETE");
+            refuse(CLASS, "db.t3.small");
+            replicate.run();
+            removeTarget();
+            stack("SourceDBClusterIdentifier", cluster, "", "CREATE_COMPLETE");
+        } finally {
+            root.deleteDBCluster(request -> request.dbClusterIdentifier(cluster).skipFinalSnapshot(true));
+        }
+    }
+
+    private void refuseOn(String arn) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "restores", """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
+                 {"Effect": "Deny", "Action": "rds:CreateDBInstanceReadReplica", "Resource": "%s"}]}"""
+                .formatted(arn));
+    }
+
     @Test
     void theSnapshotOfAClusterGivesItsEngine() {
         String cluster = source + "-cluster";
@@ -233,11 +266,14 @@ class RdsRestoreSourceIamIntegrationTest {
 
     /** The reasons of the events of a stack restoring the instance, once it has the status; it is deleted then. */
     private String stack(Source from, String named, String status) {
+        return stack(from.member, named, from == Source.SNAPSHOT ? "" : ", \"UseLatestRestorableTime\": true", status);
+    }
+
+    private String stack(String member, String named, String time, String status) {
         String stack = "restore-stack-" + UUID.randomUUID().toString().substring(0, 8);
-        String time = from == Source.SNAPSHOT ? "" : ", \"UseLatestRestorableTime\": true";
         limitedStacks.createStack(request -> request.stackName(stack).templateBody("""
                 {"Resources": {"Db": {"Type": "AWS::RDS::DBInstance", "Properties": {
-                  "DBInstanceIdentifier": "%s", "%s": "%s"%s}}}}""".formatted(target, from.member, named, time)));
+                  "DBInstanceIdentifier": "%s", "%s": "%s"%s}}}}""".formatted(target, member, named, time)));
         try {
             CfnStackWaits.awaitStatus(stacks, stack, status);
             return stacks.describeStackEvents(request -> request.stackName(stack)).stackEvents().stream()

@@ -1534,7 +1534,8 @@ public class RdsQueryHandler {
                     params.getFirst("ReplicaMode"),
                     parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"),
                     parseIntegerParam(params, "Port"), parseIntegerParam(params, "Iops"),
-                    parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"));
+                    parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"),
+                    params.getFirst("SourceDBClusterIdentifier"));
             DbInstance replica = service.createDbInstanceReadReplica(request, region);
             return Response.ok(AwsQueryResponse.envelope(
                     "CreateDBInstanceReadReplica", AwsNamespaces.RDS, dbInstanceXml(replica))).build();
@@ -3974,7 +3975,9 @@ public class RdsQueryHandler {
      */
     private static String readReplicaXml(DbInstance i) {
         XmlBuilder xml = new XmlBuilder();
-        if (i.hasReadReplicaSource()) {
+        if (i.getReadReplicaSourceDbClusterIdentifier() != null) {
+            xml.elem("ReadReplicaSourceDBClusterIdentifier", i.getReadReplicaSourceDbClusterIdentifier());
+        } else if (i.hasReadReplicaSource()) {
             xml.elem("ReadReplicaSourceDBInstanceIdentifier", i.getReadReplicaSourceDbInstanceIdentifier());
         }
         xml.raw(automatedBackupReplicationsXml(i));
@@ -4295,6 +4298,9 @@ public class RdsQueryHandler {
             }
         }
         xml.end("DBClusterMembers");
+        xml.start("ReadReplicaIdentifiers");
+        c.getReadReplicaIdentifiers().forEach(replica -> xml.elem("ReadReplicaIdentifier", replica));
+        xml.end("ReadReplicaIdentifiers");
         writeAssociatedRoles(xml, c.getAssociatedRoles(), "DBClusterRole");
         xml.start("TagList");
         writeTags(xml, c.getTags());
