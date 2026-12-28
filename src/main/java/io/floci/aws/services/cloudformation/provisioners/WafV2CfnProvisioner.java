@@ -82,17 +82,14 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         WebAcl desired = fromProperties(resolved);
         WebAcl acl;
         if (existing != null && existing.getName().equals(name) && existing.getScope().equals(scope)) {
-            boolean retags = !ctx.leaves(WEB_ACL, props, "Tags");
-            if (retags) {
+            if (!ctx.leavesTags(resource)) {
                 requireTags(resource, existing.getArn(), desired.getTags(), ctx);
             }
             if (!ctx.leavesAllBut(WEB_ACL, props, "Tags")) {
                 wafV2Service.updateWebAcl(desired, scope, existing.getId(), name, existing.getLockToken());
             }
             acl = wafV2Service.getWebAcl(scope, existing.getId(), name);
-            if (retags) {
-                reconcileTags(acl.getArn(), desired.getTags());
-            }
+            MovedTags.move(resource, desired.getTags(), ctx, acl.getArn(), this::tagCalls);
         } else {
             ctx.requireCreate(resource, props);
             acl = wafV2Service.createWebAcl(desired, scope, name, ctx.region());
@@ -143,8 +140,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
                     : existing.getName();
         }
         if (existing != null && existing.getName().equals(name) && existing.getScope().equals(scope)) {
-            boolean retags = !ctx.leaves(IP_SET, props, "Tags");
-            if (retags) {
+            if (!ctx.leavesTags(resource)) {
                 requireTags(resource, existing.getArn(), tags(resolved), ctx);
             }
             if (!ctx.leavesAllBut(IP_SET, props, "Tags")) {
@@ -152,9 +148,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
                         name, existing.getLockToken());
             }
             IpSet updated = wafV2Service.getIpSet(scope, existing.getId(), name);
-            if (retags) {
-                reconcileTags(updated.getArn(), tags(resolved));
-            }
+            MovedTags.move(resource, tags(resolved), ctx, updated.getArn(), this::tagCalls);
             setIpSetReferences(resource, updated);
             return;
         }
@@ -402,9 +396,10 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         requireTags(resource, resourceArn, wafV2Service.listTagsForResource(resourceArn), desired, ctx);
     }
 
-    /** Asks for the requests that take the tags of a web ACL, set or group from {@code current} to {@code desired}. */
-    static void requireTags(StackResource resource, String resourceArn, Map<String, String> current,
+    /** Asks for the requests that take a web ACL, set or group from the tags {@code held} to {@code desired}. */
+    static void requireTags(StackResource resource, String resourceArn, Map<String, String> held,
                             Map<String, String> desired, ProvisionContext ctx) {
+        Map<String, String> current = MovedTags.touched(held, MovedTags.owned(resource, ctx), desired);
         tagging(resourceArn, current, desired,
                 (operation, request) -> ctx.requireUpdateCall(resource, operation, request));
         tagging(resourceArn, desired, current, (operation, request) -> ctx.undoneBy(resource, operation, request));
@@ -424,9 +419,8 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
                 });
     }
 
-    private void reconcileTags(String resourceArn, Map<String, String> desired) {
-        Map<String, String> current = wafV2Service.listTagsForResource(resourceArn);
-        CfnRollback.reconcileTags(current, current.keySet(), desired,
+    private MovedTags.Calls tagCalls(String resourceArn, String region) {
+        return new MovedTags.Calls(() -> wafV2Service.listTagsForResource(resourceArn),
                 removed -> wafV2Service.untagResource(resourceArn, removed),
                 changed -> wafV2Service.tagResource(resourceArn, changed));
     }
