@@ -301,8 +301,9 @@ public class SsmCommandService implements Resettable, AccountPurgeable {
             initializePlugins(inv, selected.content());
 
             String callerAccountId = regionResolver != null ? regionResolver.getAccountId() : null;
-            if (directCommandExecutionEnabled
-                    && directCommandExecutor.supports(callerAccountId, instanceId, documentName)) {
+            // In the command's Region: a REST API's integration can send one to another Region than the API's.
+            if (directCommandExecutionEnabled && RequestScopes.callAs(callerAccountId, region,
+                    () -> directCommandExecutor.supports(callerAccountId, instanceId, documentName))) {
                 inv.setDirectExecution(true);
                 inv.setStatus("InProgress");
                 inv.setStatusDetails(statusDetails("InProgress"));

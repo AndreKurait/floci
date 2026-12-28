@@ -19,6 +19,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.GetCommandInvocationResponse;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.util.HashMap;
@@ -62,7 +63,7 @@ class SsmDirectCommandRegionIamIntegrationTest {
     /** The grant holds for the instance's ARN in the Region of the request, and the instance is in another Region. */
     @Test
     void aCommandDoesNotRunInTheContainerOfAnInstanceOfAnotherRegion() throws Exception {
-        String instance = instanceInContainer();
+        String instance = instanceInContainer(Region.US_EAST_1);
         SsmClient admin = client("test", "test", Region.US_WEST_2);
         cleanup.register(admin::close);
         try (SignedIamUsers.User user = user("us-west-2", instance);
@@ -82,7 +83,7 @@ class SsmDirectCommandRegionIamIntegrationTest {
 
     @Test
     void aCommandRunsInTheContainerOfAnInstanceOfItsRegion() throws Exception {
-        String instance = instanceInContainer();
+        String instance = instanceInContainer(Region.US_EAST_1);
         SsmClient admin = client("test", "test", Region.US_EAST_1);
         cleanup.register(admin::close);
         try (SignedIamUsers.User user = user("us-east-1", instance);
@@ -93,14 +94,30 @@ class SsmDirectCommandRegionIamIntegrationTest {
         }
     }
 
-    /** An instance of us-east-1 with a running container, in which every command fails. */
-    private String instanceInContainer() {
-        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1, endpoint);
+    /** As a REST API of us-east-1 sends a command whose integration names us-west-2. */
+    @Test
+    void aCommandRunsInItsOwnRegionWhateverTheRegionOfTheRequestServed() {
+        String instance = instanceInContainer(Region.US_WEST_2);
+        SsmClient admin = client("test", "test", Region.US_WEST_2);
+        cleanup.register(admin::close);
+        JsonNode request = JacksonConfig.jsonMapper().valueToTree(Map.of("DocumentName", "AWS-RunShellScript",
+                "InstanceIds", List.of(instance), "Parameters", Map.of("commands", List.of("true"))));
+
+        String command = RequestScopes.callAs(ACCOUNT, "us-east-1", () -> commands.sendCommand(request, "us-west-2"))
+                .getCommandId();
+
+        await().untilAsserted(() -> assertEquals("reached " + CONTAINER,
+                invocation(admin, command, instance).standardErrorContent()));
+    }
+
+    /** An instance of {@code region} with a running container, in which every command fails. */
+    private String instanceInContainer(Region region) {
+        Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", "test", region, endpoint);
         cleanup.register(ec2::close);
         String instance = ec2.runInstances(request -> request.imageId("ami-0abcdef1234567890")
                 .instanceType("t3.micro").minCount(1).maxCount(1)).instances().getFirst().instanceId();
         cleanup.register(() -> ec2.terminateInstances(request -> request.instanceIds(instance)));
-        ec2Service.findInstanceForAccount(ACCOUNT, "us-east-1", instance).orElseThrow()
+        ec2Service.findInstanceForAccount(ACCOUNT, region.id(), instance).orElseThrow()
                 .setDockerContainerId(CONTAINER);
         when(docker.execCreateCmd(CONTAINER)).thenThrow(new IllegalStateException("reached " + CONTAINER));
         return instance;
