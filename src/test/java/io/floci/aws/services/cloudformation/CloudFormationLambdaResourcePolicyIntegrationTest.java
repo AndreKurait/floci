@@ -654,13 +654,16 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
      */
     @Test
     void deletingAKeptFailedCreateDoesNotRestoreWhatItsNestedStackOverwrote() throws Exception {
-        assertFailedCreateLeavesNoPolicyOnceDeleted("DisableRollback", "true");
+        assertPolicyOnceTheFailedCreateIsDeleted("DisableRollback", "true", List.of());
     }
 
-    /** {@code OnFailure=DELETE} deletes the failed create rather than rolling it back (not measured on AWS). */
+    /**
+     * {@code OnFailure=DELETE} deletes what the create made as its rollback does, so the policy it wrote over is back
+     * (not measured on AWS).
+     */
     @Test
-    void aFailedCreateDeletedByOnFailureDoesNotRestoreWhatItsNestedStackOverwrote() throws Exception {
-        assertFailedCreateLeavesNoPolicyOnceDeleted("OnFailure", "DELETE");
+    void aFailedCreateDeletedByOnFailurePutsBackWhatItsNestedStackOverwrote() throws Exception {
+        assertPolicyOnceTheFailedCreateIsDeleted("OnFailure", "DELETE", List.of("PreExisting"));
     }
 
     /**
@@ -673,7 +676,9 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 + takeOver("{\"Fn::GetAtt\": [\"Source\", \"Value\"]}");
     }
 
-    private static void assertFailedCreateLeavesNoPolicyOnceDeleted(String parameter, String value) throws Exception {
+    /** {@code sids} are the statements the function then has, none for no policy. */
+    private static void assertPolicyOnceTheFailedCreateIsDeleted(String parameter, String value, List<String> sids)
+            throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String baseStack = "cfn-lambda-rp-keptbase-" + suffix;
         String parentStack = "cfn-lambda-rp-kept-" + suffix;
@@ -696,9 +701,14 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 CfnStackWaits.awaitStackDeleted(parentStack, CFN_AUTH);
             } else {
                 CfnStackWaits.awaitStatus(parentStack, "CREATE_FAILED", CFN_AUTH);
+                assertEquals(List.of("TakenOver"), policySids(fnName, null));
                 CfnStackWaits.deleteStack(parentStack, CFN_AUTH);
             }
-            given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
+            if (sids.isEmpty()) {
+                given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
+            } else {
+                assertEquals(sids, policySids(fnName, null));
+            }
         } finally {
             CfnStackWaits.deleteStack(parentStack, CFN_AUTH);
             CfnStackWaits.deleteStack(baseStack, CFN_AUTH);

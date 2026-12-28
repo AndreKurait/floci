@@ -123,6 +123,7 @@ public class CloudFormationService implements ResourceProvider {
     private static final int MAX_QUEUED_OPERATIONS = 128;
     private static final int MAX_CHANGE_SET_CREATION_ATTEMPTS = 3;
     private static final String STACK_TYPE = "AWS::CloudFormation::Stack";
+    private static final String LAMBDA_RESOURCE_POLICY_TYPE = "AWS::Lambda::ResourcePolicy";
     private static final String CONFIGURATION_RECORDER_TYPE = "AWS::Config::ConfigurationRecorder";
     private static final String DELIVERY_CHANNEL_TYPE = "AWS::Config::DeliveryChannel";
     /** The reason of a resource that was still being created when another failed, or its stack was deleted. */
@@ -6324,6 +6325,11 @@ public class CloudFormationService implements ResourceProvider {
             deleteStackResources(child, List.of(), region, accountId, createRollback, undoesCreate || createRollback);
         } else if ((!undoesCreate || !dispatcher.undoTakeover(resource, region))
                 && !dispatcher.isDeclaredElsewhere(resource, region, stack)) {
+            if (!undoesCreate && LAMBDA_RESOURCE_POLICY_TYPE.equals(resource.getResourceType())
+                    && keepsFailedCreates(stack, region, accountId)) {
+                // The delete of a create that was kept is no rollback, so the policy goes, as measured on AWS.
+                CfnRollback.commitCreate(resource);
+            }
             List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
             if (peers.isEmpty()) {
                 dispatcher.delete(resource, region);

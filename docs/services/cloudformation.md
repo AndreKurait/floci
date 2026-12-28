@@ -2836,7 +2836,9 @@ Differences from AWS:
 `AWS::Lambda::ResourcePolicy` writes the whole resource-based policy of a function, version or alias
 with Lambda's `PutResourcePolicy`, which Floci serves to CloudFormation only (see
 [Lambda](lambda.md)). It overwrites the target's existing policy, `AWS::Lambda::Permission` grants
-included, and a rollback puts that policy back. The document is checked as Lambda checks it, with
+included, and a rollback puts that policy back, as does the delete of a failed create with `OnFailure`
+set to `DELETE`. `DeleteStack` on a stack whose failed create was kept (`DisableRollback`, or `OnFailure`
+set to `DO_NOTHING`) deletes the new policy, as on AWS. The document is checked as Lambda checks it, with
 Lambda's error codes and messages.
 
 An `AWS::Lambda::Permission` whose `SourceArn`, `SourceAccount`, `PrincipalOrgID`,
@@ -2849,8 +2851,6 @@ Deviations from AWS:
 - An unsupported property such as `Tags` is ignored, and a `ResourceArn` outside the registry schema's
   pattern, such as an S3 ARN or a dotted name, fails when the resource is provisioned. AWS refuses
   it in property validation, even with `DisableValidation`.
-- `DeleteStack` on a stack whose failed create was kept (`DisableRollback`, or `OnFailure` set to
-  `DO_NOTHING`) puts back the policy the create overwrote. AWS deletes the new policy.
 - A short function name as `ResourceArn` fails the create, as on AWS, but the stack ends
   `ROLLBACK_COMPLETE`. AWS ends `ROLLBACK_FAILED`, since its rollback fails the same way.
 - An alias ARN longer than 140 characters is refused with `ValidationException`, as Floci's other

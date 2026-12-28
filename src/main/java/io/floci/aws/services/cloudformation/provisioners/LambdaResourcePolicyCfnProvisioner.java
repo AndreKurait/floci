@@ -39,10 +39,9 @@ import java.util.Set;
  * an in-place update (measured on AWS: B6) or a replacement keeps it for {@link #rollbackUpdate}, and a
  * create keeps it in {@link CfnRollback#CREATE_UNDO_SNAPSHOT_ATTR} until the stack operation commits, so deleting
  * the resource as the rollback of its create restores the retained grants (measured on AWS: V8). Only that
- * rollback restores: on AWS, a create that failed with rollback disabled keeps the new policy, and a later
- * DeleteStack deletes it (measured on AWS: B13+DV). A create that fails after its resources succeeded (an
- * export name conflict) ends {@code CREATE_FAILED}: under the default {@code OnFailure} the snapshot is kept, so a
- * later DeleteStack restores, and otherwise it is dropped; unmeasured on AWS. Deviation from AWS
+ * rollback restores: a create that failed with rollback disabled keeps the new policy, and a later
+ * DeleteStack deletes it (measured on AWS: B13+DV). {@code OnFailure=DELETE} deletes what the create made as its
+ * rollback does, so it restores too; unmeasured on AWS. Deviation from AWS
  * (docs/services/cloudformation.md): the rollback of an in-place update puts back the live policy, as other
  * provisioners put back what an update overwrote; AWS writes the previous template's document, which drops a grant
  * added outside the stack since (measured on AWS: B6O).
