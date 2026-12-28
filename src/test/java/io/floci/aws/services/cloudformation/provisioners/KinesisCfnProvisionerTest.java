@@ -3,24 +3,30 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudformation.CloudFormationService;
+import io.floci.aws.services.cloudformation.CloudFormationServiceFixture;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.services.kinesis.model.OnDemandSettings;
 import io.floci.aws.services.kinesis.model.RecordDistributionStrategy;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,9 +38,11 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -512,6 +520,39 @@ class KinesisCfnProvisionerTest {
         when(kinesis.describeStream(created.getPhysicalId(), REGION)).thenReturn(stream("arn", 24));
         StackResource updated = provision("{}", created.getPhysicalId());
         assertEquals(created.getPhysicalId(), updated.getPhysicalId());
+    }
+
+    /** The stream is read once its settings are changed, and an update that fails there is undone like any other. */
+    @Test
+    void anUpdateWhoseStreamCannotBeReadAfterwardsIsUndone() throws Exception {
+        KinesisService streams = spy(new KinesisService(new InMemoryStorageFactory("000000000000"),
+                new RegionResolver(REGION, "000000000000")));
+        CloudFormationService stacks = CloudFormationServiceFixture.create(new KinesisCfnProvisioner(streams));
+        deploy(stacks, "CREATE", 24);
+        List<Integer> read = new ArrayList<>();
+        doAnswer(call -> {
+            KinesisStream stream = (KinesisStream) call.callRealMethod();
+            read.add(stream.getRetentionPeriodHours());
+            if (stream.getRetentionPeriodHours() == 48) {
+                throw new AwsException("InternalFailure", "The stream cannot be read", 500);
+            }
+            return stream;
+        }).when(streams).describeStream("s", REGION);
+
+        deploy(stacks, "UPDATE", 48);
+
+        assertTrue(read.contains(48), "the update changed the stream");
+        assertEquals("UPDATE_ROLLBACK_COMPLETE",
+                stacks.describeStacks("stack", REGION, "000000000000").getFirst().getStatus());
+        assertEquals(24, streams.describeStream("s", REGION).getRetentionPeriodHours());
+    }
+
+    private static void deploy(CloudFormationService stacks, String kind, int retentionHours) throws Exception {
+        stacks.createChangeSet("stack", kind, kind, """
+                {"Resources": {"Stream": {"Type": "AWS::Kinesis::Stream",
+                  "Properties": {"Name": "s", "ShardCount": 1, "RetentionPeriodHours": %d}}}}
+                """.formatted(retentionHours), null, Map.of(), List.of(), Map.of(), REGION);
+        stacks.executeChangeSetWithToken("stack", kind, REGION, false, null).get(30, TimeUnit.SECONDS);
     }
 
     @Test
