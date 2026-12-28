@@ -3785,12 +3785,12 @@ public final class RequestResources {
     }
 
     /**
-     * {@link #addNamed}, for a resource its service acts on in the account its ARN names where {@code inItsAccount}
-     * ({@code inItsAccount} in the table): an ARN of another account names that account's resource alone, in each
-     * Region it would name otherwise, never also the caller's of that name, and whether the caller may use it is that
-     * resource's policy's to say beside the caller's own. One naming another partition than the request's names no
-     * resource its service reaches there, and a handler reading its account and name alone acts on the one in the
-     * request's, so it is checked as the caller's too.
+     * {@link #addNamed}, for a resource its service acts on in the account and Region its ARN names where
+     * {@code inItsAccount} ({@code inItsAccount} in the table): an ARN of another account or Region names that
+     * resource alone, never also the caller's of that name, and whether the caller may use it is that resource's
+     * policy's to say beside the caller's own. One naming another partition than the request's names no resource its
+     * service reaches there, and a handler reading its account and name alone acts on the one in the request's, so it
+     * is checked as that too.
      */
     private static void addNamed(Set<String> arns, String given, RequestResourceMembers.ArnFormat format,
                                  boolean inItsAccount, String partition, String region, String accountId,
@@ -3808,12 +3808,14 @@ public final class RequestResources {
             return;
         }
         AwsArnUtils.Arn named = AwsArnUtils.parse(arn);
+        if (inItsAccount && named.partition().equals(partition)) {
+            return;
+        }
         if (!format.awsOwned() && stored != null && !named.accountId().isEmpty() && !named.accountId().equals(accountId)
                 && stored.reachedInItsAccount(arn, accountId)) {
             return;
         }
-        boolean itsAccountAlone = format.awsOwned() || inItsAccount && named.partition().equals(partition);
-        List<String> accounts = named.accountId().isEmpty() || itsAccountAlone ? List.of(named.accountId())
+        List<String> accounts = named.accountId().isEmpty() || format.awsOwned() ? List.of(named.accountId())
                 : List.of(named.accountId(), accountId);
         List<String> regions = named.region().isEmpty() ? List.of("") : List.of(named.region(), region);
         for (String account : accounts) {
