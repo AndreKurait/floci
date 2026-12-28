@@ -3,10 +3,12 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Change;
+import software.amazon.awssdk.services.cloudformation.model.StackResourceDrift;
 import software.amazon.awssdk.services.cloudformation.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.KeyPairInfo;
@@ -25,6 +27,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * The tags of a stack are on its resources and follow the stack's. CloudFormationTagUpdateTest has every type;
@@ -35,6 +38,9 @@ class CloudFormationStackLevelTagsTest {
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-stack-tags");
+
+    @Inject
+    CloudFormationService service;
 
     @Test
     void theTagsOfTheStackJoinThoseOfEachResourceAlone() {
@@ -173,6 +179,38 @@ class CloudFormationStackLevelTagsTest {
         CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_COMPLETE");
         assertEquals(Map.of("team", "network"), topicTags());
         assertEquals(Map.of("team", "network"), parameterTags());
+    }
+
+    /** The tags of the stack are not the template's, and a resource that has them has not drifted from it. */
+    @Test
+    void neitherTheTemplateNorTheDriftOfAResourceShowsTheTagsOfTheStack() {
+        String template = template("\"Topic\": {\"Type\": \"AWS::SNS::Topic\", \"Properties\": {\"TopicName\": \"%s\"}}");
+        stack.create(template, Map.of("team", "platform"));
+        assertEquals(Map.of("team", "platform"), topicTags());
+
+        assertEquals(template, cloudFormation().getTemplate(request -> request.stackName(stack.name()))
+                .templateBody());
+        StackResourceDrift drift = cloudFormation().detectStackResourceDrift(request -> request
+                .stackName(stack.name()).logicalResourceId("Topic")).stackResourceDrift();
+        assertEquals("IN_SYNC", drift.stackResourceDriftStatusAsString());
+        assertEquals("{\"TopicName\":\"" + stack.name() + "\"}", drift.expectedProperties());
+    }
+
+    /** The resources of a stack kept from before stacks gave their tags have none, which is no change of the stack's. */
+    @Test
+    void aChangeSetWithTheSameTagsNamesNoOtherResourceOfAnOlderStack() {
+        String template = template("""
+                "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"TopicName": "%s", "DisplayName": "one"}},
+                "Parameter": {"Type": "AWS::SSM::Parameter", "Properties": {"Name": "%s", "Type": "String",
+                  "Value": "v"}}""");
+        stack.create(template, Map.of("team", "platform"));
+        service.describeStacks(stack.name(), "us-east-1", "000000000000").getFirst().getResources().values()
+                .forEach(resource -> assertNotNull(resource.getAttributes().remove(CfnStackTags.GIVEN_ATTR)));
+
+        assertEquals(Map.of(), changes("none", template, Map.of("team", "platform")));
+        assertEquals(Map.of("Topic", List.of("False", "[Properties]",
+                        "Properties DisplayName Never Static DirectModification null")),
+                changes("one", template.replace("\"one\"", "\"two\""), Map.of("team", "platform")));
     }
 
     /** By logical ID: the replacement, the scope and each detail of a change. */

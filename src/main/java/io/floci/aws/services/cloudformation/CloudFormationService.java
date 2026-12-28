@@ -2197,7 +2197,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             if (comparedProperties == null) {
                 changes.replaceAll(ResourceChange::withAutomaticNestedStack);
-                if (cs.getTags() != null) {
+                if (cs.getTags() != null && !cs.getTags().equals(stack.tagsSnapshot())) {
                     addStackTagChanges(changes, retagged(stack, newTemplate, newResolvedParams, newConditions,
                             cs.getTags(), region));
                 }

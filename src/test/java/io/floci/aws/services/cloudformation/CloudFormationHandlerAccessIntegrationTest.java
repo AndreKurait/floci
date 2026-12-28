@@ -13,6 +13,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import io.restassured.path.json.JsonPath;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,9 +31,11 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalanci
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AvailabilityZone;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.GetFunctionUrlConfigResponse;
+import software.amazon.awssdk.services.sqs.SqsClient;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -47,6 +50,7 @@ import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A stack without a role creates, changes and deletes only what the caller of the operation may. */
@@ -64,6 +68,9 @@ class CloudFormationHandlerAccessIntegrationTest {
 
     @TestHTTPResource
     URI endpoint;
+
+    @Inject
+    CloudFormationService cloudFormation;
 
     private final String stack = uniqueName("cfn-handler-");
     private final String user = uniqueName("deployer-");
@@ -228,6 +235,45 @@ class CloudFormationHandlerAccessIntegrationTest {
         updateStackTag(sets, "cost", "2", "UPDATE_COMPLETE");
         grant("wafv2:TagResource", "wafv2:UntagResource");
         updateStackTag(sets, "zone", "2", "UPDATE_COMPLETE");
+    }
+
+    /** The resources of a stack kept from before stacks gave their tags get them only when an update writes them. */
+    @Test
+    void anUpdateOfAnOlderStackTagsOnlyWhatItChanges() {
+        String name = uniqueName("set-");
+        String template = ipSets(name, ",\"Queue\": {\"Type\": \"AWS::SQS::Queue\"}");
+        root.createStack(request -> request.stackName(stack).templateBody(template)
+                .tags(tag -> tag.key("cost").value("1")));
+        CfnStackWaits.awaitStatus(root, stack, "CREATE_COMPLETE");
+        String queue = physicalId("Queue");
+        String set = waf("ListIPSets", "{\"Scope\": \"REGIONAL\"}")
+                .getString("IPSets.find { it.Name == '" + name + "' }.ARN");
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            cloudFormation.describeStacks(stack, "us-east-1", ACCOUNT).getFirst().getResources().values()
+                    .forEach(resource -> assertNotNull(resource.getAttributes().remove(CfnStackTags.GIVEN_ATTR)));
+            waf("UntagResource", "{\"ResourceARN\": \"" + set + "\", \"TagKeys\": [\"cost\"]}");
+            sqs.untagQueue(request -> request.queueUrl(queue).tagKeys("cost"));
+
+            String changed = template.replace("198.51.100.0/24", "203.0.113.0/24");
+            grant("wafv2:UpdateIPSet");
+            updateStackTag(changed, "cost", "1", "UPDATE_ROLLBACK_COMPLETE");
+            assertReason("UPDATE_FAILED", "wafv2:TagResource");
+            grant("wafv2:UpdateIPSet", "wafv2:TagResource");
+            updateStackTag(changed, "cost", "1", "UPDATE_COMPLETE");
+            assertEquals("1", costOf(set));
+            assertEquals(Map.of(), sqs.listQueueTags(request -> request.queueUrl(queue)).tags());
+            assertEquals(List.of("Set"), events("UPDATE_COMPLETE").map(StackEvent::logicalResourceId).toList());
+
+            grant("wafv2:TagResource", "sqs:TagQueue");
+            updateStackTag(changed, "cost", "2", "UPDATE_COMPLETE");
+            assertEquals("2", costOf(set));
+            assertEquals(Map.of("cost", "2"), sqs.listQueueTags(request -> request.queueUrl(queue)).tags());
+        }
+    }
+
+    private static String costOf(String set) {
+        return waf("ListTagsForResource", "{\"ResourceARN\": \"" + set + "\"}")
+                .getString("TagInfoForResource.TagList.find { it.Key == 'cost' }.Value");
     }
 
     private void createWithStackTag(String template, String key, String value, String expectedStatus) {
@@ -790,7 +836,11 @@ class CloudFormationHandlerAccessIntegrationTest {
     }
 
     private String physicalId() {
-        return root.describeStackResource(request -> request.stackName(stack).logicalResourceId("Set"))
+        return physicalId("Set");
+    }
+
+    private String physicalId(String logicalId) {
+        return root.describeStackResource(request -> request.stackName(stack).logicalResourceId(logicalId))
                 .stackResourceDetail().physicalResourceId();
     }
 
