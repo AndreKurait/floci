@@ -45,7 +45,7 @@ class DynamoDbStrongConsistencyIntegrationTest {
             .body("Table.GlobalTableWitnesses.WitnessStatus", contains("ACTIVE"));
 
         refused(update(table, replicas("Delete", "us-east-2")), "remove all others in one request");
-        refused(update(table, witness("Delete", "us-west-2")), "remove all others in one request");
+        refused(update(table, witness("Delete", "us-west-2")), "At least one of ProvisionedThroughput");
         refused(update(table, replicas("Delete", "us-east-2") + witness("Delete", "eu-west-1")),
                 "has no witness in Region eu-west-1");
         refused(update(table, replicas("Create", "eu-west-1")), "cannot be added");
@@ -73,7 +73,9 @@ class DynamoDbStrongConsistencyIntegrationTest {
 
         describe(table).then().body("Table.MultiRegionConsistency", is("EVENTUAL"));
         refused(update(table, replicas("Create", "us-west-2") + STRONG), "which cannot be changed");
-        refused(update(table, witness("Create", "us-west-2")), "has no witness and can have none");
+        refused(update(table, witness("Create", "us-west-2")), "At least one of ProvisionedThroughput");
+        refused(update(table, replicas("Delete", "eu-west-1") + witness("Delete", "us-west-2")),
+                "has no witness and can have none");
         describe(table).then()
             .body("Table.MultiRegionConsistency", is("EVENTUAL"))
             .body("Table.Replicas.RegionName", containsInAnyOrder("us-east-1", "eu-west-1"));
@@ -91,8 +93,21 @@ class DynamoDbStrongConsistencyIntegrationTest {
         String table = createTable("regions", "");
         String replicas = second == null ? replicas("Create", replica) : replicas("Create", replica, second);
 
-        refused(update(table, replicas + (witness == null ? "" : witness("Create", witness)) + STRONG
-                + ",\"DeletionProtectionEnabled\":true"), message);
+        refused(update(table, replicas + (witness == null ? "" : witness("Create", witness)) + STRONG), message);
+
+        describe(table).then()
+            .body("Table.Replicas", nullValue())
+            .body("Table.MultiRegionConsistency", nullValue());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, must not also modify other fields", "false, must be the only operation in the request"})
+    void anotherChangeBesideTheReplicasIsRefusedAndChangesNothing(boolean withWitness, String message) {
+        String table = createTable("beside", "");
+        String regions = withWitness ? replicas("Create", "us-east-2") + witness("Create", "us-west-2")
+                : replicas("Create", "us-east-2", "us-west-2");
+
+        refused(update(table, regions + STRONG + ",\"DeletionProtectionEnabled\":true"), message);
 
         describe(table).then()
             .body("Table.Replicas", nullValue())
@@ -103,7 +118,8 @@ class DynamoDbStrongConsistencyIntegrationTest {
     void theRequestIsReadAsTheModelSays() {
         String table = createTable("shape", "");
 
-        refused(update(table, STRONG), "only valid with a Create action");
+        refused(update(table, STRONG), "At least one of ProvisionedThroughput");
+        refused(update(table, replicas("Delete", "us-east-2") + STRONG), "only valid with a Create action");
         refused(update(table, replicas("Create", "us-east-2") + ",\"MultiRegionConsistency\":\"BOTH\""),
                 "Value 'BOTH' at 'multiRegionConsistency' failed to satisfy constraint");
         refused(update(table, replicas("Create", "us-east-2") + ",\"GlobalTableWitnessUpdates\":[]" + STRONG),

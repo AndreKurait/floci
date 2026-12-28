@@ -132,7 +132,9 @@ final class DynamoDbUpdateTableChecks {
             if (besideReplicas) {
                 throw invalidParameter("Requests that modify replicas or witnesses must not also modify other fields");
             }
-            if (!"STRONG".equals(JsonNodes.asText(request.path("MultiRegionConsistency"), null))) {
+            // The guide's "Creating global tables" tutorial removes a witness with its replica and names no mode.
+            if (request.path("GlobalTableWitnessUpdates").path(0).hasNonNull("Create")
+                    && !"STRONG".equals(JsonNodes.asText(request.path("MultiRegionConsistency"), null))) {
                 throw invalidParameter("MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates "
                         + "parameter is present.");
             }
