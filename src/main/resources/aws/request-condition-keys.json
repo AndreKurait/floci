@@ -1443,7 +1443,8 @@
       "ecs:propagate-tags"
     ],
     "ecs:CreateCluster": [
-      "ecs:capacity-provider"
+      "ecs:capacity-provider",
+      "ecs:fargate-ephemeral-storage-kms-key"
     ],
     "ecs:CreateDaemon": [
       "ecs:enable-ecs-managed-tags",
@@ -1451,9 +1452,11 @@
       "ecs:propagate-tags"
     ],
     "ecs:CreateExpressGatewayService": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:subnet"
     ],
     "ecs:CreateGateway": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:propagate-tags"
     ],
     "ecs:CreateService": [
@@ -1538,6 +1541,9 @@
       "ecs:instance-metadata-tags-propagation",
       "ecs:propagate-tags"
     ],
+    "ecs:UpdateCluster": [
+      "ecs:fargate-ephemeral-storage-kms-key"
+    ],
     "ecs:UpdateContainerAgent": [
       "ecs:cluster"
     ],
@@ -1550,9 +1556,11 @@
       "ecs:propagate-tags"
     ],
     "ecs:UpdateExpressGatewayService": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:subnet"
     ],
     "ecs:UpdateGateway": [
+      "ecs:enable-ecs-managed-tags",
       "ecs:propagate-tags"
     ],
     "ecs:UpdateService": [
@@ -6360,6 +6368,9 @@
       "Bool"
     ],
     "ecs:enable-execute-command": [
+      "String"
+    ],
+    "ecs:fargate-ephemeral-storage-kms-key": [
       "String"
     ],
     "ecs:instance-metadata-tags-propagation": [
@@ -11691,6 +11702,9 @@
     "ecs:CreateCluster": {
       "ecs:capacity-provider": [
         "defaultCapacityProviderStrategy.*.capacityProvider"
+      ],
+      "ecs:fargate-ephemeral-storage-kms-key": [
+        "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"
       ]
     },
     "ecs:CreateDaemon": {
@@ -11870,6 +11884,11 @@
       ],
       "ecs:propagate-tags": [
         "managedInstancesProvider.propagateTags"
+      ]
+    },
+    "ecs:UpdateCluster": {
+      "ecs:fargate-ephemeral-storage-kms-key": [
+        "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"
       ]
     },
     "ecs:UpdateContainerAgent": {
@@ -18972,6 +18991,7 @@
       "managedInstancesProvider.propagateTags": "PropagateMITags"
     },
     "ecs:CreateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "String",
       "defaultCapacityProviderStrategy.*.capacityProvider": "String"
     },
     "ecs:CreateDaemon": {
@@ -19066,6 +19086,9 @@
     "ecs:UpdateCapacityProvider": {
       "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "BoxedBoolean",
       "managedInstancesProvider.propagateTags": "PropagateMITags"
+    },
+    "ecs:UpdateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "String"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "String"
@@ -23297,6 +23320,7 @@
       "managedInstancesProvider.propagateTags": "string"
     },
     "ecs:CreateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "string",
       "defaultCapacityProviderStrategy.*.capacityProvider": "string"
     },
     "ecs:CreateDaemon": {
@@ -23391,6 +23415,9 @@
     "ecs:UpdateCapacityProvider": {
       "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation": "boolean",
       "managedInstancesProvider.propagateTags": "string"
+    },
+    "ecs:UpdateCluster": {
+      "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId": "string"
     },
     "ecs:UpdateContainerAgent": {
       "cluster": "string"
@@ -27088,6 +27115,7 @@
     "ecs:StartTask": "json",
     "ecs:StopTask": "json",
     "ecs:UpdateCapacityProvider": "json",
+    "ecs:UpdateCluster": "json",
     "ecs:UpdateContainerAgent": "json",
     "ecs:UpdateContainerInstancesState": "json",
     "ecs:UpdateDaemon": "json",
@@ -27685,6 +27713,15 @@
     },
     "apigateway:PutMethod": {
       "apigateway:Request/RouteAuthorizationType": "NONE"
+    },
+    "ecs:CreateService": {
+      "ecs:enable-execute-command": "false"
+    },
+    "ecs:RunTask": {
+      "ecs:enable-execute-command": "false"
+    },
+    "ecs:StartTask": {
+      "ecs:enable-execute-command": "false"
     },
     "kms:Decrypt": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"

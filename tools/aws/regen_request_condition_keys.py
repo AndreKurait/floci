@@ -148,7 +148,14 @@ it. Two readings say which, and where:
     lists, is checked with that namespace's ARN as `ecs:namespace`, read from the member botocore names as the key
     is, which gives the namespace by its name or its ARN: the page gives the key a resource type of another service
     (`resources`, with that service's prefix), whose ARN the key holds as that service finds it by the name
-    (`arnKeyResources`).
+    (`arnKeyResources`). A service or daemon request is checked with its `enableECSManagedTags` as
+    `ecs:enable-ecs-managed-tags`, which the key's row names; a CreateCluster or UpdateCluster with its
+    `fargateEphemeralStorageKmsKeyId` as `ecs:fargate-ephemeral-storage-kms-key`, which the developer guide's page on
+    Fargate ephemeral storage keys names as the condition key; and a RunTask, StartTask, CreateService or
+    UpdateService with its `enableExecuteCommand` as `ecs:enable-execute-command`, the member the AWS CLI spells as the
+    `--enable-execute-command` flag the ECS Exec page turns ECS Exec on with on those commands (`flag`), `false` on a
+    RunTask, StartTask or CreateService leaving it out, whose member botocore does not box, and none on an
+    UpdateService leaving it out, which keeps the service's value.
   - `s3`: a PutObject, CopyObject or CreateMultipartUpload request naming the KMS key it encrypts with is checked with
     that key's ARN as `s3:x-amz-server-side-encryption-aws-kms-key-id`, read from the header botocore names as the key
     is, which gives the key by its ID, an alias or an ARN: the page gives the key KMS's `key` type (`resources`, with
@@ -441,8 +448,12 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # tools/aws/fetch_ram_conditions.py vendors them and `vendored_service` reads them. And granted for
 # ECS: the Service Authorization Reference's table of the keys ECS defines gives `ecs:namespace` as "the ARN of AWS
 # Cloud Map namespace", its list of services gives "AWS Cloud Map (servicediscovery)", and that service's table of
-# resource types gives `namespace` its ARN; tools/aws/fetch_ecs_conditions.py vendors the three pages and
-# `vendored_service` reads them. And granted for S3: the S3 user guide's page on SSE-KMS says a policy gives
+# resource types gives `namespace` its ARN; the same table names `enableECSManagedTags` in the row of
+# `ecs:enable-ecs-managed-tags`, the developer guide's page on Fargate ephemeral storage keys names
+# `fargateEphemeralStorageKmsKeyId` as the condition key of its policies, and its ECS Exec page turns ECS Exec on with
+# the AWS CLI flag spelled as `ecs:enable-execute-command` beside a policy of the key; tools/aws/fetch_ecs_conditions.py
+# vendors the five pages and `vendored_service` reads them. And granted for S3: the S3 user guide's page on SSE-KMS
+# says a policy gives
 # `s3:x-amz-server-side-encryption-aws-kms-key-id` as "a key Amazon Resource Name (ARN) that is in the
 # arn:aws:kms:region:acct-id:key/key-id format" and that "the AWS KMS key ID that Amazon S3 uses for object encryption
 # must match the AWS KMS key ID in the policy", the Service Authorization Reference's list of services gives "AWS Key
@@ -743,7 +754,10 @@ def vendored_service(namespace: str) -> dict:
     gives a value where its member holds another (`values`, the member's `given` value and the key's `value`) takes it
     there, and nothing for any other value of the member. A key the page names the member of in words, the last of them
     its name (`of`, the words before it), is read from that member where botocore's documentation of it has those
-    words too. A key the page gives whether the resources an operation names
+    words too. A key the page gives as the AWS CLI flag a request carries it in (`flag`, ECS's
+    `--enable-execute-command`) is read from the member of the request's top level the AWS CLI spells as the flag, and
+    is `false` on a request leaving it out where botocore's member is a boolean that is not boxed. A
+    key the page gives whether the resources an operation names
     are the same one (`same`, by key, with the operations the page names) is read from no member: it holds whether the
     parts of the operation the request resources table checks are each checked on the same resource. A key the page gives the time since a date of the resource's record (`since`, by
     key, with the formulas it gives the date by) is read from no member either. A key the page gives as the ARN of a
@@ -788,6 +802,7 @@ def vendored_service(namespace: str) -> dict:
     vpc_of: dict[str, dict] = {}
     stored_members: dict[str, dict] = {}
     of: dict[str, str] = {}
+    flags: dict[str, frozenset[str]] = {}
     clients: dict[str, set[str]] = {}
     by_client: dict[str, dict[str, dict]] = {}
     given_by: dict[str, list[str]] = {}
@@ -805,7 +820,8 @@ def vendored_service(namespace: str) -> dict:
                            "qualifiers": qualifiers, "present": present, "operationValues": operation_values,
                            "forms": forms, "headers": headers, "apiValues": api_values, "associated": associated,
                            "described": described, "clients": clients, "byClient": by_client,
-                           "vpcOf": vpc_of, "storedMembers": stored_members, "of": of}, granted["model"])
+                           "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags},
+                          granted["model"])
     for key, pages in sorted(given_by.items()):
         if len(pages) > 1 and not from_members[key]:
             raise ValueError(f"{key} is given by two vendored pages ({', '.join(pages)}), not each reading it from "
@@ -817,7 +833,7 @@ def vendored_service(namespace: str) -> dict:
             "present": present, "operationValues": operation_values, "forms": forms, "headers": headers,
             "apiValues": api_values, "associated": associated, "described": described,
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client,
-            "vpcOf": vpc_of, "storedMembers": stored_members, "of": of}
+            "vpcOf": vpc_of, "storedMembers": stored_members, "of": of, "flags": flags}
 
 
 def _client_reading(readings: dict, client: str, key: str, operation: str | None, member) -> None:
@@ -968,6 +984,11 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         elif "header" in entry:
             # The request header the page names, read from the member botocore sends in it (`_located`).
             member = "^" + entry["header"]
+        elif "flag" in entry:
+            # The AWS CLI flag the page names, read from the member of the request's top level the AWS CLI spells as
+            # it (`_flagged`), on the operations of its commands (`flags`).
+            member = "--" + entry["flag"]
+            readings["flags"][entry["key"]] = frozenset(entry["operations"])
         else:
             member = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
         named = entry.get("operations") or ([entry["operation"]] if "operation" in entry else [None])
@@ -989,7 +1010,7 @@ SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SO
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "present": {}, "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "associated": {},
-              "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "storedMembers": {}, "of": {}}
+              "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "storedMembers": {}, "of": {}, "flags": {}}
 # Account's key names the target Region, while its API member is RegionName.
 # Preserve this supported mapping alongside the generic same-name resolver.
 SERVICES["account"] = {**NO_SERVICE, "models": {"account:TargetRegion": "account"},
@@ -2088,10 +2109,13 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                 # A vendored page gives a member by its path, or by its name, letter case aside, wherever it is; a
                 # member it gives by its path from the top level (`paths`) is read there alone.
                 shape = operation["input"]["shape"]
-                # A page naming the header giving the key reads the member botocore sends in that header alone.
+                # A page naming the header giving the key reads the member botocore sends in that header alone, and one
+                # naming an AWS CLI flag the member the AWS CLI spells as it.
                 header = name.startswith("^")
-                exact = header or everywhere or (key, name) in service.get("paths", ())
+                flag = name.startswith("--")
+                exact = header or flag or everywhere or (key, name) in service.get("paths", ())
                 paths = sorted(location_named_members(model, shape, name[1:], frozenset({"header"}))) if header \
+                    else _flagged(model, shape, name[2:]) if flag \
                     else [name] if "." in name or exact else member_paths(
                         model, shape, {member for member in _member_names(model, shape)
                                        if member.lower() == name.lower()})
@@ -2156,6 +2180,16 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
                     suffix = f"#{document}" if document else ""
                     wire = carried + suffix
                     yield action, key, wire, shape, {wire: input_path + suffix}
+
+
+def _flagged(model: dict, shape: str, flag: str) -> list[str]:
+    """The member of the top level of a request the AWS CLI takes as the flag `flag`, spelled as botocore's
+    `xform_name` spells it with hyphens (`enable-execute-command`, RunTask's `enableExecuteCommand`); none where no
+    member is."""
+    # Imported here so that a module reading the generated table alone needs no botocore.
+    from botocore import xform_name
+
+    return [member for member in model["shapes"][shape].get("members", {}) if xform_name(member, "-") == flag]
 
 
 def _formatted(action: str, key: str, template: str, model: dict, protocol: str):
@@ -3949,6 +3983,16 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             if operation in service["operationValues"].get(key, {}):
                 # A key the page gives a value on the operation holds it there, read from no member.
                 defaults.setdefault(action, {})[key] = service["operationValues"][key][operation]
+                continue
+            if operation in service["flags"].get(key, ()) and key in members.get(action, {}):
+                # A key a page gives as the AWS CLI flag turning something on is off, `false`, on a request leaving the
+                # flag out, where botocore models its member as a boolean that is not boxed (`box`), which the service
+                # holds a value of when the request gives none: RunTask's `enableExecuteCommand`, and not
+                # UpdateService's, which "you can set ... to null" to keep the value the service was created with.
+                model = _model(data, service["models"][key])
+                if all(model["shapes"][shapes[action][path]]["type"] == "boolean"
+                       and not model["shapes"][shapes[action][path]].get("box") for path in members[action][key]):
+                    defaults.setdefault(action, {})[key] = "false"
                 continue
             given = service["defaults"].get(key)
             named = REQUEST_KEY_RE.match(key)

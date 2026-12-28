@@ -1419,6 +1419,16 @@ but Floci serves no daemons. A daemon deployment's `ecs:daemon` is not, as ECS's
 its daemon revisions and not the daemon's, and neither is a gateway route's `ecs:gateway`, as ECS's `GatewayRoute`
 holds no gateway's ARN and no source says the key is the gateway holding the route; Floci serves neither.
 
+A request is also checked with the keys whose members AWS's documentation names:
+`ecs:enable-execute-command`, the `enableExecuteCommand` of a `RunTask`, `StartTask`, `CreateService` or
+`UpdateService` (`true` or `false`, the ECS Exec page's `--enable-execute-command` flag, and `false` on a launch or
+a `CreateService` leaving it out, so the page's policy allowing launches "when ECS Exec is turned off" allows them);
+`ecs:enable-ecs-managed-tags`, the `enableECSManagedTags` of a service or daemon request; and
+`ecs:fargate-ephemeral-storage-kms-key`, the `configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId`
+of a `CreateCluster` or `UpdateCluster`. `ecs:task-definition`, `ecs:capacity-provider`, `ecs:container-instances` and,
+but for a service, `ecs:propagate-tags` are read from the member spelled as the key is. The other keys ECS lists on its
+requests, such as `ecs:task-cpu`, are not read, as no source names their members; see the [IAM page](iam.md).
+
 ### Task roles
 
 With IAM enforcement on, `RunTask` and `StartTask` refuse, with `ClientException`, a task whose execution role or task

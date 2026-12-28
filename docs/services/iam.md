@@ -6828,6 +6828,36 @@ floci populates:
   [page](https://docs.aws.amazon.com/service-authorization/latest/reference/list_servicediscovery.html) gives the
   resource type `namespace` its ARN. The resource is in the `arnKeyResources` section of
   `request-condition-keys.json` as that service's type, with nothing filled from the member.
+- `ecs:enable-ecs-managed-tags`, `ecs:fargate-ephemeral-storage-kms-key` and `ecs:enable-execute-command`: ECS spells
+  its keys as the AWS CLI spells a parameter, and the same vendored source gives the member each of these is read from,
+  which AWS's documentation names. Its other keys are read from the member spelled as the key is without its hyphens,
+  where a request has one. The Service Authorization Reference's row of
+  `ecs:enable-ecs-managed-tags` is "the enableECSManagedTags configuration of your Amazon ECS task or Amazon ECS
+  service", read from the `enableECSManagedTags` of each request the Service Reference lists the key on that has one
+  (`CreateService`, `UpdateService`, `CreateDaemon`, `UpdateDaemon`). The developer guide's [page on Fargate ephemeral
+  storage keys](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-create-storage-key.html) says "When
+  creating or updating a cluster, you have the option to use the condition key fargateEphemeralStorageKmsKeyId", beside
+  policies of `ecs:fargate-ephemeral-storage-kms-key` on `ecs:CreateCluster` and `ecs:UpdateCluster`, so the key is the
+  `configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId` of those requests. The [ECS Exec
+  page](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-exec.html) turns ECS Exec on "by specifying the
+  --enable-execute-command flag when using one of the following AWS CLI commands: create-service, update-service,
+  start-task, or run-task", beside a policy of `ecs:enable-execute-command` on those four actions letting users "only
+  launch tasks when ECS Exec is turned off", so the key is the member of those requests the AWS CLI spells as the flag
+  (botocore's `xform_name`), `enableExecuteCommand`, as the string `true` or `false`. A `RunTask`, `StartTask` or
+  `CreateService` leaving the flag out has ECS Exec off, so the key is `false` there, as botocore models its member as a
+  boolean that is not boxed, which the service holds a value of when the request gives none; an `UpdateService` leaving
+  it out keeps the service's value ("you can set this to null"), and the key holds none. On the daemon actions, which
+  that page does not name, the key is the `enableExecuteCommand` the request gives. These keys the Service Reference
+  lists on a request stay unread, for want of a source naming their member: `ecs:task-cpu` and
+  `ecs:task-memory` ("the task cpu, as an integer with 1024 = 1 vCPU, provided in the request", which a `RunTask` gives
+  only as an override and a task definition as a string such as `1 vCPU`), `ecs:daemon-task-definition`,
+  `ecs:auto-assign-public-ip` (a `Bool` where `assignPublicIp` holds `ENABLED` or `DISABLED`),
+  `ecs:propagate-tags` on a service (whose values `CreateService` gives both its own `propagateTags` and each EBS
+  volume's), `ecs:enable-ebs-volumes`, `ecs:enable-vpc-lattice` and `ecs:enable-service-connect` ("capability" and "the
+  enable field value" rows naming no member), `ecs:compute-compatibility` ("the required compatibilities field"),
+  `ecs:container-name` and `ecs:account-setting`; and `ecs:enable-ecs-managed-tags` on the gateway actions, whose
+  requests hold no `enableECSManagedTags`. Neither AWS's
+  emulator nor its evaluation suite reads them: the emulator publishes `ecs:cluster` alone.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on operations acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
