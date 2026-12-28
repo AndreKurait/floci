@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.VpcEndpoint;
 
+import java.util.Comparator;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -135,9 +136,12 @@ class CloudFormationVpcEndpointIntegrationTest {
                     "ServiceName": "com.amazonaws.us-east-1.s3", %s}}%s}}""".formatted(properties, more);
     }
 
+    /** The endpoint, with its tags in the order of their keys: EC2 has none for them. */
     private static VpcEndpoint endpoint(CloudFormationClient cfn, Ec2Client ec2, String stack) {
-        return ec2.describeVpcEndpoints(request -> request.vpcEndpointIds(resourceId(cfn, stack, "Endpoint")))
-                .vpcEndpoints().getFirst();
+        VpcEndpoint endpoint = ec2.describeVpcEndpoints(request -> request
+                .vpcEndpointIds(resourceId(cfn, stack, "Endpoint"))).vpcEndpoints().getFirst();
+        return endpoint.toBuilder()
+                .tags(endpoint.tags().stream().sorted(Comparator.comparing(Tag::key)).toList()).build();
     }
 
     private static String resourceId(CloudFormationClient cfn, String stack, String logicalId) {

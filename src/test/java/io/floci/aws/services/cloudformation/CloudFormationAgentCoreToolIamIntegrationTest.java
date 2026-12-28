@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
@@ -64,11 +65,11 @@ class CloudFormationAgentCoreToolIamIntegrationTest extends CloudFormationEnforc
                 containsString("is not authorized to perform: bedrock-agentcore:TagResource"));
         deploy("UpdateStack", root, browser("one", "new", failingResourceAfter("Resource")),
                 "UPDATE_ROLLBACK_COMPLETE");
-        tags(arn, Map.of("stage", "old"));
+        assertTags("Resource", arn, Map.of("stage", "old"));
         // The handler's update may pass the role too, as AWS's schema lists it.
         deploy("UpdateStack", caller(STACKS_ONLY, statement("Allow", "bedrock-agentcore:TagResource", arn), pass),
                 browser("one", "new", ""), "UPDATE_COMPLETE");
-        tags(arn, Map.of("stage", "new"));
+        assertTags("Resource", arn, Map.of("stage", "new"));
 
         deploy("UpdateStack", root, browser("two", "new", ""), "UPDATE_COMPLETE");
         String replacement = only("browsers", "browserSummaries.browserId");
@@ -104,7 +105,7 @@ class CloudFormationAgentCoreToolIamIntegrationTest extends CloudFormationEnforc
                 .body(containsString(">" + interpreter + " " + interpreterArn + "<"));
         read("browser-profiles/" + profile).body("description", equalTo("sessions"));
         read("code-interpreters/" + interpreter).body("networkConfiguration.networkMode", equalTo("SANDBOX"));
-        tags(interpreterArn, Map.of("stage", "one"));
+        assertTags("Interpreter", interpreterArn, Map.of("stage", "one"));
 
         deleteStack(root);
         list("browser-profiles").body("profileSummaries", hasSize(0));
@@ -152,8 +153,9 @@ class CloudFormationAgentCoreToolIamIntegrationTest extends CloudFormationEnforc
         return list(kind).body(member, hasSize(1)).extract().path(member + "[0]");
     }
 
-    private void tags(String arn, Map<String, String> expected) {
-        given().port(port()).header("Authorization", auth(account, "bedrock-agentcore")).get("/tags/{arn}", arn)
-                .then().statusCode(200).body("tags", equalTo(expected));
+    private void assertTags(String logicalId, String arn, Map<String, String> expected) {
+        assertEquals(expected, StackTags.besideOwn(stack, logicalId, given().port(port())
+                .header("Authorization", auth(account, "bedrock-agentcore")).get("/tags/{arn}", arn)
+                .then().statusCode(200).extract().path("tags")));
     }
 }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -84,9 +85,11 @@ class CloudFormationInPlaceUpdateIntegrationTest {
 
         assertEquals(ids, List.of(id("Balancer"), id("Targets"), id("Rule")));
         ElasticLoadBalancingV2Client balancers = stack.client(ElasticLoadBalancingV2Client.builder());
-        balancers.describeTags(request -> request.resourceArns(ids.subList(0, 2))).tagDescriptions().forEach(described ->
-                assertEquals(NEW_TAGS, described.tags().stream().collect(Collectors.toMap(tag -> tag.key(), tag -> tag.value())),
-                        described.resourceArn()));
+        balancers.describeTags(request -> request.resourceArns(ids.subList(0, 2))).tagDescriptions().forEach(described -> {
+            String logicalId = described.resourceArn().equals(ids.getFirst()) ? "Balancer" : "Targets";
+            assertEquals(NEW_TAGS, StackTags.besideOwn(stack.name(), logicalId, described.tags().stream()
+                    .collect(Collectors.toMap(tag -> tag.key(), tag -> tag.value()))), described.resourceArn());
+        });
         assertEquals("6", balancers.describeRules(request -> request.ruleArns(ids.get(2))).rules().getFirst().priority());
     }
 

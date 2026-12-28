@@ -140,7 +140,7 @@ class CloudFormationCloudTrailTrailIntegrationTest {
         assertNull(cleared.kmsKeyId());
         assertNull(cleared.cloudWatchLogsLogGroupArn());
         assertNull(cleared.cloudWatchLogsRoleArn());
-        assertTrue(trails.listTags(cleared.trailArn()).isEmpty());
+        assertEquals(Map.of(), StackTags.besideOwn(name, "Trail", trails.listTags(cleared.trailArn())));
         CfnStackWaits.deleteStack(name, CFN_AUTH);
     }
 

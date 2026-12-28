@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
@@ -12,6 +13,8 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,19 +71,19 @@ class CloudFormationOrganizationsAccountMoveScpIntegrationTest extends CloudForm
         String member = organizations.request(account, "ListAccountsForParent",
                 "{\"ParentId\":\"" + allowedUnit + "\"}").post("/").then().statusCode(200)
                 .extract().jsonPath().getString("Accounts[0].Id");
-        assertEquals(List.of("one"), tagValues(member));
+        assertEquals(Map.of("team", "one"), tags("Resource", member));
         describeOrganizationAs(member).statusCode(200);
 
         deploy("UpdateStack", root, member(deniedUnit, "two"), "UPDATE_COMPLETE");
 
         assertEquals(deniedUnit, parentOf(member));
-        assertEquals(List.of("two"), tagValues(member));
+        assertEquals(Map.of("team", "two"), tags("Resource", member));
         describeOrganizationAs(member).statusCode(400).body(containsString("AccessDeniedException"));
 
         deploy("UpdateStack", root, member(null, null), "UPDATE_COMPLETE");
 
         assertEquals(organizationRoot, parentOf(member));
-        assertEquals(List.of(), tagValues(member));
+        assertEquals(Map.of(), tags("Resource", member));
         describeOrganizationAs(member).statusCode(200);
     }
 
@@ -96,7 +99,7 @@ class CloudFormationOrganizationsAccountMoveScpIntegrationTest extends CloudForm
         deploy("UpdateStack", root, members(deniedUnit, "two", "Renamed"), "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(allowedUnit, parentOf(member));
-        assertEquals(List.of("one"), tagValues(member));
+        assertEquals(Map.of("team", "one"), tags("Member", member));
         describeOrganizationAs(member).statusCode(200);
     }
 
@@ -109,11 +112,12 @@ class CloudFormationOrganizationsAccountMoveScpIntegrationTest extends CloudForm
                 .post("/").then().statusCode(200).extract().jsonPath().getString("Parents[0].Id");
     }
 
-    private List<String> tagValues(String member) {
-        List<String> values = organizations.request(account, "ListTagsForResource",
+    private Map<String, String> tags(String logicalId, String member) {
+        List<Map<String, String>> tags = organizations.request(account, "ListTagsForResource",
                 "{\"ResourceId\":\"" + member + "\"}").post("/").then().statusCode(200)
-                .extract().jsonPath().getList("Tags.Value", String.class);
-        return values == null ? List.of() : values;
+                .extract().jsonPath().getList("Tags");
+        return StackTags.besideOwn(stack, logicalId, tags.stream()
+                .collect(Collectors.toMap(tag -> tag.get("Key"), tag -> tag.get("Value"))));
     }
 
     /** The properties of the member account; a null parent or tag leaves the property out. */

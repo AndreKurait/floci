@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -743,7 +744,11 @@ class ElastiCacheCfnProvisionerTest {
 
         verify(cache, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(),
                 any());
-        assertTrue(r.getAttributes().keySet().stream().noneMatch(key -> key.startsWith("__Floci")));
+        // Only that the tags are to stay as they are is kept, so that a rollback knows there is nothing to undo.
+        assertEquals(Set.of("__FlociMovedTags", "__FlociMovedTagKeys"), r.getAttributes().keySet().stream()
+                .filter(key -> key.startsWith("__Floci")).collect(Collectors.toSet()));
+        verify(cache, never()).addTagsToResource(any(), any(), any());
+        verify(cache, never()).removeTagsFromResource(any(), any(), any());
     }
 
     @Test

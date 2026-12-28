@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StackTags;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,6 +19,7 @@ import software.amazon.awssdk.services.redshift.model.Cluster;
 import software.amazon.awssdk.services.redshift.model.Tag;
 
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -134,7 +136,8 @@ class RedshiftClusterResourceActionIamIntegrationTest extends CloudFormationEnfo
             Cluster found = redshift.describeClusters(request -> request.clusterIdentifier(cluster)).clusters()
                     .getFirst();
             assertEquals(status, found.clusterStatus());
-            assertEquals(env, found.tags().stream().map(Tag::value).findFirst().orElse(null));
+            assertEquals(Map.of("env", env), StackTags.besideOwn(stack, "Warehouse",
+                    found.tags().stream().collect(Collectors.toMap(Tag::key, Tag::value))));
         }
     }
 

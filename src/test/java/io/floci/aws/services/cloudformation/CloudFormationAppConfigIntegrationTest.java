@@ -290,7 +290,7 @@ class CloudFormationAppConfigIntegrationTest {
                 client.createStack(request -> request.stackName(stack).templateBody(originalTemplate));
                 assertStatus(stack, "CREATE_COMPLETE");
                 Map<String, String> before = outputs(stack);
-                assertResourceTags(before, Map.of("team", "first", "remove", "yes"));
+                assertResourceTags(stack, before, Map.of("team", "first", "remove", "yes"));
                 for (String name : RESOURCES) {
                     properties(resources, name).put("Tags", tags("team", "second", "empty", ""));
                 }
@@ -298,7 +298,7 @@ class CloudFormationAppConfigIntegrationTest {
                 client.updateStack(request -> request.stackName(stack).templateBody(updatedTemplate));
                 assertStatus(stack, "UPDATE_COMPLETE");
                 assertEquals(before, outputs(stack));
-                assertResourceTags(before, Map.of("team", "second", "empty", ""));
+                assertResourceTags(stack, before, Map.of("team", "second", "empty", ""));
 
                 for (String name : RESOURCES) {
                     properties(resources, name).put("Tags", tags("team", "rolled-back"));
@@ -307,7 +307,7 @@ class CloudFormationAppConfigIntegrationTest {
                 client.updateStack(request -> request.stackName(stack).templateBody(failingTemplate));
                 assertStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
                 assertEquals(before, outputs(stack));
-                assertResourceTags(before, Map.of("team", "second", "empty", ""));
+                assertResourceTags(stack, before, Map.of("team", "second", "empty", ""));
 
                 for (String name : RESOURCES) {
                     properties(resources, name).remove("Tags");
@@ -316,7 +316,7 @@ class CloudFormationAppConfigIntegrationTest {
                 client.updateStack(request -> request.stackName(stack).templateBody(withoutTags));
                 assertStatus(stack, "UPDATE_COMPLETE");
                 assertEquals(before, outputs(stack));
-                assertResourceTags(before, Map.of());
+                assertResourceTags(stack, before, Map.of());
                 client.deleteStack(request -> request.stackName(stack));
                 CfnStackWaits.awaitStackDeleted(stack);
                 for (String arn : resourceTagArns(before)) {
@@ -328,13 +328,16 @@ class CloudFormationAppConfigIntegrationTest {
         }
     }
 
-    private static void assertResourceTags(Map<String, String> outputs, Map<String, String> expected) {
-        for (String arn : resourceTagArns(outputs)) {
-            assertEquals(expected, appconfig().get("/tags/{arn}", arn).then().statusCode(200)
-                    .extract().jsonPath().getMap("Tags", String.class, String.class), arn);
+    private static void assertResourceTags(String stack, Map<String, String> outputs, Map<String, String> expected) {
+        List<String> arns = resourceTagArns(outputs);
+        for (int i = 0; i < arns.size(); i++) {
+            assertEquals(expected, StackTags.besideOwn(stack, RESOURCES.get(i),
+                    appconfig().get("/tags/{arn}", arns.get(i)).then().statusCode(200)
+                            .extract().jsonPath().getMap("Tags", String.class, String.class)), arns.get(i));
         }
     }
 
+    /** The ARNs of {@link #RESOURCES}, in that order. */
     private static List<String> resourceTagArns(Map<String, String> outputs) {
         String prefix = "arn:aws:appconfig:us-east-1:000000000000:";
         String app = "application/" + outputs.get("AppRef");
