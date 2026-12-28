@@ -539,7 +539,7 @@ public class AwsQueryController {
 
     private boolean namesDocDbResource(String resourceName, String region) {
         if (!docDbService.hasResourceWithArn(resourceName)) {
-            return false;
+            return AwsArnUtils.isArn(resourceName) && docDbService.hasClusterSnapshot(resourceName, region);
         }
         String identifier = resourceName.substring(resourceName.lastIndexOf(':') + 1);
         if (rdsService.hasClusterOrInstance(identifier, identifier, region)
