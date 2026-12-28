@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.iam.model.SessionCreds;
@@ -99,8 +100,10 @@ class ServiceRoleS3AccessIntegrationTest {
     @Test
     void anObjectIsOpenedOnlyByARoleAllowedToReadItAndToUseItsKey() throws IOException {
         KmsKey key = kms.createKey(name, REGION);
-        s3.putObject(name, "input/secret", FIRST, "text/plain", Map.of(),
-                new PutObjectOptions().withServerSideEncryption("aws:kms").withSseKmsKeyId(key.getArn()));
+        // Stored by the account's root, for whom S3 asks AWS KMS for a data key.
+        RequestScopes.callAsCaller(ACCOUNT, REGION, ACCOUNT, null, () -> s3.putObject(name, "input/secret", FIRST,
+                "text/plain", Map.of(),
+                new PutObjectOptions().withServerSideEncryption("aws:kms").withSseKmsKeyId(key.getArn())));
         allow("s3:GetObject", bucketArn + "/other", "{}");
         assertRefused("s3:GetObject", () -> access.open(role, REGION, name, "input/data"));
 
