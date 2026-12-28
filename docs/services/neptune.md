@@ -111,7 +111,9 @@ Neptune clusters to a point in time.
 
 - An update leaves a setting that the template drops, but for `EnableCloudwatchLogsExports` and
   `AssociatedRoles`, which follow the template. A failed update puts the old settings and tags back.
-- A role in `AssociatedRoles` must be one the caller may pass to `rds.amazonaws.com`.
+- A role in `AssociatedRoles` must be one the caller may pass to `rds.amazonaws.com`. An update that changes the list
+  gives and takes off roles until the cluster has those of the template, also where one was changed outside the stack,
+  and checks each first: `rds:AddRoleToDBCluster` or `rds:RemoveRoleFromDBCluster`, with `iam:PassRole` on the role.
 
 ## Cluster snapshots
 

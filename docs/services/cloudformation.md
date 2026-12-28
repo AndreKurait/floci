@@ -2500,7 +2500,10 @@ resource fails. A source or snapshot that does not exist fails the resource.
 
 - With [IAM enforcement](iam.md) on, each role needs [`iam:PassRole`](#permissions-for-a-stacks-resources), checked
   before anything is created or changed. So does a role that an update takes off, and again when a rollback gives it
-  back, as the requests that do so need it.
+  back or takes an added one off, as the requests that do so need it.
+- An update that changes the list also gives a role back that both templates have and the database lost since. Each role
+  it gives or takes off is checked first, with `rds:AddRoleToDBCluster`, `rds:RemoveRoleFromDBCluster` or the same
+  action of an instance.
 - `Fn::If` may select the whole list or a single entry, and `AWS::NoValue` leaves it out. A value that is not a list of roles is a `ValidationError`.
 - On create, the roles are associated with the new cluster or instance. A list RDS refuses (a missing `RoleArn`, an instance role without `FeatureName`, or a cluster role named twice) fails the resource, and the new database is deleted again. As in AWS, an instance role or feature the list repeats is skipped, not refused. A renamed instance keeps its predecessor until the new one has its roles.
 - On `UpdateStack` (no interruption, as in AWS), a cluster's list is checked first, then the roles the template gained are added, and the roles the previous template declared and the new one drops are removed. A role associated outside the stack is kept while the template leaves it out; declaring it fails the update with `DBClusterRoleAlreadyExists`, as in AWS. If any step of an update is refused, the roles it already added are removed and the ones it removed are put back, so the database matches what the stack still records and a retry starts from there. A rolled-back cluster replacement restores the record of which roles the stack declared.

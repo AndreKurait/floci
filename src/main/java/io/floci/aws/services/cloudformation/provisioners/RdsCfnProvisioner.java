@@ -1342,7 +1342,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             rdsService.requireVpcSecurityGroupsFit(ctx.region(), id, subnetGroupName, desiredGroups);
         }
         if (!created) {
-            requireDroppedRoles(r, props, ctx, instance.getAssociatedRoles(), roles, "DBInstance", id);
+            requireRoleMoves(r, props, ctx, instance.getAssociatedRoles(), roles, "DBInstance", id);
         }
         BackupReplication replication = backupReplication(props, engine);
         boolean replicationChanges = !created && backupReplicationChanges(props, ctx);
@@ -2209,7 +2209,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         if (!created) {
-            requireDroppedRoles(r, props, ctx, cluster.getAssociatedRoles(), roles, "DBCluster", id);
+            requireRoleMoves(r, props, ctx, cluster.getAssociatedRoles(), roles, "DBCluster", id);
         }
         // The settings all go to ModifyDBCluster, so an update that changes none of them leaves each as it is.
         boolean modifies = !created && !ctx.leavesAllBut(r.getResourceType(), props, DB_CLUSTER_NOT_MODIFIED);
@@ -2877,24 +2877,28 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Requires what taking a role off the database {@code id} of this {@code kind} needs, where the stack gave it one
-     * that the template does not have. One that a skipped rollback left goes, too, which the templates do not tell.
-     * Taking a role off needs the right to pass it, as giving it back does.
+     * Requires what an update of the roles of the database {@code id} of this {@code kind} needs, before it writes
+     * anything: each role it takes off, one that a skipped rollback left among them, and each it gives, one that both
+     * templates have and the database lost among them. Either way needs the right to pass the role.
      */
-    private static void requireDroppedRoles(StackResource r, JsonNode props, ProvisionContext ctx,
-                                            List<DbRoleAssociation> current, List<DbRoleAssociation> roles,
-                                            String kind, String id) {
+    private static void requireRoleMoves(StackResource r, JsonNode props, ProvisionContext ctx,
+                                         List<DbRoleAssociation> current, List<DbRoleAssociation> roles,
+                                         String kind, String id) {
         if (ctx.leaves(r.getResourceType(), props, "AssociatedRoles")) {
             return;
         }
-        for (DbRoleAssociation dropped : droppedRoles(r, roles)) {
-            if (containsRole(current, dropped)) {
-                ObjectNode request = MAPPER.createObjectNode().put(kind + "Identifier", id);
-                putRole(request, dropped);
-                ctx.requireUpdateCall(r, "rds:RemoveRoleFrom" + kind, request);
-                ctx.undoneBy(r, "rds:AddRoleTo" + kind, request);
-            }
-        }
+        String give = "rds:AddRoleTo" + kind;
+        String take = "rds:RemoveRoleFrom" + kind;
+        droppedRoles(r, roles).stream().filter(role -> containsRole(current, role))
+                .forEach(role -> ctx.requireMove(r, take, give, roleRequest(kind, id, role)));
+        roles.stream().filter(role -> !containsRole(current, role))
+                .forEach(role -> ctx.requireMove(r, give, take, roleRequest(kind, id, role)));
+    }
+
+    private static ObjectNode roleRequest(String kind, String id, DbRoleAssociation role) {
+        ObjectNode request = MAPPER.createObjectNode().put(kind + "Identifier", id);
+        putRole(request, role);
+        return request;
     }
 
     /** The roles the last template declared that this one does not. */

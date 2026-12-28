@@ -31,6 +31,8 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String DB_CLUSTER = "AWS::Neptune::DBCluster";
     private static final String DB_INSTANCE = "AWS::Neptune::DBInstance";
     private static final String INSTANCE_GROUP = "DBInstanceParameterGroupName";
+    private static final String ADD_ROLE = "rds:AddRoleToDBCluster";
+    private static final String REMOVE_ROLE = "rds:RemoveRoleFromDBCluster";
     /** What an undo gives the instances of a cluster back that an upgrade gave another parameter group. */
     private static final String INSTANCE_GROUPS = "instanceParameterGroups";
     private static final int NAME_MAX = 63;
@@ -95,6 +97,11 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
                     && (!roles.isEmpty() || ctx.previouslyDeclared("AssociatedRoles"));
             boolean modifies = !ctx.leavesAllBut(DB_CLUSTER, values, "AssociatedRoles", "Tags");
             List<String> heldRoles = List.copyOf(cluster.getAssociatedRoleArns());
+            List<String> droppedRoles = setsRoles ? missing(heldRoles, roles) : List.of();
+            List<String> givenRoles = setsRoles ? missing(roles, heldRoles) : List.of();
+            // The roles follow the template, so one that was given or taken outside the stack moves, too.
+            droppedRoles.forEach(role -> ctx.requireMove(r, REMOVE_ROLE, ADD_ROLE, roleRequest(id, role)));
+            givenRoles.forEach(role -> ctx.requireMove(r, ADD_ROLE, REMOVE_ROLE, roleRequest(id, role)));
             change(r, cluster.getDbClusterArn(), tags, ctx, () -> {
                 if (modifies) {
                     String instanceGroup = text(values, INSTANCE_GROUP);
@@ -104,10 +111,8 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
                     neptune.modifyDbCluster(id, text(values, "EngineVersion"), flag(values, "IamAuthEnabled"),
                             clusterSettings(values, false, desiredLogs, droppedLogs), instanceGroup);
                 }
-                if (setsRoles) {
-                    missing(heldRoles, roles).forEach(role -> neptune.removeRoleFromDbCluster(id, role));
-                    missing(roles, heldRoles).forEach(role -> neptune.addRoleToDbCluster(id, role));
-                }
+                droppedRoles.forEach(role -> neptune.removeRoleFromDbCluster(id, role));
+                givenRoles.forEach(role -> neptune.addRoleToDbCluster(id, role));
             });
         }
         NeptuneCluster cluster = neptune.getDbCluster(r.getPhysicalId());
@@ -173,6 +178,10 @@ public class NeptuneCfnProvisioner extends InPlaceCfnLifecycle {
                     snapshotId -> neptune.createDbClusterSnapshot(snapshotId, clusterId, Map.of()),
                     neptune::deleteDbClusterSnapshot);
         }
+    }
+
+    private static ObjectNode roleRequest(String clusterId, String role) {
+        return MAPPER.createObjectNode().put("DBClusterIdentifier", clusterId).put("RoleArn", role);
     }
 
     /** The members of {@code from} that {@code other} does not have. */

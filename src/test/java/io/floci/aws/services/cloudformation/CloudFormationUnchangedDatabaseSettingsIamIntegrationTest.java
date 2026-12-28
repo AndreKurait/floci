@@ -228,6 +228,30 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
         rds.close();
     }
 
+    /** The rollback takes it off, which needs the right to pass it beside the right to take one off. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::RDS::DBCluster | "Engine": "aurora-postgresql",
+            AWS::RDS::DBInstance | "Engine": "postgres", "DBInstanceClass": "db.t4g.small", "AllocatedStorage": 20,
+            AWS::Neptune::DBCluster | ''
+            """)
+    void aRoleOfAFailedUpdateIsTakenOffOnlyByWhoMayPassIt(String type, String engine) {
+        boolean neptune = type.contains("Neptune");
+        String properties = engine + (neptune ? "" : LOGIN) + "\"BackupRetentionPeriod\": 7";
+        String feature = neptune ? "" : ", \"FeatureName\": \"s3Import\"";
+        String role = "arn:aws:iam::" + account + ":role/added";
+        String take = "rds:RemoveRoleFrom" + type.substring(type.lastIndexOf(':') + 1);
+        String all = allow("*");
+        deploy("CreateStack", root, resource(type, properties), "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(all, statement("Deny", "sns:CreateTopic", "*"), statement("Deny", take, "*")),
+                resource(type, properties + ", \"AssociatedRoles\": [{\"RoleArn\": \"" + role + "\"" + feature + "}]"),
+                take);
+        continueRollback(caller(all, statement("Deny", "iam:PassRole", role)), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: iam:PassRole on resource: " + role));
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+    }
+
     @Test
     void aGlobalClusterKeepsWhatAnUpdateLeaves() {
         String template = resource("AWS::RDS::GlobalCluster", """
