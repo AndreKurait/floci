@@ -160,8 +160,9 @@ public final class RequestChecks {
     }
 
     /**
-     * The {@code iam:PassRole} checks alone of the roles a request for {@code operation} passes ({@link #passedRoles}),
-     * for a call whose own action is not checked; none when it passes no role.
+     * The checks alone of what a request for {@code operation} passes, for a call whose own action is not checked:
+     * {@code iam:PassRole} on its roles ({@link #passedRoles}) and {@code lambda:PassNetworkConnector} on its network
+     * connectors ({@link #passedConnectors}); none when it passes neither.
      *
      * @throws IllegalArgumentException for an operation the table of passed roles does not hold, whose roles would
      *         otherwise go unchecked
@@ -171,9 +172,14 @@ public final class RequestChecks {
         if (PassedRoleMembers.of(operation) == null) {
             throw new IllegalArgumentException("The generated IAM tables read no role of a " + operation + " request");
         }
-        return RequestScopes.callInAccount(accountId, region, () -> request.form().isEmpty()
-                ? passedRoles(operation, request.body(), partition, region, accountId, roles)
-                : passedRolesOfForm(operation, request.form(), partition, region, accountId, roles));
+        return RequestScopes.callInAccount(accountId, region, () -> {
+            if (!request.form().isEmpty()) {
+                return passedRolesOfForm(operation, request.form(), partition, region, accountId, roles);
+            }
+            List<Check> checks = passedRoles(operation, request.body(), partition, region, accountId, roles);
+            checks.addAll(passedConnectors(operation, request.body(), region));
+            return checks;
+        });
     }
 
     /**
@@ -291,6 +297,9 @@ public final class RequestChecks {
         }
         checks.addAll(form == null ? passedRoles(operation, body, partition, region, accountId, roles)
                 : passedRolesOfForm(operation, form, partition, region, accountId, roles));
+        if (form == null) {
+            checks.addAll(passedConnectors(operation, body, region));
+        }
         // Where any one of the tagging actions will do, each one's checks say so, as the filter decides them.
         boolean anyTagging = tagging.filter(TagOnCreate.Tagging::anyTagging).isPresent();
         for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
@@ -806,6 +815,12 @@ public final class RequestChecks {
     private static List<Check> passedRolesOfForm(String operation, Map<String, String> form, String partition,
                                                  String region, String accountId, PassedRoleLookups roles) {
         return passedRoleChecks(PassedRoles.ofForm(operation, form, roles.in(partition, accountId, region)));
+    }
+
+    /** {@code lambda:PassNetworkConnector} on each network connector a request passes, as the filter checks it. */
+    private static List<Check> passedConnectors(String operation, JsonNode body, String region) {
+        return PassedNetworkConnectors.ofBody(operation, body, region).stream()
+                .map(connector -> new Check(PassedNetworkConnectors.ACTION, connector, Map.of())).toList();
     }
 
     private static List<Check> passedRoleChecks(List<PassedRoles.PassedRole> passedRoles) {

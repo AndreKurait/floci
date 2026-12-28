@@ -30,6 +30,9 @@ import static java.util.Map.entry;
  * ({@link ProvisionContext#passRoles}): a function's default role, the profile of an instance's launch template, and
  * the roles in an API's OpenAPI document. {@code CfnRoleRequestsTest} fails for a type AWS's schema needs
  * {@code iam:PassRole} for that is in neither place.
+ *
+ * <p>A request here that also passes network connectors is asked for those with its roles: AWS's schemas of a MicroVM
+ * image and a web function revision name {@code lambda:PassNetworkConnector} beside {@code iam:PassRole}.
  */
 final class CfnRoleRequests {
 

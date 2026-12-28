@@ -244,8 +244,9 @@ public class CfnResourceAccess {
     }
 
     /**
-     * The {@code iam:PassRole} check of each role the JSON request {@code body} for {@code operation} passes when it is
-     * made in {@code region}, read as the same direct request's are.
+     * The {@code iam:PassRole} check of each role, and the {@code lambda:PassNetworkConnector} check of each network
+     * connector, the JSON request {@code body} for {@code operation} passes when it is made in {@code region}, read as
+     * the same direct request's are.
      */
     public List<Check> passedRoles(String operation, JsonNode body, String region) {
         return roleAccess.passedRoles(operation, SentRequest.json(body), AwsRegions.partitionFor(region), region,
@@ -253,7 +254,7 @@ public class CfnResourceAccess {
     }
 
     /**
-     * Requires {@code iam:PassRole} for each of {@code roles}, the {@link #passedRoles} of the request.
+     * Requires each of {@code roles}, the {@link #passedRoles} of the request.
      *
      * @throws AwsException {@code AccessDenied} when one may not be passed
      */

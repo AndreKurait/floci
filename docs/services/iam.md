@@ -4368,7 +4368,8 @@ boundary, session policy, by its explicit deny or by the allow it lacks, and an 
 managed policy or a boundary also names that policy's ARN. The check runs before the request reaches
 Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. AppSync's
 `CreateDataSource` and `UpdateDataSource` are listed too, but botocore's model has no member for their
-connector, so they are not read, for the reason the generator derives from the model.
+connector, so they are not read, for the reason the generator derives from the model. A stack and a
+service that makes such a request for a role, such as Step Functions, need the action on the same connectors.
 
 A request that tags the resource it creates also needs the service's tagging action. The SNS API
 reference has "To be able to tag a topic on creation, you must have the sns:CreateTopic and

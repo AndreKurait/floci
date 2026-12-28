@@ -819,6 +819,34 @@ class RequestChecksTest {
                         "000000000000", new PassedRoleLookups(null, List.of())));
     }
 
+    // Catches: a service or a stack acting for its caller handing out a network connector unasked.
+    @Test
+    void theNetworkConnectorsARequestPassesAreCheckedWithItsRoles() throws Exception {
+        String role = "arn:aws:iam::000000000000:role/build";
+        String connector = "arn:aws:lambda:us-east-1:000000000000:network-connector:nc-0123456789abcdef0:1";
+        String managed = "arn:aws:lambda:us-east-1:aws:network-connector:aws-network-connector:";
+        RequestChecks.Check passedRole = new RequestChecks.Check("iam:PassRole", role,
+                Map.of("iam:PassedToService", List.of("lambda.amazonaws.com")));
+
+        assertEquals(List.of(passedRole, passesConnector(managed + "INTERNET_EGRESS")), passedBy(
+                "lambda:CreateMicrovmImage", "{\"buildRoleArn\":\"" + role + "\",\"egressNetworkConnectors\":[]}"));
+        assertEquals(List.of(passedRole, passesConnector(connector)), passedBy("lambda:CreateMicrovmImage",
+                "{\"buildRoleArn\":\"" + role + "\",\"egressNetworkConnectors\":[\"" + connector + "\"]}"));
+        assertEquals(List.of(passesConnector(connector), passesConnector(managed + "HTTP_INGRESS")),
+                checks("lambda:RunMicrovm", "{\"imageIdentifier\":\"arn:aws:lambda:us-east-1:000000000000:"
+                        + "microvm-image:web\",\"egressNetworkConnectors\":[\"" + connector + "\"]}").stream()
+                        .filter(check -> check.action().equals("lambda:PassNetworkConnector")).toList());
+    }
+
+    private static RequestChecks.Check passesConnector(String arn) {
+        return new RequestChecks.Check("lambda:PassNetworkConnector", arn, Map.of());
+    }
+
+    private static List<RequestChecks.Check> passedBy(String operation, String body) throws Exception {
+        return RequestChecks.ofPassedRoles(operation, SentRequest.json(MAPPER.readTree(body)), "aws", "us-east-1",
+                "000000000000", new PassedRoleLookups(null, List.of()));
+    }
+
     /** An operation the table does not hold would read as passing no role. */
     @Test
     void theRolesOfAnUnknownOperationAreNotTakenForNone() {
