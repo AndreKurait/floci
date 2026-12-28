@@ -206,14 +206,18 @@ class PartitionedFileStorageJournalTest {
         }
     }
 
-    @Test
-    void withoutTheRefusedJournalTheStoreHoldsItsFiles() throws Exception {
+    @ParameterizedTest
+    @EnumSource(PartitionedFileStorage.Mode.class)
+    void withoutTheRefusedJournalTheStoreHoldsItsFiles(PartitionedFileStorage.Mode mode) throws Exception {
         PartitionedFileStorage<String> crashed = open(1);
         crashed.putEntry("table", "a", "1");
         crashed.flush();
         crashed.putEntry("table", "b", "2");
         Files.write(journal(), new byte[] {0x7F}, StandardOpenOption.APPEND);
-        assertThrows(StorageException.class, create(1, PartitionedFileStorage.Mode.JOURNAL)::load);
+        PartitionedFileStorage<String> refused = create(1, mode);
+        assertThrows(StorageException.class, refused::load);
+        refused.flush();
+        refused.shutdown();
 
         Files.move(journal(), tempDir.resolve("moved-away"));
 
@@ -562,6 +566,27 @@ class PartitionedFileStorageJournalTest {
         Files.delete(blocker.resolve("child"));
         Files.delete(blocker);
         assertEquals(Map.of("a", "1"), open(1).get("table").orElseThrow());
+    }
+
+    @Test
+    void theJournalStaysUntilEveryFileOfACompactionIsOnTheDisk() throws Exception {
+        PartitionedFileStorage<String> crashed = open(1);
+        crashed.putEntry("table", "a", "1");
+        crashed.flush();
+        crashed.putEntry("table", "a", "2");
+        byte[] before = Files.readAllBytes(crashed.fileFor("table"));
+        crashed.setFileSync(file -> {
+            throw new IOException("synthetic sync failure");
+        });
+
+        assertThrows(UncheckedIOException.class, crashed::flush);
+
+        assertArrayEquals(before, Files.readAllBytes(crashed.fileFor("table")), "the old file stays");
+        assertTrue(Files.size(journal()) > 0, "the journal still holds the change");
+        crashed.setFileSync(StoreFile::force);
+        crashed.flush();
+        assertEquals(0, Files.size(journal()));
+        assertEquals(Map.of("a", "2"), open(1).get("table").orElseThrow());
     }
 
     @Test

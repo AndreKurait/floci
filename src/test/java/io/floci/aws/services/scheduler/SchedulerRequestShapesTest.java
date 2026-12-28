@@ -16,6 +16,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.Collections;
@@ -309,6 +310,46 @@ class SchedulerRequestShapesTest {
     void aValueOfAnotherTypeIsNamedInTheOrderOfTheMembersNames(String body, String message) {
         AwsException refused = assertThrows(AwsException.class,
                 () -> SchedulerRequestShapes.checkTypes(JacksonConfig.jsonMapper().readTree(body)));
+        assertEquals("SerializationException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
+    @Test
+    void aTaskMayGiveANumberForAStringAndAnIntegerAsText() {
+        JsonNode input = JacksonConfig.jsonMapper().readTree("""
+                {"Name": 7, "GroupName": 12, "StartDate": 1.5, "Unknown": 3,
+                 "FlexibleTimeWindow": {"Mode": "FLEXIBLE", "MaximumWindowInMinutes": "5"},
+                 "Target": {"SqsParameters": {"MessageGroupId": 42},
+                            "EcsParameters": {"CapacityProviderStrategy": [
+                                {"capacityProvider": 1, "weight": "2"}, null]},
+                            "EventBridgePutRawEventsParameters": {"Metadata": {"order": 9, "none": null}}}}""");
+
+        JsonNode read = SchedulerRequestShapes.withMemberTypes(input);
+
+        assertDoesNotThrow(() -> SchedulerRequestShapes.checkTypes(read));
+        assertEquals(JacksonConfig.jsonMapper().readTree("""
+                {"Name": "7", "GroupName": "12", "StartDate": 1.5, "Unknown": 3,
+                 "FlexibleTimeWindow": {"Mode": "FLEXIBLE", "MaximumWindowInMinutes": 5},
+                 "Target": {"SqsParameters": {"MessageGroupId": "42"},
+                            "EcsParameters": {"CapacityProviderStrategy": [
+                                {"capacityProvider": "1", "weight": 2}, null]},
+                            "EventBridgePutRawEventsParameters": {"Metadata": {"order": "9", "none": null}}}}"""),
+                read);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "5 | Expected null",
+            "{\"Name\":{\"a\":1}} | Start of structure or map found where not expected.",
+            "{\"Target\":{\"Arn\":[1]}} | Start of list found where not expected",
+            "{\"FlexibleTimeWindow\":{\"MaximumWindowInMinutes\":\"x\"}} | STRING_VALUE can not be converted to an Integer",
+            "{\"Target\":{\"EcsParameters\":{\"Tags\":\"x\"}}} | Expected list or null",
+            "{\"Target\":{\"EcsParameters\":{\"NetworkConfiguration\":{\"awsvpcConfiguration\":{\"Subnets\":[1]}}}}} "
+                    + "| NUMBER_VALUE can not be converted to a String"})
+    void aTaskGivingAnythingElseOfAnotherTypeIsRefused(String input, String message) {
+        JsonNode read = SchedulerRequestShapes.withMemberTypes(JacksonConfig.jsonMapper().readTree(input));
+
+        AwsException refused = assertThrows(AwsException.class, () -> SchedulerRequestShapes.checkTypes(read));
         assertEquals("SerializationException", refused.getErrorCode());
         assertEquals(message, refused.getMessage());
     }
