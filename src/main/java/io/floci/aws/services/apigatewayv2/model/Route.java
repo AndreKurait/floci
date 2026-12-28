@@ -26,6 +26,7 @@ public class Route {
     /** The model each key of {@link #modelSelectionExpression} selects. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Map<String, String> requestModels;
+    /** The request parameters the route declares, by their key, such as {@code route.request.querystring.id}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Map<String, ParameterConstraints> requestParameters;
     /** Whether quick create made it, as AWS reports it. */
@@ -71,9 +72,11 @@ public class Route {
     public void setRequestModels(Map<String, String> requestModels) { this.requestModels = requestModels; }
 
     public Map<String, ParameterConstraints> getRequestParameters() { return requestParameters; }
-    public void setRequestParameters(Map<String, ParameterConstraints> requestParameters) { this.requestParameters = requestParameters; }
+    public void setRequestParameters(Map<String, ParameterConstraints> requestParameters) {
+        this.requestParameters = requestParameters;
+    }
 
-    /** Whether the client has to send a request parameter. */
+    /** Whether a request must carry the parameter; null when the route does not say. */
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record ParameterConstraints(Boolean required) {}

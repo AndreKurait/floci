@@ -74,7 +74,7 @@ final class ReverseLookups {
             return Optional.of(PART_OF_AN_ADDRESS.matcher(name).matches() ? DnsAnswer.noData() : DnsAnswer.nxDomain());
         }
         return Optional.of(type == PTR
-                ? DnsAnswer.typedRecords(List.of(new DnsRecord.Ptr(host)), TTL_SECONDS) : DnsAnswer.noData());
+                ? DnsAnswer.typedRecords(List.of(new PtrRecord(host)), TTL_SECONDS) : DnsAnswer.noData());
     }
 
     /**

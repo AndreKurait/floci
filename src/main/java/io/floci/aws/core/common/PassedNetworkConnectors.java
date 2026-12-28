@@ -30,7 +30,6 @@ import java.util.Map;
 final class PassedNetworkConnectors {
 
     static final String RESOURCE_NAME = "aws/iam-passed-network-connectors.json";
-    static final String ACTION = "lambda:PassNetworkConnector";
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
@@ -38,22 +37,31 @@ final class PassedNetworkConnectors {
     record Member(String path, List<PassedRoleMembers.Step> steps, String whenAbsent) {
     }
 
+    /** The action a request needs on each connector it passes, and the members naming them by operation. */
+    record Table(String action, Map<String, List<Member>> operations) {
+    }
+
     private static final class Holder {
-        static final Map<String, List<Member>> TABLE = VendoredResources.read(RESOURCE_NAME,
+        static final Table TABLE = VendoredResources.read(RESOURCE_NAME,
                 "IAM passed network connector table", PassedNetworkConnectors::parse);
     }
 
     private PassedNetworkConnectors() {
     }
 
+    /** The action the caller needs on each connector a request passes. */
+    static String action() {
+        return Holder.TABLE.action();
+    }
+
     /** The connectors a request for {@code operation} passes, in the order AWS checks them; empty when it passes none. */
     static List<String> of(String operation, ContainerRequestContext ctx, String region) {
-        return Holder.TABLE.containsKey(operation) ? ofBody(operation, PassedRoles.jsonBody(ctx), region) : List.of();
+        return table().containsKey(operation) ? ofBody(operation, PassedRoles.jsonBody(ctx), region) : List.of();
     }
 
     /** The same for a request made for its sender, such as a stack's, from its JSON {@code body}. */
     static List<String> ofBody(String operation, JsonNode body, String region) {
-        List<Member> members = Holder.TABLE.get(operation);
+        List<Member> members = Holder.TABLE.operations().get(operation);
         if (members == null) {
             return List.of();
         }
@@ -62,8 +70,8 @@ final class PassedNetworkConnectors {
             List<String> named = new ArrayList<>();
             PassedRoles.collect(body, member.steps(), 0, named);
             if (named.isEmpty() && member.whenAbsent() != null) {
-                named.add(AwsArnUtils.Arn.of("lambda", region, "aws", LambdaResourceType.NETWORK_CONNECTOR.prefix() + member.whenAbsent())
-                        .toString());
+                named.add(AwsArnUtils.Arn.of("lambda", region, "aws",
+                        LambdaResourceType.NETWORK_CONNECTOR.prefix() + member.whenAbsent()).toString());
             }
             connectors.addAll(named);
         }
@@ -71,11 +79,16 @@ final class PassedNetworkConnectors {
     }
 
     static Map<String, List<Member>> table() {
-        return Holder.TABLE;
+        return Holder.TABLE.operations();
     }
 
-    static Map<String, List<Member>> parse(InputStream in) throws IOException {
-        JsonNode operations = MAPPER.readTree(in).path("operations");
+    static Table parse(InputStream in) throws IOException {
+        JsonNode document = MAPPER.readTree(in);
+        String action = JsonNodes.asText(document.path("action"), "");
+        if (action.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no action");
+        }
+        JsonNode operations = document.path("operations");
         if (!operations.isObject() || operations.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no operations");
         }
@@ -101,6 +114,6 @@ final class PassedNetworkConnectors {
             }
             table.put(operation.getKey(), List.copyOf(members));
         });
-        return Map.copyOf(table);
+        return new Table(action, Map.copyOf(table));
     }
 }

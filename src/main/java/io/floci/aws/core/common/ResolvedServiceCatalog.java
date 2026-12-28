@@ -6,9 +6,13 @@ import io.floci.aws.services.accessanalyzer.AccessAnalyzerController;
 import io.floci.aws.services.account.AccountController;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
+import io.floci.aws.services.amplify.AmplifyController;
+import io.floci.aws.services.amplify.AmplifySiteController;
+import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderController;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.appconfig.AppConfigController;
 import io.floci.aws.services.appconfig.AppConfigDataController;
+import io.floci.aws.services.appintegrations.AppIntegrationsApplicationsController;
 import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
@@ -139,6 +143,7 @@ import io.floci.aws.services.ses.SesIdentityController;
 import io.floci.aws.services.ses.SesImportJobController;
 import io.floci.aws.services.ses.SesInsightsController;
 import io.floci.aws.services.ses.SesMetricsController;
+import io.floci.aws.services.ses.SesMultiRegionEndpointController;
 import io.floci.aws.services.ses.SesRecommendationController;
 import io.floci.aws.services.ses.SesReputationEntityController;
 import io.floci.aws.services.ses.SesSendController;
@@ -167,14 +172,6 @@ import java.util.Set;
 
 @ApplicationScoped
 public class ResolvedServiceCatalog implements StorageCatalog {
-
-    /**
-     * Services whose clients sign with a name that the descriptor does not declare, because another one registers it
-     * ({@link ServiceDescriptor#credentialScopes}).
-     */
-    private static final Map<String, String> SHARED_SIGNING_NAMES = Map.of(
-            "apigatewayv2", "apigateway", "appconfigdata", "appconfig", "bedrock", "bedrock",
-            "bedrock-agentcore", "bedrock-agentcore", "elb", "elasticloadbalancing", "eventsv2", "events");
 
     private final ServiceCatalog catalog;
 
@@ -278,6 +275,9 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         5000L, AwsNamespaces.RDS, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
                         Set.of(), Set.of("rds"), Set.of(), Set.of()),
+                descriptor("pi", "pi", config.services().pi().enabled() && config.services().rds().enabled(), false,
+                        null, null, 5000L, null, ServiceProtocol.JSON, protocols(ServiceProtocol.JSON),
+                        Set.of("PerformanceInsightsv20180227."), Set.of("pi"), Set.of(), Set.of()),
                 descriptor("rds-data", "rds-data",
                         config.services().rds().enabled() && config.services().rdsData().enabled(), true,
                         null, null, 5000L, null, ServiceProtocol.REST_JSON,
@@ -471,7 +471,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 SesSendController.class,
                                 SesSuppressionController.class, SesTagController.class,
                                 SesTemplateController.class, SesImportJobController.class,
-                                SesTenantController.class))
+                                SesTenantController.class, SesMultiRegionEndpointController.class))
                         .withRequiredRestAuthentication(),
                 descriptor("es", "opensearch", config.services().opensearch().enabled(), true,
                         "opensearch", storageMode(config.storage().services().opensearch().mode(), config.storage().mode()),
@@ -927,7 +927,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "appintegrations", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("app-integrations"), Set.of(),
-                        Set.of(AppIntegrationsController.class))
+                        Set.of(AppIntegrationsController.class, AppIntegrationsApplicationsController.class))
                         .withRequiredRestAuthentication(),
                 descriptor("xray", "xray", config.services().xray().enabled(), true,
                         "xray", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
@@ -946,6 +946,18 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "rolesanywhere", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("rolesanywhere"), Set.of(), Set.of(RolesAnywhereController.class)),
+                descriptor("amplify", "amplify", config.services().amplify().enabled(), true,
+                        "amplify", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplify"), Set.of(),
+                        Set.of(AmplifyController.class, AmplifySiteController.class))
+                        // A site is served to anyone, as Amplify Hosting serves it.
+                        .withRequiredRestAuthentication(Set.of(AmplifyController.class)),
+                descriptor("amplifyuibuilder", "amplifyuibuilder", config.services().amplifyuibuilder().enabled(), true,
+                        "amplifyuibuilder", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON),
+                        Set.of(), Set.of("amplifyuibuilder"), Set.of(), Set.of(AmplifyUiBuilderController.class))
+                        .withRequiredRestAuthentication(),
                 descriptor("cognito-identity", "cognitoidentity",
                         config.services().cognitoidentity().enabled(), true,
                         "cognitoidentity", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
@@ -1069,12 +1081,6 @@ public class ResolvedServiceCatalog implements StorageCatalog {
         return catalog.byCredentialScope(credentialScope);
     }
 
-    /** The names that a request which this service receives may be signed for. */
-    public Set<String> signingNames(ServiceDescriptor service) {
-        String shared = SHARED_SIGNING_NAMES.get(service.externalKey());
-        return shared == null ? service.credentialScopes() : Set.of(shared);
-    }
-
     /**
      * The IAM namespace a request signed or routed under {@code credentialScope} is authorized under. IAM action
      * rules, resource ARNs and condition keys are all keyed by the namespace, and a scope that is none resolves to no
@@ -1101,6 +1107,21 @@ public class ResolvedServiceCatalog implements StorageCatalog {
     public boolean sharedRestRouteRequiresCredentials(Class<?> resourceClass) {
         return resourceClass == SharedTagsController.class || resourceClass == V1TagsController.class
                 || resourceClass == SecurityAdminController.class;
+    }
+
+    /**
+     * The names a request {@code service} receives may be signed under: the scopes it registers, with the signing
+     * name AWS publishes for one that is an endpoint prefix ({@link AwsPartitions#signingNames}), as AppConfig Data's
+     * {@code appconfigdata} is signed {@code appconfig}. A service registers none where another one holds its signing
+     * name, and then its name is the namespace of its key: {@code eventsv2} is signed {@code events}.
+     */
+    public Set<String> signingNames(ServiceDescriptor service) {
+        if (service.credentialScopes().isEmpty()) {
+            return Set.of(canonicalCredentialScope(service.externalKey()));
+        }
+        Set<String> names = new HashSet<>(service.credentialScopes());
+        service.credentialScopes().forEach(scope -> names.addAll(AwsPartitions.signingNames(scope)));
+        return names;
     }
 
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {

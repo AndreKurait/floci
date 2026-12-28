@@ -1247,8 +1247,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         getRestApi(region, apiId);
         String description = (String) request.getOrDefault("description", "");
         String stageName = (String) request.get("stageName");
-        boolean staged = stageName != null && !stageName.isBlank();
-        Stage.CanarySettings canary = staged && request.get("canarySettings") instanceof Map<?, ?> given
+        boolean deploysStage = stageName != null && !stageName.isBlank();
+        Map<String, String> stageVariables = deploysStage ? stageVariables(request) : null;
+        Stage.CanarySettings canary = deploysStage && request.get("canarySettings") instanceof Map<?, ?> given
                 ? canarySettings(given) : null;
         if (canary != null && stageStore.get(stageKey(region, apiId, stageName)).isEmpty()) {
             throw new AwsException("BadRequestException", "Stage " + stageName
@@ -1270,8 +1271,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         deploymentStore.put(deploymentKey(region, apiId, deployment.id()), deployment);
         LOG.infov("Created deployment {0} for API {1}", deployment.id(), apiId);
 
-        if (staged) {
-            deployStage(region, apiId, stageName, deployment.id(), request, canary);
+        if (deploysStage) {
+            deployStage(region, apiId, stageName, deployment.id(), stageVariables, request, canary);
         }
         return deployment;
     }
@@ -1290,7 +1291,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
      * creating one says.
      */
     private synchronized void deployStage(String region, String apiId, String stageName, String deploymentId,
-                                          Map<String, Object> request, Stage.CanarySettings canary) {
+                                          Map<String, String> variables, Map<String, Object> request,
+                                          Stage.CanarySettings canary) {
         getRestApi(region, apiId);
         String key = stageKey(region, apiId, stageName);
         long now = System.currentTimeMillis() / 1000L;
@@ -1309,8 +1311,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
         stage.setLastUpdatedDate(now);
 
-        @SuppressWarnings("unchecked")
-        Map<String, String> variables = (Map<String, String>) request.get("variables");
         if (variables != null) {
             stage.setVariables(variables);
         }
@@ -1460,9 +1460,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     // ──────────────────────────── Stages ────────────────────────────
 
     private static final String STAGE_METHOD_PATH = "/methodSettings/";
-    private static final String STAGE_VARIABLES_PATH = "/variables/";
     private static final String STAGE_CANARY_PATH = "/canarySettings/";
     private static final String STAGE_CANARY_OVERRIDES_PATH = STAGE_CANARY_PATH + "stageVariableOverrides/";
+    private static final String STAGE_VARIABLE_PATH = "/variables/";
+    private static final Pattern STAGE_VARIABLE_NAME = Pattern.compile("[A-Za-z0-9_]+");
+    private static final Pattern STAGE_VARIABLE_VALUE = Pattern.compile("[A-Za-z0-9-._~:/?#&=,]+");
     private static final String INVALID_THROTTLING = "Invalid throttling setting";
     private static final int MAX_CACHE_TTL_SECONDS = 3600;
     private static final String INVALID_CACHE_TTL =
@@ -1499,9 +1501,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         stage.setCreatedDate(System.currentTimeMillis() / 1000L);
         stage.setLastUpdatedDate(stage.getCreatedDate());
 
-        @SuppressWarnings("unchecked")
-        Map<String, String> variables = (Map<String, String>) request.get("variables");
-        if (variables != null) stage.setVariables(variables);
+        Map<String, String> variables = stageVariables(request);
+        if (variables != null) {
+            stage.setVariables(variables);
+        }
 
         applyCacheClusterAndTracing(stage, request);
         if (request.get("clientCertificateId") instanceof String clientCertificateId) {
@@ -1532,6 +1535,37 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         stageStore.put(stageKey(region, apiId, stageName), stage);
         LOG.infov("Created stage {0} for API {1}", stageName, apiId);
         return stage;
+    }
+
+    /** The {@code variables} of a request, each one checked, or null when the request has none. */
+    private static Map<String, String> stageVariables(Map<String, Object> request) {
+        if (request.get("variables") == null) {
+            return null;
+        }
+        if (!(request.get("variables") instanceof Map<?, ?> given)) {
+            throw new AwsException("BadRequestException", "variables must be a map of strings.", 400);
+        }
+        Map<String, String> variables = new LinkedHashMap<>();
+        given.forEach((key, value) -> {
+            String name = String.valueOf(key);
+            String text = value instanceof String string ? string : null;
+            requireValidStageVariable(name, text);
+            variables.put(name, text);
+        });
+        return variables;
+    }
+
+    /**
+     * Refuses a stage variable outside what the CreateStage reference allows: "Variable names can have alphanumeric
+     * and underscore characters, and the values must match {@code [A-Za-z0-9-._~:/?#&=,]+}".
+     */
+    public static void requireValidStageVariable(String name, String value) {
+        if (!STAGE_VARIABLE_NAME.matcher(name).matches()
+                || value == null || !STAGE_VARIABLE_VALUE.matcher(value).matches()) {
+            throw new AwsException("BadRequestException", "Invalid stage variable " + name
+                    + ": names take letters, digits and underscores, and values must match "
+                    + STAGE_VARIABLE_VALUE, 400);
+        }
     }
 
     public synchronized Stage getStage(String region, String apiId, String stageName) {
@@ -1590,8 +1624,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     removeCanaryOverride(stage, path.substring(STAGE_CANARY_OVERRIDES_PATH.length()));
                     continue;
                 }
-                if ("remove" .equals(opType) && path.startsWith("/variables/")) {
-                    stage.getVariables().remove(path.substring("/variables/" .length()));
+                if ("remove" .equals(opType) && path.startsWith(STAGE_VARIABLE_PATH)) {
+                    stage.getVariables().remove(path.substring(STAGE_VARIABLE_PATH.length()));
                     continue;
                 }
                 if (!"replace" .equals(opType) && !"add" .equals(opType)) continue;
@@ -1610,8 +1644,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     stage.setClientCertificateId(value);
                 } else if (path.startsWith(STAGE_CANARY_PATH)) {
                     patchCanarySetting(stage, path.substring(STAGE_CANARY_PATH.length()), value);
-                } else if (path.startsWith("/variables/")) {
-                    String varKey = path.substring("/variables/" .length());
+                } else if (path.startsWith(STAGE_VARIABLE_PATH)) {
+                    String varKey = path.substring(STAGE_VARIABLE_PATH.length());
+                    requireValidStageVariable(varKey, value);
                     LOG.infov("Setting stage variable {0} = {1}", varKey, value);
                     stage.getVariables().put(varKey, value);
                 } else {
@@ -1727,22 +1762,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 collectMethodSettingUndo(stage, path, value, prior);
                 return;
             }
+            if (path.startsWith(STAGE_VARIABLE_PATH)) {
+                String before = stage.getVariables().get(path.substring(STAGE_VARIABLE_PATH.length()));
+                if (!Objects.equals(before, value)) {
+                    prior.put(path, before);
+                }
+                return;
+            }
             Stage.AccessLogSettings logs = stage.getAccessLogSettings();
-            String old = path.startsWith(STAGE_VARIABLES_PATH)
-                    ? stage.getVariables().get(path.substring(STAGE_VARIABLES_PATH.length()))
-                    : switch (path) {
-                        case "/deploymentId" -> stage.getDeploymentId();
-                        case "/description" -> stage.getDescription();
-                        case "/tracingEnabled" -> String.valueOf(stage.isTracingEnabled());
-                        case "/accessLogSettings/destinationArn" -> logs == null ? null : logs.destinationArn();
-                        case "/accessLogSettings/format" -> logs == null ? null : logs.format();
-                        case "/cacheClusterEnabled" -> String.valueOf(stage.isCacheClusterEnabled());
-                        case "/cacheClusterSize" -> stage.getCacheClusterSize();
-                        case "/clientCertificateId" -> stage.getClientCertificateId();
-                        case "/documentationVersion" -> stage.getDocumentationVersion();
-                        case "/canarySettings" -> canaryJson(stage.getCanarySettings());
-                        default -> throw new IllegalArgumentException("Unsupported stack stage patch path: " + path);
-                    };
+            String old = switch (path) {
+                case "/deploymentId" -> stage.getDeploymentId();
+                case "/description" -> stage.getDescription();
+                case "/tracingEnabled" -> String.valueOf(stage.isTracingEnabled());
+                case "/accessLogSettings/destinationArn" -> logs == null ? null : logs.destinationArn();
+                case "/accessLogSettings/format" -> logs == null ? null : logs.format();
+                case "/cacheClusterEnabled" -> String.valueOf(stage.isCacheClusterEnabled());
+                case "/cacheClusterSize" -> stage.getCacheClusterSize();
+                case "/clientCertificateId" -> stage.getClientCertificateId();
+                case "/documentationVersion" -> stage.getDocumentationVersion();
+                case "/canarySettings" -> canaryJson(stage.getCanarySettings());
+                default -> throw new IllegalArgumentException("Unsupported stack stage patch path: " + path);
+            };
             String wanted = "/canarySettings".equals(path) ? canaryJson(readCanary(value)) : value;
             if (!Objects.equals(old, wanted)) {
                 prior.put(path, old);
@@ -1918,8 +1958,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             stage.setDeploymentId(value);
         } else if ("/tracingEnabled".equals(path)) {
             stage.setTracingEnabled(Boolean.parseBoolean(value));
-        } else if (path.startsWith(STAGE_VARIABLES_PATH)) {
-            String name = path.substring(STAGE_VARIABLES_PATH.length());
+        } else if (path.startsWith(STAGE_VARIABLE_PATH)) {
+            String name = path.substring(STAGE_VARIABLE_PATH.length());
             if (value == null) {
                 stage.getVariables().remove(name);
             } else {
@@ -2032,6 +2072,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
      */
     static String unescapeJsonPointer(String segment) {
         return segment.replace("~1", "/").replace("~0", "~");
+    }
+
+    /** Escapes {@code segment} for a patch path or a method setting key; see {@link #unescapeJsonPointer}. */
+    public static String escapeJsonPointer(String segment) {
+        return segment.replace("~", "~0").replace("/", "~1");
     }
 
     private void applyMethodSettingValue(MethodSetting setting, String settingKey, String value) {
@@ -5385,14 +5430,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
 
     // ──────────────────────────── Update Methods ────────────────────────────
 
-    public synchronized RestApi updateRestApi(String region, String apiId, List<Map<String, String>> patchOperations) {
+    public synchronized RestApi updateRestApi(String region, String apiId,
+                                              List<Map<String, String>> patchOperations) {
         RestApi api = getRestApi(region, apiId);
         if (patchOperations != null) {
             patchOperations.forEach(ApiGatewayService::requireRestApiPatch);
             // Worked out before anything is set: the store hands back the live API, and a rejected
-            // endpoint change or API key source must leave it as it was.
+            // endpoint change, API key source or binary media type must leave it as it was.
             EndpointConfiguration endpointConfiguration = patchEndpointConfiguration(api, patchOperations, region);
-            List<String> binaryMediaTypes = patchBinaryMediaTypes(api, patchOperations);
+            List<String> binaryMediaTypes = patchBinaryMediaTypes(api.getBinaryMediaTypes(), patchOperations);
             for (Map<String, String> op : patchOperations) {
                 if (!"replace".equals(op.get("op"))) {
                     continue;
@@ -5444,12 +5490,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     api.setEndpointAccessMode(clearsSetting(value) ? null : requireEndpointAccessMode(value));
                 }
             }
-            if (binaryMediaTypes != null) {
-                api.setBinaryMediaTypes(binaryMediaTypes);
-            }
             if (endpointConfiguration != null) {
                 api.setEndpointConfiguration(endpointConfiguration);
             }
+            api.setBinaryMediaTypes(binaryMediaTypes);
         }
         apiStore.put(apiKey(region, apiId), api);
         return api;
@@ -5477,31 +5521,32 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     }
 
     /**
-     * The binary media types {@code patchOperations} leave {@code api} with, or null when none of them
-     * touches the list. {@code add} and {@code remove /binaryMediaTypes/<type>} put a type in and take it
-     * out, the type written as a JSON pointer segment ({@code ~1} for a slash), as {@code image~1png}.
-     * A type already in the list is not added twice, and one that is not in it is not an error to remove.
+     * The binary media types {@code patchOperations} leave an API with. {@code add}, {@code remove} and
+     * {@code replace /binaryMediaTypes/<type>} name the type in the path, escaped as in
+     * {@code image~1png}; a {@code replace} carries the new type as its value. A blank type is refused.
      */
-    private static List<String> patchBinaryMediaTypes(RestApi api, List<Map<String, String>> patchOperations) {
-        List<String> types = new ArrayList<>(api.getBinaryMediaTypes());
-        boolean patched = false;
+    private static List<String> patchBinaryMediaTypes(List<String> current, List<Map<String, String>> patchOperations) {
+        List<String> types = new ArrayList<>(current);
         for (Map<String, String> op : patchOperations) {
             String path = op.getOrDefault("path", "");
-            if (!path.startsWith(BINARY_MEDIA_TYPES_PATH) || path.length() == BINARY_MEDIA_TYPES_PATH.length()) {
+            if (!path.startsWith(BINARY_MEDIA_TYPES_PATH)) {
                 continue;
             }
-            String type = path.substring(BINARY_MEDIA_TYPES_PATH.length()).replace("~1", "/").replace("~0", "~");
-            if ("add".equals(op.get("op"))) {
-                if (!types.contains(type)) {
-                    types.add(type);
-                }
-                patched = true;
-            } else if ("remove".equals(op.get("op"))) {
+            String type = unescapeJsonPointer(path.substring(BINARY_MEDIA_TYPES_PATH.length()));
+            String operation = op.get("op");
+            String value = op.get("value");
+            if (type.isBlank() || "replace".equals(operation) && (value == null || value.isBlank())) {
+                throw new AwsException("BadRequestException", "Invalid patch operation", 400);
+            }
+            if ("add".equals(operation) && !types.contains(type)) {
+                types.add(type);
+            } else if ("remove".equals(operation)) {
                 types.remove(type);
-                patched = true;
+            } else if ("replace".equals(operation) && types.contains(type)) {
+                types.set(types.indexOf(type), value);
             }
         }
-        return patched ? types : null;
+        return types.stream().distinct().toList();
     }
 
     /** True when a {@code /minimumCompressionSize} patch value turns compression off. */

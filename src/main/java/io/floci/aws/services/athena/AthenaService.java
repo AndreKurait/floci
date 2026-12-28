@@ -2,6 +2,7 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CsvParser;
@@ -12,6 +13,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -41,6 +43,7 @@ import io.floci.aws.services.glue.PartitionProjection;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3ConditionKeys;
 import io.floci.aws.services.s3.S3ObjectActions;
@@ -99,9 +102,14 @@ public class AthenaService {
     private static final String DUCKDB_UTC_OFFSET = "+00";
     private static final DateTimeFormatter DUCKDB_SECONDS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     public static final String DEFAULT_CATALOG = "AwsDataCatalog";
+    /** The database of a query that names none, which nobody need have created in Glue. */
+    private static final String DEFAULT_DATABASE = "default";
     private static final String DEFAULT_OUTPUT_BUCKET = "floci-athena-results";
     private static final String DEFAULT_WORKGROUP = "primary";
+    /** The page size of a list request without MaxResults, for which AWS documents no default. */
+    static final int DEFAULT_PAGE_SIZE = 50;
     private static final String START_QUERY_EXECUTION = "athena:StartQueryExecution";
+    private static final String PUT_OBJECT = IamAuthorizedActions.actionFor("s3", "PutObject");
     private static final String DEFAULT_ENGINE_VERSION = "Athena engine version 3";
     /** The engine version a workgroup selects when its request names none: AWS picks the version. */
     private static final String AUTO_ENGINE_VERSION = "AUTO";
@@ -161,6 +169,8 @@ public class AthenaService {
     private final AthenaIcebergStatements icebergStatements;
     private final IamEnforcementFilter iamEnforcementFilter;
     private final AthenaResultEncryption resultEncryption;
+    /** Bounded by the length Athena's model allows a token, as a Glue table name may take more. */
+    private final SignedMarkers tableListingMarkers = new SignedMarkers(1024);
 
     @Inject
     public AthenaService(StorageFactory storageFactory,
@@ -232,7 +242,7 @@ public class AthenaService {
         // Read when the query runs, on another thread, so a caller changing its list later changes nothing.
         List<String> parameters = executionParameters == null ? List.of() : List.copyOf(executionParameters);
         String id = UUID.randomUUID().toString();
-        String database = context != null && context.getDatabase() != null ? context.getDatabase() : "default";
+        String database = context != null && context.getDatabase() != null ? context.getDatabase() : DEFAULT_DATABASE;
         QueryExecutionContext resolvedContext = context != null ? context : new QueryExecutionContext();
         resolvedContext.setDatabase(database);
         if (resolvedContext.getCatalog() == null || resolvedContext.getCatalog().isBlank()) {
@@ -366,7 +376,7 @@ public class AthenaService {
                 requireResultWrite(ofEngine, reportedLocation);
                 if (createTableAs.properties().location() != null) {
                     // What the location holds decides whether the statement runs, so the caller needs to list it.
-                    requireS3Permission("s3:ListBucket",
+                    requireS3Permission(IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
                             TableLocation.of(createTableAs.properties().location()).bucket(), Map.of());
                 }
             }
@@ -658,10 +668,10 @@ public class AthenaService {
         List<QueryExecution> executions = queryHistory(region).stream()
                 .filter(execution -> group.equals(Objects.requireNonNullElse(execution.getWorkGroup(), DEFAULT_WORKGROUP)))
                 .toList();
-        int limit = maxResults == null || maxResults == 0 ? 50 : maxResults;
+        int limit = maxResults == null || maxResults == 0 ? DEFAULT_PAGE_SIZE : maxResults;
         return Pagination.paginate(executions, QueryExecution::getQueryExecutionId, limit, nextToken,
                 "ListQueryExecutions:" + regionResolver.getAccountId() + ":" + region + ":" + group,
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+                AthenaService::invalidNextToken);
     }
 
     public void stopQueryExecution(String id) {
@@ -931,7 +941,7 @@ public class AthenaService {
     }
 
     public PaginatedResult<Map<String, Object>> listDataCatalogsPage(String region, Integer maxResults, String nextToken) {
-        int limit = maxResults == null ? 50 : maxResults;
+        int limit = maxResults == null ? DEFAULT_PAGE_SIZE : maxResults;
         if (limit < 2 || limit > 50) {
             throw new AwsException("InvalidRequestException", "MaxResults must be between 2 and 50.", 400);
         }
@@ -942,7 +952,7 @@ public class AthenaService {
             String name = (String) catalog.get("CatalogName");
             return DEFAULT_CATALOG.equals(name) ? "0" : "1" + name;
         }, limit, nextToken, "ListDataCatalogs:" + regionResolver.getAccountId() + ":" + region,
-                token -> new AwsException("InvalidRequestException", "Invalid NextToken.", 400));
+                AthenaService::invalidNextToken);
     }
 
     public Map<String, Object> getDataCatalog(String region, String name) {
@@ -1027,15 +1037,56 @@ public class AthenaService {
                 .toList();
     }
 
-    public List<Map<String, Object>> listTableMetadata(String catalog, String database) {
-        return glueService.getTables(database).stream()
-                .sorted(Comparator.comparing(Table::getName))
-                .map(table -> tableMetadata(catalog, database, table))
-                .toList();
+    /**
+     * A page of the tables whose name {@code expression} finds, of all of them without one. AWS relays Glue's
+     * refusals on this call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
+     * A database Glue does not hold is refused, except {@link #DEFAULT_DATABASE}, which lists no tables.
+     */
+    public PaginatedResult<Map<String, Object>> listTableMetadata(String region, String catalog, String database,
+                                                                  String expression, Integer maxResults,
+                                                                  String nextToken) {
+        List<Table> tables;
+        try {
+            if (!DEFAULT_DATABASE.equals(GlueService.normalizeName(database))) {
+                glueService.getDatabase(database);
+            }
+            tables = glueService.getTables(database, expression);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        PaginatedResult<Table> page = Pagination.slice(tables, Table::getName,
+                maxResults == null ? DEFAULT_PAGE_SIZE : maxResults, nextToken, tableListingMarkers,
+                tableListingScope(region, catalog, database, expression), AthenaService::invalidNextToken);
+        return new PaginatedResult<>(page.items().stream()
+                .map(table -> tableMetadata(catalog, database, table)).toList(), page.nextToken());
+    }
+
+    static AwsException invalidNextToken(String token) {
+        return new AwsException("InvalidRequestException", "Invalid NextToken.", 400);
+    }
+
+    /** The catalog and database are length-prefixed, as either may hold the separator. */
+    private String tableListingScope(String region, String catalog, String database, String expression) {
+        String databaseName = GlueService.normalizeName(database);
+        return "ListTableMetadata:" + regionResolver.getAccountId() + ":" + region + ":"
+                + catalog.length() + ":" + catalog + ":" + databaseName.length() + ":" + databaseName + ":"
+                + (expression == null ? "" : expression);
     }
 
     public Map<String, Object> getTableMetadata(String catalog, String database, String tableName) {
-        return tableMetadata(catalog, database, glueService.getTable(database, tableName));
+        Table table;
+        try {
+            table = glueService.getTableEntity(database, tableName);
+        } catch (AwsException e) {
+            throw relayedFromGlue(e);
+        }
+        return tableMetadata(catalog, database, table);
+    }
+
+    /** Glue's refusal of a metadata read, as Athena relays it. */
+    private static AwsException relayedFromGlue(AwsException e) {
+        return new AwsException("MetadataException", AwsErrorMessages.relayedBySdkV1(
+                e.getMessage(), "AmazonDataCatalog", e.getHttpStatus(), e.getErrorCode()), 400);
     }
 
     public ResultSet getQueryResults(String id) {
@@ -1307,8 +1358,8 @@ public class AthenaService {
         requireS3Path(configured.location());
         String bucket = extractBucket(location);
         Map<String, List<String>> requestKeys = writeConditions(configured, bucket);
-        requireS3Permission("s3:PutObject", bucket + "/" + extractKey(location), requestKeys);
-        for (String action : S3ObjectActions.settingActions("s3:PutObject", configured::header)) {
+        requireS3Permission(PUT_OBJECT, bucket + "/" + extractKey(location), requestKeys);
+        for (String action : S3ObjectActions.settingActions(PUT_OBJECT, configured::header)) {
             requireS3Permission(action, bucket + "/" + extractKey(location), requestKeys);
         }
         if (!s3Service.bucketExists(bucket)) {
@@ -1336,7 +1387,7 @@ public class AthenaService {
         }
         BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck(ATHENA_PRINCIPAL,
                 resultEncryption.conditions(encryption, extractBucket(location)));
-        return (bucket, key) -> check.apply("s3:PutObject", regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
+        return (bucket, key) -> check.apply(PUT_OBJECT, regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
                 .ifPresent(refusal -> {
                     throw insufficientPermissions(refusal);
                 });
@@ -1977,7 +2028,7 @@ public class AthenaService {
                                          ResultSettings configured) {
         if (iamEnforcementFilter.enforces()) {
             // The caller writes the result, as the engine's results are written, into a bucket that has to exist.
-            iamEnforcementFilter.authorizeDelegatedResource("s3:PutObject", S3ResourceArns.object(
+            iamEnforcementFilter.authorizeDelegatedResource(PUT_OBJECT, S3ResourceArns.object(
                     AwsRegions.partitionFor(regionResolver.getRegion()), extractBucket(outputLocation),
                     extractKey(outputLocation)), IamEnforcementFilter.withForwardedCall(
                             writeConditions(configured, extractBucket(outputLocation)), ATHENA_PRINCIPAL));

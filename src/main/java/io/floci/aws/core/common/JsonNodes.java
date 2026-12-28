@@ -6,6 +6,9 @@ import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.POJONode;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -94,6 +97,22 @@ public final class JsonNodes {
         Map<String, Object> members = mapper.convertValue(request, Map.class);
         members.values().removeIf(Objects::isNull);
         return members;
+    }
+
+    /** The {@link #asText(JsonNode)} of each element of {@code list}, none for a scalar, a null or a missing node. */
+    public static List<String> asTexts(JsonNode list) {
+        List<String> texts = new ArrayList<>();
+        for (JsonNode item : list) {
+            texts.add(asText(item));
+        }
+        return texts;
+    }
+
+    /** The {@link #asText(JsonNode)} of each member of {@code object}, in its order, none for any other node. */
+    public static Map<String, String> asTextMap(JsonNode object) {
+        Map<String, String> texts = new LinkedHashMap<>();
+        object.properties().forEach(member -> texts.put(member.getKey(), asText(member.getValue())));
+        return texts;
     }
 
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */

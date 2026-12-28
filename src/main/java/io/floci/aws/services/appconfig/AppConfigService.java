@@ -9,10 +9,12 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
+import io.floci.aws.services.appconfig.model.AccountSettings;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationContent;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -33,6 +35,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -71,21 +74,24 @@ public class AppConfigService implements Resettable {
     private final StorageBackend<String, ConfigurationContent> sourceContentStore;
     private final StorageBackend<String, String> activeConfigStore; // envId::profileId -> versionNumber
     private final HostedVersionIndex hostedVersionIndex;
+    private final DeletionProtection deletionProtection;
     private final Clock clock;
     private final double deploymentTimeScale;
     private final RegionResolver regions;
     private final AppConfigLambdaValidator lambdaValidator;
-    private boolean validationPaused;
+    private volatile boolean validationPaused;
     private final AppConfigAlarmMonitor alarms;
     private final AppConfigS3Source s3Source;
     private final Map<String, DeploymentPageToken> deploymentPageTokens = new ConcurrentHashMap<>();
     private final Map<AppConfigStorage.ScopedKey, String> monitorFailures = new ConcurrentHashMap<>();
     private static final int MAX_DEPLOYMENT_PAGE_TOKENS = 1000;
+    static final String HOSTED = "hosted";
     private static final int MAX_MONITORS = 5;
     private static final int MAX_VERSION_LABEL_LENGTH = 64;
     private static final int MAX_ARN_LENGTH = 2048;
     private static final String APPLICATION_RESOURCE = AppConfigResourceType.APPLICATION.segment();
     private static final String STRATEGY_RESOURCE = AppConfigResourceType.DEPLOYMENT_STRATEGY.segment();
+    private static final String PREDEFINED_STRATEGY_PREFIX = "AppConfig.";
     private static final Pattern ROLE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:"
                     + IamResourceType.ROLE.prefix() + ".*");
 
@@ -155,6 +161,12 @@ public class AppConfigService implements Resettable {
                 "appconfig", "appconfig-active-configs.json", new TypeReference<>() {});
         this.sourceContentStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfig", "appconfig-source-content.json", new TypeReference<>() {});
+
+        this.deletionProtection = new DeletionProtection(
+                new RegionScopedStorage<>(storageFactory, regions,
+                        "appconfig", "appconfig-account-settings.json", new TypeReference<>() {}),
+                new RegionScopedStorage<>(storageFactory, regions,
+                        "appconfig", "appconfig-activity.json", new TypeReference<>() {}), clock);
     }
 
     // ──────────────────────────── Application ────────────────────────────
@@ -181,10 +193,13 @@ public class AppConfigService implements Resettable {
 
     /** The application whose ID or name is {@code idOrName}. */
     public Application resolveApplication(String idOrName) {
+        return application(idOrName).orElseThrow(() -> applicationNotFound(idOrName));
+    }
+
+    private Optional<Application> application(String idOrName) {
         return applicationStore.get(idOrName)
                 .or(() -> uniqueNamed(listApplications().stream()
-                        .filter(a -> idOrName.equals(a.getName())).toList(), "Application"))
-                .orElseThrow(() -> applicationNotFound(idOrName));
+                        .filter(a -> idOrName.equals(a.getName())).toList(), "Application"));
     }
 
     public List<Application> listApplications() {
@@ -398,6 +413,7 @@ public class AppConfigService implements Resettable {
         env.setMonitors(monitors);
         env.setTags(tags);
         environmentStore.put(env.getId(), env);
+        deletionProtection.created(env.getId());
         return env;
     }
 
@@ -478,16 +494,22 @@ public class AppConfigService implements Resettable {
         }
     }
 
-    public synchronized void deleteEnvironment(String applicationIdentifier, String environmentIdentifier) {
-        deleteEnvironmentPinned(applicationIdentifier, environmentIdentifier, null);
+    /**
+     * Deletes the environment unless deletion protection, as {@code protectionCheck} asks for it, keeps it. A null
+     * check leaves it to the account's setting.
+     */
+    public synchronized void deleteEnvironment(String applicationIdentifier, String environmentIdentifier,
+                                               String protectionCheck) {
+        deleteEnvironmentPinned(applicationIdentifier, environmentIdentifier, protectionCheck, null);
     }
 
     /** {@link #deleteEnvironment} under the pins. */
     public synchronized void deleteEnvironmentPinned(String applicationIdentifier, String environmentIdentifier,
-                                                     Pins pins) {
+                                                     String protectionCheck, Pins pins) {
         Application application = pinnedApplication(applicationIdentifier, pins);
         Environment environment = pinnedEnvironment(application.getId(), applicationIdentifier,
                 environmentIdentifier, pins);
+        deletionProtection.requireInactive(environment.getId(), "Environment " + environment.getName(), protectionCheck);
         removeEnvironment(application.getId(), environment.getId());
     }
 
@@ -516,6 +538,7 @@ public class AppConfigService implements Resettable {
         String deploymentScope = deploymentScope(appId, envId);
         deploymentPageTokens.entrySet().removeIf(entry -> entry.getValue().scope().equals(deploymentScope));
         environmentStore.delete(envId);
+        deletionProtection.deleted(envId);
     }
 
     /** The environment of {@code appId} whose ID or name is {@code idOrName}. */
@@ -563,14 +586,23 @@ public class AppConfigService implements Resettable {
     }
 
     /** Applies only members supplied to the native UpdateEnvironment operation. */
-    public synchronized Environment updateEnvironment(String applicationId, String environmentId,
-                                                       Map<String, Object> request) {
+    public synchronized Environment updateEnvironment(String applicationIdentifier, String environmentIdentifier,
+                                                      Map<String, Object> request) {
+        return updateEnvironmentPinned(applicationIdentifier, environmentIdentifier, request, null);
+    }
+
+    /** {@link #updateEnvironment} under the pins. */
+    public synchronized Environment updateEnvironmentPinned(String applicationIdentifier,
+                                                            String environmentIdentifier,
+                                                            Map<String, Object> request, Pins pins) {
         AppConfigUpdateRequest.environment(request);
         List<Monitor> checked = monitors(request.get("Monitors"));
-        requireApplicationById(applicationId);
-        Environment environment = copy(environmentStore.get(environmentId)
-                .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> environmentNotFound(applicationId, environmentId)));
+        if (checked != null && checked.stream().anyMatch(monitor -> monitor.alarmRoleArn() == null)) {
+            // UpdateEnvironment requires the role its model leaves optional.
+            throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull("alarmRoleArn") + ".");
+        }
+        String appId = pinnedApplication(applicationIdentifier, pins).getId();
+        Environment environment = copy(pinnedEnvironment(appId, applicationIdentifier, environmentIdentifier, pins));
         if (request.get("Name") != null) {
             environment.setName((String) request.get("Name"));
         }
@@ -580,7 +612,7 @@ public class AppConfigService implements Resettable {
         if (request.get("Monitors") != null) {
             environment.setMonitors(checked);
         }
-        environmentStore.putAllAtomically(Map.of(environmentId, environment));
+        environmentStore.putAllAtomically(Map.of(environment.getId(), environment));
         return withState(environment);
     }
 
@@ -666,18 +698,19 @@ public class AppConfigService implements Resettable {
         profile.setDescription((String) request.get("Description"));
         profile.setLocationUri((String) request.get("LocationUri"));
         String type = (String) request.get("Type");
-        profile.setType(type == null && ("hosted".equals(profile.getLocationUri()) || AppConfigS3Source.matches(profile))
+        profile.setType(type == null && (HOSTED.equals(profile.getLocationUri()) || AppConfigS3Source.matches(profile))
                 ? "AWS.Freeform" : type);
         Object role = request.get("RetrievalRoleArn");
         if (role != null && !(role instanceof String)) {
             throw new AwsException("BadRequestException", "RetrievalRoleArn must be a string.", 400);
         }
         profile.setRetrievalRoleArn((String) role);
-        profile.setKmsKeyIdentifier(profileText(request, "KmsKeyIdentifier", 1, 2048, true));
+        setKmsKey(profile, profileText(request, "KmsKeyIdentifier", 1, 2048, true));
         AppConfigS3Source.validateProfile(profile);
         profile.setValidators(AppConfigValidators.parse(request.get("Validators"), profile.getType()));
         profile.setTags(tags);
         profileStore.put(profile.getId(), profile);
+        deletionProtection.created(profile.getId());
         return profile;
     }
 
@@ -747,6 +780,10 @@ public class AppConfigService implements Resettable {
     public synchronized ConfigurationProfile updateConfigurationProfilePinned(String applicationIdentifier,
                                                                               String profileIdentifier,
                                                                               Map<String, Object> request, Pins pins) {
+        if (request.containsKey("Type")) {
+            throw new AwsException("BadRequestException",
+                    "The Type of a configuration profile cannot be changed.", 400);
+        }
         String appId = pinnedApplication(applicationIdentifier, pins).getId();
         ConfigurationProfile profile = copy(pinnedProfile(appId, applicationIdentifier, profileIdentifier, pins));
         if (request.containsKey("Name")) {
@@ -762,34 +799,28 @@ public class AppConfigService implements Resettable {
             profile.setValidators(AppConfigValidators.parse(request.get("Validators"), profile.getType()));
         }
         if (request.containsKey("KmsKeyIdentifier")) {
-            profile.setKmsKeyIdentifier(profileText(request, "KmsKeyIdentifier", 1, 2048, true));
+            setKmsKey(profile, profileText(request, "KmsKeyIdentifier", 0, 2048, true));
         }
         AppConfigS3Source.validateProfile(profile);
         profileStore.put(profile.getId(), profile);
         return profile;
     }
 
-    public synchronized ConfigurationProfile updateConfigurationProfile(String applicationId, String profileId,
-                                                                        String name, String description) {
+    /**
+     * Sets every mutable property of a configuration profile, as a CloudFormation update of
+     * {@code AWS::AppConfig::ConfigurationProfile} does: all are written, so one {@code properties} leaves out is
+     * cleared.
+     */
+    public synchronized ConfigurationProfile replaceConfigurationProfile(String applicationId, String profileId,
+                                                                         Map<String, Object> properties) {
         ConfigurationProfile profile = copy(profileStore.get(profileId)
                 .filter(value -> applicationId.equals(value.getApplicationId()))
                 .orElseThrow(() -> profileNotFound(applicationId, profileId)));
-        profile.setName(name);
-        profile.setDescription(description);
-        profileStore.put(profile.getId(), profile);
-        return profile;
-    }
-
-    public synchronized ConfigurationProfile updateConfigurationProfile(String applicationId, String profileId,
-                                                                        String name, String description,
-                                                                        String retrievalRoleArn, Object validators) {
-        ConfigurationProfile profile = copy(profileStore.get(profileId)
-                .filter(value -> applicationId.equals(value.getApplicationId()))
-                .orElseThrow(() -> profileNotFound(applicationId, profileId)));
-        profile.setName(name);
-        profile.setDescription(description);
-        profile.setRetrievalRoleArn(retrievalRoleArn);
-        profile.setValidators(AppConfigValidators.parse(validators, profile.getType()));
+        profile.setName((String) properties.get("Name"));
+        profile.setDescription((String) properties.get("Description"));
+        profile.setRetrievalRoleArn((String) properties.get("RetrievalRoleArn"));
+        profile.setValidators(AppConfigValidators.parse(properties.get("Validators"), profile.getType()));
+        setKmsKey(profile, (String) properties.get("KmsKeyIdentifier"));
         AppConfigS3Source.validateProfile(profile);
         profileStore.put(profile.getId(), profile);
         return profile;
@@ -808,30 +839,48 @@ public class AppConfigService implements Resettable {
         return text;
     }
 
-    public synchronized void validateConfiguration(String applicationIdentifier, String profileIdentifier,
-                                                    String version) {
+    /** An empty identifier takes the customer managed key off the profile. */
+    private void setKmsKey(ConfigurationProfile profile, String identifier) {
+        if (identifier == null || identifier.isEmpty()) {
+            profile.setKmsKeyIdentifier(null);
+            profile.setKmsKeyArn(null);
+            return;
+        }
+        profile.setKmsKeyIdentifier(identifier);
+        String resource = identifier.startsWith("alias/") ? identifier : "key/" + identifier;
+        profile.setKmsKeyArn(AwsArnUtils.looksLikeArn(identifier)
+                ? identifier : regions.buildArn("kms", regions.getRegion(), resource));
+    }
+
+    /** Refuses the version of the profile that a validator of the profile refuses. */
+    public void validateConfiguration(String applicationIdentifier, String profileIdentifier, String version) {
         validateConfiguration(applicationIdentifier, profileIdentifier, version, false);
     }
 
     /** {@link #validateConfiguration} for a request's already resolved application and profile IDs. */
-    public synchronized void validateConfigurationById(String applicationId, String profileId, String version) {
+    public void validateConfigurationById(String applicationId, String profileId, String version) {
         validateConfiguration(applicationId, profileId, version, true);
     }
 
     private void validateConfiguration(String applicationIdentifier, String profileIdentifier, String version,
                                        boolean pinned) {
-        String appId = application(applicationIdentifier, pinned).getId();
-        ConfigurationProfile profile = profile(appId, profileIdentifier, pinned);
-        ConfigurationContent source = AppConfigS3Source.matches(profile) ? s3Source.retrieve(profile, version) : null;
-        validateProfile(profile, version, source);
-    }
-
-    private void validateProfile(ConfigurationProfile profile, String version, ConfigurationContent source) {
-        if ("hosted".equals(profile.getLocationUri())) {
-            validateProfile(profile, validationVersion(profile, version));
-            return;
+        ConfigurationProfile profile;
+        HostedConfigurationVersion hosted = null;
+        ConfigurationContent source = null;
+        synchronized (this) {
+            String appId = application(applicationIdentifier, pinned).getId();
+            profile = profile(appId, profileIdentifier, pinned);
+            if (HOSTED.equals(profile.getLocationUri())) {
+                hosted = validationVersion(profile, version);
+            } else if (AppConfigS3Source.matches(profile)) {
+                source = s3Source.retrieve(profile, version);
+            }
         }
-        AppConfigValidators.validate(profile.getValidators(), validationContent(profile, version, source));
+        if (hosted != null) {
+            runValidators(profile, hosted);
+        } else {
+            AppConfigValidators.validate(profile.getValidators(), validationContent(version, source));
+        }
     }
 
     private HostedConfigurationVersion validationVersion(ConfigurationProfile profile, String version) {
@@ -846,7 +895,7 @@ public class AppConfigService implements Resettable {
                         + (isVersionNumber(version) ? "number " : "label ") + version, 404));
     }
 
-    private byte[] validationContent(ConfigurationProfile profile, String version, ConfigurationContent source) {
+    private static byte[] validationContent(String version, ConfigurationContent source) {
         if (version == null || version.isEmpty() || version.length() > 1024) {
             throw new AwsException("BadRequestException", "ConfigurationVersion must contain 1 to 1024 characters.", 400);
         }
@@ -856,7 +905,12 @@ public class AppConfigService implements Resettable {
         throw new AwsException("BadRequestException", "This configuration source cannot currently be validated.", 400);
     }
 
-    public synchronized void deleteConfigurationProfile(String applicationIdentifier, String profileIdentifier) {
+    /**
+     * Deletes the profile unless it still has hosted configuration versions or deletion protection, as
+     * {@code protectionCheck} asks for it, keeps it. A null check leaves it to the account's setting.
+     */
+    public synchronized void deleteConfigurationProfile(String applicationIdentifier, String profileIdentifier,
+                                                        String protectionCheck) {
         String appId = resolveApplication(applicationIdentifier).getId();
         // Unlike deleteApplication (a single, unscoped ID), a profile is nested under an
         // application - a mismatched appId must not be able to delete another application's
@@ -876,7 +930,38 @@ public class AppConfigService implements Resettable {
         if (profile == null) {
             return;
         }
-        removeConfigurationProfile(appId, profile.getId());
+        removeUnusedProfile(profile, protectionCheck);
+    }
+
+    private void removeUnusedProfile(ConfigurationProfile profile, String protectionCheck) {
+        String versions = profile.getApplicationId() + "::" + profile.getId() + "::";
+        if (versionStore.keys().stream().anyMatch(key -> key.startsWith(versions))) {
+            throw new AwsException("BadRequestException", "Cannot delete configuration profile " + profile.getId()
+                    + " because there are still hosted configuration versions existing under it.", 400);
+        }
+        deletionProtection.requireInactive(profile.getId(), "Configuration profile " + profile.getName(),
+                protectionCheck);
+        removeConfigurationProfile(profile.getApplicationId(), profile.getId());
+    }
+
+    // ──────────────────────────── Account settings ────────────────────────────
+
+    public synchronized AccountSettings getAccountSettings() {
+        return deletionProtection.settings();
+    }
+
+    public synchronized AccountSettings updateAccountSettings(JsonNode request) {
+        return deletionProtection.update(request);
+    }
+
+    /** Notes that a configuration was read through the environment and the profile, for deletion protection. */
+    synchronized void configurationRead(String environmentId, String profileId) {
+        if (environmentStore.get(environmentId).isPresent()) {
+            deletionProtection.read(environmentId);
+        }
+        if (profileStore.get(profileId).isPresent()) {
+            deletionProtection.read(profileId);
+        }
     }
 
     /**
@@ -884,9 +969,9 @@ public class AppConfigService implements Resettable {
      * application's is not found. {@link #deleteConfigurationProfile} leaves one that does not exist a no-op.
      */
     public synchronized void deleteConfigurationProfilePinned(String applicationIdentifier, String profileIdentifier,
-                                                              Pins pins) {
+                                                              String protectionCheck, Pins pins) {
         String appId = pinnedApplication(applicationIdentifier, pins).getId();
-        removeConfigurationProfile(appId, pinnedProfile(appId, applicationIdentifier, profileIdentifier, pins).getId());
+        removeUnusedProfile(pinnedProfile(appId, applicationIdentifier, profileIdentifier, pins), protectionCheck);
     }
 
     /**
@@ -921,16 +1006,17 @@ public class AppConfigService implements Resettable {
         versionCounters.delete(appId + "::" + profileId);
         hostedVersionIndex.deleteProfile(appId, profileId);
         profileStore.delete(profileId);
+        deletionProtection.deleted(profileId);
     }
 
-    private void validateProfile(ConfigurationProfile profile, HostedConfigurationVersion version) {
+    /**
+     * Runs the validators of the profile over the version. The caller does not hold this service's lock, since a
+     * Lambda validator can take seconds and can call AppConfig itself.
+     */
+    private void runValidators(ConfigurationProfile profile, HostedConfigurationVersion version) {
         List<Validator> validators = profile.getValidators();
-        if (validators == null || validators.stream().noneMatch(validator -> "LAMBDA".equals(validator.type()))) {
-            AppConfigValidators.validate(validators, version.getContent());
-            return;
-        }
-        for (Validator validator : validators) {
-            if ("LAMBDA".equals(validator.type())) {
+        for (Validator validator : validators == null ? List.<Validator>of() : validators) {
+            if (Validator.LAMBDA.equals(validator.type())) {
                 if (validationPaused || lambdaValidator == null) {
                     throw new AwsException("BadRequestException", "Lambda validator execution is unavailable.", 400);
                 }
@@ -943,8 +1029,8 @@ public class AppConfigService implements Resettable {
 
     @Override
     public synchronized void beforeReset() {
-        // The same monitor covers validation and deployment publication, so storage cannot be
-        // cleared between a timely result and the writes it authorizes.
+        // The writes of a deployment check this under the same monitor, so nothing validated before
+        // the reset is written into the cleared storage.
         validationPaused = true;
     }
 
@@ -1263,8 +1349,9 @@ public class AppConfigService implements Resettable {
     /** Applies only members supplied to the native UpdateDeploymentStrategy operation. */
     public synchronized DeploymentStrategy updateDeploymentStrategy(String id, Map<String, Object> request) {
         AppConfigUpdateRequest.strategy(id, request);
-        if (builtinStrategy(id) != null) {
-            throw new AwsException("BadRequestException", "Predefined deployment strategies cannot be updated.", 400);
+        if (id.startsWith(PREDEFINED_STRATEGY_PREFIX)) {
+            throw new AwsException("BadRequestException",
+                    "Cannot update predefined Deployment Strategy " + id, 400);
         }
         DeploymentStrategy strategy = copy(strategyStore.get(id)
                 .orElseThrow(() -> strategyNotFound(id)));
@@ -1288,7 +1375,7 @@ public class AppConfigService implements Resettable {
     }
 
     /**
-     * Sets the mutable settings of a stored deployment strategy, as a CloudFormation update of
+     * Sets every mutable setting of a stored deployment strategy, as a CloudFormation update of
      * {@code AWS::AppConfig::DeploymentStrategy} does; its name and {@code ReplicateTo} are
      * create-only. The predefined strategies are not stored, so they are not found here. The native
      * PATCH overload preserves omitted members instead.
@@ -1367,9 +1454,9 @@ public class AppConfigService implements Resettable {
 
     // ──────────────────────────── Deployment ────────────────────────────
 
-    public synchronized Deployment startDeployment(String applicationIdentifier,
-                                                    String environmentIdentifier,
-                                                    Map<String, Object> request) {
+    /** Starts the deployment once every validator of its profile accepts the version it deploys. */
+    public Deployment startDeployment(String applicationIdentifier, String environmentIdentifier,
+                                      Map<String, Object> request) {
         return startDeployment(applicationIdentifier, environmentIdentifier, request, false);
     }
 
@@ -1377,37 +1464,81 @@ public class AppConfigService implements Resettable {
      * {@link #startDeployment} for a request's already resolved application, environment and profile IDs; the
      * profile's ID is the request's {@code ConfigurationProfileId}.
      */
-    public synchronized Deployment startDeploymentById(String applicationId, String environmentId,
-                                                       Map<String, Object> request) {
+    public Deployment startDeploymentById(String applicationId, String environmentId, Map<String, Object> request) {
         return startDeployment(applicationId, environmentId, request, true);
     }
 
     private Deployment startDeployment(String applicationIdentifier, String environmentIdentifier,
                                        Map<String, Object> request, boolean pinned) {
+        SelectedVersion selected = selectVersion(applicationIdentifier, environmentIdentifier, request, pinned);
+        ConfigurationProfile profile = selected.profile();
+        if (selected.hosted() != null) {
+            runValidators(profile, selected.hosted());
+        } else if (profile.getValidators() != null && !profile.getValidators().isEmpty()) {
+            AppConfigValidators.validate(profile.getValidators(),
+                    validationContent((String) request.get("ConfigurationVersion"), selected.source()));
+        }
+        return startValidatedDeployment(selected, request);
+    }
+
+    /** What a deployment deploys, and where: a hosted version, or the content read from another source. */
+    private record SelectedVersion(Environment environment, ConfigurationProfile profile,
+                                   HostedConfigurationVersion hosted, ConfigurationContent source) {
+    }
+
+    /** Finds what the request names, so a wrong name is refused before a function runs. */
+    private synchronized SelectedVersion selectVersion(String applicationIdentifier, String environmentIdentifier,
+                                                       Map<String, Object> request, boolean pinned) {
+        requireNoReset();
+        String appId = application(applicationIdentifier, pinned).getId();
+        Environment environment = environment(appId, environmentIdentifier, pinned);
+        ConfigurationProfile profile = profile(appId, (String) request.get("ConfigurationProfileId"), pinned);
+        String version = (String) request.get("ConfigurationVersion");
+        validateDeploymentTiming(getDeploymentStrategy((String) request.get("DeploymentStrategyId")));
+        deploymentAlarmMonitor(environment).ifPresent(monitor -> monitor.validateMonitors(environment.getMonitors()));
+        ConfigurationContent source = AppConfigS3Source.matches(profile)
+                ? Objects.requireNonNull(s3Source.retrieve(profile, version)) : null;
+        HostedConfigurationVersion hosted = HOSTED.equals(profile.getLocationUri())
+                ? versionToDeploy(profile, version) : null;
+        return new SelectedVersion(environment, profile, hosted, source);
+    }
+
+    private void requireNoReset() {
         if (validationPaused) {
             throw new AwsException("BadRequestException", "Deployments are unavailable while a reset is in progress.", 400);
         }
-        String appId = application(applicationIdentifier, pinned).getId();
-        Environment environment = environment(appId, environmentIdentifier, pinned);
+    }
+
+    /**
+     * Starts the deployment of what the validators accepted. They run outside this lock, so the profile's validators
+     * and the version are compared with {@code validated} first, and a change since is a conflict. The environment and
+     * the profile are found by ID, so a rename since cannot move the deployment to another one.
+     */
+    private synchronized Deployment startValidatedDeployment(SelectedVersion validated, Map<String, Object> request) {
+        requireNoReset();
+        String appId = requireApplicationById(validated.profile().getApplicationId()).getId();
+        Environment environment = requireEnvironmentById(appId, validated.environment().getId());
+        ConfigurationProfile profile = requireProfileById(appId, validated.profile().getId());
         String envId = environment.getId();
-        ConfigurationProfile profile = profile(appId, (String) request.get("ConfigurationProfileId"), pinned);
         String profileId = profile.getId();
         String version = (String) request.get("ConfigurationVersion");
+        HostedConfigurationVersion selected = validated.hosted() == null ? null : versionToDeploy(profile, version);
+        // A version number is never given twice.
+        if (!Objects.equals(validated.profile().getValidators(), profile.getValidators())
+                || selected != null && selected.getVersionNumber() != validated.hosted().getVersionNumber()) {
+            throw new AwsException("ConflictException",
+                    "The configuration or its validators changed while they were being validated.", 409);
+        }
+        if (!Objects.equals(validated.environment().getMonitors(), environment.getMonitors())) {
+            deploymentAlarmMonitor(environment).ifPresent(monitor -> monitor.validateMonitors(environment.getMonitors()));
+        }
+        if (selected != null) {
+            version = Integer.toString(selected.getVersionNumber());
+        }
+        ConfigurationContent sourceContent = validated.source();
         String strategyId = (String) request.get("DeploymentStrategyId");
-
         DeploymentStrategy strategy = getDeploymentStrategy(strategyId);
         validateDeploymentTiming(strategy);
-        deploymentAlarmMonitor(environment).ifPresent(monitor -> monitor.validateMonitors(environment.getMonitors()));
-        ConfigurationContent sourceContent = AppConfigS3Source.matches(profile)
-                ? Objects.requireNonNull(s3Source.retrieve(profile, version)) : null;
-        HostedConfigurationVersion selected = null;
-        if ("hosted".equals(profile.getLocationUri())) {
-            selected = versionToDeploy(profile, version);
-            validateProfile(profile, selected);
-            version = Integer.toString(selected.getVersionNumber());
-        } else if (profile.getValidators() != null && !profile.getValidators().isEmpty()) {
-            validateProfile(profile, version, sourceContent);
-        }
 
         Deployment deployment = new Deployment();
         deployment.setApplicationId(appId);
@@ -1540,7 +1671,7 @@ public class AppConfigService implements Resettable {
                     deployment.getApplicationId(), deployment.getConfigurationProfileId());
             String location = previous.getConfigurationLocationUri() != null
                     ? previous.getConfigurationLocationUri() : profile.getLocationUri();
-            if ("hosted".equals(location) && findDeployedVersion(profile, previous.getConfigurationVersion()).isEmpty()) {
+            if (HOSTED.equals(location) && findDeployedVersion(profile, previous.getConfigurationVersion()).isEmpty()) {
                 throw new AwsException("BadRequestException",
                         "The previous hosted configuration version is no longer available.", 400);
             }

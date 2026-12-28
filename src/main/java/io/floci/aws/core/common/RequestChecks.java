@@ -835,7 +835,7 @@ public final class RequestChecks {
     /** {@code lambda:PassNetworkConnector} on each network connector a request passes, as the filter checks it. */
     private static List<Check> passedConnectors(String operation, JsonNode body, String region) {
         return PassedNetworkConnectors.ofBody(operation, body, region).stream()
-                .map(connector -> new Check(PassedNetworkConnectors.ACTION, connector, Map.of())).toList();
+                .map(connector -> new Check(PassedNetworkConnectors.action(), connector, Map.of())).toList();
     }
 
     private static List<Check> passedRoleChecks(List<PassedRoles.PassedRole> passedRoles) {
