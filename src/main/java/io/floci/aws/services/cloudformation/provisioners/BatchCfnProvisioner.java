@@ -15,7 +15,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -164,9 +163,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
                     update.set(list, snapshot.has(list) ? snapshot.get(list) : JsonNodeFactory.instance.arrayNode());
                 }
                 batchService.updateJobQueue(update);
-                if (snapshot.has("tags")) {
-                    reconcileTags(priorId, CfnRollback.snapshotTags(snapshot));
-                }
+                MovedTags.restore(resource, this::tagCalls);
             }
             case "AWS::Batch::JobDefinition" -> {
                 // A revision bump leaves the prior revision ACTIVE, as on AWS, so rolling back is
@@ -220,9 +217,6 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("type", type);
         snapshot.put("physicalId", physicalId);
         copySnapshotted(snapshot, current, fields);
-        if ("AWS::Batch::JobQueue".equals(type)) {
-            snapshot.set("tags", MAPPER.valueToTree(batchService.listTagsForResource(physicalId)));
-        }
         r.getAttributes().put(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -376,9 +370,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             arn = ctx.priorPhysicalId();
             // Tags are tag-updatable on a job queue (unlike a compute environment, where they are
             // createOnly), so a declared set is driven to the template's through the tag actions.
-            if ((props.has("Tags") || ctx.previouslyDeclared("Tags")) && !ctx.leavesTags(r)) {
-                reconcileTags(arn, ctx.resolveTags(props, "Tags"));
-            }
+            MovedTags.move(r, props, ctx, arn, this::tagCalls);
         } else {
             ObjectNode req = JsonNodeFactory.instance.objectNode();
             req.put("jobQueueName", name);
@@ -708,19 +700,9 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         return retry;
     }
 
-    /** Drives a resource's tags to the template's: a dropped key is untagged, an unchanged set is left alone. */
-    private void reconcileTags(String arn, Map<String, String> desired) {
-        Map<String, String> current = batchService.listTagsForResource(arn);
-        if (desired.equals(current)) {
-            return;
-        }
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            batchService.untagResource(arn, stale);
-        }
-        if (!desired.isEmpty()) {
-            batchService.tagResource(arn, desired);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> batchService.listTagsForResource(arn),
+                keys -> batchService.untagResource(arn, keys), tags -> batchService.tagResource(arn, tags));
     }
 
     private void putTags(ObjectNode req, JsonNode props, ProvisionContext ctx) {
