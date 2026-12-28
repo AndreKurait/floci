@@ -133,6 +133,7 @@ public class CloudFormationTemplateEngine {
     private CloudFormationTemplateEngine reading;
     /** What the Parameter Store references had in a deployment, where this engine resolves them to that. */
     private Map<String, String> deployedReferences = Map.of();
+    private Map<String, String> stablePhysicalIds = Map.of();
     /** During {@link #readingOnce}, each value read from outside the stack by what names it; else null. */
     private Map<List<String>, String> outsideValues;
 
@@ -368,6 +369,21 @@ public class CloudFormationTemplateEngine {
      */
     public Map<String, String> deployedReferences() {
         return deployedReferences;
+    }
+
+    /** Gives the engine the physical IDs of the last stable state, where the operation goes back to it. */
+    CloudFormationTemplateEngine withStablePhysicalIds(Map<String, String> ids) {
+        stablePhysicalIds = Map.copyOf(ids);
+        return this;
+    }
+
+    /**
+     * Whether the operation goes back to a state that {@code resource} is from. The updates since then changed it in
+     * place, whatever they changed, so it does not take another one to go back.
+     */
+    public boolean goesBackWith(StackResource resource) {
+        return resource.getPhysicalId() != null
+                && resource.getPhysicalId().equals(stablePhysicalIds.get(resource.getLogicalId()));
     }
 
     /** Gives the engine the keys of the stack's own tags, which {@link #stackTagKeys} returns. */

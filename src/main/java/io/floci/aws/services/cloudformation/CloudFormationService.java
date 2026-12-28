@@ -5080,6 +5080,7 @@ public class CloudFormationService implements ResourceProvider {
                     resourceAttrs.put(logicalId, recovered.getAttributes()));
 
             Map<String, String> stableParameters = stableSsmReferenceValues(stack);
+            Map<String, String> stableIds = stablePhysicalIds(stack);
             UnaryOperator<String> dynamicReferenceValue =
                     value -> dynamicReferences.resolveAsDeployed(value, region, false, stableParameters);
             BiFunction<Map<String, String>, Map<String, Map<String, String>>, CloudFormationTemplateEngine> engineFor =
@@ -5087,6 +5088,7 @@ public class CloudFormationService implements ResourceProvider {
                             conditions, mappings, parameterTypes, resources, identity,
                             isCreate && stack.isDisableRollback(), dynamicReferenceValue)
                             .withDeployedReferences(stableParameters)
+                            .withStablePhysicalIds(stableIds)
                             .withStackTagKeys(operationTags.keySet());
             // What the previous template resolved to under the deployment it ran in, over the state
             // the update started from; null when that deployment is not known.
@@ -6522,6 +6524,16 @@ public class CloudFormationService implements ResourceProvider {
     private static Map<String, String> stableSsmReferenceValues(Stack stack) {
         StackUpdateSnapshot stable = isRollingBack(stack) ? stack.getLastStableState() : null;
         return stable == null || stable.ssmReferenceValues() == null ? Map.of() : stable.ssmReferenceValues();
+    }
+
+    /** The resources of the state a rollback goes back to, by logical ID. Empty for any other operation. */
+    private static Map<String, String> stablePhysicalIds(Stack stack) {
+        Map<String, String> ids = new HashMap<>();
+        StackUpdateSnapshot stable = isRollingBack(stack) ? stack.getLastStableState() : null;
+        if (stable != null) {
+            collectResourceReferences(stable.resources(), ids, new HashMap<>());
+        }
+        return ids;
     }
 
     /** RollbackStack's {@code RetainExceptOnCreate}, for what was created since the last stable state. */

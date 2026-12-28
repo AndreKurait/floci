@@ -13,6 +13,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.rds.RdsClient;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
+import static io.floci.aws.testing.CfnStackWaits.failingResourceAfter;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.floci.aws.testing.Ec2Requests.defaultSecurityGroupId;
 import static io.floci.aws.testing.RdsRequests.auroraClusterWithMember;
@@ -504,6 +506,54 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             assertEquals(List.of(restored), stackInstanceIds());
             assertEquals(6, instance(restored).backupRetentionPeriod());
         }
+    }
+
+    /** An update that turns Multi-AZ drops the zone and keeps the instance, so going back to the zone keeps it too. */
+    @Test
+    void rollbackStackKeepsTheInstanceWhoseZoneTheFailedUpdateDropped() {
+        String id = output(stack.create(withSettings(
+                ", \"BackupRetentionPeriod\": 3, \"AvailabilityZone\": \"us-east-1a\"", false)), "DbId");
+
+        failWithoutRollback(withSettings(", \"BackupRetentionPeriod\": 5, \"MultiAZ\": true", true));
+        assertEquals(List.of(5, true), List.of(instance(id).backupRetentionPeriod(), instance(id).multiAZ()));
+        rollbackStack();
+
+        assertEquals(List.of(id), stackInstanceIds());
+        assertEquals("us-east-1a", instance(id).availabilityZone());
+        assertEquals(3, instance(id).backupRetentionPeriod());
+    }
+
+    @Test
+    void rollbackStackKeepsTheInstanceWhoseSourceTheFailedUpdateDropped() {
+        String primary = output(stack.create(copyTemplate(
+                "\"SourceDBInstanceIdentifier\": {\"Ref\": \"Primary\"}")), "PrimaryId");
+        String snapshot = stack.name() + "-kept";
+        rds().createDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot).dbInstanceIdentifier(primary));
+        String restored = output(stack.update(copyTemplate("\"BackupRetentionPeriod\": 4, "
+                + "\"DBSnapshotIdentifier\": \"" + snapshot + "\""), "UPDATE_COMPLETE"), "DbId");
+
+        failWithoutRollback(copyTemplate("\"BackupRetentionPeriod\": 6").replace("}, \"Outputs\"",
+                failingResourceAfter("Db") + "}, \"Outputs\""));
+        assertEquals(6, instance(restored).backupRetentionPeriod());
+        rollbackStack();
+
+        assertEquals(List.of(restored), stackInstanceIds());
+        assertEquals(4, instance(restored).backupRetentionPeriod());
+        rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
+    }
+
+    private void failWithoutRollback(String template) {
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        cloudFormation.updateStack(request -> request.stackName(stack.name()).disableRollback(true)
+                .templateBody(template));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_FAILED");
+        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+    }
+
+    private void rollbackStack() {
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        cloudFormation.rollbackStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
     }
 
     /** As on a stack stored before the values were kept, where what the instance has stands in for one that is gone. */

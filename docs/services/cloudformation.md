@@ -1911,7 +1911,9 @@ CloudFormation [uses the latest version](https://docs.aws.amazon.com/AWSCloudFor
 of a parameter whenever you update the stack. So an update sends a property whose parameter moved, though the
 template is as it was, and takes away what only the kept value named, such as a rule or a tag. With IAM
 enforcement on it needs the actions for that. The change set says where a create-only property whose parameter moved
-replaces the resource. A DB instance keeps its `AvailabilityZone` and the source it was made from.
+replaces the resource. A DB instance keeps its `AvailabilityZone` and the source it was made from. An index of a
+DynamoDB table whose name moved fails the update, as another name in the template does: one update creates or deletes
+one index.
 
 The rollback of an update, one that `ContinueUpdateRollback` goes on with, and `RollbackStack` put back the kept
 value also when the parameter has another one by now, and replace or delete no resource only because a parameter
@@ -2357,7 +2359,9 @@ keeps its value, with two exceptions: dropping `MaxAllocatedStorage` sets the li
 which turns storage autoscaling off, and dropping log types stops their export. A rollback is the same update from the
 failed template to the previous one, as [below](#rds-db-instance-security-groups-and-encryption).
 
-- A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it.
+- A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it,
+  and so does one from a zone taken from a parameter to the zone the instance is in. `RollbackStack` keeps the
+  instance too when the failed update dropped its zone or the source it was made from.
 - With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs
   [`iam:PassRole`](#permissions-for-a-stacks-resources) on the role.
 - `DeleteAutomatedBackups: false` keeps the automated backups when the stack deletes the instance, and when an update

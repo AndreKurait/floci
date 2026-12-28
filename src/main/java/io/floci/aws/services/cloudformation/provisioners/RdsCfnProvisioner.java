@@ -1286,8 +1286,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 || (recordedKmsKeyId != null && !recordedKmsKeyId.equals(kmsKeyIdRecord)));
         Boolean multiAz = parseOptionalStrictBoolProp(props, "MultiAZ", engine);
         String availabilityZone = blankToNull(resolveOptional(props, "AvailabilityZone", engine));
-        replacing |= instance != null
-                && (availabilityZoneReplaces(availabilityZone, multiAz, ctx) || sourceReplaces(props, ctx));
+        // An update may have dropped either and kept the instance, which RollbackStack then goes back to.
+        replacing |= instance != null && !engine.goesBackWith(r)
+                && (availabilityZoneReplaces(instance, availabilityZone, multiAz, ctx) || sourceReplaces(props, ctx));
         if (replacing) {
             if (customNamed) {
                 throw CfnExceptions.customNamedReplacement(id);
@@ -3290,13 +3291,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Whether an update of a kept instance to {@code availabilityZone}, null for none, needs a new one, as AWS's
-     * handler answers it: the zone of an instance does not change, except that one that turns Multi-AZ drops it.
+     * handler answers it: the zone of an instance does not change, except that one that turns Multi-AZ drops it. The
+     * zone it is in needs none either: a previous template that took its zone from a parameter names the one that the
+     * parameter has by now, and the instance stayed where it was.
      */
-    private boolean availabilityZoneReplaces(String availabilityZone, Boolean multiAz, ProvisionContext ctx) {
+    private boolean availabilityZoneReplaces(DbInstance instance, String availabilityZone, Boolean multiAz,
+                                             ProvisionContext ctx) {
         JsonNode prior = ctx.priorProperties();
-        return prior != null && !Objects.equals(availabilityZone,
-                blankToNull(resolveOptional(prior, "AvailabilityZone", ctx.replacementEngine())))
-                && !(availabilityZone == null && Boolean.TRUE.equals(multiAz));
+        if (prior == null || availabilityZone == null && Boolean.TRUE.equals(multiAz)) {
+            return false;
+        }
+        String previous = blankToNull(resolveOptional(prior, "AvailabilityZone", ctx.replacementEngine()));
+        if (availabilityZone == null || previous == null) {
+            return !Objects.equals(availabilityZone, previous);
+        }
+        return !availabilityZone.equals(previous) && !availabilityZone.equals(instance.getAvailabilityZone());
     }
 
     private Boolean changedBoolean(JsonNode props, String name, ProvisionContext ctx) {

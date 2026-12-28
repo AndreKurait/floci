@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndexDescription;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
@@ -34,6 +35,7 @@ import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -94,6 +96,54 @@ class CloudFormationMovedParameterIntegrationTest {
         assertEquals("9", keptValues().get(reference("retention")));
     }
 
+    /** After the parameter moved, the previous template names a zone that the instance was never in. */
+    @Test
+    void anUpdateToTheZoneTheDatabaseIsInKeepsIt() {
+        put("zone", "us-east-1a");
+        Stack created = stack.create(zoned(reference("zone"), 7, ""));
+        String database = instance(output(created, "Db")).dbiResourceId();
+        put("zone", "us-east-1b");
+        stack.update(zoned(reference("zone"), 8, ""), "UPDATE_COMPLETE");
+        assertInstance(created, database, "us-east-1a", 8);
+
+        Stack updated = stack.update(zoned("us-east-1a", 9, ""), "UPDATE_COMPLETE");
+
+        assertEquals(output(created, "Db"), output(updated, "Db"));
+        assertInstance(updated, database, "us-east-1a", 9);
+
+        Stack replaced = stack.update(zoned("us-east-1b", 9, ""), "UPDATE_COMPLETE");
+        assertNotEquals(output(created, "Db"), output(replaced, "Db"));
+        assertEquals("us-east-1b", instance(output(replaced, "Db")).availabilityZone());
+    }
+
+    /** The stack kept the zone that the parameter moved to, which the database it goes back to was never in. */
+    @Test
+    void rollbackStackKeepsADatabaseThatIsInAnotherZoneThanTheParameterNamed() {
+        put("zone", "us-east-1a");
+        Stack created = stack.create(zoned(reference("zone"), 7, ""));
+        String database = instance(output(created, "Db")).dbiResourceId();
+        put("zone", "us-east-1b");
+        stack.update(zoned(reference("zone"), 8, ""), "UPDATE_COMPLETE");
+        assertEquals("us-east-1b", keptValues().get(reference("zone")));
+        cloudFormation().updateStack(request -> request.stackName(stack.name()).disableRollback(true)
+                .templateBody(zoned("us-east-1a", 9, failingResourceAfter("Db"))));
+        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_FAILED");
+        assertInstance(created, database, "us-east-1a", 9);
+
+        rollbackStack();
+
+        assertInstance(created, database, "us-east-1a", 8);
+    }
+
+    private static String zoned(String zone, int retention, String more) {
+        return """
+                {"Resources": {
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                    "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20, "MasterUsername": "dbadmin",
+                    "MasterUserPassword": "password123", "AvailabilityZone": "%s", "BackupRetentionPeriod": %d}}%s
+                }, "Outputs": {"Db": {"Value": {"Ref": "Db"}}}}""".formatted(zone, retention, more);
+    }
+
     private void assertInstance(Stack created, String resourceId, String zone, int retention) {
         DBInstance held = instance(output(created, "Db"));
         assertEquals(List.of(resourceId, zone, retention),
@@ -131,6 +181,29 @@ class CloudFormationMovedParameterIntegrationTest {
 
         assertEquals(stack.name() + "-now", physicalId("Table"));
         assertEquals(List.of(stack.name() + "-now"), tables());
+    }
+
+    /** It is the deletion of one index and the creation of another, and one update does not do both. */
+    @Test
+    void anUpdateIsRefusedForAnIndexWhoseNameMoved() {
+        put("table", stack.name() + "-then");
+        put("key", "id");
+        put("index", "then");
+        String template = "{\"Resources\": {" + table("""
+                , "GlobalSecondaryIndexes": [{"IndexName": "%s", "Projection": {"ProjectionType": "ALL"},
+                  "KeySchema": [{"AttributeName": "%s", "KeyType": "HASH"}]}]"""
+                .formatted(reference("index"), reference("key"))) + "}}";
+        stack.create(template);
+        dynamoDb().putItem(request -> request.tableName(stack.name() + "-then").item(ITEM));
+        put("index", "now");
+
+        stack.update(template, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(failedResourceReason(stack.name()),
+                containsString("Cannot perform more than one GSI creation or deletion in a single update"));
+        assertTableKept(stack.name() + "-then");
+        assertEquals(List.of("then"), dynamoDb().describeTable(request -> request.tableName(stack.name() + "-then"))
+                .table().globalSecondaryIndexes().stream().map(GlobalSecondaryIndexDescription::indexName).toList());
     }
 
     /** Of types whose previous properties are written again. The next update has the new values, as ever. */
