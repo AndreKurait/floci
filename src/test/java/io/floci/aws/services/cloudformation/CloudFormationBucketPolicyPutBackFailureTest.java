@@ -18,7 +18,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -27,7 +29,9 @@ import static org.mockito.Mockito.when;
  * A stack update that moved a bucket policy onto the bucket another policy resource wrote to, and then failed, through
  * the real stack engine and the bucket policy provisioner, while the policy of the other resource could not be written
  * back. The rollback puts back everything else and reports that one resource; a rollback of it that is skipped, and a
- * later update, must not take the policy off the bucket either.
+ * later update, must not take the policy off the bucket either. A template that names the bucket is refused before
+ * that ({@link CfnResourceClaims}); a secret that names it has only its value of now, so the stack cannot tell that the
+ * bucket is another one.
  */
 class CloudFormationBucketPolicyPutBackFailureTest {
 
@@ -39,6 +43,7 @@ class CloudFormationBucketPolicyPutBackFailureTest {
 
     private final Map<String, String> held = new ConcurrentHashMap<>();
     private volatile boolean otherPolicyCannotBeWritten;
+    private volatile String movedBucket;
     private CloudFormationService cfn;
     private int changeSets;
 
@@ -70,7 +75,9 @@ class CloudFormationBucketPolicyPutBackFailureTest {
         CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
                 new CloudFormationResourceRegistry(List.of(new S3CfnProvisioner(s3))), null, null,
                 CfnResourceAccesses.unchecked());
-        cfn = CloudFormationServiceFixture.create(dispatcher);
+        CfnReadAccess reads = mock(CfnReadAccess.class);
+        when(reads.secretString(eq("moved-bucket"), any(), any(), eq(REGION))).thenAnswer(i -> movedBucket);
+        cfn = CloudFormationServiceFixture.create(dispatcher, reads);
     }
 
     @AfterEach
@@ -131,7 +138,8 @@ class CloudFormationBucketPolicyPutBackFailureTest {
         assertEquals(MOVED_POLICY, held.get("b"), "the bucket must keep the policy it holds");
     }
 
-    // Catches: the same move tried again after a skipped rollback, and rolled back too, clearing the bucket.
+    // Catches: the same move tried again after a skipped rollback, and rolled back too, clearing the bucket. The stack
+    // reports the policy, as what the secret had is not known, but both buckets have the policy they had.
     @Test
     void aSecondAttemptOfTheMoveThatIsRolledBackPutsTheOtherResourcesPolicyBack() throws Exception {
         createAndFailAnUpdateThatMovesThePolicy();
@@ -140,7 +148,7 @@ class CloudFormationBucketPolicyPutBackFailureTest {
 
         deploy(template("b", MOVED_POLICY, "2013-02-01", "bad"));
 
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack().getStatus(), stack().getStatusReason());
+        assertReportsOnlyTheMovedPolicy();
         assertEquals(OTHERS_POLICY, held.get("b"));
         assertEquals(MOVED_POLICY, held.get("a"));
     }
@@ -158,7 +166,8 @@ class CloudFormationBucketPolicyPutBackFailureTest {
         assertEquals(MOVED_POLICY, held.get("b"));
     }
 
-    // Guard, passes without the fix too: a retry once the policy can be written puts it back.
+    // Guard, passes without the fix too: a retry once the policy can be written puts it back. The stack still reports
+    // the policy, as what the secret had is not known.
     @Test
     void aRetriedRollbackPutsTheOtherResourcesPolicyBackOnceItCanBeWritten() throws Exception {
         createAndFailAnUpdateThatMovesThePolicy();
@@ -166,9 +175,16 @@ class CloudFormationBucketPolicyPutBackFailureTest {
 
         cfn.continueUpdateRollback("stack", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
 
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack().getStatus(), stack().getStatusReason());
+        assertReportsOnlyTheMovedPolicy();
         assertEquals(OTHERS_POLICY, held.get("b"));
         assertEquals(MOVED_POLICY, held.get("a"));
+    }
+
+    private void assertReportsOnlyTheMovedPolicy() {
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack().getStatus());
+        assertEquals("The following resource(s) failed to roll back: [Moved].", stack().getStatusReason());
+        assertEquals("Rollback is not implemented for AWS::S3::BucketPolicy",
+                stack().getResources().get("Moved").getStatusReason());
     }
 
     /** Moved takes the policy of bucket b over from Other, then Fail is refused, and Other's policy cannot go back. */
@@ -180,18 +196,21 @@ class CloudFormationBucketPolicyPutBackFailureTest {
         assertEquals("UPDATE_ROLLBACK_FAILED", stack().getStatus());
     }
 
-    private static String template(String movedBucket, String movedPolicy, String laterVersion, String failingBucket) {
+    /** The template, once the secret that names the bucket of Moved has {@code bucket}. */
+    private String template(String bucket, String movedPolicy, String laterVersion, String failingBucket) {
+        movedBucket = bucket;
         return """
                 {"Resources":{
                   "Other":{"Type":"AWS::S3::BucketPolicy","Properties":{"Bucket":"b",
                     "PolicyDocument":%s}},
-                  "Moved":{"Type":"AWS::S3::BucketPolicy","Properties":{"Bucket":"%s",
+                  "Moved":{"Type":"AWS::S3::BucketPolicy","Properties":{
+                    "Bucket":"{{resolve:secretsmanager:moved-bucket}}",
                     "PolicyDocument":%s}},
                   "Later":{"Type":"AWS::S3::BucketPolicy","Properties":{"Bucket":"c",
                     "PolicyDocument":{"Version":"%s"}}},
                   "Fail":{"Type":"AWS::S3::BucketPolicy","DependsOn":["Moved","Later"],"Properties":{"Bucket":"%s",
                     "PolicyDocument":{"Version":"2014-10-17"}}}
-                }}""".formatted(OTHERS_POLICY, movedBucket, movedPolicy, laterVersion, failingBucket);
+                }}""".formatted(OTHERS_POLICY, movedPolicy, laterVersion, failingBucket);
     }
 
     private void deploy(String template) throws Exception {

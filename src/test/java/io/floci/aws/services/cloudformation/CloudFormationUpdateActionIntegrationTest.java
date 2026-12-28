@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -111,7 +112,14 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
 
         deploy("CreateStack", caller(STACKS_ONLY, tables), indexed(type, false), "CREATE_COMPLETE");
         assertUpdateRefused(indexed(type, true), insights, tables);
-        Map<String, String> permitted = caller(STACKS_ONLY, tables, statement("Allow", insights, index));
+        // The first request that enables them has DynamoDB create their service-linked role as the caller.
+        String role = "arn:aws:iam::" + account + ":role/aws-service-role/"
+                + DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS + "/"
+                + DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIGHTS_ROLE;
+        assertUpdateRefused(indexed(type, true), "iam:CreateServiceLinkedRole",
+                tables + "," + statement("Allow", insights, index));
+        Map<String, String> permitted = caller(STACKS_ONLY, tables, statement("Allow", insights, index),
+                statement("Allow", "iam:CreateServiceLinkedRole", role));
         deploy("UpdateStack", permitted, indexed(type, true), "UPDATE_COMPLETE");
         deleteStack(root);
     }

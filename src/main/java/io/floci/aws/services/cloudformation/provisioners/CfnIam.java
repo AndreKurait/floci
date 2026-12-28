@@ -254,9 +254,10 @@ public class CfnIam {
         return held(() -> iam.getRolePolicy(roleName, policyName));
     }
 
-    void deleteRole(String roleName) {
+    /** Deletes a role, but not another one that has taken its name when {@code expectedRoleId} is given. */
+    void deleteRole(String roleName, String expectedRoleId) {
         access.requireIam("iam:DeleteRole", form("RoleName", roleName));
-        iam.deleteRole(roleName);
+        iam.deleteRole(roleName, expectedRoleId);
     }
 
     IamRole createServiceLinkedRole(String serviceName, String customSuffix, String description) {

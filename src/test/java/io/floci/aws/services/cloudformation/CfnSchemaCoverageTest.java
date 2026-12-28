@@ -81,10 +81,10 @@ class CfnSchemaCoverageTest {
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read. They start from the rows
     // of the upstream table plus the types only this tree provisions (14 provisioner and 2 inline rows, each read
-    // against its provisioner).
-    private static final int PROVISIONER_ROWS = 65;
-    private static final int INLINE_ROWS = 5;
-    private static final int UNCHECKED_ROWS = 30;
+    // against its provisioner). One row more is inline than there was: that of a type read since.
+    private static final int PROVISIONER_ROWS = 60;
+    private static final int INLINE_ROWS = 3;
+    private static final int UNCHECKED_ROWS = 29;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final String PASSES_ROLE = "iam:PassRole";
@@ -146,12 +146,17 @@ class CfnSchemaCoverageTest {
             "static\\s+final\\s+(?:List|Set)<String>\\s+"
                     + "((?![A-Z0-9_]*(?:UNSUPPORTED|NOT_STORED))[A-Z][A-Z0-9_]*)\\s*=\\s*"
                     + "((?:List|Set)\\.of\\([^;]*\\))\\s*;");
+    /** {@code static final Map<String, String> DEFAULTS = Map.of("A", "1", ...);}, whose keys are names. */
+    private static final Pattern NAME_MAP_CONSTANT = Pattern.compile(
+            "static\\s+final\\s+Map<String, String>\\s+([A-Z][A-Z0-9_]*)\\s*=\\s*Map\\.of\\(([^;]*)\\)\\s*;");
+    private static final Pattern MAP_ENTRY = Pattern.compile("(\"\\w+\")\\s*,\\s*\"[^\"]*\"");
     /**
      * Properties read by a helper class outside the provisioner source, credited to every type whose
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
      * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location},
      * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}, and
-     * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}. The Amazon MWAA API's
+     * {@code ElbClassicCfnPolicies.prepare} reads and validates {@code Policies}, and {@code Ec2CfnLaunchRequest.of}
+     * gives the launch the members its provisioner reads nowhere else. The Amazon MWAA API's
      * {@code CreateEnvironmentRequest} reads the create-only settings, which no update sends.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.ofEntries(
@@ -162,7 +167,13 @@ class CfnSchemaCoverageTest {
             Map.entry("DynamoDbCfnReplicas.declared(", Set.of("GlobalTableWitnesses", "MultiRegionConsistency")),
             Map.entry("DynamoDbCfnTableSettings.declared(", Set.of("ContributorInsightsSpecification", "OnDemandThroughput",
                     "TableClass")),
+            Map.entry("Ec2CfnLaunchRequest.of(", Set.of("HostResourceGroupArn", "LicenseSpecifications")),
             Map.entry("ElbClassicCfnPolicies.prepare(", Set.of("Policies")),
+            Map.entry("VpcEncryptionExclusion.values()", Set.of("ApiGatewayV2ExclusionInput",
+                    "EgressOnlyInternetGatewayExclusionInput", "ElasticFileSystemExclusionInput",
+                    "GlobalAcceleratorExclusionInput", "InternetGatewayExclusionInput", "LambdaExclusionInput",
+                    "NatGatewayExclusionInput", "VirtualPrivateGatewayExclusionInput", "VpcLatticeExclusionInput",
+                    "VpcPeeringExclusionInput")),
             Map.entry("ElbV2CfnLoadBalancerAttributes.declared(", Set.of("LoadBalancerAttributes")),
             Map.entry("ElbV2CfnTargetGroupAttributes.declared(", Set.of("TargetGroupAttributes")),
             Map.entry("ElbV2CfnListenerAttributes.declared(", Set.of("ListenerAttributes")),
@@ -180,7 +191,7 @@ class CfnSchemaCoverageTest {
      * per helper: {@code camelisedProperties} (AppSync), {@code ApiShapeConverter} over the resolved node
      * (CodeBuild, CodePipeline), {@code jsonObjectToMap} over it (Cognito user pool), {@code
      * toCamelCase} over it (Lambda web), {@code requestBody} (IoT domain configuration), {@code
-     * request} (EventBridge V2).
+     * request} (EventBridge V2, Amplify, Amplify UI Builder).
      */
     private static final Set<String> WHOLESALE_CALLS = Set.of(
             "camelisedProperties(props, ctx)",
@@ -189,7 +200,8 @@ class CfnSchemaCoverageTest {
             "toCamelCase(ctx.engine().resolveNodeOmittingNoValue(props)",
             "toCamelCase(resolved,",
             "requestBody(props, ctx)",
-            "request(props, ctx)");
+            "request(props, ctx)",
+            "request(type, props, ctx)");
     private static final String ALL_PROPERTIES = "*";
     /**
      * The call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}:
@@ -967,6 +979,13 @@ class CfnSchemaCoverageTest {
         while (list.find()) {
             inlined = inlined.replaceAll("(?<![\\w\"])" + list.group(1) + "(?![\\w\"])",
                     Matcher.quoteReplacement(list.group(2)));
+        }
+        Matcher map = NAME_MAP_CONSTANT.matcher(source);
+        while (map.find()) {
+            String names = MAP_ENTRY.matcher(map.group(2)).results().map(entry -> entry.group(1))
+                    .collect(Collectors.joining(", ", "List.of(", ")"));
+            inlined = inlined.replaceAll("(?<![\\w\"])" + map.group(1) + "\\.keySet\\(\\)",
+                    Matcher.quoteReplacement(names));
         }
         return inlined;
     }

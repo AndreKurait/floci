@@ -547,6 +547,40 @@ class CfnResourceDispatcherTest {
         assertEquals("true", resource.getAttributes().get(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR));
     }
 
+    /** The rollback that is continued undoes the second update alone. */
+    @Test
+    void aResourceThatOwedAnUndoOwesItAgainOnceAnotherOneIsDone() {
+        StackResource previous = new StackResource();
+        previous.setResourceType(TYPE);
+        CfnHandlerWork.oweUndo(previous);
+        StackResource attempted = new StackResource();
+        attempted.setResourceType(TYPE);
+        attempted.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "Refused by the test");
+
+        CfnHandlerWork.carry(previous, attempted, () -> { });
+        assertFalse(CfnHandlerWork.owesUndo(previous));
+        CfnHandlerWork.endOwedUndo(previous);
+
+        assertTrue(CfnHandlerWork.owesUndo(previous));
+    }
+
+    @Test
+    void anUpdateThatFailsBeforeItsProvisionerRunsLeavesTheResourceAsItWas() {
+        CfnResourceDispatcher routed = disabledDispatcher(new DisabledServiceProvisioner(TYPE));
+        StackResource kept = new StackResource();
+        kept.setAttributes(new HashMap<>(Map.of("Arn", "arn:aws:ecr:us-east-1:000000000000:repository/real-repo",
+                CfnHandlerWork.WORK_ATTR, "DELETE")));
+        CfnHandlerWork.oweUndo(kept);
+
+        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), templates,
+                "us-east-1", "000000000000", "my-stack", "real-repo", kept.getAttributes());
+
+        assertEquals("CREATE_FAILED", resource.getStatus());
+        assertEquals(CfnRollback.WROTE_NOTHING,
+                resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
+        assertEquals(kept.getAttributes(), resource.getAttributes());
+    }
+
     @Test
     void updatingARealResourceWhileItsServiceIsDisabledFailsAndKeepsItsPhysicalId() {
         DisabledServiceProvisioner disabled = new DisabledServiceProvisioner(TYPE);

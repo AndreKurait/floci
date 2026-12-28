@@ -12,7 +12,9 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /** Log streams have a name-only Ref, but their lifecycle identity also includes the log group. */
@@ -172,28 +174,47 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        Identity replacement = identity(resource, resource.getPhysicalId());
-        Identity prior = identity(snapshot);
-        boolean replaced = JsonNodes.asBoolean(snapshot.path("replacement"), false);
-        // One that an earlier version could not roll back is at the old address already and owes the new one's delete.
-        ObjectNode owed = replacement.equals(prior) ? read(resource, CLEANUP_ATTR)
-                : address(replacement, JsonNodes.asText(snapshot.path("region")));
-        StackResource left = new StackResource();
-        left.getAttributes().putAll(resource.getAttributes());
-        left.getAttributes().keySet().removeAll(Set.of(UPDATE_ATTR, CLEANUP_ATTR));
-        // Before a delete can fail: the resource is what it was then, whatever becomes of the new stream.
-        setIdentity(resource, prior, JsonNodes.asText(snapshot.path("nameMode")));
-        resource.getAttributes().remove(CLEANUP_ATTR);
-        resource.getAttributes().remove(UPDATE_ATTR);
-        if (replaced && owed != null) {
-            try {
-                delete(identity(owed), JsonNodes.asText(owed.path("region")));
-            } catch (RuntimeException failure) {
-                setIdentity(left, identity(owed), left.getAttributes().get(NAME_MODE_ATTR));
-                UndeletedReplacement.leave(resource, left, failure);
-            }
-        }
+        Optional<StackResource> made = undoDeletes(resource);
+        Runnable restore = () -> {
+            setIdentity(resource, identity(snapshot), JsonNodes.asText(snapshot.path("nameMode")));
+            resource.getAttributes().remove(CLEANUP_ATTR);
+            resource.getAttributes().remove(UPDATE_ATTR);
+        };
+        made.ifPresentOrElse(stream -> UndeletedReplacement.undo(resource, stream, restore,
+                () -> delete(identity(stream, stream.getPhysicalId()), JsonNodes.asText(snapshot.path("region")))),
+                restore);
         return true;
+    }
+
+    @Override
+    public Optional<StackResource> undoDeletes(StackResource resource) {
+        ObjectNode snapshot = read(resource, UPDATE_ATTR);
+        if (snapshot == null || !JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
+            return Optional.empty();
+        }
+        Identity live = identity(resource, resource.getPhysicalId());
+        // One that an earlier version could not roll back is at the old address already and owes the new one's delete.
+        return live.equals(identity(snapshot)) ? pending(resource) : Optional.of(entity(resource, live));
+    }
+
+    @Override
+    public Optional<StackResource> owedDelete(StackResource resource) {
+        return updateCleanupPhysicalId(resource) == null ? Optional.empty() : pending(resource);
+    }
+
+    @Override
+    public void forgetOwedDelete(StackResource resource) {
+        resource.getAttributes().remove(CLEANUP_ATTR);
+    }
+
+    private static Optional<StackResource> pending(StackResource resource) {
+        return Optional.ofNullable(read(resource, CLEANUP_ATTR)).map(record -> entity(resource, identity(record)));
+    }
+
+    /** The stream of {@code resource} that has {@code identity}. */
+    private static StackResource entity(StackResource resource, Identity identity) {
+        return UndeletedReplacement.of(resource, identity.name(), Map.of("LogGroupName", identity.group(),
+                "LogStreamName", identity.name()), Map.of(GROUP_ATTR, identity.group()));
     }
 
     /** A stream is known by its name in its log group. */

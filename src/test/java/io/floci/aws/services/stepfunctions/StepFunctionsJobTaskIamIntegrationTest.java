@@ -170,8 +170,9 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(jsonPathTask(target, null), role), "{}"));
 
-        assertFailed(completed, "States.Permissions");
-        assertTrue(completed.jsonPath().getString("cause").contains(role), completed.asString());
+        assertFailed(completed, "States.TaskFailed");
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + role + ")", completed.jsonPath().getString("cause"));
         target.notReached().check();
     }
 
@@ -183,8 +184,9 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(jsonPathTask(target, null), role), "{}"));
 
-        assertFailed(completed, "States.Permissions");
-        assertTrue(completed.jsonPath().getString("cause").contains(role), completed.asString());
+        assertFailed(completed, "States.TaskFailed");
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + role + ")", completed.jsonPath().getString("cause"));
         target.notReached().check();
     }
 

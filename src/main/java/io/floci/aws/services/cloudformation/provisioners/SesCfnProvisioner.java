@@ -46,7 +46,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::SES::EmailIdentity";
     private static final String CONFIGURATION_SET_TYPE = "AWS::SES::ConfigurationSet";
     private static final String DEFAULT_KEY_LENGTH = "RSA_2048_BIT";
-    private static final String MANAGED_TAGS_ATTR = "__FlociSesManagedTags";
+    static final String MANAGED_TAGS_ATTR = "__FlociSesManagedTags";
     private static final String UPDATE_SNAPSHOT_ATTR = "__FlociSesUpdateSnapshot";
     /** The configuration set tag keys the stack owns; the suffix makes a replacement revert restore it. */
     private static final String CONFIGURATION_SET_TAG_KEYS_ATTR = "__FlociSesConfigurationSetTagKeys";
@@ -87,7 +87,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     private void provisionIdentity(StackResource resource, JsonNode props, ProvisionContext ctx) {
         Properties desired = readProperties(props, ctx);
         boolean recoveredSnapshot = false;
-        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
+        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR) && ctx.owesUndo()) {
             // A previous rollback may have failed to persist the last successful identity. Restore
             // it before either an in-place update or replacement can overwrite its snapshot.
             ctx.finishUndo(resource, () -> rollbackUpdate(resource));
@@ -177,10 +177,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (replacing && name.equals(ctx.priorPhysicalId())) {
             throw CfnExceptions.customNamedReplacement(name);
         }
-        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
+        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR) && ctx.owesUndo()) {
             // A previous rollback did not finish: put the last committed options back before
             // this update snapshots them again.
-            restoreConfigurationSet(resource);
+            ctx.finishUndo(resource, () -> restoreConfigurationSet(resource));
             resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
         }
 
@@ -224,7 +224,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         List<Runnable> optionWrites = new ArrayList<>();
 
         if (written.contains("TrackingOptions")
-                && !sameTree(current.getTrackingOptions(), desired.tracking())) {
+                && !sameTracking(current.getTrackingOptions(), desired.tracking())) {
             priorOptions.set("TrackingOptions", MAPPER.valueToTree(current.getTrackingOptions()));
             optionWrites.add(() -> sesService.setConfigurationSetTrackingOptions(name, desired.tracking(), region));
         }
@@ -328,6 +328,14 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         return MAPPER.valueToTree(left).equals(MAPPER.valueToTree(right));
     }
 
+    /** MessageThreading is not a CloudFormation property, and the service keeps the stored one. */
+    private boolean sameTracking(TrackingOptions stored, TrackingOptions wanted) {
+        TrackingOptions left = stored == null ? new TrackingOptions() : stored;
+        TrackingOptions right = wanted == null ? new TrackingOptions() : wanted;
+        return same(left.getCustomRedirectDomain(), right.getCustomRedirectDomain())
+                && same(left.getHttpsPolicy(), right.getHttpsPolicy());
+    }
+
     /** SharedPoolDeliveryMode is not a CloudFormation property, and the service keeps the stored one. */
     private boolean sameDelivery(DeliveryOptions stored, DeliveryOptions wanted) {
         DeliveryOptions left = stored == null ? new DeliveryOptions() : stored;
@@ -351,9 +359,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         String region = JsonNodes.asText(snapshot.path("region"));
         ConfigurationSet live = configurationSets.get(name, region);
         JsonNode options = snapshot.path("options");
+        TrackingOptions priorTracking = null;
         try {
             if (options.has("TrackingOptions")) {
-                live.setTrackingOptions(MAPPER.treeToValue(options.get("TrackingOptions"), TrackingOptions.class));
+                priorTracking = MAPPER.treeToValue(options.get("TrackingOptions"), TrackingOptions.class);
             }
             if (options.has("DeliveryOptions")) {
                 live.setDeliveryOptions(MAPPER.treeToValue(options.get("DeliveryOptions"), DeliveryOptions.class));
@@ -397,6 +406,9 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         });
         live.setTags(toTagList(tags));
         configurationSets.save(live, region);
+        if (options.has("TrackingOptions")) {
+            configurationSets.replaceTrackingOptions(name, priorTracking, region);
+        }
         JsonNode tagKeys = snapshot.path("tagKeys");
         if (tagKeys.isString()) {
             resource.getAttributes().put(CONFIGURATION_SET_TAG_KEYS_ATTR, tagKeys.stringValue(null));
@@ -632,7 +644,22 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
+        try {
+            return restoreUpdate(resource);
+        } catch (RuntimeException failure) {
+            // It may have put part of it back, so the next update does all of it.
+            CfnHandlerWork.oweUndo(resource);
+            throw failure;
+        }
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         if (CONFIGURATION_SET_TYPE.equals(resource.getResourceType())) {
             if (!ReplacementCleanup.rollback(resource, this::delete)) {
                 restoreConfigurationSet(resource);

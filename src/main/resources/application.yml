@@ -99,6 +99,7 @@ quarkus:
         - cloudfront/*.cjs
         - lambda/*.json
         - lambda/*.tsv
+        - amplifyuibuilder/*.js
         - lambdaweb/*.mjs
         - emr/*.py
         - ec2/*.yaml
@@ -123,6 +124,7 @@ quarkus:
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
+        - text/snowball/*
         - floci/version.properties
         - org/apache/velocity/runtime/defaults/*.properties
         # DriverManager finds the JDBC drivers through ServiceLoader, and the MySQL
@@ -631,6 +633,7 @@ floci:
       transaction-conflicts-enabled: false # FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED. Busy items cancel overlapping transactions (native engine).
       randomize-attribute-order: true      # FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER. Shuffle attributes and map keys where AWS does (native engine).
       backend: native                      # FLOCI_SERVICES_DYNAMODB_BACKEND: native or local
+      native-engine: v1                    # FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE: v1 or v2. How the native backend keeps items in memory.
       # local-endpoint: http://dynamodb-local:8000   # FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT
       local-connect-timeout-seconds: 2     # FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS
       local-request-timeout-seconds: 10    # FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS
@@ -857,6 +860,8 @@ floci:
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
       aurora-auto-pause-enabled: true             # FLOCI_SERVICES_RDS_AURORA_AUTO_PAUSE_ENABLED; pause a MinCapacity=0 Aurora cluster after SecondsUntilAutoPause without connections
       aurora-resume-delay-millis: 0               # FLOCI_SERVICES_RDS_AURORA_RESUME_DELAY_MILLIS; hold the first connection this long while a paused cluster resumes (Aurora takes about 15000)
+    pi:
+      enabled: true                               # FLOCI_SERVICES_PI_ENABLED; requires RDS
     rds-data:
       enabled: true
       transaction-ttl-seconds: 180
@@ -965,6 +970,10 @@ floci:
         enabled: false                      # true = run Hue beside the primary node of a docker cluster with Hue
         # image: gethue/hue:%s              # %s = the release's Hue version
         # memory-mb: 1024                   # its container's memory
+      jupyterhub:
+        enabled: false                      # true = run JupyterHub beside a docker cluster's primary node
+        # image: jupyter/scipy-notebook:hub-%s  # %s = the release's JupyterHub version
+        # memory-mb: 2048                   # its container's memory, its users' notebook servers and kernels included
       flink:
         enabled: false                      # true = add EMR's Flink to a docker cluster that installs Flink
         # image-template: public.ecr.aws/emr-on-eks/flink/%s-flink:latest   # %s = the cluster's release label
@@ -1559,6 +1568,8 @@ floci:
         image: "node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400"
     s3vectors:
       enabled: true
+      server-access-logs-enabled: true       # FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED - deliver server access logs for vector buckets with logging configured
+      server-access-logs-flush-interval-seconds: 60  # FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
     s3tables:
       enabled: true
     iot:
@@ -1658,6 +1669,14 @@ floci:
       enabled: true
     signer:
       enabled: true
+    amplify:
+      enabled: true
+      # docker-network: floci-network
+      default-build-image: "node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63"  # FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE
+    amplifyuibuilder:
+      enabled: true
+      # docker-network: floci-network
+      codegen-image: "node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400"  # FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE
     rolesanywhere:
       enabled: true
     xray:
@@ -1670,7 +1689,7 @@ floci:
       enabled: true
     aps:
       enabled: true
-      cloudwatch-metrics-enabled: true   # FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED - publish the anomaly detectors' AWS/Prometheus metrics to CloudWatch once a minute
+      cloudwatch-metrics-enabled: true   # FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED - publish AMP's AWS/Prometheus metrics (anomaly detectors, Cortex) to CloudWatch once a minute
       # cortex-url: http://floci-cortex:9009  # set to skip Cortex container management; run with -auth.enabled=true
       # Exact version on purpose: a cached :latest is never re-pulled.
       cortex-image: "quay.io/cortexproject/cortex:v1.22.0@sha256:29627bff114372a26b5c867887d4568a0d04adb976a9babe601e3d4c4b62c961"

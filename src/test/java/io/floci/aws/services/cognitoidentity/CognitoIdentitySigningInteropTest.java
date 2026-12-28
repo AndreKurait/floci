@@ -194,7 +194,7 @@ class CognitoIdentitySigningInteropTest {
         CognitoIdentityService.DeveloperOpenIdToken issued = issue(pool, REGION);
 
         service.unlinkDeveloper(pool.getIdentityPoolId(), issued.identityId(), DEVELOPER, "developer-user", REGION);
-        CognitoIdentity disabled = service.describeIdentity(issued.identityId(), REGION);
+        CognitoIdentity disabled = service.publicIdentity(issued.identityId(), REGION);
         assertFalse(disabled.active());
         assertTrue(disabled.authenticated());
         assertFalse(pool.getDeveloperIdentities().containsValue(issued.identityId()));
@@ -224,7 +224,7 @@ class CognitoIdentitySigningInteropTest {
         assertThrows(RuntimeException.class, () -> service.getOpenIdTokenForDeveloperIdentity(
                 pool.getIdentityPoolId(), guest.identityId(), Map.of(DEVELOPER, "another-user"),
                 Map.of(), 900L, REGION));
-        assertEquals(guest, service.describeIdentity(guest.identityId(), REGION));
+        assertEquals(guest, service.publicIdentity(guest.identityId(), REGION));
         assertFalse(pool.getDeveloperIdentities().containsKey(DEVELOPER + ":another-user"));
     }
 

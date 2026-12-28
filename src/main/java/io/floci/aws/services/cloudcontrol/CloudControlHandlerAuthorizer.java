@@ -13,6 +13,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.HandlerRequest;
 import io.floci.aws.services.cloudformation.CfnPropertyValues;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.HeldDecision;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -205,7 +206,8 @@ class CloudControlHandlerAuthorizer {
                     return asRole ? roleAccess.refusal(roleArn, check.action(), check.resource(), region, keys,
                                     sent.body())
                             : enforcement.serviceRequestRefusal(check.action(), check.resource(), keys);
-                });
+                }, asRole ? roleAccess.heldDecision(roleArn) : HeldDecision.unlessUnusable(held ->
+                        enforcement.serviceRequestRefusal(held.use().action(), held.target(), held.context())));
         refused.ifPresent(message -> LOG.infov("IAM enforcement DENY: Cloud Control {0} handler of {1}: {2}",
                 handler, typeName, message));
         return refused.map(message -> new Refusal(request, message));

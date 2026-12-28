@@ -50,7 +50,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -105,7 +104,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     @BeforeEach
     void openClients() {
         doNothing().when(batchService).submitFromEventBridge(any(), any(), any(), any(), any(), any());
-        doCallRealMethod().when(ecsService).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        doCallRealMethod().when(ecsService).runTask(any(), any());
         clearInvocations(batchService, ecsService, firehoseService);
         if (batch != null) {
             return;
@@ -240,6 +239,24 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
     }
 
     @Test
+    void ecsRoleDeniedExecuteCommand_isRefusedOnlyByATargetThatEnablesIt() {
+        EcsResources resources = ecsResources();
+        String role = role(events(null), allow("ecs:RunTask", "*") + ","
+                + allow("iam:PassRole", resources.taskRoleArn())
+                + ",{\"Effect\":\"Deny\",\"Action\":\"ecs:RunTask\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"Bool\":{\"ecs:enable-execute-command\":\"true\"}}}");
+        Target enabled = ecsTarget(resources, role);
+        enabled.getEcsParameters().setEnableExecuteCommand(true);
+
+        assertRefused(enabled, "explicit deny");
+        assertEquals(0, startedTasks(resources));
+
+        invoker.invokeTarget(ecsTarget(resources, role), EVENT, REGION, RULE_ARN);
+
+        assertEquals(1, startedTasks(resources));
+    }
+
+    @Test
     void ecsRoleNotTrustingEventBridge_isRefused() {
         EcsResources resources = ecsResources();
         Target target = ecsTarget(resources, role(trust("ecs-tasks.amazonaws.com", null),
@@ -265,7 +282,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         target.setArn("arn:aws:ecs:" + REGION + ":" + OTHER_ACCOUNT + ":cluster/" + resources.cluster());
 
         assertRefused(target, "is another account's");
-        verify(ecsService, never()).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        verify(ecsService, never()).runTask(any(), any());
     }
 
     @Test
@@ -279,7 +296,7 @@ class EventBridgeRoleTargetEnforcementIntegrationTest {
         doAnswer(invocation -> {
             next.set(registerTaskDefinition(resources.family(), resources.taskRoleArn()));
             return invocation.callRealMethod();
-        }).when(ecsService).runTask(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+        }).when(ecsService).runTask(any(), any());
 
         invoker.invokeTarget(target, EVENT, REGION, RULE_ARN);
 

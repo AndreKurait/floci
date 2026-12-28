@@ -38,6 +38,7 @@ import static io.floci.aws.testing.Ec2Ipv6Fixtures.subnetPrefix;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
@@ -153,9 +154,7 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
                 "CREATE_COMPLETE");
 
         String moved = resource(type, rule + "\"10.2.0.0/16\"");
-        assertUpdateRefused(moved, revoke, allow(authorize));
-        assertUpdateRefused(moved, revoke, allow(authorize, revoke), statement("Deny", revoke,
-                arn("security-group/" + id)));
+        assertUpdateRefused(moved, authorize, allow(revoke));
         assertEquals(Set.of("10.1.0.0/16"), sources(id, egress));
         deploy("UpdateStack", caller(STACKS_ONLY, allow(authorize, revoke)), moved, "UPDATE_COMPLETE");
         assertEquals(Set.of("10.2.0.0/16"), sources(id, egress));
@@ -163,6 +162,64 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertDeleteRefused(revoke, statement("Allow", revoke, arn("security-group/sg-0123456789abcdef0")));
         deleteStack(caller(STACKS_ONLY, statement("Allow", revoke, arn("security-group/" + id))));
         assertEquals(Set.of(), sources(id, egress));
+    }
+
+    /**
+     * The rule that an update replaces goes after it, and the one that a rolled back update made goes with the
+     * rollback: either is asked for on its group and stays where it may not be revoked.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Ingress", "Egress"})
+    void aRuleThatAnUpdateLeavesStaysWhereItMayNotBeRevoked(String direction) {
+        boolean egress = "Egress".equals(direction);
+        String authorize = "ec2:AuthorizeSecurityGroup" + direction;
+        String revoke = "ec2:RevokeSecurityGroup" + direction;
+        String id = ec2.createSecurityGroup(request -> request.groupName("shared-" + suffix).description("shared"))
+                .groupId();
+        String rule = resource("AWS::EC2::SecurityGroup" + direction, "\"GroupId\":\"" + id
+                + "\",\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"CidrIp\":\"10.%d.0.0/16\"");
+        String notHere = statement("Deny", revoke, arn("security-group/" + id));
+        deploy("CreateStack", caller(STACKS_ONLY, allow(authorize)), rule.formatted(1), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", deployer(allow(authorize)), rule.formatted(2), "UPDATE_COMPLETE");
+        assertLeft(revoke);
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16"), sources(id, egress));
+        deploy("UpdateStack", deployer(allow(authorize, revoke), notHere), rule.formatted(3), "UPDATE_COMPLETE");
+        assertLeft(revoke);
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16"), sources(id, egress));
+
+        deploy("UpdateStack", deployer(allow(authorize, revoke), notHere), failingAfter("Resource", rule.formatted(4)),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16", "10.4.0.0/16"), sources(id, egress));
+        deleteStack(caller(STACKS_ONLY, allow(revoke)));
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16"), sources(id, egress));
+    }
+
+    /** Each has the rule that the other one had, so none is left to revoke and no delete is reported. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Ingress", "Egress"})
+    void twoRulesThatChangePlacesTakeNoRightToRevoke(String direction) {
+        boolean egress = "Egress".equals(direction);
+        String id = ec2.createSecurityGroup(request -> request.groupName("shared-" + suffix).description("shared"))
+                .groupId();
+        String rule = """
+                {"Type": "AWS::EC2::SecurityGroup%s", "Properties": {"GroupId": "%s", "IpProtocol": "tcp",
+                  "FromPort": 443, "ToPort": 443, "CidrIp": "10.%%d.0.0/16"}}""".formatted(direction, id);
+        String rules = "{\"Resources\": {\"First\": " + rule + ", \"Second\": " + rule + "}}";
+        Map<String, String> caller = caller(STACKS_ONLY, allow("ec2:AuthorizeSecurityGroup" + direction));
+        deploy("CreateStack", caller, rules.formatted(1, 2), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller, rules.formatted(2, 1), "UPDATE_COMPLETE");
+        assertThat(stackEvents(), not(containsString("DELETE_")));
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16"), sources(id, egress));
+        deleteStack(root);
+        assertEquals(Set.of(), sources(id, egress));
+    }
+
+    /** The last update left the resource's other rule behind, as its caller may not revoke it. */
+    private void assertLeft(String revoke) {
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + revoke));
     }
 
     /** The group's first separate egress rule takes the place of the default one, which is revoked on the group too. */
@@ -215,19 +272,26 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
 
     /** Of two sources that are groups, neither has a CIDR the rules could be told apart by. */
     @Test
-    void aRuleTakesAnotherSourceGroupOnlyWhereTheOldRuleMayBeRevoked() {
+    void aRuleTakesAnotherSourceGroupAndLosesTheOldOneOnlyWhereThatMayBeRevoked() {
         List<String> groups = Stream.of("shared-", "first-", "second-").map(name -> ec2.createSecurityGroup(
                 request -> request.groupName(name + suffix).description("shared")).groupId()).toList();
         String rule = resource("AWS::EC2::SecurityGroupIngress", "\"GroupId\":\"" + groups.getFirst()
                 + "\",\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"SourceSecurityGroupId\":\"%s\"");
         deploy("CreateStack", caller(STACKS_ONLY, allow(AUTHORIZE)), rule.formatted(groups.get(1)), "CREATE_COMPLETE");
 
-        assertUpdateRefused(rule.formatted(groups.get(2)), REVOKE, allow(AUTHORIZE, REVOKE), statement("Deny", REVOKE,
-                arn("security-group/" + groups.getFirst())));
-        assertEquals(List.of(groups.get(1)), ec2.describeSecurityGroupRules(request -> request.filters(
-                filter("group-id", groups.getFirst()))).securityGroupRules().stream().filter(made -> !made.isEgress())
-                .map(made -> made.referencedGroupInfo().groupId()).toList());
+        deploy("UpdateStack", deployer(allow(AUTHORIZE, REVOKE), statement("Deny", REVOKE,
+                arn("security-group/" + groups.getFirst()))), rule.formatted(groups.get(2)), "UPDATE_COMPLETE");
+        assertLeft(REVOKE);
+        assertEquals(Set.of(groups.get(1), groups.get(2)), sourceGroups(groups.getFirst()));
+        deploy("UpdateStack", deployer(allow(AUTHORIZE, REVOKE)), rule.formatted(groups.getFirst()), "UPDATE_COMPLETE");
+        assertEquals(Set.of(groups.get(1), groups.getFirst()), sourceGroups(groups.getFirst()));
         deleteStack(root);
+    }
+
+    private Set<String> sourceGroups(String group) {
+        return ec2.describeSecurityGroupRules(request -> request.filters(filter("group-id", group)))
+                .securityGroupRules().stream().filter(made -> !made.isEgress())
+                .map(made -> made.referencedGroupInfo().groupId()).collect(Collectors.toSet());
     }
 
     @Test
@@ -380,6 +444,53 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    @Test
+    void anInstanceIsPlacedOtherwiseAndPutBackOnlyByWhoMayPlaceAndRestartIt() {
+        String template = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"Tenancy\":\"%s\"");
+        String dedicated = template.formatted("dedicated");
+        deploy("CreateStack", root, template.formatted("default"), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String on = arn("instance/" + id);
+        List<String> actions = List.of("ec2:ModifyInstancePlacement", "ec2:StopInstances", "ec2:StartInstances");
+        String[] onIt = actions.stream().map(action -> statement("Allow", action, on)).toArray(String[]::new);
+
+        for (String asked : actions) {
+            assertUpdateRefused(dedicated, asked, allow(actions.toArray(String[]::new)), statement("Deny", asked, on));
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("on resource: " + on));
+            assertEquals("default", tenancy(id));
+        }
+        deploy("UpdateStack", deployer(onIt), failingAfter("Resource", dedicated), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("default", tenancy(id));
+        deploy("UpdateStack", deployer(onIt), dedicated, "UPDATE_COMPLETE");
+        assertEquals("dedicated", tenancy(id));
+        deleteStack(root);
+    }
+
+    @Test
+    void anInstanceGoesBackToItsHostOnlyByWhoMayPlaceItThere() {
+        List<String> hosts = ec2.allocateHosts(request -> request.instanceType("m5.large")
+                .availabilityZone("us-east-1a").quantity(2)).hostIds();
+        cleanup.register(() -> ec2.releaseHosts(request -> request.hostIds(hosts)));
+        String template = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"m5.large\","
+                + "\"AvailabilityZone\":\"us-east-1a\",\"Tenancy\":\"host\",\"HostId\":\"%s\"");
+        String place = "ec2:ModifyInstancePlacement";
+        String former = arn("dedicated-host/" + hosts.getFirst());
+        deploy("CreateStack", root, template.formatted(hosts.getFirst()), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String mayMove = allow(place, "ec2:StopInstances", "ec2:StartInstances");
+
+        deploy("UpdateStack", deployer(mayMove, statement("Deny", place, former)),
+                failingAfter("Resource", template.formatted(hosts.getLast())), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + place + " on resource: " + former));
+        assertEquals(hosts.getLast(), hostOf(id));
+
+        cfn("ContinueUpdateRollback", deployer(mayMove)).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertEquals(hosts.getFirst(), hostOf(id));
+        deleteStack(root);
+    }
+
     /** A volume, and a document, may be another team's: each is joined to the instance only as its caller may. */
     @Test
     void anInstanceIsJoinedToAVolumeAndADocumentOnlyByWhoMayJoinThem() {
@@ -453,6 +564,16 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     private String hostnameType(String instanceId) {
         return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
                 .getFirst().privateDnsNameOptions().hostnameTypeAsString();
+    }
+
+    private String hostOf(String instanceId) {
+        return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
+                .getFirst().placement().hostId();
+    }
+
+    private String tenancy(String instanceId) {
+        return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
+                .getFirst().placement().tenancyAsString();
     }
 
     private String userData(String instanceId) {

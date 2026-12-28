@@ -2,9 +2,9 @@ package io.floci.aws.services.elbv2;
 
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.core.dns.DnsRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

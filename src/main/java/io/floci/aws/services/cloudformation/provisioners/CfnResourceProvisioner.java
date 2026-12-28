@@ -327,7 +327,9 @@ public interface CfnResourceProvisioner {
 
     /**
      * True when this provisioner keeps the failed update attempt's own identity and tracking for
-     * its {@code rollbackUpdate}, so the engine must not restore the previous resource over it.
+     * its {@code rollbackUpdate}, so the engine must not restore the previous resource over it. An update that
+     * writes keeps a record of its own first, never a constant: one is told from that of the update before by being
+     * another string ({@link CfnHandlerWork#recordedNothing}).
      */
     default boolean retainsFailedUpdateState(StackResource resource) {
         return false;
@@ -384,6 +386,29 @@ public interface CfnResourceProvisioner {
     /** As {@link #completeDeleteCleanup(StackResource)}, with the claiming peers of the resource. */
     default UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
         return completeDeleteCleanup(resource);
+    }
+
+    /**
+     * What {@link #completeUpdate} and {@link #completeDeleteCleanup} delete by a record of the provisioner's own: what
+     * an update replaced, as {@link #delete(StackResource, String)} takes it. Empty, the default, where there is none
+     * or {@link ReplacementCleanup} has the record, and where {@code UpdateReplacePolicy} keeps it.
+     */
+    default Optional<StackResource> owedDelete(StackResource resource) {
+        return Optional.empty();
+    }
+
+    /** Drops the record of {@link #owedDelete}, once the stack has taken over what it names to delete it later. */
+    default void forgetOwedDelete(StackResource resource) {
+        // ReplacementCleanup keeps its own until the entity is gone.
+    }
+
+    /**
+     * What {@link #rollbackUpdate} deletes by a record of the provisioner's own, through
+     * {@link UndeletedReplacement#undo}: the entity the update made in the place of another. Empty, the default, where
+     * there is none or {@link ReplacementCleanup} has the record.
+     */
+    default Optional<StackResource> undoDeletes(StackResource resource) {
+        return Optional.empty();
     }
 
     /**

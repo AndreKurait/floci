@@ -247,9 +247,12 @@ public class DynamoDbDataSourceInvoker implements AppSyncDataSourceInvoker {
 
     // ── Response translation ─────────────────────────────────────────────────
 
-    /** Sends {@code request}, once the data source's role is checked on that very request. */
+    /**
+     * Sends {@code request} for {@code action} to DynamoDB, as {@code dataSource}'s role, which has to be allowed it as
+     * the same request made directly is ({@link AppSyncDataSourceAuthorizer#authorizeRequest}).
+     */
     private JsonNode call(DataSource dataSource, String action, ObjectNode request, String region) {
-        authorizer.authorizeDynamoDb(dataSource, action, request, region);
+        authorizer.authorizeRequest(dataSource, DynamoDbJsonHandler.operation(action), request, region);
         try {
             Response response = dynamoDbJsonHandler.handle(action, request, region,
                     Caller.role(dataSource.getServiceRoleArn()));

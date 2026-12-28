@@ -92,7 +92,7 @@ class AppConfigNativeUpdatePersistenceTest {
                                 .getHttpStatus());
                     }
                 });
-                service.deleteEnvironment(selected.app(), selected.env());
+                service.deleteEnvironment(selected.app(), selected.env(), null);
                 service.deleteApplication(selected.app());
                 service.deleteDeploymentStrategy(selected.strategy());
             });

@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -29,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Verifies version counters and event-invoke configs survive a restart. Two service
  * instances share the same {@link StorageFactory} backend; the second simulates a
  * process restart reloading from disk. Without the counter persisting, PublishVersion
- * after a restart re-issues already-used version numbers.
+ * after a restart re-issues already-used version numbers. The counter also outlives its
+ * function, so one created again under the same name goes on with the next number.
  */
 class LambdaServicePersistenceTest {
 
@@ -74,6 +76,57 @@ class LambdaServicePersistenceTest {
         assertEquals("4", later.publishVersion(REGION, "recreated-fn", "four").getVersion());
         assertEquals(List.of("$LATEST", "4"), store.listVersions(REGION, "recreated-fn").stream()
                 .map(LambdaFunction::getVersion).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void publishVersionContinuesNumberingAfterDeleteAndRecreate(boolean restartInBetween) {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        LambdaFunctionStore store = new LambdaFunctionStore(storage);
+        LambdaService service = serviceWithStorage(store, storage);
+        service.createFunction(REGION, baseRequest("reborn-fn"));
+        assertEquals("1", service.publishVersion(REGION, "reborn-fn", "one").getVersion());
+        assertEquals("2", service.publishVersion(REGION, "reborn-fn", "two").getVersion());
+        service.deleteFunction(REGION, "reborn-fn");
+
+        if (restartInBetween) {
+            service = serviceWithStorage(new LambdaFunctionStore(storage), storage);
+        }
+        service.createFunction(REGION, baseRequest("reborn-fn"));
+        LambdaFunction published = service.publishVersion(REGION, "reborn-fn", "three");
+
+        assertEquals("3", published.getVersion());
+        assertTrue(published.getFunctionArn().endsWith(":function:reborn-fn:3"), published.getFunctionArn());
+        assertEquals(List.of("$LATEST", "3"), service.listVersionsByFunction(REGION, "reborn-fn").stream()
+                .map(LambdaFunction::getVersion).toList(), "the deleted function's versions must stay gone");
+    }
+
+    @Test
+    void createWithPublishContinuesTheNumberingOfTheDeletedFunction() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        LambdaService service = serviceWithStorage(new LambdaFunctionStore(storage), storage);
+        Map<String, Object> request = baseRequest("reborn-publish-fn");
+        request.put("Publish", true);
+        assertEquals("1", service.createFunction(REGION, request).getVersion());
+        service.deleteFunction(REGION, "reborn-publish-fn");
+
+        assertEquals("2", service.createFunction(REGION, request).getVersion());
+    }
+
+    @Test
+    void aPreAccountCounterOutlivesTheFunctionUntilTheNextPublishMigratesIt() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        LambdaService service = serviceWithStorage(new LambdaFunctionStore(storage), storage);
+        String legacyKey = REGION + "::legacy-reborn-fn";
+        service.createFunction(REGION, baseRequest("legacy-reborn-fn"));
+        service.versionCounters().put(legacyKey, 3);
+        service.deleteFunction(REGION, "legacy-reborn-fn");
+
+        LambdaFunction recreated = service.createFunction(REGION, baseRequest("legacy-reborn-fn"));
+
+        assertEquals("4", service.publishVersion(REGION, "legacy-reborn-fn", null).getVersion());
+        assertNull(service.versionCounters().get(legacyKey));
+        assertEquals(4, service.versionCounters().get(LambdaService.versionCounterKey(REGION, recreated)));
     }
 
     @Test

@@ -6,7 +6,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Map;
 
-/** One immutable placement-group metadata generation, including its create-time tags. */
+/** One placement group, immutable: a change of its tags stores another record of the same generation. */
 @RegisterForReflection
 public record Ec2PlacementGroup(String accountId, String region, String partition, String groupName,
                                 String groupId, String generation, String strategy, Integer partitionCount,
@@ -14,6 +14,11 @@ public record Ec2PlacementGroup(String accountId, String region, String partitio
 
     public Ec2PlacementGroup {
         tags = Map.copyOf(tags);
+    }
+
+    public Ec2PlacementGroup withTags(Map<String, String> tags) {
+        return new Ec2PlacementGroup(accountId, region, partition, groupName, groupId, generation, strategy,
+                partitionCount, spreadLevel, tags);
     }
 
     public String arn() {

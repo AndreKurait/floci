@@ -10659,8 +10659,8 @@ class Ec2ServiceTest {
         String volumeKey = "us-east-1::" + original.getVolumeId();
         String instanceKey = "us-east-1::" + instance.getInstanceId();
         original.setClientToken("retained-token");
-        original.setRequestTags(Map.of("purpose", "retained"));
-        original.setRequestParameters(List.of("size", "5"));
+        original.setCreationTags(Map.of("purpose", "retained"));
+        original.setCreationParameters(List.of("size", "5"));
         IllegalStateException refused = new IllegalStateException("durable write refused");
         switch (scenario) {
             case "persistence" -> doThrow(refused).when(volumes).putAllDurablyForAccount(anyString(), anyMap());
@@ -10686,8 +10686,8 @@ class Ec2ServiceTest {
             assertNotSame(original, published);
             assertNull(original.getManagedFilesystem());
             assertEquals(original.getClientToken(), published.getClientToken());
-            assertEquals(original.getRequestTags(), published.getRequestTags());
-            assertEquals(original.getRequestParameters(), published.getRequestParameters());
+            assertEquals(original.getCreationTags(), published.getCreationTags());
+            assertEquals(original.getCreationParameters(), published.getCreationParameters());
             assertEquals(StorageJson.mapper().valueToTree(original.getAttachments()),
                     StorageJson.mapper().valueToTree(published.getAttachments()));
             return mount;

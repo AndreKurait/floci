@@ -7,8 +7,6 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
-import io.floci.aws.core.common.IamGlobalConditionKeys;
-import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -26,13 +24,16 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ec2.VpcEncryptionBlocker;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.VpcEncryptionExclusion;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.lambda.DestinationConfigurationAccess.Setting;
@@ -91,7 +92,6 @@ import java.nio.CharBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -674,10 +674,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                         && config != null
                         && config.services().lambda().acceptExternalLayerArns();
                 if (!acceptable) {
+                    String action = IamAuthorizedActions.actionFor("lambda", "GetLayerVersion");
                     throw new AwsException("AccessDeniedException",
-                            "User is not authorized to perform: lambda:GetLayerVersion on resource: "
-                                    + arn + " " + PolicyType.RESOURCE_BASED_POLICY.noAllow("lambda:GetLayerVersion"),
-                            403);
+                            "User is not authorized to perform: " + action + " on resource: " + arn + " "
+                                    + PolicyType.RESOURCE_BASED_POLICY.noAllow(action), 403);
                 }
                 LOG.warnv("Layer {0} belongs to another account; recorded on the function but its"
                         + " content will not be mounted at /opt", arn);
@@ -702,7 +702,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /**
      * Version counters and event-invoke configs are durable Lambda state: a counter
-     * lost on restart re-issues already-used version numbers from PublishVersion.
+     * lost on restart re-issues already-used version numbers from PublishVersion, and
+     * so would one dropped with its function, which is why it outlives DeleteFunction.
      * Wrapped through the same "lambda" storage key as the function store.
      */
     void initializeStorage() {
@@ -4093,6 +4094,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 .anyMatch(fn -> vpcId.equals(fn.getVpcId()));
     }
 
+    /** The functions of the caller's account that are configured in the VPC, or a version of which is. */
+    @Override
+    public List<VpcEncryptionBlocker> encryptionBlockers(String region, String vpcId) {
+        return functionStore.listWithVersionsForAccount(regionResolver.getAccountId(), region).stream()
+                .filter(fn -> vpcId.equals(fn.getVpcId())).map(LambdaFunction::getFunctionName).distinct()
+                .map(name -> new VpcEncryptionBlocker(name, "lambda-function", "Lambda function in the VPC",
+                        VpcEncryptionExclusion.LAMBDA))
+                .toList();
+    }
+
     private static boolean namesSubnet(LambdaFunction fn, String subnetId) {
         Object subnets = fn.getVpcConfig() == null ? null : fn.getVpcConfig().get("SubnetIds");
         return subnets instanceof List<?> list && list.contains(subnetId);
@@ -5784,21 +5795,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /**
      * The model constraints on the AddPermission members that become conditions. A member the condition table names
-     * that holds a value other than a string is refused, as the cast it once went through refused it, and so is an
-     * {@code InvokedViaFunctionUrl} other than a boolean, so a statement is never saved without the condition the
-     * caller asked for.
+     * that holds a value of another type than its own, a boolean for a flag and a string for the rest, is refused, so a
+     * statement is never saved without the condition the caller asked for.
      */
     private static void validatePermissionConditions(Map<String, Object> request) {
-        LambdaPermissionConditions.conditions().keySet().forEach(member -> {
+        LambdaPermissionConditions.conditions().forEach((member, conditionOf) -> {
             Object value = request.get(member);
-            if (value != null && !(value instanceof String)) {
-                throw new AwsException("InvalidParameterValueException", member + " must be a string", 400);
+            if (value != null && !(conditionOf.flag() ? value instanceof Boolean : value instanceof String)) {
+                throw new AwsException("InvalidParameterValueException",
+                        member + " must be a " + (conditionOf.flag() ? "boolean" : "string"), 400);
             }
         });
-        Object invokedViaFunctionUrl = request.get("InvokedViaFunctionUrl");
-        if (invokedViaFunctionUrl != null && !(invokedViaFunctionUrl instanceof Boolean)) {
-            throw new AwsException("InvalidParameterValueException", "InvokedViaFunctionUrl must be a boolean", 400);
-        }
         validatePattern(request.get("SourceAccount"), "sourceAccount", ACCOUNT_ID_PATTERN);
         validatePattern(request.get("PrincipalOrgID"), "principalOrgID", PRINCIPAL_ORG_ID_PATTERN);
         validateEnum(request.get("FunctionUrlAuthType"), "functionUrlAuthType", FUNCTION_URL_AUTH_TYPE_VALUES);
@@ -5830,45 +5837,19 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * The statement's Condition, in the layout AWS writes: each member the add-permission examples of the Lambda
-     * developer guide print a condition for, under its operator and key as Lambda spells them
-     * ({@link LambdaPermissionConditions}: {@code SourceArn} under {@code ArnLike} as {@code AWS:SourceArn},
-     * {@code SourceAccount} under {@code StringEquals} as {@code AWS:SourceAccount}), the other string members under
-     * {@code StringEquals}, and {@code InvokedViaFunctionUrl} under {@code Bool} as the string {@code "true"}. Empty
-     * when the request carries none of them.
+     * The statement's Condition, in the layout AWS writes: each member a condition is known for, under its operator and
+     * key as Lambda spells them ({@link LambdaPermissionConditions}). Empty when the request carries none of them.
      */
     private static Map<String, Object> permissionCondition(Map<String, Object> request) {
         Map<String, Map<String, Object>> written = new LinkedHashMap<>();
         LambdaPermissionConditions.conditions().forEach((member, conditionOf) -> {
-            if (request.get(member) instanceof String value) {
+            String value = conditionOf.value(request.get(member));
+            if (value != null) {
                 written.computeIfAbsent(conditionOf.operator(), operator -> new LinkedHashMap<>())
                         .put(conditionOf.key(), value);
             }
         });
-        Map<String, Object> stringEquals = written.computeIfAbsent("StringEquals", operator -> new LinkedHashMap<>());
-        String functionUrlAuthType = (String) request.get("FunctionUrlAuthType");
-        if (functionUrlAuthType != null) {
-            stringEquals.put("lambda:FunctionUrlAuthType", functionUrlAuthType);
-        }
-        String principalOrgId = (String) request.get("PrincipalOrgID");
-        if (principalOrgId != null) {
-            stringEquals.put(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID), principalOrgId);
-        }
-        String eventSourceToken = (String) request.get("EventSourceToken");
-        if (eventSourceToken != null) {
-            stringEquals.put("lambda:EventSourceToken", eventSourceToken);
-        }
-
-        Map<String, Object> condition = new LinkedHashMap<>();
-        written.forEach((operator, entries) -> {
-            if (!entries.isEmpty()) {
-                condition.put(operator, entries);
-            }
-        });
-        if (Boolean.TRUE.equals(request.get("InvokedViaFunctionUrl"))) {
-            condition.put("Bool", Map.of("lambda:InvokedViaFunctionUrl", "true"));
-        }
-        return condition;
+        return new LinkedHashMap<>(written);
     }
 
     public Map<String, Object> getPolicy(String region, String functionName, String qualifier) {

@@ -12,10 +12,10 @@ import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -72,8 +72,8 @@ class SchedulerExecutionRoleTest {
 
         Optional<String> expected = enforced ? Optional.of("no role authorizer") : Optional.empty();
         assertEquals(expected, executionRole.assumeRefusal(schedule));
-        assertEquals(expected,
-                executionRole.refusal(schedule, "ecs:RunTask", JsonNodeFactory.instance.objectNode(), "us-east-1"));
+        assertEquals(expected, executionRole.refusal(schedule, "ecs:RunTask",
+                SentRequest.json(JsonNodeFactory.instance.objectNode()), "us-east-1"));
     }
 
     @Test
@@ -95,7 +95,7 @@ class SchedulerExecutionRoleTest {
         schedule.setArn("arn:aws:scheduler:us-east-1:000000000000:schedule/default/nightly");
         schedule.setTarget(target);
 
-        String message = executionRole.refusal(schedule, "sns:Publish", mock(JsonNode.class), "us-east-1")
+        String message = executionRole.refusal(schedule, "sns:Publish", new SentRequest(null, Map.of()), "us-east-1")
                 .orElseThrow();
 
         assertTrue(message.matches(Pattern.quote("User: " + session + "/")

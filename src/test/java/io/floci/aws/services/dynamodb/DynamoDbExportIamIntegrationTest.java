@@ -185,7 +185,8 @@ class DynamoDbExportIamIntegrationTest extends DynamoDbS3IamTestSupport {
     void aStateMachinesRoleNeedsTheBucketToo() throws Exception {
         StepFunctionsTestClient states = new StepFunctionsTestClient(endpoint.getPort(), cleanup);
         String bucket = emptyBucket(ACCOUNT);
-        assertRefused(exportedBy(states, policy(DYNAMODB), bucket), "s3:PutObject on resource");
+        // An export asks for each S3 action of its guide's page, in the page's order.
+        assertRefused(exportedBy(states, policy(DYNAMODB), bucket), "s3:AbortMultipartUpload on resource");
         assertEquals(List.of(), keys(ACCOUNT, bucket));
 
         ExportDescription exported = exportedBy(states, policy(DYNAMODB, WRITE), bucket);

@@ -44,6 +44,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -200,6 +201,23 @@ class IamRestRouteEnforcementIntegrationTest {
         String user = user("route-scheduler-scope");
         policy(user, allow("s3:*", "*"));
         refused(as(user, "s3").get("/schedules/route-schedule-" + suffix()).then(), "scheduler:GetSchedule");
+    }
+
+    @Test
+    void aRefusedScheduleRequestIsWrittenAsSchedulerWritesItsErrors() {
+        String user = user("route-scheduler-body");
+        policy(user, allow("s3:*", "*"));
+        as(user, "scheduler").get("/schedules/route-schedule-" + suffix()).then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                .body("$", hasKey("Context")).body("Context", nullValue())
+                .body("$", not(hasKey("__type")))
+                .body("Message", containsString("scheduler:GetSchedule"));
+        as(user, "scheduler").urlEncodingEnabled(false)
+                .get("/tags/" + encoded(scheduleGroup("route-group-" + suffix()))).then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                .body("$", hasKey("Context")).body("Context", nullValue())
+                .body("$", not(hasKey("__type")))
+                .body("Message", containsString("scheduler:ListTagsForResource"));
     }
 
     @Test
@@ -3007,6 +3025,45 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
+     * A Marketplace BatchDescribeEntities, which "uses the same IAM permission action as DescribeEntity API", is
+     * checked as {@code aws-marketplace:DescribeEntity} on each entity it lists, under the ARN the catalog minted it
+     * with, and a StartChangeSet on the entity each change names, as the Catalog API's access control page scopes it to
+     * a seller product and the account's change sets: a grant on one product describes it alone and refuses a batch
+     * listing another beside it, and a grant to change one product changes it and refuses a change to another, and a
+     * change creating a product beside one to it, as it refuses a create alone.
+     */
+    @Test
+    void aMarketplaceBatchOrChangeSetIsCheckedOnEachEntityItNames() {
+        String user = user("route-marketplace-entities");
+        String products = "arn:aws:aws-marketplace:us-east-1:" + ACCOUNT + ":AWSMarketplace/SaaSProduct/";
+        String mine = marketplaceEntity(marketplaceChangeSet("entities-mine"));
+        String other = marketplaceEntity(marketplaceChangeSet("entities-other"));
+        String entry = "{\"Catalog\":\"AWSMarketplace\",\"EntityId\":\"%s\"}";
+        policy(user, allow("aws-marketplace:DescribeEntity", products + mine));
+        as(user, "aws-marketplace").body("{\"EntityRequestList\":[" + entry.formatted(mine) + "]}")
+                .post("/BatchDescribeEntities").then().statusCode(200);
+        refused(as(user, "aws-marketplace").body("{\"EntityRequestList\":[" + entry.formatted(mine) + ","
+                + entry.formatted(other) + "]}").post("/BatchDescribeEntities").then(),
+                "aws-marketplace:DescribeEntity");
+
+        String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
+                + "\"Identifier\":\"%s\"},\"DetailsDocument\":{}}";
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":[\""
+                + products + mine + "\",\"arn:aws:aws-marketplace:us-east-1:" + ACCOUNT
+                + ":AWSMarketplace/ChangeSet/*\"]}");
+        as(user, "aws-marketplace").body(changes(update.formatted(mine))).post("/StartChangeSet").then()
+                .statusCode(200);
+        refused(as(user, "aws-marketplace").body(changes(update.formatted(other))).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        String create = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},"
+                + "\"DetailsDocument\":{}}";
+        refused(as(user, "aws-marketplace").body(changes(create)).post("/StartChangeSet").then(),
+                "aws-marketplace:StartChangeSet");
+        refused(as(user, "aws-marketplace").body(changes(update.formatted(mine), create)).post("/StartChangeSet")
+                .then(), "aws-marketplace:StartChangeSet");
+    }
+
+    /**
      * A Marketplace change adding an AMI product's delivery options passes the role each AMI source's
      * {@code AccessRoleArn} names to AWS Marketplace, read from the change's details whether they come as a JSON value
      * or as a string, so it needs {@code iam:PassRole} on that role.
@@ -3128,6 +3185,35 @@ class IamRestRouteEnforcementIntegrationTest {
                 .post("/client/register").then().statusCode(200);
         given().contentType("application/json").body(exchange).post("/v1/token").then().statusCode(400)
                 .body(not(containsString("signin:CreateOAuth2Token")));
+    }
+
+    /**
+     * A CreateTokenWithIAM is checked on the application its {@code clientId} names, which botocore documents as "This
+     * value is an application ARN that has OAuth grants configured": a grant on one application reaches the service
+     * for that one and is refused for another, and a Deny on one application refuses that one alone.
+     */
+    @Test
+    void aCreateTokenWithIamIsCheckedOnTheApplicationItsClientIdNames() {
+        String user = user("route-sso-app");
+        String applications = "arn:aws:sso::" + ACCOUNT + ":application/ssoins-route/";
+        policy(user, allow("sso-oauth:CreateTokenWithIAM", applications + "apl-one"));
+        as(user, "sso-oauth").body(iamToken(applications + "apl-one")).post("/token?aws_iam=t").then().statusCode(401)
+                .body("error", equalTo("invalid_client"));
+        as(user, "sso-oauth").body(iamToken(applications + "apl-two")).post("/token?aws_iam=t").then().statusCode(400)
+                .body(containsString("sso-oauth:CreateTokenWithIAM"));
+
+        policy(user, allow("sso-oauth:CreateTokenWithIAM", "*") + ","
+                + deny("sso-oauth:CreateTokenWithIAM", applications + "apl-two"));
+        as(user, "sso-oauth").body(iamToken(applications + "apl-one")).post("/token?aws_iam=t").then().statusCode(401)
+                .body("error", equalTo("invalid_client"));
+        as(user, "sso-oauth").body(iamToken(applications + "apl-two")).post("/token?aws_iam=t").then().statusCode(400)
+                .body(containsString("sso-oauth:CreateTokenWithIAM"));
+    }
+
+    /** A CreateTokenWithIAM request body for the application {@code clientId}, of the Authorization Code grant. */
+    private static String iamToken(String clientId) {
+        return "{\"clientId\":\"" + clientId + "\",\"grantType\":\"authorization_code\",\"code\":\"route\","
+                + "\"redirectUri\":\"http://127.0.0.1/cb\"}";
     }
 
     /**
@@ -3508,6 +3594,42 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, allow("rum:CreateAppMonitor", arn + tagged) + "," + allow("rum:TagResource", arn + tagged));
         as(user, "rum").body(taggedBody).post("/appmonitor").then().statusCode(200);
         cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + tagged));
+    }
+
+    /**
+     * Deleting an app monitor's resource policy and listing where it sends its metrics are checked on that monitor, as
+     * writing and reading them are: a grant on it alone or on every resource lets them through, one on another monitor
+     * does not, and a deny on it applies.
+     */
+    @Test
+    void aRumPolicyAndMetricsDestinationsAreCheckedOnTheirAppMonitor() {
+        String user = user("route-rum-parts");
+        String data = rumAppMonitor("route-rum-parts-data-" + suffix(), "data");
+        String web = rumAppMonitor("route-rum-parts-web-" + suffix(), "web");
+        String arn = "arn:aws:rum:us-east-1:" + ACCOUNT + ":appmonitor/";
+        String metrics = "/rummetrics/%s/metricsdestination";
+
+        policy(user, allow("rum:ListRumMetricsDestinations", arn + data));
+        as(user, "rum").get(metrics.formatted(data)).then().statusCode(200);
+        refused(as(user, "rum").get(metrics.formatted(web)).then(), "rum:ListRumMetricsDestinations");
+        policy(user, allow("rum:ListRumMetricsDestinations", "*") + ","
+                + deny("rum:ListRumMetricsDestinations", arn + data));
+        refused(as(user, "rum").get(metrics.formatted(data)).then(), "rum:ListRumMetricsDestinations");
+        as(user, "rum").get(metrics.formatted(web)).then().statusCode(200);
+
+        for (String name : List.of(data, web)) {
+            String document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
+                    + "\"Action\":\"rum:PutRumEvents\",\"Resource\":\"" + arn + name + "\"}]}";
+            adminOf("rum").body("{\"PolicyDocument\":\"" + document.replace("\"", "\\\"") + "\"}")
+                    .put("/appmonitor/" + name + "/policy").then().statusCode(200);
+        }
+        policy(user, allow("rum:DeleteResourcePolicy", arn + data));
+        refused(as(user, "rum").delete("/appmonitor/" + web + "/policy").then(), "rum:DeleteResourcePolicy");
+        as(user, "rum").delete("/appmonitor/" + data + "/policy").then().statusCode(200);
+        policy(user, allow("rum:DeleteResourcePolicy", "*") + "," + deny("rum:DeleteResourcePolicy", arn + web));
+        refused(as(user, "rum").delete("/appmonitor/" + web + "/policy").then(), "rum:DeleteResourcePolicy");
+        policy(user, allow("rum:DeleteResourcePolicy", "*"));
+        as(user, "rum").delete("/appmonitor/" + web + "/policy").then().statusCode(200);
     }
 
     /** Creates a RUM app monitor tagged with the team as the admin, removed afterwards, and returns its name. */
@@ -4005,6 +4127,12 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, allow("iot:Publish", "arn:aws:iot:us-east-1:" + ACCOUNT + ":topic/" + topic));
         as(user, "iotdata").body("{}").post("/topics/" + topic).then().statusCode(200);
         refused(as(user, "iotdata").body("{}").post("/topics/other-" + topic).then(), "iot:Publish");
+
+        // A message with the RETAIN flag set needs iot:RetainPublish on its topic too.
+        as(user, "iotdata").body("{}").post("/topics/" + topic + "?retain=false").then().statusCode(200);
+        refused(as(user, "iotdata").body("{}").post("/topics/" + topic + "?retain=true").then(), "iot:RetainPublish");
+        policy(user, allow("iot:*", "arn:aws:iot:us-east-1:" + ACCOUNT + ":topic/" + topic));
+        as(user, "iotdata").body("{}").post("/topics/" + topic + "?retain=true").then().statusCode(200);
     }
 
     @Test

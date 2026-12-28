@@ -42,7 +42,7 @@ class WafV2StoredNamesTest {
         when(storage.create(anyString(), anyString(), any()))
                 .thenAnswer(_ -> AccountAwareStorageBackend.inMemory("000000000000"));
         service = new WafV2Service(storage, new RegionResolver(REGION, "000000000000"), mapper);
-        handler = new WafV2Handler(service, mapper);
+        handler = new WafV2Handler(service, mock(WafV2ApiKeyService.class), mapper);
     }
 
     @ParameterizedTest

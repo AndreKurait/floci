@@ -271,7 +271,8 @@ class CloudFormationRollbackStackTest {
                 () -> service.rollbackStack(STACK, false, REGION, null, null, "refused-boundary"));
         assertEquals("boundary", service.describeStacks(STACK, REGION).getFirst().getDelegatedRoleBoundaryArn());
         assertEquals("ValidationError", refused.getErrorCode());
-        assertTrue(refused.getMessage().contains("[" + status + "]"), refused.getMessage());
+        assertEquals("Stack:" + service.describeStacks(STACK, REGION).getFirst().getStackId() + " is in " + status
+                + " state and can not be rolled back.", refused.getMessage());
     }
 
     private String rollBack(Stack stack) {

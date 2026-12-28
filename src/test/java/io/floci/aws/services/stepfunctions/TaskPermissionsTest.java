@@ -36,6 +36,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -239,8 +240,28 @@ class TaskPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"TableName\":\" \"}", "{\"TableName\":{}}", "{\"TableName\":null}"})
     void anOptimizedDynamoDbTaskNamingNoTableNeedsNoPermission(String request) throws Exception {
-        assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()),
+        assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()).madeAs("dynamodb:PutItem"),
                 TaskPermissions.of(integration("dynamodb:putItem"), json(request), machine("aws")).orElseThrow());
+    }
+
+    /**
+     * A DynamoDB task is the operation it calls, whose requests DynamoDB makes as the role on what its tables hold
+     * the role needs as well.
+     */
+    @ParameterizedTest
+    @CsvSource({"dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
+            "aws-sdk:dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
+            "aws-sdk:dynamodb:batchGetItem,{\"RequestItems\":{\"orders\":{}}},dynamodb:BatchGetItem",
+            "aws-sdk:dynamodb:transactWriteItems,{\"TransactItems\":[]},dynamodb:TransactWriteItems"})
+    void aDynamoDbTaskIsTheOperationItCalls(String integration, String request, String operation) throws Exception {
+        assertEquals(operation, TaskPermissions.of(integration(integration), json(request), machine("aws"))
+                .orElseThrow().operation());
+    }
+
+    @Test
+    void aTaskOfAnotherIntegrationNamesNoOperation() throws Exception {
+        assertNull(TaskPermissions.of(integration("sns:publish"), json("{\"TopicArn\":\"" + TOPIC + "\"}"),
+                machine("aws")).orElseThrow().operation());
     }
 
     @Test
@@ -1585,23 +1606,21 @@ class TaskPermissionsTest {
 
     @ParameterizedTest
     @CsvSource({"startExecution,states:StartExecution", "startSyncExecution,states:StartSyncExecution"})
-    void anSdkStartIsCheckedOnTheChildWithTheExecutionRoleChecks(String api, String action) throws Exception {
+    void anSdkStartIsCheckedOnTheChild(String api, String action) throws Exception {
         String child = "arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:c";
         TaskPermissions permissions = control("aws-sdk:sfn:" + api, "{\"StateMachineArn\":\"" + child + "\"}");
 
         assertEquals("Sfn.AccessDeniedException", permissions.deniedError());
-        assertTrue(permissions.checksExecutionRole());
         assertEquals(List.of(new Permission(action, child)), permissions.permissions());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"states:startExecution", "states:startExecution.sync", "states:startExecution.sync:2"})
-    void aNestedStartIsCheckedOnTheChildWithoutTheExecutionRoleChecks(String tail) throws Exception {
+    void aNestedStartIsCheckedOnTheChild(String tail) throws Exception {
         String child = "arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:c";
         TaskPermissions permissions = control(tail, "{\"StateMachineArn\":\"" + child + "\"}");
 
         assertEquals("StepFunctions.AccessDeniedException", permissions.deniedError());
-        assertFalse(permissions.checksExecutionRole());
         assertEquals(List.of(new Permission("states:StartExecution", child)), permissions.permissions());
     }
 

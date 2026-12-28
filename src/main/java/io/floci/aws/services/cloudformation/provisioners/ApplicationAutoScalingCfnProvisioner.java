@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.applicationautoscaling.ScalingConfigurationParser;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
 import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
@@ -121,7 +122,7 @@ public class ApplicationAutoScalingCfnProvisioner extends UntaggedCfnLifecycle {
                 ctx.engine().resolveNode(props.path("TargetTrackingScalingPolicyConfiguration")), objectMapper);
         StepScalingConfiguration stepScaling = ScalingConfigurationParser.parseStepScaling(
                 ctx.engine().resolveNode(props.path("StepScalingPolicyConfiguration")));
-        Map<String, Object> predictiveScaling = ScalingConfigurationParser.parsePredictiveScaling(
+        PredictiveScalingConfiguration predictiveScaling = ScalingConfigurationParser.parsePredictiveScaling(
                 ctx.engine().resolveNode(props.path("PredictiveScalingPolicyConfiguration")), objectMapper);
         // PutScalingPolicy rewrites a policy of that name and the stack would then count it as its own. The
         // policy's ARN is its physical id and is minted anew for every policy, so a policy the resource does

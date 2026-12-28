@@ -149,7 +149,7 @@ class StepFunctionsComputeIntegrationTest {
                     {"Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},
                     "Action":"sts:AssumeRole"}]}
                     """));
-            assertEquals("States.Permissions", cloud.task("ssm", "describeInstanceInformation", Map.of())
+            assertEquals("States.TaskFailed", cloud.task("ssm", "describeInstanceInformation", Map.of())
                     .path("Error").asString());
         }
     }
@@ -268,9 +268,11 @@ class StepFunctionsComputeIntegrationTest {
                         .stateMachineArn());
 
                 cloud.trustSource(arn + "-other", ACCOUNT);
-                assertEquals("States.Permissions", cloud.execute(selected, type).path("response").path("Error").asString());
+                assertEquals("States.TaskFailed",
+                        cloud.execute(selected, type).path("response").path("Error").asString());
                 cloud.trustSource(arn, OTHER_ACCOUNT);
-                assertEquals("States.Permissions", cloud.execute(selected, type).path("response").path("Error").asString());
+                assertEquals("States.TaskFailed",
+                        cloud.execute(selected, type).path("response").path("Error").asString());
                 cloud.trustSource(arn, ACCOUNT);
                 assertTrue(cloud.execute(selected, type).path("response").path("Reservations").isArray());
             } finally {

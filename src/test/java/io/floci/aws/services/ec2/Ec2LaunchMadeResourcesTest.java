@@ -186,21 +186,28 @@ class Ec2LaunchMadeResourcesTest {
                 template, "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "c5.large",
                 "LaunchTemplateConfigs.1.Overrides.2.SubnetId", "subnet-1");
 
-        // The override's type, else the template's, neither EBS-optimized: a fleet's launch never is.
-        assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
+        // The override's type, else the template's, EBS-optimized as the template is, which no override says.
+        assertEquals(List.of(List.of("c5.large", true, "ebs"), List.of("m5.large", true, "ebs")),
                 fleetInstances(fleet, "2"));
-        assertEquals(List.of(List.of("c5.large", false, "ebs")), fleetInstances(fleet, "1"));
+        assertEquals(List.of(List.of("c5.large", true, "ebs")), fleetInstances(fleet, "1"));
+        LaunchTemplateData unset = new LaunchTemplateData();
+        unset.setImageId(IMAGE);
+        unset.setInstanceType("m5.large");
+        String unoptimized = service.createLaunchTemplate(REGION, "made-fleet-unoptimized", unset, List.of())
+                .getLaunchTemplateId();
+        assertEquals(List.of(List.of("m5.large", false, "ebs")), fleetInstances(Map.of(
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", unoptimized), "1"));
         // A fleet that launches later may come to every launch.
         Map<String, String> lasting = new HashMap<>(fleet);
         for (String type : List.of("maintain", "request", "")) {
             lasting.put("Type", type);
-            assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
+            assertEquals(List.of(List.of("c5.large", true, "ebs"), List.of("m5.large", true, "ebs")),
                     fleetInstances(lasting, "1"));
         }
-        assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
+        assertEquals(List.of(List.of("c5.large", true, "ebs"), List.of("m5.large", true, "ebs")),
                 fleetInstances(fleet, "5"));
         // Read before the fleet's own checks, a capacity past any it launches still reads one round of its launches.
-        assertEquals(List.of(List.of("c5.large", false, "ebs"), List.of("m5.large", false, "ebs")),
+        assertEquals(List.of(List.of("c5.large", true, "ebs"), List.of("m5.large", true, "ebs")),
                 fleetInstances(fleet, String.valueOf(Integer.MAX_VALUE)));
 
         // A fleet launching nothing makes nothing: no capacity, one that is no integer, a template the caller holds

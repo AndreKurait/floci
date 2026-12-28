@@ -1,12 +1,14 @@
 package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
+import io.floci.aws.services.cognitoidentity.model.PooledIdentity;
 import io.floci.aws.services.cognitoidentity.model.PrincipalTagAttributeMap;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -148,32 +150,37 @@ public class CognitoIdentityJsonHandler {
                         text(request, "AccountId"), strictStringMap(request.get("Logins"), "Logins"), region);
                 yield Response.ok(objectMapper.createObjectNode().put("IdentityId", identity.identityId())).build();
             }
-            case "DescribeIdentity" -> Response.ok(identityNode(cognitoIdentityService.describeIdentity(
-                    text(request, "IdentityId"), region))).build();
+            case "DescribeIdentity" -> {
+                CognitoIdentityRequestShapes.check(action, request);
+                ObjectNode response = objectMapper.createObjectNode();
+                putIdentity(response, cognitoIdentityService.describeIdentity(text(request, "IdentityId"), region));
+                yield Response.ok(response).build();
+            }
+
             case "ListIdentities" -> {
-                CognitoIdentityService.IdentityPage page = cognitoIdentityService.listIdentities(
-                        text(request, "IdentityPoolId"), checkedInteger(request, "MaxResults"),
-                        text(request, "NextToken"), Boolean.TRUE.equals(bool(request, "HideDisabled")), region);
-                ObjectNode response = objectMapper.createObjectNode().put("IdentityPoolId", text(request, "IdentityPoolId"));
+                CognitoIdentityRequestShapes.check(action, request);
+                String identityPoolId = text(request, "IdentityPoolId");
+                CognitoIdentityService.IdentityPage page = cognitoIdentityService.listIdentities(identityPoolId,
+                        integer(request, "MaxResults"), text(request, "NextToken"),
+                        Boolean.TRUE.equals(bool(request, "HideDisabled")), region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityPoolId", identityPoolId);
                 ArrayNode identities = response.putArray("Identities");
-                page.identities().forEach(identity -> identities.add(identityNode(identity)));
+                page.identities().forEach(identity -> putIdentity(identities.addObject(), identity));
                 if (page.nextToken() != null) {
                     response.put("NextToken", page.nextToken());
                 }
                 yield Response.ok(response).build();
             }
+
             case "DeleteIdentities" -> {
-                JsonNode values = request.get("IdentityIdsToDelete");
-                if (values == null || !values.isArray()) {
-                    throw new AwsException("InvalidParameterException", "IdentityIdsToDelete must be a list.", 400);
-                }
-                List<String> unprocessed = cognitoIdentityService.deleteIdentities(stringList(values), region);
+                CognitoIdentityRequestShapes.check(action, request);
+                cognitoIdentityService.deleteIdentities(stringList(request.get("IdentityIdsToDelete")), region);
                 ObjectNode response = objectMapper.createObjectNode();
-                ArrayNode results = response.putArray("UnprocessedIdentityIds");
-                unprocessed.forEach(id -> results.addObject().put("IdentityId", id)
-                        .put("ErrorCode", "InvalidParameterException"));
+                response.putArray("UnprocessedIdentityIds");
                 yield Response.ok(response).build();
             }
+
             case "GetOpenIdToken" -> {
                 CognitoIdentity identity = cognitoIdentityService.publicIdentity(text(request, "IdentityId"), region);
                 IdentityPool pool = cognitoIdentityService.publicPool(identity.identityPoolId(), region);
@@ -235,14 +242,14 @@ public class CognitoIdentityJsonHandler {
         return objectMapper.createObjectNode().put("IdentityId", identity.identityId()).put("Token", token);
     }
 
-    private ObjectNode identityNode(CognitoIdentity identity) {
-        ObjectNode node = objectMapper.createObjectNode().put("IdentityId", identity.identityId())
-                .put("CreationDate", identity.creationDate().getEpochSecond())
-                .put("LastModifiedDate", identity.lastModifiedDate().getEpochSecond());
-        IdentityPool pool = cognitoIdentityService.publicPool(identity.identityPoolId(), identity.region());
-        node.set("Logins", objectMapper.valueToTree(identity.developerUserIdentifiers().isEmpty()
-                ? List.of() : List.of(pool.getDeveloperProviderName())));
-        return node;
+    private static void putIdentity(ObjectNode node, PooledIdentity identity) {
+        node.put("IdentityId", identity.identityId());
+        node.put("CreationDate", EpochSeconds.fromInstant(identity.creationDate()));
+        node.put("LastModifiedDate", EpochSeconds.fromInstant(identity.lastModifiedDate()));
+        if (!identity.logins().isEmpty()) {
+            ArrayNode logins = node.putArray("Logins");
+            identity.logins().forEach(logins::add);
+        }
     }
 
     private Map<String, String> checkedStringMap(JsonNode value) {

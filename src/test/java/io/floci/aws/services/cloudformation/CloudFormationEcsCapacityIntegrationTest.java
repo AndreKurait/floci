@@ -80,6 +80,8 @@ class CloudFormationEcsCapacityIntegrationTest {
         assertThat(providers, containsString(providerName));
         assertThat(providers, containsString("owner"));
         assertThat(providers, containsString("platform"));
+        // The stack gives its own tags to a provider too, beside the template's: the create must not refuse them.
+        assertThat(providers, containsString("aws:cloudformation:stack-name"));
     }
 
     @Test
@@ -273,6 +275,24 @@ class CloudFormationEcsCapacityIntegrationTest {
                     .map(CapacityProvider::name)
                     .toList();
             assertThat(active, equalTo(List.of(before)));
+        }
+    }
+
+    @Test
+    void aReservedTagFailsTheStackAndCreatesNoProvider() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ecscap-tag-" + suffix;
+        String name = "cap-provider-tag-" + suffix;
+        String template = template("cap-cluster-tag-" + suffix, name)
+                .replace("\"Key\": \"owner\"", "\"Key\": \"aws:owner\"");
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            CfnRequests.deploy("CreateStack", stack, template, CFN_AUTH, "ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH),
+                    containsString("aws: prefixed tag key names are not allowed for external use."));
+            assertThat(ecs.describeCapacityProviders(request -> request.capacityProviders(name)).capacityProviders(),
+                    empty());
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
         }
     }
 

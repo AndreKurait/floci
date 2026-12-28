@@ -337,6 +337,13 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | `FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often pending server access log records are delivered to their target buckets |
 | `FLOCI_SERVICES_S3_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the AWS/S3 request metrics of the buckets that have a metrics configuration to CloudWatch once a minute |
 
+### S3 Vectors
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED` | `true` | Deliver server access logs for the vector buckets whose `PutVectorBucketLogging` configuration enables them |
+| `FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often pending server access log records are delivered to their target buckets |
+
 ### DynamoDB
 
 | Variable | Default | Description |
@@ -346,6 +353,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight with `TransactionConflictException` or a `TransactionConflict` cancellation, as AWS does, instead of making them wait. Native backend only. See [DynamoDB](../services/dynamodb.md#transaction-conflicts) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order on the operations where AWS does. Native backend only. See [DynamoDB](../services/dynamodb.md#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local` (DynamoDB Local), case-insensitive. Any other value fails startup. See [DynamoDB Local backend](../services/dynamodb.md#dynamodb-local-backend) |
+| `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items in memory: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [DynamoDB](../services/dynamodb.md#engines-of-the-native-backend) |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT` | _(none)_ | Base URL of DynamoDB Local, for example `http://dynamodb-local:8000`. Required when the backend is `local`. Must be `http` or `https` with a host. AWS endpoints (hosts under `amazonaws.com`, `amazonaws.com.cn` or `api.aws`) are rejected |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS` | `2` | Seconds to wait for a connection to DynamoDB Local |
 | `FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS` | `10` | Seconds to wait for DynamoDB Local to answer a forwarded request |
@@ -477,7 +485,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_ENABLED` | `true` | Enable the CloudWatch Metrics service |
-| `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` | `100000` | Maximum entries of the [metric store](../services/cloudwatch.md#metric-storage) per account in each namespace Floci publishes itself (`AWS/SQS`, `AWS/Redshift`) and in each that [log events declare metrics for](../services/cloudwatch.md#embedded-metric-format). An entry is a datapoint, or after five minutes the datapoints of a metric in an hour. The oldest are dropped first, and `0` keeps them all. Other namespaces are not affected |
+| `FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS` | `100000` | Maximum entries of the [metric store](../services/cloudwatch.md#metric-storage) per account in each namespace Floci publishes itself (`AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`, `AWS/MWAA` and `AWS/Prometheus`) and in each that [log events declare metrics for](../services/cloudwatch.md#embedded-metric-format). An entry is a datapoint, or after five minutes the datapoints of a metric in an hour. The oldest are dropped first, and `0` keeps them all. Other namespaces are not affected |
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_PACK_WEIGHTED_VALUES` | `true` | Store a datapoint that a client sends with several `Values` as one entry. With `false`, each value is an entry of its own, which takes many times the memory. The answers are the same |
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_METRIC_CONDITION_KEY_PREFIX` | _(none)_ | Prefix of the IAM condition keys that say which metric a request is about. See [Condition keys of a metric](../services/cloudwatch.md#condition-keys-of-a-metric) |
 | `FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS` | _(none)_ | Comma-separated schema names other than `CloudWatchLogRule` whose Contributor Insights rules Floci stores without evaluating them. See [Contributor Insights](../services/cloudwatch.md#contributor-insights) |
@@ -763,7 +771,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_APS_ENABLED` | `true` | Enable the AMP service |
-| `FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish the anomaly detectors' `AWS/Prometheus` metrics to CloudWatch once a minute |
+| `FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish AMP's `AWS/Prometheus` metrics to CloudWatch once a minute: the anomaly detectors' and those Cortex counts for each workspace |
 | `FLOCI_SERVICES_APS_CORTEX_IMAGE` | `quay.io/cortexproject/cortex:v1.22.0@sha256:29627bff114372a26b5c867887d4568a0d04adb976a9babe601e3d4c4b62c961` | Docker image of the Cortex that serves the workspaces' Prometheus-compatible APIs |
 | `FLOCI_SERVICES_APS_SCRAPER_IMAGE` | `prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c` | Docker image of the Prometheus agent each scraper's collector runs |
 | `FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE` | `amazon/aws-otel-collector:v0.51.0@sha256:955e240b27d7fd3c7995fd937db4b963975948eb553f656d8c37a564e5b5e07d` | Docker image of the OpenTelemetry collector (AWS's ADOT build) a scraper writing to a CloudWatch dataset runs |
@@ -837,6 +845,12 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable the Auto Scaling service |
 | `FLOCI_SERVICES_AUTOSCALING_FORCE_DELETE_AWAITS_INSTANCES` | `false` | Let `DeleteAutoScalingGroup` with `ForceDelete` answer only once none of the group's instances uses a network interface any more. See [requests that wait for instances](../services/autoscaling.md#requests-that-wait-for-instances) |
 | `FLOCI_SERVICES_AUTOSCALING_UPDATE_AWAITS_INSTANCES` | `false` | Let `UpdateAutoScalingGroup` answer only once the group has its desired number of instances in service. See [requests that wait for instances](../services/autoscaling.md#requests-that-wait-for-instances) |
+| `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable the AWS Amplify service |
+| `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63` | Docker image the builds of AWS Amplify's `StartJob` run in |
+| `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of AWS Amplify builds and servers |
+| `FLOCI_SERVICES_AMPLIFYUIBUILDER_ENABLED` | `true` | Enable the AWS Amplify UI Builder service |
+| `FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE` | `node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400` | Docker image the code generation jobs of AWS Amplify UI Builder run in |
+| `FLOCI_SERVICES_AMPLIFYUIBUILDER_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of AWS Amplify UI Builder's code generation jobs |
 | `FLOCI_SERVICES_CODEBUILD_ENABLED` | `true` | Enable the CodeBuild service |
 | `FLOCI_SERVICES_CODEBUILD_DOCKER_NETWORK` | _(none)_ | Docker network for CodeBuild build containers |
 | `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow builds with `privilegedMode` to run their container with Docker privilege on the host. See [privileged builds](../services/codebuild.md) |

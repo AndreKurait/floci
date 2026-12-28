@@ -81,6 +81,9 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
             try {
                 mutate(r, priorState(snapshot), snapshot, Operation.DELETE, null, ctx.region());
             } catch (RuntimeException e) {
+                if (ownership(priorState(snapshot)) == Ownership.OWNED) {
+                    CfnHandlerWork.formerNotDeleted(r);
+                }
                 report(ctx.progress(), prior.name(), "DELETE_FAILED", e.getMessage());
                 throw e;
             }
@@ -97,6 +100,9 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
                     definition, ctx.region());
         } catch (RuntimeException e) {
             if (replacement) {
+                if (ownership(state) == Ownership.UNOWNED) {
+                    CfnHandlerWork.replacementNotMade(r);
+                }
                 report(ctx.progress(), target.name(), "CREATE_FAILED", e.getMessage());
             }
             throw e;
@@ -124,9 +130,7 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private ObjectNode snapshot(StackResource r, Identity prior, Identity target, String region) {
-        if (r.getAttributes().containsKey(SNAPSHOT)) {
-            throw new IllegalStateException("Metric filter update still needs rollback or commit: " + r.getLogicalId());
-        }
+        dropEarlier(r, prior, region);
         ObjectNode priorState = currentState(r, prior);
         resolveUnknown(r, priorState, null, region);
         ObjectNode snapshot = MAPPER.createObjectNode();
@@ -149,6 +153,35 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
         }
         save(r, snapshot);
         return snapshot;
+    }
+
+    /**
+     * Drops what undoes an earlier update that a rollback skipped, as this one writes the whole filter. That one may
+     * have left the write of {@code current} uncertain, which stays so. Where it may have left a filter under another
+     * name too, the resource waits for its undo.
+     */
+    private void dropEarlier(StackResource r, Identity current, String region) {
+        String raw = r.getAttributes().get(SNAPSHOT);
+        if (raw == null) {
+            return;
+        }
+        ObjectNode earlier = object(raw);
+        ObjectNode held = targetState(earlier);
+        if (JsonNodes.asBoolean(earlier.path("replacement"), false)) {
+            ObjectNode other = priorState(earlier);
+            if (!current.equals(address(held))) {
+                other = held;
+                held = priorState(earlier);
+            }
+            Identity left = address(other);
+            if (ownership(other) == Ownership.OWNED || ownership(other) == Ownership.UNKNOWN
+                    && !metricFilters.confirmMetricFilterAbsent(left.group(), left.name(), region, () -> { })) {
+                throw new IllegalStateException("Metric filter update still needs rollback or commit: "
+                        + r.getLogicalId());
+            }
+        }
+        finishState(r, held);
+        r.getAttributes().remove(SNAPSHOT);
     }
 
     private static void save(StackResource r, ObjectNode snapshot) {
@@ -378,7 +411,9 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
                     report(progress, target.name(), "DELETE_COMPLETE", null);
                 }
             }
-            if (!JsonNodes.asBoolean(snapshot.path("absent"), false)) {
+            // One that the update could not delete was never changed, so it stays as it is now.
+            boolean stayed = replacement && ownership(priorState) == Ownership.OWNED;
+            if (!stayed && !JsonNodes.asBoolean(snapshot.path("absent"), false)) {
                 if (replacement) {
                     report(progress, target.name(), "CREATE_IN_PROGRESS", null);
                 }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -37,8 +38,8 @@ public class Volume {
     // The CreateVolume ClientToken and the request it came with, kept so a retry can be told
     // apart from another request that reuses the token.
     private String clientToken;
-    private List<String> requestParameters = new ArrayList<>();
-    private Map<String, String> requestTags = new LinkedHashMap<>();
+    private List<String> creationParameters = new ArrayList<>();
+    private Map<String, String> creationTags = new LinkedHashMap<>();
     // The snapshot whose data is still to be copied into the volume's backing file; null once it is, and for a
     // volume made from none or from a snapshot that holds no data.
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -107,9 +108,11 @@ public class Volume {
     public String getRestoreSnapshotId() { return restoreSnapshotId; }
     public void setRestoreSnapshotId(String restoreSnapshotId) { this.restoreSnapshotId = restoreSnapshotId; }
 
-    public List<String> getRequestParameters() { return requestParameters; }
-    public void setRequestParameters(List<String> value) { requestParameters = new ArrayList<>(value); }
+    public List<String> getCreationParameters() { return creationParameters; }
+    @JsonAlias("requestParameters")
+    public void setCreationParameters(List<String> value) { creationParameters = new ArrayList<>(value); }
 
-    public Map<String, String> getRequestTags() { return requestTags; }
-    public void setRequestTags(Map<String, String> requestTags) { this.requestTags = requestTags; }
+    public Map<String, String> getCreationTags() { return creationTags; }
+    @JsonAlias("requestTags")
+    public void setCreationTags(Map<String, String> creationTags) { this.creationTags = creationTags; }
 }

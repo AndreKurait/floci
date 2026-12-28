@@ -72,8 +72,10 @@ public class CognitoIdentityPoolCfnProvisioner implements CfnResourceProvisioner
             r.setPhysicalId(pool.getIdentityPoolId());
         } else {
             Map<String, String> all = new LinkedHashMap<>(current.getIdentityPoolTags());
-            all.keySet().removeAll(Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx));
-            all.putAll(tags);
+            if (!ctx.leavesTags(r)) {
+                all.keySet().removeAll(Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx));
+                all.putAll(tags);
+            }
             all.forEach(requestTags::put);
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)
                     .put("ownedTagKeys", r.getAttributes().get(TAG_KEYS_ATTR));

@@ -73,7 +73,7 @@ class AppConfigSchemaScopeIntegrationTest {
                 }
                 if (selected.profile() != null) {
                     assertTrue(service.listHostedConfigurationVersions(selected.application(), selected.profile()).isEmpty());
-                    service.deleteConfigurationProfile(selected.application(), selected.profile());
+                    service.deleteConfigurationProfile(selected.application(), selected.profile(), null);
                 }
                 assertTrue(service.listConfigurationProfiles(selected.application()).isEmpty());
                 service.deleteApplication(selected.application());

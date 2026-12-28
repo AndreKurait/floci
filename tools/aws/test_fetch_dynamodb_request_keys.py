@@ -252,6 +252,17 @@ fn condition_context(caller: &Caller, keys: &RequestKeys) -> Vec<(String, String
     }
     context
 }
+
+pub fn denial_indexed(
+    caller: &Caller,
+    table: &Table,
+    index: Option<&str>,
+    action: &str,
+    now: SystemTime,
+    keys: &RequestKeys,
+) -> Option<String> {
+    denial_keys(caller, table, action, now, keys)
+}
 '''
 
 PLANS = '''pub fn source_partition_key_name(table: &Table, index: Option<&str>) -> Option<String> {
@@ -432,8 +443,99 @@ pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput, Error> {
     ) {
         return Err(denied(denial));
     }
+    if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+        return Err(denied(denial));
+    }
     Ok(output)
 }
+'''
+
+KEY_USE = '''//! Whether the CALLER of a data-plane call may USE the KMS key the table it addresses is encrypted under.
+use ::service_com_amazonaws_kms_trentservice::state as kms_store;
+
+/// The KMS operation every data-plane call on an encrypted table performs.
+pub const DECRYPT_OPERATION: &str = "Decrypt";
+
+/// A comment naming `pub fn other_key_use_denial` is not read.
+pub fn table_key_use_denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    table: &super::Table,
+) -> Option<String> {
+    let encryption = table.encryption.as_ref()?;
+    let keys = kms_store::service_state(engine)?;
+    let caller = kms_store::authorization::caller(engine, ctx);
+    let store = keys.lock();
+    let key = match store.resolve(&table.region, &encryption.key_arn) {
+        kms_store::KeyRef::Found(key) => key,
+        kms_store::KeyRef::NotFound | kms_store::KeyRef::MalformedArn => return None,
+    };
+    if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER {
+        return None;
+    }
+    kms_store::authorization::authorize_use(
+        &caller,
+        &store,
+        &table.region,
+        key,
+        kms_store::authorization::RequestedUse::through_service(
+            DECRYPT_OPERATION,
+            &super::regional_endpoint_host(&table.region),
+        ),
+        Some(&super::encryption_grant::table_encryption_context(
+            &table.name,
+        )),
+        None,
+    )
+    .err()
+}
+'''
+
+KEY_CONTEXT = '''pub const TABLE_CONTEXT_KEY: &str = "aws:dynamodb:tableName";
+pub const SUBSCRIBER_CONTEXT_KEY: &str = "aws:dynamodb:subscriberId";
+
+pub fn table_encryption_context(name: &str) -> HashMap<String, String> {
+    // A comment naming `(OTHER_KEY.to_string(), other.to_string())` is not a pair.
+    HashMap::from([
+        (TABLE_CONTEXT_KEY.to_string(), name.to_string()),
+        (
+            SUBSCRIBER_CONTEXT_KEY.to_string(),
+            ::engine::emulator_account_id().to_string(),
+        ),
+    ])
+}
+'''
+
+ENCRYPTION = '''pub struct TableEncryption {
+    pub key_arn: String,
+    pub enabled_at: SystemTime,
+}
+
+impl TableEncryption {
+    pub fn describe(&self, now: SystemTime) -> SSEDescription {
+        SSEDescription {
+            status: Some(self.status(now).to_string()),
+            kms_master_key_arn: Some(self.key_arn.clone()),
+        }
+    }
+}
+'''
+
+TABLE = '''impl Table {
+    pub fn describe(&self, now: SystemTime) -> TableDescription {
+        TableDescription {
+            table_name: Some(self.name.clone()),
+            sse_description: self
+                .encryption
+                .as_ref()
+                .map(|encryption| encryption.describe(now)),
+        }
+    }
+}
+'''
+
+KMS_STATE = '''pub const KEY_MANAGER_CUSTOMER: &str = "CUSTOMER";
+pub const KEY_MANAGER_AWS: &str = "AWS";
 '''
 
 QUERY = '''const PROJECTION_EXPRESSION: &str = "ProjectionExpression";
@@ -461,9 +563,10 @@ pub async fn query(input: QueryInput) -> Result<QueryOutput, Error> {
         requested,
         input.index_name.is_some(),
     )?;
-    if let Some(denial) = crate::state::authorization::denial_keys(
+    if let Some(denial) = crate::state::authorization::denial_indexed(
         &caller,
         table,
+        input.index_name.as_deref(),
         "dynamodb:Query",
         now,
         &crate::state::authorization::RequestKeys::selected(
@@ -501,6 +604,27 @@ fn key_comparisons(input: &QueryInput) -> Result<Vec<Comparison>, RequestError> 
             .collect(),
         (None, None) => Err(required()),
     }
+}
+
+fn legacy_comparison(
+    attribute: &str,
+    condition: &Condition,
+) -> Result<Comparison, RequestError> {
+    let operands = condition.attribute_value_list.clone().unwrap_or_default();
+    let operator = match condition.comparison_operator.as_str() {
+        // A comment naming "NE" => Operator::Equal, is not read.
+        "EQ" => Operator::Equal,
+        "BEGINS_WITH" => Operator::BeginsWith,
+        _ => {
+            return Err(not_an_indexable_operation())
+        }
+    };
+    Ok(Comparison {
+        attribute: attribute.to_string(),
+        operator,
+        written: None,
+        operands: operands.into_iter().map(Operand::Defined).collect(),
+    })
 }
 '''
 
@@ -571,9 +695,15 @@ MODEL = {"operations": {
 }, "shapes": {
     "GetItemInput": {"type": "structure", "members": {"Key": {"shape": "Key"}, **{name: {"shape": "String"} for name in (
         "TableName", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames")}}},
-    "QueryInput": {"type": "structure", "members": {name: {"shape": "String"} for name in (
-        "TableName", "IndexName", "Select", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames",
-        "KeyConditionExpression", "ExpressionAttributeValues", "KeyConditions", "FilterExpression")}},
+    "QueryInput": {"type": "structure", "members": {"KeyConditions": {"shape": "KeyConditions"}, **{
+        name: {"shape": "String"} for name in (
+            "TableName", "IndexName", "Select", "AttributesToGet", "ProjectionExpression", "ExpressionAttributeNames",
+            "KeyConditionExpression", "ExpressionAttributeValues", "FilterExpression")}}},
+    "KeyConditions": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "Condition"}},
+    "Condition": {"type": "structure", "members": {"AttributeValueList": {"shape": "AttributeValueList"},
+                                                    "ComparisonOperator": {"shape": "ComparisonOperator"}}},
+    "AttributeValueList": {"type": "list", "member": {"shape": "AttributeValue"}},
+    "ComparisonOperator": {"type": "string", "enum": ["EQ", "BEGINS_WITH"]},
     "String": {"type": "string"},
     "Key": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "AttributeValue"}},
     "AttributeValue": {"type": "structure", "members": {"S": {"shape": "String"}, "M": {"shape": "Key"}}},
@@ -596,6 +726,10 @@ MODEL = {"operations": {
         "Statement": {"shape": "String"}, "Parameters": {"shape": "ParameterList"}}},
     "ParameterList": {"type": "list", "member": {"shape": "AttributeValue"}},
     "ListTablesInput": {"type": "structure", "members": {"Limit": {"shape": "String"}}},
+    "TableDescription": {"type": "structure", "members": {"TableName": {"shape": "String"},
+                                                           "SSEDescription": {"shape": "SSEDescription"}}},
+    "SSEDescription": {"type": "structure", "members": {"Status": {"shape": "String"},
+                                                         "KMSMasterKeyArn": {"shape": "String"}}},
 }}
 
 
@@ -611,10 +745,16 @@ def served(**handlers: str):
     plans = files.pop("plans.rs", PLANS)
     read_filter = files.pop("read_filter.rs", READ_FILTER)
     conditions = files.pop("legacy_conditions.rs", CONDITIONS)
+    key_use = files.pop("encryption_access.rs", KEY_USE)
+    key_context = files.pop("encryption_grant.rs", KEY_CONTEXT)
+    encryption = files.pop("encryption.rs", ENCRYPTION)
+    table = files.pop("table.rs", TABLE)
+    kms_state = files.pop("kms_state.rs", KMS_STATE)
     pages = {f.LISTING: json.dumps([{"type": "file", "name": name} for name in files]
                                    + [{"type": "dir", "name": "nested"}]),
              f.AUTHORIZATION: authorization, f.INDEXED_READ: indexed_read, f.STATE: state, f.PARTIQL: partiql,
-             f.PLANS: plans, f.READ_FILTER: read_filter, f.CONDITIONS: conditions}
+             f.PLANS: plans, f.READ_FILTER: read_filter, f.CONDITIONS: conditions, f.KEY_USE: key_use,
+             f.KEY_CONTEXT: key_context, f.ENCRYPTION: encryption, f.TABLE: table, f.KMS_STATE: kms_state}
     pages.update({f.RAW + "ops/" + name: code for name, code in files.items()})
     return pages.__getitem__
 
@@ -696,9 +836,14 @@ def test_the_operation_a_call_is_performed_inside_is_the_key_and_the_text_each_v
 def test_whether_a_statement_reads_its_whole_source_is_read_for_each_kind_of_statement():
     assert built(served())["fullTableScan"] == {
         "key": "dynamodb:FullTableScan", "texts": {"true": "true", "false": "false"}, "constructor": "of_statement",
-        "statements": {"Insert": {"scans": False},
+        "partition": "HASH", "statements": {"Insert": {"scans": False},
                        "Select": {"scans": "unpinned", "filter": "filter", "index": "index"},
                        "Update": {"scans": "unpinned", "filter": "filter"}}}
+
+
+def test_the_partition_key_type_is_the_one_a_sources_partition_key_is_found_by():
+    plans = PLANS.replace('element.key_type == "HASH"', 'element.key_type == "PARTITION"')
+    assert built(served(plans__rs=plans))["fullTableScan"]["partition"] == "PARTITION"
 
 
 def test_a_statement_narrowed_to_one_kind_gives_that_kind():
@@ -733,7 +878,7 @@ def test_a_call_naming_the_method_of_another_type_is_not_read():
      "statement_scans_whole_source decides PartiqlStatement::Insert(_)=>maybe()"),
     ("plans.rs", "pinned_equalities(filter).contains_key", "stated_equalities(filter).contains_key",
      "statement_scans_whole_source decides it otherwise"),
-    ("plans.rs", '.find(|element| element.key_type == "HASH")', '.find(|element| element.key_type == "RANGE")',
+    ("plans.rs", '.find(|element| element.key_type == "HASH")', '.find(|element| element.key_type != "HASH")',
      "source_partition_key_name gives a source's partition key otherwise"),
     ("plans.rs", "        PartiqlStatement::Update(update) => scans(Some(&update.filter), None),\n", "",
      "decides other kinds of statement than of_statement addresses"),
@@ -921,6 +1066,7 @@ def test_the_addressing_gives_the_key_each_constructor_and_what_each_statement_a
                          "of_statement": {"addresses": "statement", "position": 1},
                          "of_values": {"addresses": "values", "position": 0},
                          "unknown": {"addresses": "unknown"}, "whole_table": {"addresses": "none"}},
+        "indexed": {"function": "denial_indexed", "position": 2},
         "requestKeys": {"control_plane": "whole_table", "of_statement": "of_statement"},
         "texts": {"B": "aws_smithy_types::base64::encode", "N": "canonical_number_text", "S": "clone"},
         "statements": {"Insert": {"action": "dynamodb:PartiQLInsert", "map": "item"},
@@ -939,7 +1085,10 @@ def test_each_handler_gives_the_members_its_partitions_are_read_from_as_botocore
         "Query": [{"constructor": "of_values", "action": "dynamodb:Query",
                    "keyCondition": {"expression": "KeyConditionExpression",
                                     "arguments": ["ExpressionAttributeNames", "ExpressionAttributeValues"],
-                                    "legacy": "KeyConditions"}}],
+                                    "legacy": "KeyConditions",
+                                    "comparison": {"operator": "ComparisonOperator", "equal": "EQ",
+                                                   "operands": "AttributeValueList"},
+                                    "index": "IndexName"}}],
         "TransactWriteItems": [{"constructor": "of_maps", "variants": [
             {"variant": "Check", "action": "dynamodb:ConditionCheckItem", "shape": "ConditionCheck", "field": "key",
              "maps": ["Key"]},
@@ -950,6 +1099,9 @@ def test_each_handler_gives_the_members_its_partitions_are_read_from_as_botocore
 def test_an_authorization_passing_no_keys_of_its_own_addresses_nothing():
     unkeyed = """pub async fn get_item(input: GetItemInput) -> Result<GetItemOutput, Error> {
     if let Some(denial) = crate::state::authorization::denial(&caller, table, "dynamodb:GetItem", now) {
+        return Err(denied(denial));
+    }
+    if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
         return Err(denied(denial));
     }
     Ok(output)
@@ -993,6 +1145,20 @@ def test_an_authorization_passing_no_keys_of_its_own_addresses_nothing():
      "the comparisons are bound otherwise"),
     ("query.rs", "&& comparison.operator == Operator::Equal", "&& comparison.operator != Operator::Equal",
      "AddressedKeys::of_values is passed"),
+    ("query.rs", "        input.index_name.as_deref(),\n        \"dynamodb:Query\",",
+     "        None,\n        \"dynamodb:Query\",", "no member of the request naming the index it reads through"),
+    ("query.rs", '        "EQ" => Operator::Equal,\n', "", "legacy_comparison reads a legacy condition otherwise"),
+    ("query.rs", "operands: operands.into_iter().map(Operand::Defined).collect(),",
+     "operands: operands.into_iter().rev().map(Operand::Defined).collect(),",
+     "legacy_comparison reads a legacy condition otherwise"),
+    ("query.rs", ".map(|(attribute, condition)| legacy_comparison(attribute, condition))",
+     ".map(|(attribute, condition)| legacy_comparison(condition, attribute))", "reads a key condition otherwise"),
+    ("query.rs", '        "EQ" => Operator::Equal,', '        "EQUALS" => Operator::Equal,',
+     "Condition.ComparisonOperator allows no EQUALS"),
+    ("query.rs", "    condition: &Condition,\n) -> Result<Comparison", "    condition: &Criterion,\n) -> Result<Comparison",
+     "KeyConditions holds Condition, not the Criterion the emulator reads"),
+    ("authorization.rs", "    index: Option<&str>,\n    action: &str,", "    action: &str,\n    index: Option<&str>,",
+     "authorizations are passed the index a call reads through ahead of its action"),
 ])
 def test_an_addressing_written_otherwise_than_this_reading_reads_is_refused(file, old, new, refusal):
     sources = {"authorization.rs": AUTHORIZATION, "partiql.rs": PARTIQL, "state.rs": STATE, "get_item.rs": GET_ITEM,
@@ -1154,3 +1320,60 @@ def test_the_vendored_file_gives_the_attributes_and_each_handlers_checked_expres
     assert expressions["UpdateItem"] == ["ConditionExpression", "UpdateExpression"]
     assert expressions["Scan"] == ["FilterExpression", "ProjectionExpression"]
     assert not {"BatchWriteItem", "ExecuteStatement", "BatchExecuteStatement", "ExecuteTransaction"} & set(expressions)
+
+
+def test_the_vendored_file_gives_the_callers_use_of_a_tables_key_on_each_data_operation():
+    vendored = json.loads(f.OUTPUT.read_text())
+    assert vendored["keyUse"] == {
+        "of": "table", "operation": "Decrypt", "throughService": True,
+        "keyManager": {"field": "key_manager", "value": "CUSTOMER"},
+        "context": {"function": "table_encryption_context",
+                    "pairs": [{"key": "aws:dynamodb:tableName", "holds": {"field": "name", "member": "TableName"}},
+                              {"key": "aws:dynamodb:subscriberId", "holds": "account"}]},
+        "record": "TableDescription", "held": "SSEDescription.KMSMasterKeyArn",
+        "operations": ["BatchExecuteStatement", "BatchGetItem", "BatchWriteItem", "DeleteItem", "ExecuteStatement",
+                       "ExecuteTransaction", "GetItem", "PutItem", "Query", "Scan", "SearchVectors",
+                       "StartBulkPutItems", "TransactGetItems", "TransactWriteItems", "UpdateItem"]}
+
+
+def test_the_key_use_is_the_kms_operation_its_manager_its_context_the_member_holding_the_key_and_the_askers():
+    assert built(served())["keyUse"] == {
+        "of": "table", "operation": "Decrypt", "throughService": True,
+        "keyManager": {"field": "key_manager", "value": "CUSTOMER"},
+        "context": {"function": "table_encryption_context",
+                    "pairs": [{"key": "aws:dynamodb:tableName", "holds": {"field": "name", "member": "TableName"}},
+                              {"key": "aws:dynamodb:subscriberId", "holds": "account"}]},
+        "record": "TableDescription", "held": "SSEDescription.KMSMasterKeyArn", "operations": ["GetItem"]}
+
+
+@pytest.mark.parametrize(("file", "old", "new", "refusal"), [
+    ("encryption_access.rs", "pub fn table_key_use_denial", "pub fn table_key_use_refusal",
+     "0 functions decide the use"),
+    ("encryption_access.rs", "if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER {\n        return None;\n    }",
+     "", "one manager whose keys alone"),
+    ("encryption_access.rs", "RequestedUse::through_service(", "RequestedUse::directly(", "one use made through"),
+    ("encryption_access.rs", "let encryption = table.encryption.as_ref()?;",
+     "let encryption = table.encryption.as_ref().unwrap();", "no one encryption of the table"),
+    ("encryption_access.rs", '"Decrypt"', "OTHER", "names no string constant"),
+    ("encryption_access.rs", "table: &super::Table,", "table: &Other,", "passed no table of the store"),
+    ("kms_state.rs", '"CUSTOMER"', "OTHER", "names no string constant"),
+    ("encryption_grant.rs", "name.to_string()),", "other.to_string()),", "no constant key holding"),
+    ("encryption_grant.rs", "(name: &str)", "(name: String)", "no function table_encryption_context"),
+    ("encryption.rs", "kms_master_key_arn: Some(self.key_arn.clone()),", "", "sets 0 members from key_arn"),
+    ("table.rs", "table_name: Some(self.name.clone()),", "", "sets 0 members from name"),
+    ("table.rs", "sse_description:", "encryption_description:", "no structure TableDescription with one member"),
+    ("get_item.rs", "crate::state::table_key_use_denial(", "crate::state::other_denial(", "no handler of"),
+])
+def test_a_key_use_written_otherwise_than_this_reading_reads_is_refused(file, old, new, refusal):
+    sources = {"encryption_access.rs": KEY_USE, "encryption_grant.rs": KEY_CONTEXT, "encryption.rs": ENCRYPTION,
+               "table.rs": TABLE, "kms_state.rs": KMS_STATE, "get_item.rs": GET_ITEM}
+    assert old in sources[file]
+    with pytest.raises(ValueError, match=re.escape(refusal)):
+        built(served(**{file.replace(".", "__"): sources[file].replace(old, new)}))
+
+
+def test_a_description_whose_member_botocore_types_otherwise_is_refused():
+    model = json.loads(json.dumps(MODEL))
+    model["shapes"]["TableDescription"]["members"]["SSEDescription"]["shape"] = "String"
+    with pytest.raises(ValueError, match=re.escape("is no SSEDescription")):
+        f.build(served(), model, "botocore test")

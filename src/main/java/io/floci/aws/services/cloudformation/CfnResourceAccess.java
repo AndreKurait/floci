@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition.GlobalEndpoint;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,6 +18,8 @@ import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.Executi
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.HeldDecision;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.HeldRequest;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.Needed;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -106,7 +109,7 @@ public class CfnResourceAccess {
                     }
                     known.put(IamPolicyEvaluator.OPEN_KEYS, open);
                     return decision.refusal(check, known);
-                }));
+                }, heldDecision(partition)));
     }
 
     /**
@@ -124,7 +127,7 @@ public class CfnResourceAccess {
         String madeIn = requestRegion(operation, region);
         SentRequest request = SentRequest.json(SystemTags.without(body));
         refuse(roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
-                decision(partition, madeIn, request)));
+                decision(partition, madeIn, request), heldDecision(partition)));
     }
 
     /**
@@ -162,7 +165,7 @@ public class CfnResourceAccess {
         RoleResourceAccessAuthorizer.CheckDecision decision = decision(partition, madeIn, request);
         return roleAccess.requestRefusalAs(operation, request, partition, madeIn, regionResolver.getAccountId(),
                 (check, context) -> action.equals(check.action()) ? decision.refusal(check, context)
-                        : Optional.empty());
+                        : Optional.empty(), held -> Optional.empty());
     }
 
     /**
@@ -292,6 +295,29 @@ public class CfnResourceAccess {
         Caller.Session caller = caller(partition);
         return (check, context) -> roleAccess.sessionRefusal(caller.policies(), caller.session(), check.action(),
                 check.resource(), region, asCalled(context), request.body());
+    }
+
+    /**
+     * How a request the operation has its service make to another as the same caller, on what its resources hold, is
+     * decided: DynamoDB's {@code kms:Decrypt} on the key of a table a stack's update reads.
+     */
+    private HeldDecision heldDecision(String partition) {
+        Caller.Session caller = caller(partition);
+        return HeldDecision.unlessUnusable(held -> roleAccess.sessionRefusal(caller.policies(), caller.session(),
+                held.use().action(), held.target(), held.region(), calledAlsoVia(held), held.request()));
+    }
+
+    /** The keys of {@code held}, called via CloudFormation before its own service where that forwards its caller. */
+    private Map<String, List<String>> calledAlsoVia(HeldRequest held) {
+        if (!operationCallers.forwardsCaller()) {
+            return held.context();
+        }
+        if (CloudFormationExecutionScope.checked().filter(ExecutionIdentity::cloudControl).isPresent()) {
+            return IamEnforcementFilter.withUnnamedForwardedCall(held.context());
+        }
+        Map<String, List<String>> keys = new LinkedHashMap<>(held.context());
+        IamConditionContextResolver.putForwardingServices(keys, List.of(CLOUDFORMATION, held.use().endpoint()));
+        return keys;
     }
 
     /**

@@ -28,7 +28,7 @@ import static org.mockito.Mockito.verify;
  * Renaming an {@code AWS::Pipes::Pipe} replaces it, and the pipe left under the prior name is
  * deleted after the stack update commits, on the same update cleanup path every replaced resource
  * takes: three attempts, DELETE_IN_PROGRESS then DELETE_COMPLETE or DELETE_FAILED, and an orphan
- * named in the stack's UPDATE_COMPLETE status reason.
+ * named in the stack's UPDATE_COMPLETE status reason, which the delete of the stack takes with it.
  */
 @QuarkusTest
 class CloudFormationPipesCleanupIntegrationTest {
@@ -88,7 +88,8 @@ class CloudFormationPipesCleanupIntegrationTest {
 
         Mockito.doCallRealMethod().when(pipesService).deletePipe(eq(oldName), anyString());
         deleteStack(stackName);
-        pipesService.deletePipe(oldName, "us-east-1");
+        assertPipeMissing(oldName);
+        assertPipeMissing(newName);
     }
 
     @Test

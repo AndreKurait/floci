@@ -157,7 +157,8 @@ class DynamoDbBulkOperationIamIntegrationTest extends DynamoDbS3IamTestSupport {
                         d -> d.sseAlgorithm(ServerSideEncryption.AWS_KMS).kmsMasterKeyID(key))))));
         String input = input(ACCOUNT);
 
-        assertRefused(load(user(DYNAMODB, S3), input, null, output, null), "kms:GenerateDataKey");
+        assertRefused(load(user(DYNAMODB, S3), input, null, output, null), "KmsAccessDeniedException",
+                "kms:GenerateDataKey");
         assertLoaded(load(user(DYNAMODB, S3, statement("Allow", "kms:GenerateDataKey", key)), input, null, output, null));
     }
 
@@ -247,8 +248,12 @@ class DynamoDbBulkOperationIamIntegrationTest extends DynamoDbS3IamTestSupport {
     }
 
     private static void assertRefused(BulkOperationDescription done, String message) {
+        assertRefused(done, "S3AccessDenied", message);
+    }
+
+    private static void assertRefused(BulkOperationDescription done, String code, String message) {
         assertEquals("FAILED", done.bulkOperationStatusAsString());
-        assertEquals("S3AccessDenied", done.failureCode());
+        assertEquals(code, done.failureCode());
         assertThat(done.failureMessage(), containsString(message));
     }
 

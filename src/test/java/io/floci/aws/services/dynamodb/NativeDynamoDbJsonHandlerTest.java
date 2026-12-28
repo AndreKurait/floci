@@ -50,9 +50,14 @@ class NativeDynamoDbJsonHandlerTest {
 
     @BeforeEach
     void setUp() {
-        service = new DynamoDbService(new InMemoryStorage<>());
+        service = newService();
         mapper = JacksonConfig.jsonMapper();
         handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+    }
+
+    /** The service most tests call. {@link DynamoDbBlockEngineServiceTest} runs them again with the other engine. */
+    DynamoDbService newService() {
+        return new DynamoDbService(new InMemoryStorage<>());
     }
 
     private TableDefinition createUsersTable(String region) {
@@ -1401,6 +1406,117 @@ class NativeDynamoDbJsonHandlerTest {
         return ex;
     }
 
+    // Answers of DynamoDB in us-east-1. OMP stands for "One or more parameter values were invalid".
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {} | NOTHING
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | NOTHING
+            {"GlobalSecondaryIndexUpdates":[]} | NOTHING
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","OnDemandThroughput":{"MaxWriteRequestUnits":5}} | OMP: MaxWriteRequestUnits for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","OnDemandThroughput":{"MaxReadRequestUnits":5},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | OMP: MaxReadRequestUnits for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED
+            {"GlobalSecondaryIndexUpdates":[],"TableClass":"STANDARD"} | OMP: List of GlobalSecondaryIndexUpdates is empty
+            {"GlobalSecondaryIndexUpdates":[],"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | OMP: SSEType AES256 is not supported
+            {"GlobalSecondaryIndexUpdates":[{}]} | OMP: One of GlobalSecondaryIndexUpdate.Update, GlobalSecondaryIndexUpdate.Create, GlobalSecondaryIndexUpdate.Delete must not be null
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}},"Delete":{"IndexName":"idx2"}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: Only one global secondary index action is allowed per GlobalSecondaryIndexUpdate object
+            {"GlobalSecondaryIndexUpdates":[{},{"Delete":{"IndexName":"idx1"}},{"Delete":{"IndexName":"idx1"}}]} | OMP: Only one global secondary index update per index is allowed simultaneously. Index: idx1
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}},{"Delete":{"IndexName":"idx1"}},{"Delete":{"IndexName":"idx1"}}]} | OMP: Only one global secondary index update per index is allowed simultaneously. Index: idx1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: ProvisionedThroughput is not specified for index: idx1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx2","OnDemandThroughput":{"MaxReadRequestUnits":5}}},{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} | OMP: ProvisionedThroughput is not specified for index: idx2
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: ProvisionedThroughput is not specified for index: idx1
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxReadRequestUnits":5}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: MaxReadRequestUnits for OnDemandThroughput for index : idx1 cannot be specified when table BillingMode is PROVISIONED
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxWriteRequestUnits":5}}}]} | OMP: MaxWriteRequestUnits for OnDemandThroughput for index : idx1 cannot be specified when table BillingMode is PROVISIONED
+            {"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"StreamSpecification":{"StreamEnabled":true}} | OMP: ProvisionedThroughput should not be specified for index: idx1 when BillingMode is PAY_PER_REQUEST
+            {"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]} | OMP: ProvisionedThroughput cannot not be specified for index: idx1 when BillingMode is PAY_PER_REQUEST
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"},"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | OMP: You cannot modify stream status while updating table IOPS
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"StreamSpecification":{"StreamEnabled":false}} | OMP: You cannot modify stream status while updating table IOPS
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"SSESpecification":{"Enabled":true}} | OMP: You cannot create or delete index while updating table IOPS
+            {"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"},"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"SSESpecification":{"Enabled":true}} | OMP: You cannot create or delete index while changing stream status
+            {"SSESpecification":{"Enabled":true},"DeletionProtectionEnabled":true,"TableClass":"STANDARD"} | OMP: Server-Side Encryption modification must be the only operation in the request
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"SSESpecification":{"Enabled":false}} | OMP: Server-Side Encryption modification must be the only operation in the request
+            {"SSESpecification":{},"TableClass":"STANDARD"} | OMP: Server-Side Encryption modification must be the only operation in the request
+            {"DeletionProtectionEnabled":false,"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","OnDemandThroughput":{"MaxReadRequestUnits":5}}}],"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"BillingMode":"PAY_PER_REQUEST","OnDemandThroughput":{"MaxReadRequestUnits":5},"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"DeletionProtectionEnabled":true} | OMP: DeletionProtection modification must be the only operation in the request
+            {"OnDemandThroughput":{"MaxReadRequestUnits":0},"DeletionProtectionEnabled":true} | OMP: DeletionProtection modification must be the only operation in the request
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"BillingMode":"PAY_PER_REQUEST","StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"},"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"OnDemandThroughput":{"MaxReadRequestUnits":5}} | Requested resource not found: Table: Missing not found
+            {"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"OnDemandThroughput":{"MaxReadRequestUnits":5}} | Requested resource not found: Table: Missing not found
+            {"BillingMode":"PAY_PER_REQUEST","StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | Requested resource not found: Table: Missing not found
+            {"OnDemandThroughput":{},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | Requested resource not found: Table: Missing not found
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"TableClass":"STANDARD"} | Requested resource not found: Table: Missing not found
+            {"SSESpecification":null,"TableClass":"STANDARD"} | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"SSESpecification":{"Enabled":true}} | OMP: Replica modification must be the only operation in the request
+            {"MultiRegionConsistency":"EVENTUAL","GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}]} | OMP: Replica modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"StreamSpecification":{"StreamEnabled":true}} | OMP: Replica modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]} | OMP: AttributeDefinitions is not specified for index: idx1
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"WarmThroughput":{"ReadUnitsPerSecond":12000},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: Replica modification must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"BillingMode":"PAY_PER_REQUEST"} | OMP: WarmThroughput must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | OMP: WarmThroughput must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}]} | OMP: You cannot create or delete index while updating table IOPS
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"BillingMode":"PAY_PER_REQUEST","GlobalSecondaryIndexUpdates":[{"Delete":{"IndexName":"idx1"}}]} | OMP: WarmThroughput must be the only operation in the request
+            {"WarmThroughput":{"ReadUnitsPerSecond":12000},"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | Requested resource not found: Table: Missing not found
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000}}}],"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | OMP: WarmThroughput must be the only operation in the request
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000}}}],"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: OnDemandThroughput can only be combined with BillingMode in an UpdateTable request
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000}}},{"Update":{"IndexName":"idx2","OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | Requested resource not found: Table: Missing not found
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000},"OnDemandThroughput":{"MaxReadRequestUnits":5}}}]} | OMP: WarmThroughput must be the only operation in the request for index: idx1
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}],"BillingMode":"PAY_PER_REQUEST"} | OMP: ProvisionedThroughput cannot not be specified for index: idx1 when BillingMode is PAY_PER_REQUEST
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"idx1","WarmThroughput":{"ReadUnitsPerSecond":12000}}}],"BillingMode":"PAY_PER_REQUEST","TableClass":"STANDARD"} | OMP: WarmThroughput must be the only operation in the request for index: idx1
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"idx1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"WarmThroughput":{"ReadUnitsPerSecond":12000}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"BillingMode":"PAY_PER_REQUEST"} | Requested resource not found: Table: Missing not found
+            {"VectorIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"TableClass":"STANDARD"} | OMP: TableClass modification must be the only operation in the request
+            {"VectorIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: You cannot create or delete index while updating table IOPS
+            {"VectorIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | OMP: You cannot create or delete index while changing stream status
+            {"VectorIndexUpdates":[{"Delete":{"IndexName":"idx1"}}],"OnDemandThroughput":{"MaxReadRequestUnits":5}} | Requested resource not found: Table: Missing not found
+            {"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"TableClass":"STANDARD"} | OMP: Requests that modify replicas or witnesses must not also modify other fields
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"STRONG","TableClass":"STANDARD"} | OMP: Requests that modify replicas or witnesses must not also modify other fields
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"EVENTUAL"} | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]} | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-1"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"EVENTUAL"} | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
+            {"GlobalTableSettingsReplicationMode":"ENABLED"} | Requested resource not found: Table: Missing not found
+            {"GlobalTableSettingsReplicationMode":"ENABLED","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: GlobalTableSettingsReplicationMode modification must be the only operation in the request
+            {"GlobalTableSettingsReplicationMode":"ENABLED","SSESpecification":{"Enabled":true},"TableClass":"STANDARD"} | OMP: GlobalTableSettingsReplicationMode modification must be the only operation in the request
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"GlobalTableSettingsReplicationMode":"ENABLED"} | OMP: Replica modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false} | Requested resource not found: Table: Missing not found
+            {"DisassociationProtectionEnabled":false,"TableClass":"STANDARD"} | OMP: DisassociateProtectionEnabled modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false,"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"StreamSpecification":{"StreamEnabled":true,"StreamViewType":"KEYS_ONLY"}} | OMP: DisassociateProtectionEnabled modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false,"GlobalTableSettingsReplicationMode":"ENABLED"} | OMP: DisassociateProtectionEnabled modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false,"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}]} | OMP: Replica modification must be the only operation in the request
+            {"DisassociationProtectionEnabled":false,"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}]} | OMP: Requests that modify replicas or witnesses must not also modify other fields
+            """)
+    void updateTableRefusesChangesThatDoNotFitTogetherBeforeTheTable(String changes, String message) {
+        ObjectNode request = (ObjectNode) mapper.readTree(changes);
+        request.put("TableName", "Missing");
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("UpdateTable", request, "us-east-1"));
+
+        assertEquals(message.replace("OMP", "One or more parameter values were invalid").replace("NOTHING",
+                "At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, "
+                        + "GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, "
+                        + "ReplicaTransitRoleArn, MultiRegionConsistency, DeletionProtectionEnabled, "
+                        + "OnDemandThroughput, WarmThroughput or TableClass is required"), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"TableName":"a"}                    | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {"TableName":"a","TableClass":"X"}   | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {"TableName":"a","BillingMode":"X"}  | 1 validation error detected: Value 'a' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3
+            {}                                   | 1 validation error detected: Value null at 'tableName' failed to satisfy constraint: Member must not be null
+            {"TableName":"Missing","MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}]} | At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required
+            {"TableName":"Missing","MultiRegionConsistency":"STRONG","DisassociationProtectionEnabled":false} | At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required
+            {"TableName":"Missing","MultiRegionConsistency":"STRONG","GlobalTableSettingsReplicationMode":"ENABLED"} | At least one of ProvisionedThroughput, BillingMode, UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required
+            """)
+    void updateTableChecksTheTableNameFirst(String request, String message) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", mapper.readTree(request), "us-east-1"));
+
+        assertEquals(message, ex.getMessage());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             40001 | 1     | 1     | 1     | The requested ReadCapacityUnits, 40001, is above the per table maximum for the account in eu-west-2. Per table maximum: 40000.
@@ -1666,17 +1782,19 @@ class NativeDynamoDbJsonHandlerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            null                          | STANDARD
-            "STANDARD"                    | STANDARD
-            "STANDARD_INFREQUENT_ACCESS"  | STANDARD_INFREQUENT_ACCESS
+            null                          | {"BillingMode":"PAY_PER_REQUEST"} | STANDARD
+            "STANDARD"                    | {}                                | STANDARD
+            "STANDARD_INFREQUENT_ACCESS"  | {}                                | STANDARD_INFREQUENT_ACCESS
             """)
-    void createAndUpdateTableAcceptNullAndKnownTableClasses(String tableClass, String stored) throws Exception {
+    void createAndUpdateTableAcceptNullAndKnownTableClasses(String tableClass, String otherChange, String stored)
+            throws Exception {
         ObjectNode create = (ObjectNode) json("""
                 {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],
                  "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}]}
                 """);
         create.set("TableClass", json(tableClass));
-        ObjectNode update = (ObjectNode) json("{\"TableName\":\"Tbl\"}");
+        ObjectNode update = (ObjectNode) json(otherChange);
+        update.put("TableName", "Tbl");
         update.set("TableClass", json(tableClass));
 
         assertEquals(stored, tableClassOf(handler.handle("CreateTable", create, "eu-west-1")));
@@ -2350,6 +2468,52 @@ class NativeDynamoDbJsonHandlerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"},"":{"S":"x"}},"ConditionExpression":"a = :v","Expected":{"a":{"Exists":false}} | 1 validation error detected: Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"},"m":{"M":{"":{"S":"x"}}}},"ConditionExpression":"a = :v","ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Empty attribute name
+            DeleteItem | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"ConditionExpression":"a = :v","ExpressionAttributeNames":{"n":"p"} | 1 validation error detected: Empty attribute name
+            UpdateItem | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"UpdateExpression":"SET a = :v","ReturnConsumedCapacity":"X" | 1 validation error detected: Empty attribute name
+            GetItem    | "Key":{"userId":{"S":"a"},"":{"S":"x"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"n":"p"} | Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = = b","ExpressionAttributeValues":{"v":{"N":"abc"}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{"v":{"M":{"":{"S":"x"}}}} | 1 validation error detected: Empty attribute name
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":{"N":"abc"}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET SET","ExpressionAttributeValues":{"v":{"SS":[]}} | 1 validation error detected: One or more parameter values were invalid: An string set  may not be empty
+            Query      | "KeyConditionExpression":"a = :v","ExpressionAttributeValues":{"v":{"N":"abc"}} | The parameter cannot be converted to a numeric value: abc
+            Scan       | "FilterExpression":"a = :v","ExpressionAttributeValues":{"v":{"M":{"":{"S":"x"}}}} | Empty attribute name
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":w":{"N":"abc"},":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues can only be specified when using expressions: ConditionExpression is null
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeValues":{":v":null,"w":{"S":"x"}} | ExpressionAttributeValues contains invalid key: Syntax error; key: "w"
+            UpdateItem | "Key":{"userId":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeNames":{"#x":null},"ExpressionAttributeValues":{":v":{"N":"abc"}} | ExpressionAttributeValues contains invalid value: The parameter cannot be converted to a numeric value: abc for key :v
+            PutItem    | "Item":{"userId":{"S":"a","Foo":"y"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":{"M":{"b":{"N":"abc"},"":{"S":"x"}}}} | ExpressionAttributeValues contains invalid value: Empty attribute name for key :v
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionExpression":"a = b","ExpressionAttributeNames":{"#x":null} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #x
+            Query      | "KeyConditionExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            Scan       | "FilterExpression":"a = :v","ExpressionAttributeValues":{":v":null} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            GetItem    | "Key":{"userId":{"S":"a"}},"ProjectionExpression":"#x","ExpressionAttributeNames":{"#x":null} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #x
+            SearchVectors | "IndexName":"vix","SearchVector":[{"N":"1"}],"TopK":1,"ExpressionAttributeValues":{"v":{"N":"abc"}} | The parameter cannot be converted to a numeric value: abc
+            Query      | "KeyConditionExpression":"a = :v","Select":"X","ExpressionAttributeNames":{"#u":"u"},"ExpressionAttributeValues":{":v":{"S":"x"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#u}
+            """)
+    void readsTheItemAndTheValuesInFullBeforeThePlaceholderKeys(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"v":{"N":"abc"}}             | The parameter cannot be converted to a numeric value: abc
+            {":v":null,":w":{"N":"abc"}}  | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            """)
+    void readsTheValuesOfATransactionActionBeforeTheKeys(String values, String message) {
+        createUsersTable("eu-west-1");
+        AwsException e = expectValidationException("TransactWriteItems", json("""
+                {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":{"S":"a"}},
+                 "ConditionExpression":"a = :v","ExpressionAttributeValues":%s}}]}
+                """.formatted(values)));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],"ProjectionExpression":"a,,b",NAMES}}}
             BatchGetItem       | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],NAMES}}}
             TransactGetItems   | {"TransactItems":[{"Get":{"TableName":"Users","Key":{"userId":{"S":"a"}},"ProjectionExpression":"a,,b",NAMES}},{"Get":{"TableName":"Users","Key":{"userId":{}}}}]}
@@ -2879,8 +3043,89 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("UpdateItem", request, "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
-        assertTrue(ex.getMessage().startsWith("1 validation error detected:"), ex.getMessage());
-        assertTrue(ex.getMessage().contains("'returnValues'"), ex.getMessage());
+        assertEquals("1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem    | "Item":{"userId":{"S":"a"}},"ReturnValues":"X" | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnValues":"X","ReturnValuesOnConditionCheckFailure":"X" | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnValuesOnConditionCheckFailure":"X","ReturnItemCollectionMetrics":"X" | Value 'X' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
+            UpdateItem | "Key":{"userId":{"N":"abc"}},"ReturnItemCollectionMetrics":"X","ReturnConsumedCapacity":"X" | 1 validation error detected: Value 'X' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ReturnConsumedCapacity":"X" | Value 'X' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"X" | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","Expected":{} | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","AttributeUpdates":{"a":{"Value":{"S":"x"}}} | 1 validation error detected: ConditionalOperator cannot be used without Filter or Expected
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"AND","Expected":{"a":{"Exists":false}} | 1 validation error detected: ConditionalOperator can only be used when Filter or Expected has two or more elements
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"X","Expected":{"a":{"Exists":false}} | 1 validation error detected: ConditionalOperator can only be used when Filter or Expected has two or more elements
+            DeleteItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"X","Expected":{"a":{"Exists":false},"b":{"Exists":false}} | 1 validation error detected: Value 'X' at 'conditionalOperator' failed to satisfy constraint: Member must satisfy enum value set: [AND, OR]
+            PutItem    | "Item":{"userId":{"S":"a"}},"ConditionalOperator":"AND","ExpressionAttributeNames":{"#n":"p"} | 1 validation error detected: ExpressionAttributeNames can only be specified when using expressions
+            UpdateItem | "Key":{"userId":{"S":"a"}},"ConditionalOperator":"AND","AttributeUpdates":{"a":{"Value":{"N":"abc"}}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            """)
+    void checksTheEnumsAndTheConditionalOperatorOfAWriteBeforeTheTable(String action, String members, String message) {
+        AwsException e = expectValidationException(action, json("{\"TableName\":\"Missing\"," + members + "}"));
+
+        assertEquals(message, e.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem            | {"TableName":"Users","Item":{"userId":PK,"v":X,"m":{"M":{"x":X}},"l":{"L":[X]}},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            PutItem            | {"TableName":"Users","Item":{"userId":PK,"v":X},"Expected":{"v":{"ComparisonOperator":"IN","AttributeValueList":[X]}}}
+            UpdateItem         | {"TableName":"Users","Key":{"userId":PK},"UpdateExpression":"SET w = :v","ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            UpdateItem         | {"TableName":"Users","Key":{"userId":PK},"AttributeUpdates":{"w":{"Value":X}},"Expected":{"v":{"Value":X}}}
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Users","Item":{"userId":PK,"v":X},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X}}}]}
+            TransactWriteItems | {"TransactItems":[{"Update":{"TableName":"Users","Key":{"userId":PK},"UpdateExpression":"SET w = :v","ExpressionAttributeValues":{":v":X}}}]}
+            BatchWriteItem     | {"RequestItems":{"Users":[{"PutRequest":{"Item":{"userId":PK,"v":X}}}]}}
+            ExecuteStatement   | {"Statement":"UPDATE Users SET w = ? WHERE userId = ?","Parameters":[X,PK]}
+            """)
+    void storesAValueWithoutItsUnknownAndNullMembers(String action, String request) throws Exception {
+        for (String member : UNKNOWN_MEMBERS) {
+            createTableWithV();
+
+            assertEquals(200, handler.handle(action, withMember(request, member), "eu-west-1").getStatus());
+
+            JsonNode stored = service.getItem("Users", item("userId", "u1"), "eu-west-1");
+            assertFalse(stored.toString().contains("Foo") || stored.toString().contains("null"), stored.toString());
+            assertEquals(json("{\"S\":\"x\"}"), stored.get("v"));
+            service.deleteTable("Users", "eu-west-1");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem          | {"TableName":"Users","Key":{"userId":PK}}
+            Query            | {"TableName":"Users","KeyConditionExpression":"userId = :u","FilterExpression":"v = :v","ExpressionAttributeValues":{":u":PK,":v":X}}
+            Query            | {"TableName":"Users","KeyConditions":{"userId":{"ComparisonOperator":"EQ","AttributeValueList":[PK]}},"QueryFilter":{"v":{"ComparisonOperator":"EQ","AttributeValueList":[X]}}}
+            Scan             | {"TableName":"Users","FilterExpression":"v = :v","ExpressionAttributeValues":{":v":X}}
+            Scan             | {"TableName":"Users","ScanFilter":{"v":{"ComparisonOperator":"EQ","AttributeValueList":[X]}}}
+            BatchGetItem     | {"RequestItems":{"Users":{"Keys":[{"userId":PK}]}}}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Users","Key":{"userId":PK}}}]}
+            ExecuteStatement | {"Statement":"SELECT * FROM Users WHERE userId = ?","Parameters":[PK]}
+            DeleteItem       | {"TableName":"Users","Key":{"userId":PK},"ConditionExpression":"v = :v","ExpressionAttributeValues":{":v":X},"ReturnValues":"ALL_OLD"}
+            """)
+    void findsTheItemByAValueWithUnknownAndNullMembers(String action, String request) throws Exception {
+        for (String member : UNKNOWN_MEMBERS) {
+            createTableWithV();
+
+            Response response = handler.handle(action, withMember(request, member), "eu-west-1");
+
+            assertEquals(200, response.getStatus());
+            assertTrue(mapper.writeValueAsString(response.getEntity()).contains("\"v\":{\"S\":\"x\"}"));
+            service.deleteTable("Users", "eu-west-1");
+        }
+    }
+
+    private static final List<String> UNKNOWN_MEMBERS = List.of("\"Foo\":\"y\"", "\"N\":null", "\"Foo\":null");
+
+    private void createTableWithV() throws Exception {
+        createUsersTable("eu-west-1");
+        service.putItem("Users", json("{\"userId\":{\"S\":\"u1\"},\"v\":{\"S\":\"x\"}}"), "eu-west-1");
+    }
+
+    private JsonNode withMember(String request, String member) throws Exception {
+        return json(request.replace("PK", "{\"S\":\"u1\"," + member + "}").replace("X", "{\"S\":\"x\"," + member + "}"));
     }
 
     private static String nameOfBytes(int bytes) {
@@ -3795,6 +4040,7 @@ class NativeDynamoDbJsonHandlerTest {
             UpdateItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"UpdateExpression":"SET t = :t","ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":t":{"S":"y"},":deep":"DEEP"}}
             PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP"}}
             DeleteItem | {"TableName":"Users","Key":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP"}}
+            PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"ConditionExpression":"#d = :deep OR #d = :x","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":deep":"DEEP",":x":{"S":"y","Foo":"z"}}}
             PutItem    | {"TableName":"Users","Item":{"userId":{"S":"u1"}},"Expected":{"d":{"Value":"DEEP"}}}
             """)
     void aConditionValueWithALeafAtLevel33IsEvaluated(String operation, String request) throws Exception {
@@ -3856,16 +4102,13 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @Test
-    void transactWriteItemsRejectsAnUnusedValueWithALeafAtLevel34() {
+    void transactWriteItemsIgnoresTheValuesOfAnActionWithoutAnExpression() throws Exception {
         createUsersTable("eu-west-1");
         ObjectNode delete = mapper.createObjectNode();
         delete.set("Key", item("userId", "u1"));
         delete.set("ExpressionAttributeValues", mapper.createObjectNode().set(":deep", nestedMaps(33)));
 
-        AwsException ex = assertThrows(AwsException.class,
-                () -> handler.handle("TransactWriteItems", transactWrite("Delete", delete), "eu-west-1"));
-        assertEquals("Nesting Levels have exceeded supported limits: "
-                + "Attributes in the item have nested levels beyond supported limit", ex.getMessage());
+        assertEquals(200, handler.handle("TransactWriteItems", transactWrite("Delete", delete), "eu-west-1").getStatus());
     }
 
     @Test
@@ -4535,7 +4778,7 @@ class NativeDynamoDbJsonHandlerTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             PutItem    | {"TableName":"Missing","Item":{},"ReturnValues":"ALL_NEW"} | 1 validation error detected: ReturnValues can only be ALL_OLD or NONE
-            DeleteItem | {"TableName":"Missing","Key":{},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | {"TableName":"Missing","Key":{},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             DeleteItem | {"TableName":"bad!name","Key":{},"ReturnValuesOnConditionCheckFailure":"BOGUS","ReturnItemCollectionMetrics":"BOGUS","ReturnValues":"UPDATED_NEW","ReturnConsumedCapacity":"BOGUS"} | 5 validation errors detected: Value 'bad!name' at 'tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; ReturnValues can only be ALL_OLD or NONE; Value 'BOGUS' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]; Value 'BOGUS' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
             PutItem    | {"TableName":"a!","Item":{},"ReturnValuesOnConditionCheckFailure":"ALL_NEW"} | 2 validation errors detected: Value 'a!' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'ALL_NEW' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]
             """)
@@ -4584,10 +4827,10 @@ class NativeDynamoDbJsonHandlerTest {
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ConditionExpression":"d = :deep","ExpressionAttributeValues":{":deep":"DEEP"}} | ExpressionAttributeValues contains invalid value: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit for key :deep
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":"DEEP"}},"ConditionalOperator":"AND"} | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
             DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
-            DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":"DEEP"},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | 62 | {"TableName":"Missing","Key":{"pk":"DEEP"},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             PutItem    | 0  | {"TableName":"Missing","Item":{"pk":{"S":"a"},"d":{"L":[{"S":"x","Foo":"y"}]}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
             DeleteItem | 0  | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"ComparisonOperator":"IN","AttributeValueList":[{"S":"x","Foo":"y"}]}},"ReturnValues":"BOGUS"} | 1 validation error detected: Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
-            DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":{"S":"x"},"Foo":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"d":{"Value":{"S":"x"},"Foo":"DEEP"}},"ReturnValues":"BOGUS"} | 1 validation error detected: Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             PutItem    | 63 | {"TableName":"Missing","Item":{"pk":"DEEP","n":{"N":"x"}}} | The parameter cannot be converted to a numeric value: x
             DeleteItem | 63 | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ConditionExpression":"#d = :a OR #d = :b","ExpressionAttributeNames":{"#d":"d"},"ExpressionAttributeValues":{":a":"DEEP",":b":"DEEP"}} | ExpressionAttributeValues contains invalid value: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit for key :b
             UpdateItem | 0  | {"TableName":"","AttributeUpdates":{"b":{"Action":"BOGUS2"},"a":{"Action":"BOGUS"}},"Expected":{"k":{"ComparisonOperator":"BOGUS2"},"i":{"ComparisonOperator":"BOGUS"}},"ReturnValues":"BOGUS","ConditionalOperator":"XOR","ReturnValuesOnConditionCheckFailure":"BOGUS","ReturnConsumedCapacity":"BOGUS","ReturnItemCollectionMetrics":"BOGUS"} | 10 validation errors detected: Value 'BOGUS' at 'expected.i.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]; Value 'BOGUS2' at 'expected.k.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Value '' at 'tableName' failed to satisfy constraint: Member must have length greater than or equal to 1; Value 'BOGUS' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]; Value 'XOR' at 'conditionalOperator' failed to satisfy constraint: Member must satisfy enum value set: [OR, AND]; Value 'BOGUS' at 'returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]; Value 'BOGUS' at 'attributeUpdates.a.member.action' failed to satisfy constraint: Member must satisfy enum value set: [ADD, DELETE, PUT]; Value 'BOGUS2' at 'attributeUpdates.b.member.action' failed to satisfy constraint: Member must satisfy enum value set: [ADD, DELETE, PUT]; Value 'BOGUS' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
@@ -4615,6 +4858,209 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class, () -> handler.handle(operation, body, "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
         assertEquals(message, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            GetItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            GetItem | {"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}} | The parameter cannot be converted to a numeric value: abc
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}}}} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"S":"a"}}],"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}}}} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"N":"abc"}}],"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}]} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#ab","ExpressionAttributeNames":{"#ab":"b","#a":"c"}}}]} | Value provided in ExpressionAttributeNames unused in expressions: keys: {#a}
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#c","ExpressionAttributeNames":{"#a":"b"}}}]} | Invalid ProjectionExpression: An expression attribute name used in the document path is not defined; attribute name: #c
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a, a","ExpressionAttributeNames":{"#a":"b"}}}]} | Invalid ProjectionExpression: Two document paths overlap with each other; must remove or rewrite one of these paths; path one: [a], path two: [a]
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"a","ExpressionAttributeNames":{"#a":"b"}}}]} | The parameter cannot be converted to a numeric value: abc
+            """)
+    void aReadRefusesAnExpressionAttributeNameItsProjectionDoesNotUse(String operation, String request,
+            String message) throws Exception {
+        assertEquals(message, expectValidationException(operation, mapper.readTree(request)).getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"#a\":\"b\"}", "{\"a\":\"b\"}", "{}"})
+    void transactGetItemsIgnoresTheNamesOfAGetWithoutAProjection(String names) throws Exception {
+        JsonNode request = mapper.readTree("""
+                {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ExpressionAttributeNames":%s}}]}
+                """.formatted(names));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("TransactGetItems", request, "eu-west-1"));
+
+        assertEquals("ResourceNotFoundException", ex.getErrorCode(), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem | {"TableName":"Missing","Item":{"n":{"L":[{"N":"x"},"DEEP"]}}} | 1 validation error detected: The parameter cannot be converted to a numeric value: x
+            PutItem | {"TableName":"Missing","Item":{"n":{"L":["DEEP",{"N":"x"}]}}} | 1 validation error detected: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"UpdateExpression":"SET a = :v","ExpressionAttributeValues":{":v":{"L":[{"M":{"":{"S":"x"}}},"DEEP"]}}} | 1 validation error detected: Empty attribute name
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a","Foo":"y"},"n":{"M":{"b":{"N":"x"},"a":{"SS":[]}}}}} | One or more parameter values were invalid: An string set  may not be empty
+            PutItem | {"TableName":"Missing","Item":{"a":{"N":"x"},"n":{"S":"x","N":"1"}}} | The parameter cannot be converted to a numeric value: x
+            PutItem | {"TableName":"Missing","Item":{"n":{"L":[{"S":"x","N":"1"},{"N":"x"}]}}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            DeleteItem | {"TableName":"Missing","Key":{"pk":{}},"ReturnValues":"UPDATED_NEW"} | ReturnValues can only be ALL_OLD or NONE
+            GetItem | {"TableName":"Missing","Key":{"pk":{"M":{"x":{}}}}} | Supplied AttributeValue is empty, must contain exactly one of the supported datatypes
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":{"S":"x","N":"1"}}} | ExpressionAttributeValues contains invalid value: Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes for key :v
+            Query | {"TableName":"Missing","KeyConditionExpression":"pk = :v","ExpressionAttributeValues":{":v":{}}} | ExpressionAttributeValues contains invalid value: Supplied AttributeValue is empty, must contain exactly one of the supported datatypes for key :v
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"n":{"L":[{}]}}}},{}]} | Invalid Request: TransactWriteRequest should contain Delete or Put or Update request
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"L":[{"N":"abc"},"DEEP"]}},"ProjectionExpression":"a = ="}}]} | The parameter cannot be converted to a numeric value: abc
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"x","N":"1"}}}}]} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"x","N":"1"}},"ProjectionExpression":"a = ="}}]} | Invalid ProjectionExpression: Syntax error; token: "=", near: "a = ="
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"x","N":"1"}}}},{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"a = ="}}]} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"N":"abc"}},"ProjectionExpression":"#a","ExpressionAttributeNames":{"#a":null}}}]} | ExpressionAttributeNames contains invalid value: Empty attribute name for key #a
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"L":[{"N":"abc"},"DEEP"]}}}}]} | The parameter cannot be converted to a numeric value: abc
+            TransactWriteItems | {"TransactItems":[{"Delete":{"TableName":"Missing","Key":{"pk":{"S":"x","N":"1"}},"ConditionExpression":"a = ="}}]} | Invalid ConditionExpression: Syntax error; token: "=", near: "= ="
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"S":"a"}},"ConditionExpression":"a = :v","ExpressionAttributeNames":{"a":"b"},"ExpressionAttributeValues":{":v":{"N":"abc"}}}}]} | The parameter cannot be converted to a numeric value: abc
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"N":"abc"}},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":null}}}]} | ExpressionAttributeValues contains invalid value: The supplied Item contains a null AttributeValue for key :v
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"S":"a"}},"ExpressionAttributeValues":{":v":null}}},{}]} | Invalid Request: TransactWriteRequest should contain Delete or Put or Update request
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"N":"abc"}},"ConditionExpression":"a = ="}},{"Put":{"TableName":"Missing","Item":{"pk":{"S":"a"}},"ExpressionAttributeNames":{"#a":null}}}]} | Invalid ConditionExpression: Syntax error; token: "=", near: "= ="
+            TransactGetItems | {"TransactItems":[{"Get":{"TableName":"Missing","Key":{"pk":{"S":"a"}},"ProjectionExpression":"#a","ExpressionAttributeNames":{"#a":null}}},{"Get":{"TableName":"a!","Key":{"pk":{"S":"a"}}}}]} | 2 validation errors detected: Value 'a!' at 'transactItems.2.member.get.tableName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'a!' at 'transactItems.2.member.get.tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"S":"a"}},"ExpressionAttributeNames":{"#a":null}}},{"Put":{"TableName":"a!","Item":{"pk":{"S":"b"}}}}]} | 2 validation errors detected: Value 'a!' at 'transactItems.2.member.put.tableName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'a!' at 'transactItems.2.member.put.tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+
+            TransactWriteItems | {"TransactItems":[{"Put":{"TableName":"Missing","Item":{"pk":{"S":"a"}},"ExpressionAttributeValues":{":v":{"S":"x","N":"1"}}}},{"Put":{"TableName":"a!","Item":{"pk":{"S":"b"}}}}]} | 2 validation errors detected: Value 'a!' at 'transactItems.2.member.put.tableName' failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'a!' at 'transactItems.2.member.put.tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"b":{"N":"x"},"a":{"SS":[]},"c":{"S":"x","Foo":"y"}}]}}} | One or more parameter values were invalid: An string set  may not be empty
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"L":["DEEP",{"N":"abc"}]}}]}}} | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{"M":{"":{"S":"a"}}}}]}}} | Empty attribute name
+            BatchGetItem | {"RequestItems":{"Missing":{"Keys":[{"pk":{}}]}}} | Supplied AttributeValue is empty, must contain exactly one of the supported datatypes
+            Query | {"TableName":"Missing","KeyConditionExpression":"pk = :v","ExpressionAttributeValues":{":v":{"S":"a"}},"ExclusiveStartKey":{"pk":{"M":{"b":{"N":"x"},"a":{"SS":[]}},"Foo":"y"}}} | The provided starting key is invalid: One or more parameter values were invalid: An string set  may not be empty
+            Query | {"TableName":"Missing","KeyConditionExpression":"pk = :v","ExpressionAttributeValues":{":v":{"S":"a"}},"ExclusiveStartKey":{"pk":{"L":["DEEP",{"N":"abc"}]}}} | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
+            Query | {"TableName":"Missing","KeyConditionExpression":"pk = :v","ExpressionAttributeValues":{":v":{"S":"a"}},"ExclusiveStartKey":{"pk":{}}} | The provided starting key is invalid: Supplied AttributeValue is empty, must contain exactly one of the supported datatypes
+            Query | {"TableName":"Missing","KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"SS":[]}]}},"ExclusiveStartKey":{"pk":{"N":"abc"},"z":{"S":"x","Foo":"y"}}} | The parameter cannot be converted to a numeric value: abc
+            Query | {"TableName":"Missing","KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"a"}]}},"QueryFilter":{"a":{"ComparisonOperator":"EQ","AttributeValueList":[{"SS":[]}]}},"ExclusiveStartKey":{"pk":{"N":"abc"},"z":{"S":"x","Foo":"y"}}} | One or more parameter values were invalid: An string set  may not be empty
+            Query | {"TableName":"Missing","KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"SS":[]}]}},"ExclusiveStartKey":{"pk":{"N":"abc"}}} | One or more parameter values were invalid: An string set  may not be empty
+            Query | {"TableName":"Missing","KeyConditionExpression":"pk = =","ExpressionAttributeValues":{":v":{"S":"a"}},"ExclusiveStartKey":{"pk":{"N":"abc"}}} | Invalid KeyConditionExpression: Syntax error; token: "=", near: "= ="
+            Scan | {"TableName":"Missing","ExclusiveStartKey":{"":{"S":"a"},"z":{"S":"x","Foo":"y"}}} | The provided starting key is invalid: Empty attribute name
+            Scan | {"TableName":"Missing","Segment":5,"TotalSegments":5,"ExclusiveStartKey":{"pk":{"N":"abc"},"z":{"S":"x","Foo":"y"}}} | The parameter cannot be converted to a numeric value: abc
+            Scan | {"TableName":"Missing","Segment":5,"TotalSegments":5,"ExclusiveStartKey":{"pk":{"N":"abc"}}} | The Segment parameter is zero-based and must be less than parameter TotalSegments
+            Scan | {"TableName":"Missing","ExclusiveStartKey":{"pk":{"NS":[]},"z":{"S":"x","Foo":"y"}}} | One or more parameter values were invalid: An number set  may not be empty
+            Scan | {"TableName":"Missing","ExclusiveStartKey":{"pk":{"NULL":false},"z":{"S":"x","Foo":"y"}}} | The provided starting key is invalid: One or more parameter values were invalid: Null attribute value types must have the value of true
+            Query | {"TableName":"Missing","KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"M":{"b":{"N":"x"},"a":{"SS":[]}},"Foo":"y"}]}}} | One or more parameter values were invalid: An string set  may not be empty
+            Query | {"TableName":"Missing","KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":["DEEP"]}}} | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
+            Query | {"TableName":"Missing","KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"L":["DEEP",{"N":"abc"}]}]}}} | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
+            Scan | {"TableName":"Missing","ScanFilter":{"a":{"ComparisonOperator":"EQ","AttributeValueList":[{"M":{"b":{"N":"x"},"a":{"SS":[]}},"Foo":"y"}]}}} | One or more parameter values were invalid: An string set  may not be empty
+            Scan | {"TableName":"Missing","ScanFilter":{"a":{"ComparisonOperator":"EQ","AttributeValueList":["DEEP",{"S":"a"}]}}} | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
+            Scan | {"TableName":"Missing","ScanFilter":{"a":{"ComparisonOperator":"IN","AttributeValueList":[{"M":{"":{"S":"a"}}}]}}} | Empty attribute name
+            Query | {"TableName":"Missing","KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"N":"abc"},{"S":"x","Foo":"y"}]}},"QueryFilter":{"a":{"ComparisonOperator":"EQ","AttributeValueList":[{"SS":[]}]}}} | One or more parameter values were invalid: An string set  may not be empty
+            """)
+    void aValueIsReadFromStartToEndAndWithoutOneTypeByTheOlderValidator(String operation, String request,
+            String message) throws Exception {
+        JsonNode body = mapper.readTree(request.replace("\"DEEP\"", mapper.writeValueAsString(nestedMaps(33))));
+
+        assertEquals(message, expectValidationException(operation, body).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"X","Exists":true,"Value":{"S":"x"}}}} | 1 validation error detected: One or more parameter values were invalid: Exists and ComparisonOperator cannot be used together for Attribute: a
+            DeleteItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"X","Value":{"S":"x"},"AttributeValueList":[{"S":"x"}]}}} | 1 validation error detected: One or more parameter values were invalid: Value and AttributeValueList cannot be used together for Attribute: a
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"Exists":false,"AttributeValueList":[{"S":"x"}]}}} | 1 validation error detected: One or more parameter values were invalid: AttributeValueList can only be used with a ComparisonOperator for Attribute: a
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"X","Value":{"N":"abc"}}}} | 1 validation error detected: The parameter cannot be converted to a numeric value: abc
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"X","AttributeValueList":[{"S":"x"},{"S":"y"}]}}} | 1 validation error detected: Value 'X' at 'expected.a.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"x"},{"N":"1"}]}}} | 1 validation error detected: One or more parameter values were invalid: Invalid number of argument(s) for the EQ ComparisonOperator
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"IN","AttributeValueList":[{"SS":["a"]},{"S":"x"}]}}} | 1 validation error detected: One or more parameter values were invalid: ComparisonOperator IN is not valid for SS AttributeValue type
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"IN","AttributeValueList":[{"S":"x"},{"SS":["a"]}]}}} | 1 validation error detected: One or more parameter values were invalid: AttributeValues inside AttributeValueList must be of same type
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"BETWEEN","AttributeValueList":[{"BOOL":true},{"BOOL":false}]}}} | 1 validation error detected: One or more parameter values were invalid: ComparisonOperator BETWEEN is not valid for BOOL AttributeValue type
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"BETWEEN","AttributeValueList":[{"N":"10"},{"N":"9"}]}}} | 1 validation error detected: One or more parameter values were invalid: The BETWEEN condition was provided a range where the lower bound is greater than the upper bound
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"CONTAINS","AttributeValueList":[{"L":[]}]}}} | 1 validation error detected: One or more parameter values were invalid: ComparisonOperator CONTAINS is not valid for L AttributeValue type
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"BEGINS_WITH","AttributeValueList":[{"N":"1"}]}}} | 1 validation error detected: One or more parameter values were invalid: ComparisonOperator BEGINS_WITH is not valid for N AttributeValue type
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"Value":{"N":"abc"}},"b":{}}} | 1 validation error detected: One or more parameter values were invalid: Value must be provided when Exists is null for Attribute: b
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"Value":{"N":"abc"}},"b":{"Exists":true}}} | 1 validation error detected: One or more parameter values were invalid: Value must be provided when Exists is true for Attribute: b
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"Value":{"N":"abc"}},"b":{"Exists":false,"Value":{"S":"x"}}}} | 1 validation error detected: One or more parameter values were invalid: Value cannot be used when Exists is false for Attribute: b
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"Value":{"N":"abc"}},"b":{"ComparisonOperator":"EQ"}}} | 1 validation error detected: One or more parameter values were invalid: Value or AttributeValueList must be used with ComparisonOperator: EQ for Attribute: b
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"a":{"Value":{"N":"abc"}},"b":null}} | The parameter cannot be converted to a numeric value: abc
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"AttributeUpdates":{"a":{"Action":"X","Value":{"N":"abc"}}}} | 1 validation error detected: Value 'X' at 'attributeUpdates.a.member.action' failed to satisfy constraint: Member must satisfy enum value set: [ADD, DELETE, PUT]
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"AttributeUpdates":{"a":{"Action":"ADD","Value":{"S":"x"}}}} | 1 validation error detected: One or more parameter values were invalid: ADD action is not supported for the type S
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"AttributeUpdates":{"a":{"Action":"DELETE","Value":{"N":"1"}}}} | 1 validation error detected: One or more parameter values were invalid: DELETE action with value is not supported for the type N
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"AttributeUpdates":{"a":{}},"Expected":{"a":{"Exists":false}},"ConditionalOperator":"AND"} | 1 validation error detected: One or more parameter values were invalid: Only DELETE action is allowed when no attribute value is specified
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"Expected":{"a":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"x"},{"S":"y"}]}},"ConditionalOperator":"AND"} | 1 validation error detected: ConditionalOperator can only be used when Filter or Expected has two or more elements
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a","Foo":"y"}},"Expected":{"a":{"ComparisonOperator":"X","Value":{"N":"abc"}}}} | 1 validation error detected: Value 'X' at 'expected.a.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a","Foo":"y"}},"Expected":{"a":{"ComparisonOperator":"IN","AttributeValueList":[{"S":"x"},{"SS":["a"]}]}}} | One or more parameter values were invalid: ComparisonOperator IN is not valid for SS AttributeValue type
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a","Foo":"y"}},"Expected":{"a":{"ComparisonOperator":"BETWEEN","AttributeValueList":[{"N":"10"},{"N":"9"}]}}} | The BETWEEN condition was provided a range where the lower bound is greater than the upper bound
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a","Foo":"y"}},"Expected":{"a":{"Value":{"N":"abc"}},"b":{}}} | The parameter cannot be converted to a numeric value: abc
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a","Foo":"y"}},"Expected":{"b":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"x"},{"S":"y"}]},"a":{"Value":{"N":"abc"}}}} | The parameter cannot be converted to a numeric value: abc
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a","Foo":"y"}},"Expected":{"a":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"x"},{"S":"y"}]}},"AttributeUpdates":{"a":null}} | Supplied AttributeValueUpdate is empty, must contain one of the supported actions: a is null
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a","Foo":"y"}},"AttributeUpdates":{"a":{"Action":"ADD","Value":{"S":"x"}},"b":{"Value":{"N":"abc"}}}} | One or more parameter values were invalid: ADD action is not supported for the type S
+            DeleteItem | {"TableName":"Missing","Key":{"pk":{"S":"a","Foo":"y"}},"ConditionalOperator":"AND","Expected":{"a":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"x"},{"S":"y"}]}}} | One or more parameter values were invalid: Invalid number of argument(s) for the EQ ComparisonOperator
+            DeleteItem | {"TableName":"Missing","Key":{"pk":{"S":"a","Foo":"y"}},"ConditionalOperator":"AND","Expected":{"a":{"Value":{"S":"x"}}}} | ConditionalOperator can only be used when Filter or Expected has two or more elements
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a","Foo":"y"}},"ConditionalOperator":"Y","Expected":{"a":{"ComparisonOperator":"X","Value":{"S":"x"}}}} | 2 validation errors detected: Value 'Y' at 'conditionalOperator' failed to satisfy constraint: Member must satisfy enum value set: [OR, AND]; Value 'X' at 'expected.a.member.comparisonOperator' failed to satisfy constraint: Member must satisfy enum value set: [IN, NULL, BETWEEN, LT, NOT_CONTAINS, EQ, GT, NOT_NULL, NE, LE, BEGINS_WITH, GE, CONTAINS]
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"x"},{"S":"y"}]}}} | 1 validation error detected: Empty attribute name
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"AttributeUpdates":{"":{"Action":"X","Value":{"S":"x"}}}} | 1 validation error detected: Empty attribute name
+            UpdateItem | {"TableName":"Missing","Key":{"pk":{"S":"a"}},"AttributeUpdates":{"n":{"Value":{"M":{"b":{"N":"x"},"a":{"SS":[]}}}}}} | 1 validation error detected: One or more parameter values were invalid: An string set  may not be empty
+            PutItem | {"TableName":"Missing","Item":{"pk":{"S":"a"}},"Expected":{"n":{"Value":{"M":{"b":{"N":"x"},"a":{"SS":[]}}}}}} | 1 validation error detected: One or more parameter values were invalid: An string set  may not be empty
+            """)
+    void anItemWriteChecksExpectedAndAttributeUpdatesBeforeTheTable(String operation, String request,
+            String message) throws Exception {
+        assertEquals(message, expectValidationException(operation, mapper.readTree(request)).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', nullValues = "none", textBlock = """
+            {"L":[{"S":"a"}]} | ADD    | {"L":[{"N":"1"},{"S":"a"}]} | {"L":[{"S":"a"},{"N":"1"},{"S":"a"}]}
+            {"L":[{"S":"a"}]} | ADD    | {"L":[]}                    | {"L":[{"S":"a"}]}
+            none              | ADD    | {"L":[{"N":"1"}]}           | {"L":[{"N":"1"}]}
+            none              | ADD    | {"L":[]}                    | {"L":[]}
+            {"N":"5"}         | ADD    | {"N":"1"}                   | {"N":"6"}
+            {"SS":["a"]}      | DELETE | {"SS":["b"]}                | {"SS":["a"]}
+            """)
+    void aLegacyUpdateAddsToAListAndToAValueOfItsType(String stored, String action, String value, String result)
+            throws Exception {
+        createUsersTable("eu-west-1");
+
+        updateStored(stored, "{\"v\":{\"Action\":\"" + action + "\",\"Value\":" + value + "}}");
+
+        JsonNode item = ((JsonNode) handler.handle("GetItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}}}
+                """), "eu-west-1").getEntity()).get("Item");
+        assertEquals(mapper.readTree(result), item.get("v"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"S":"a"}         | {"v":{"Action":"ADD","Value":{"N":"1"}}}       | Type mismatch for attribute to update
+            {"M":{}}          | {"v":{"Action":"ADD","Value":{"L":[]}}}        | Type mismatch for attribute to update
+            {"L":[{"S":"a"}]} | {"v":{"Action":"ADD","Value":{"SS":["a"]}}}    | Type mismatch for attribute to update
+            {"NS":["1"]}      | {"v":{"Action":"DELETE","Value":{"SS":["a"]}}} | Type mismatch for attribute to update
+            {"S":"a"}         | {"v":{"Action":"ADD","Value":{"N":"1"}},"userId":{"Value":{"S":"u2"}}} | One or more parameter values were invalid: Cannot update attribute userId. This attribute is part of the key
+            {"S":"a"}         | {"userId":{"Value":{"S":"u1"}}}                | One or more parameter values were invalid: Cannot update attribute userId. This attribute is part of the key
+            {"S":"a"}         | {"userId":{"Action":"ADD","Value":{"N":"1"}}}  | One or more parameter values were invalid: Cannot update attribute userId. This attribute is part of the key
+            """)
+    void aLegacyUpdateRefusesAnotherTypeAndTheKey(String stored, String updates, String message) throws Exception {
+        createUsersTable("eu-west-1");
+
+        AwsException ex = assertThrows(AwsException.class, () -> updateStored(stored, updates));
+
+        assertEquals(message, ex.getMessage());
+    }
+
+    private void updateStored(String stored, String updates) throws Exception {
+        if (stored != null) {
+            handler.handle("PutItem", mapper.readTree(
+                    "{\"TableName\":\"Users\",\"Item\":{\"userId\":{\"S\":\"u1\"},\"v\":" + stored + "}}"), "eu-west-1");
+        }
+        handler.handle("UpdateItem", mapper.readTree("{\"TableName\":\"Users\",\"Key\":{\"userId\":{\"S\":\"u1\"}},"
+                + "\"AttributeUpdates\":" + updates + "}"), "eu-west-1");
+    }
+
+    @Test
+    void anItemWriteReadsANullMemberOfALegacyEntryAsAnAbsentOne() throws Exception {
+        createUsersTable("eu-west-1");
+        handler.handle("UpdateItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}},
+                 "AttributeUpdates":{"a":{"Action":null,"Value":{"S":"x"}}}}
+                """), "eu-west-1");
+
+        Response response = handler.handle("UpdateItem", mapper.readTree("""
+                {"TableName":"Users","Key":{"userId":{"S":"u1"}},"ReturnValues":"ALL_OLD",
+                 "Expected":{"a":{"Exists":null,"ComparisonOperator":null,"Value":{"S":"x"}}},
+                 "AttributeUpdates":{"b":{"Action":"DELETE","Value":null}}}
+                """), "eu-west-1");
+
+        assertEquals("x", ((JsonNode) response.getEntity()).at("/Attributes/a/S").asString());
     }
 
     @ParameterizedTest
@@ -4664,7 +5110,7 @@ class NativeDynamoDbJsonHandlerTest {
             [{"ConditionCheck":{"TableName":"Missing","Key":{},"ConditionExpression":"d = :deep","ExpressionAttributeValues":{":deep":"DEEP"}}}] | ExpressionAttributeValues contains invalid value: Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit for key :deep
             [{"Put":{"TableName":"Missing","Item":{"d":"DEEP"},"ConditionExpression":"a = :n","ExpressionAttributeValues":{":n":{"N":"abc"}}}}] | ExpressionAttributeValues contains invalid value: The parameter cannot be converted to a numeric value: abc for key :n
             [{"Put":{"TableName":"Missing","Item":{},"ExpressionAttributeValues":{":deep":"DEEP"}}}] | Requested resource not found
-            [{"Put":{"TableName":"Missing","Item":{"d":"DEEP","":{"S":"x"}}}}] | Empty attribute name
+            [{"Put":{"TableName":"Missing","Item":{"":{"S":"x"},"d":"DEEP"}}}] | Empty attribute name
             [{"Put":{"TableName":"Missing","Item":{"d":"DEEP","m":{"M":{"":{"S":"x"}}}}}}] | Nesting Levels have exceeded supported limits: Attributes in the item have nested levels beyond supported limit
             [{"Put":{"TableName":"Missing","Item":{"":{"S":"x"},"d":"DEEP"},"ConditionExpression":"a = = b"}}] | Invalid ConditionExpression: Syntax error; token: "=", near: "= = b"
             [{"Put":{"TableName":"Missing","Item":{"d":"DEEP"},"ConditionExpression":"a = :v","ExpressionAttributeValues":{":v":{"M":{"":{"S":"x"}}}}}}] | ExpressionAttributeValues contains invalid value: Empty attribute name for key :v

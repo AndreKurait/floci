@@ -84,7 +84,7 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Map<String, String> storedTags(String arn) {
-        return StoredResourceArns.withEmptyValues(organizations.storedTags(arn));
+        return StoredResourceArns.withEmptyValues(organizations.storedTags(regionResolver.getAccountId(), arn));
     }
 
     /**

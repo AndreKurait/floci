@@ -7,6 +7,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.S3DestinationValidation;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bcmdataexports.model.DataQuery;
@@ -48,7 +49,9 @@ import java.util.regex.Pattern;
 public class BcmDataExportsService {
 
     private static final Logger LOG = Logger.getLogger(BcmDataExportsService.class);
-    private static final int MAX_PAGE_SIZE = 300;
+    static final int MAX_PAGE_SIZE = 300;
+    static final int MAX_TOKEN_LENGTH = 8192;
+    private static final int MAX_TAGS = 200;
 
     private static final Pattern EXPORT_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Set<String> ALLOWED_FREQUENCY = Set.of("SYNCHRONOUS");
@@ -94,6 +97,7 @@ public class BcmDataExportsService {
     /** {@code CreateExport} — creates and persists a new {@link Export}. */
     public Export createExport(Export incoming, Map<String, String> resourceTags, String region) {
         validateExport(incoming);
+        requireNoSystemTags(resourceTags);
         String accountId = regionResolver.getAccountId();
 
         if (findByName(incoming.getName()) != null) {
@@ -120,8 +124,8 @@ public class BcmDataExportsService {
 
     /**
      * The tags of the caller's export the ARN names, the {@code ResourceTags} its create gave it, read in place; empty
-     * for an ARN of another account or naming no export this service holds. Every change stores a new export record,
-     * so the copy read is of one whole set.
+     * for an ARN of another account or naming no export this service holds. Every change stores a new set of tags, so
+     * the copy read is of one whole set.
      */
     public Map<String, String> storedTags(String exportArn) {
         String account = regionResolver.getAccountId();
@@ -146,7 +150,7 @@ public class BcmDataExportsService {
     /** Returns one account-scoped page for {@code ListExports}. */
     public PaginatedResult<Export> listExports(Integer maxResults, String nextToken) {
         return Pagination.paginate(exportStore.scan(key -> true), Export::getExportArn, maxResults, nextToken,
-                MAX_PAGE_SIZE, MAX_PAGE_SIZE, 8192, "ValidationException",
+                MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
                 "ListExports:" + regionResolver.getAccountId());
     }
 
@@ -181,7 +185,7 @@ public class BcmDataExportsService {
      * "The SQL statement can be altered after an export has been created, but the table selected can't be changed", as
      * the Data Exports user guide says; the text is the one AWS's evaluation suite records.
      */
-    public Export updateExport(String exportArn, Export incoming) {
+    public synchronized Export updateExport(String exportArn, Export incoming) {
         requireNonEmpty(exportArn, "ExportArn");
         validateExport(incoming);
         Export existing = getExport(exportArn);
@@ -197,7 +201,7 @@ public class BcmDataExportsService {
      * Puts back {@code held}, the export as it was before an update, for the rollback of a stack. It is stored as it
      * was: one stored before Floci refused its table, or a change of it, would not get through {@link #updateExport}.
      */
-    public void putBack(String exportArn, Export held) {
+    public synchronized void putBack(String exportArn, Export held) {
         replace(exportArn, getExport(exportArn), held);
     }
 
@@ -216,8 +220,11 @@ public class BcmDataExportsService {
         return incoming;
     }
 
-    /** Gives the export {@code tags} and no others, as a stack does; UpdateExport takes none. */
-    public void replaceTags(String exportArn, Map<String, String> tags) {
+    /**
+     * Gives the export {@code tags} and no others, as a stack does; UpdateExport takes none. It stores a new record, so
+     * a store that refuses the write leaves the export with the tags it had, which IAM reads.
+     */
+    public synchronized void replaceTags(String exportArn, Map<String, String> tags) {
         Export existing = getExport(exportArn);
         Export tagged = new Export();
         tagged.setExportArn(existing.getExportArn());
@@ -235,7 +242,7 @@ public class BcmDataExportsService {
     }
 
     /** {@code DeleteExport} — removes an export. Idempotent. */
-    public Export deleteExport(String exportArn) {
+    public synchronized Export deleteExport(String exportArn) {
         requireNonEmpty(exportArn, "ExportArn");
         String key = exportKey(exportArn);
         Export existing = exportStore.get(key).orElse(null);
@@ -254,6 +261,54 @@ public class BcmDataExportsService {
         return existing;
     }
 
+    /** {@code TagResource} — adds the tags to the export's, replacing the value of a key it already has. */
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
+        requireNoSystemTags(tags);
+        Export export = taggedExport(resourceArn);
+        Map<String, String> next = new HashMap<>(export.getResourceTags());
+        next.putAll(tags);
+        if (SystemTags.counted(next) > MAX_TAGS) {
+            throw new AwsException("ValidationException", "An export can have at most " + MAX_TAGS + " tags.", 400);
+        }
+        replaceTags(resourceArn, next);
+    }
+
+    /** {@code UntagResource} — removes the tags with the given keys from the export. */
+    public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
+        Export export = taggedExport(resourceArn);
+        Map<String, String> next = new HashMap<>(export.getResourceTags());
+        tagKeys.forEach(next::remove);
+        replaceTags(resourceArn, next);
+    }
+
+    /** Returns one page of the export's tags, in the order of their keys. */
+    public PaginatedResult<Map.Entry<String, String>> listTagsForResource(String resourceArn, Integer maxResults,
+                                                                          String nextToken) {
+        List<Map.Entry<String, String>> tags = List.copyOf(taggedExport(resourceArn).getResourceTags().entrySet());
+        return Pagination.paginate(tags, Map.Entry::getKey, maxResults, nextToken,
+                MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
+                "ListTagsForResource:" + regionResolver.getAccountId() + ":" + resourceArn);
+    }
+
+    /** "The aws: prefix is reserved for AWS use": only CloudFormation gives such tags. */
+    private static void requireNoSystemTags(Map<String, String> tags) {
+        if (tags == null) {
+            return;
+        }
+        for (String key : tags.keySet()) {
+            if (key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)) {
+                throw new AwsException("ValidationException",
+                        "Tag keys must not begin with aws:. Offending key: " + key, 400);
+            }
+        }
+    }
+
+    private Export taggedExport(String resourceArn) {
+        return exportStore.get(exportKey(resourceArn))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "Resource " + resourceArn + " not found.", 400));
+    }
+
     /** Returns one page of recorded executions for the export. */
     public PaginatedResult<ExportExecution> listExecutions(String exportArn, Integer maxResults, String nextToken) {
         requireNonEmpty(exportArn, "ExportArn");
@@ -263,7 +318,7 @@ public class BcmDataExportsService {
         }
         String prefix = exportArn + "::";
         return Pagination.paginate(executionStore.scan(key -> key.startsWith(prefix)), ExportExecution::getExecutionId,
-                maxResults, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, 8192, "ValidationException",
+                maxResults, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
                 "ListExecutions:" + regionResolver.getAccountId() + ":" + exportArn);
     }
 
@@ -375,7 +430,7 @@ public class BcmDataExportsService {
         String table = queriedTable(dq.getQueryStatement()).orElseThrow(() -> new AwsException("ValidationException",
                 "Export.DataQuery.QueryStatement must select from one table.", 400));
         // The text AWS's evaluation suite records.
-        if (!DataExportsTables.has(table)) {
+        if (!BcmDataExportsTables.has(table)) {
             throw new AwsException("ValidationException", "Table name " + table + " is invalid", 400);
         }
         validateDestination(e.getDestinationConfigurations());

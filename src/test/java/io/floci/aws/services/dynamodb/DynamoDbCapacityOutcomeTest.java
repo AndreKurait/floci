@@ -29,6 +29,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +41,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.*;
@@ -85,7 +88,7 @@ class DynamoDbCapacityOutcomeTest {
         service.putItem(TABLE, item("same", 20), REGION);
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        Future<DynamoDbService.ItemWriteResult> first = workers.submit(() -> service.putItemWithCapacity(
+        Future<DynamoDbService.ItemWriteResult> first = workers.submit(() -> service.putItem(
                 TABLE, item("same", 6000), null, null, null, REGION, "NONE", previous -> {
                     entered.countDown();
                     try {
@@ -100,7 +103,7 @@ class DynamoDbCapacityOutcomeTest {
             assertTrue(entered.await(2, TimeUnit.SECONDS));
             Future<DynamoDbService.ItemWriteResult> second = workers.submit(() -> {
                 secondThread.set(Thread.currentThread());
-                return service.putItemWithCapacity(TABLE, item("same", 20), null, null, null,
+                return service.putItem(TABLE, item("same", 20), null, null, null,
                         REGION, "NONE", null);
             });
             awaitBlockedOrDone(secondThread, second);
@@ -110,9 +113,10 @@ class DynamoDbCapacityOutcomeTest {
             DynamoDbService.ItemWriteResult actual = second.get(2, TimeUnit.SECONDS);
             assertEquals(item("same", 6000), actual.oldItem());
             assertEquals(6, actual.cost().table());
-            assertEquals(Map.of("focused", 6.0), actual.usage().indexWrites());
-            assertEquals(ACCOUNT, actual.usage().accountId());
-            assertEquals(table.getTableId(), actual.usage().tableId());
+            DynamoDbCapacityUsage usage = usage(actual);
+            assertEquals(Map.of("focused", 6.0), usage.indexWrites());
+            assertEquals(ACCOUNT, usage.accountId());
+            assertEquals(table.getTableId(), usage.tableId());
             assertThrows(UnsupportedOperationException.class, () -> actual.cost().gsi().put("other", 7.0));
         } finally {
             release.countDown();
@@ -126,20 +130,22 @@ class DynamoDbCapacityOutcomeTest {
         service.putItem(TABLE, existing, REGION);
         ConditionalCheckFailedException failure = assertThrows(ConditionalCheckFailedException.class, () -> {
             switch (operation) {
-                case "put" -> service.putItemWithCapacity(TABLE, item("same", 20), "attribute_not_exists(pk)",
+                case "put" -> service.putItem(TABLE, item("same", 20), "attribute_not_exists(pk)",
                         null, null, REGION, returns, null);
-                case "delete" -> service.deleteItemWithCapacity(TABLE, key("same"), "attribute_not_exists(pk)",
+                case "delete" -> service.deleteItem(TABLE, key("same"), "attribute_not_exists(pk)",
                         null, null, REGION, returns, null);
-                case "update" -> service.updateItemWithCapacity(TABLE, key("same"), null, "SET payload = :v", null,
+                case "update" -> service.updateItem(TABLE, key("same"), null, "SET payload = :v", null,
                         JSON.readTree("{\":v\":{\"S\":\"small\"}}"), "NONE", "attribute_not_exists(pk)",
-                        REGION, returns, null);
+                        REGION, returns, (Consumer<JsonNode>) null);
                 default -> throw new AssertionError(operation);
             }
         });
         assertEquals("ALL_OLD".equals(returns) ? existing : null, failure.getItem());
-        assertEquals(3, failure.capacityUsage().tableWrite());
-        assertEquals(0, failure.capacityUsage().tableRead());
-        assertTrue(failure.capacityUsage().indexWrites().isEmpty());
+        DynamoDbCapacityUsage usage = service.capacityUsage(REGION, List.of(
+                DynamoDbKeyCharge.ofFailedCondition(table, key("same"), failure.getExistingItem())));
+        assertEquals(3, usage.tableWrite());
+        assertEquals(0, usage.tableRead());
+        assertTrue(usage.indexWrites().isEmpty());
         assertEquals(existing, service.getItem(TABLE, key("same"), REGION));
         JsonNode ordinarySerialization = JSON.valueToTree(failure);
         assertFalse(ordinarySerialization.has("capacityUsage"));
@@ -151,11 +157,15 @@ class DynamoDbCapacityOutcomeTest {
         itemStore.failSecond = true;
         Map<String, List<JsonNode>> requests = Map.of(TABLE, List.of(
                 put(item("first", 20)), put(item("second", 20)), put(item("third", 20))));
-        DynamoDbService.BatchWriteResult result = service.batchWriteItemWithCapacity(requests, REGION);
-        assertSame(itemStore.failure, result.failure());
-        assertEquals(1, result.usage().size());
-        assertEquals(1, result.capacity().get(TABLE).table());
-        assertEquals(1, result.usage().getFirst().tableWrite());
+        List<DynamoDbService.ItemWriteResult> written = new ArrayList<>();
+        assertSame(itemStore.failure, assertThrows(IllegalStateException.class,
+                () -> service.batchWriteItem(requests, REGION, (named, result) -> {
+                    assertEquals(TABLE, named);
+                    written.add(result);
+                })));
+        assertEquals(1, written.size());
+        assertEquals(1, written.getFirst().cost().table());
+        assertEquals(1, usage(written.getFirst()).tableWrite());
         assertNotNull(service.getItem(TABLE, key("first"), REGION));
         assertNotNull(service.getItem(TABLE, key("second"), REGION),
                 "The failed operation's in-memory mutation is an existing non-transactional storage boundary");
@@ -220,8 +230,8 @@ class DynamoDbCapacityOutcomeTest {
 
     @Test
     void actualOwnerReReadRejectsAnEarlierTableIncarnationAndRemovedIndex() {
-        DynamoDbCapacityUsage usage = service.putItemWithCapacity(TABLE, item("same", 20), null, null, null,
-                REGION, "NONE", null).usage();
+        DynamoDbCapacityUsage usage = usage(service.putItem(TABLE, item("same", 20), null, null, null,
+                REGION, "NONE", null));
         assertTrue(service.currentCapacityOwner(usage).current());
         table.setGlobalSecondaryIndexes(List.of());
         assertTrue(service.currentCapacityOwner(usage).indexes().isEmpty());
@@ -286,8 +296,8 @@ class DynamoDbCapacityOutcomeTest {
     @ParameterizedTest
     @ValueSource(strings = {"CREATING", "DELETING", "ARCHIVING", "ARCHIVED", "INACCESSIBLE_ENCRYPTION_CREDENTIALS"})
     void unavailableTableStatesCannotOwnUsageOrRetrySnapshots(String status) {
-        DynamoDbCapacityUsage usage = service.putItemWithCapacity(TABLE, item("same", 20), null, null, null,
-                REGION, "NONE", null).usage();
+        DynamoDbCapacityUsage usage = usage(service.putItem(TABLE, item("same", 20), null, null, null,
+                REGION, "NONE", null));
         table.setTableStatus(status);
         assertFalse(service.currentCapacityOwner(usage).current());
         assertTrue(service.capacitySnapshots().isEmpty());
@@ -295,8 +305,8 @@ class DynamoDbCapacityOutcomeTest {
 
     @Test
     void anUpdatingReplacementCannotInheritAnEarlierIncarnationsUsage() {
-        DynamoDbCapacityUsage usage = service.putItemWithCapacity(TABLE, item("same", 20), null, null, null,
-                REGION, "NONE", null).usage();
+        DynamoDbCapacityUsage usage = usage(service.putItem(TABLE, item("same", 20), null, null, null,
+                REGION, "NONE", null));
         service.deleteTable(TABLE, REGION);
         assertFalse(service.currentCapacityOwner(usage).current());
         assertTrue(service.capacitySnapshots().isEmpty());
@@ -309,6 +319,10 @@ class DynamoDbCapacityOutcomeTest {
                 .map(DynamoDbService.CapacitySnapshot::tableId).toList());
     }
 
+    private DynamoDbCapacityUsage usage(DynamoDbService.ItemWriteResult result) {
+        return service.capacityUsage(REGION, result.charges());
+    }
+
     private CloudWatchMetricsService metrics(InMemoryStorage<String, MetricDatum> store) {
         return new CloudWatchMetricsService(new InMemoryStorageFactory(ACCOUNT).withStore("cwmetrics.json", store),
                 new RegionResolver(REGION, ACCOUNT));
@@ -317,7 +331,7 @@ class DynamoDbCapacityOutcomeTest {
     private NativeDynamoDbJsonHandler handler(CloudWatchMetricsService metrics) {
         publisher = new DynamoDbCapacityMetrics(service, metrics, Clock.systemUTC(),
                 mock(ScheduledExecutorService.class), true);
-        return new NativeDynamoDbJsonHandler(service, new NativeDynamoDbTableService(service, null, null),
+        return new NativeDynamoDbJsonHandler(service, new NativeDynamoDbTableService(service, null, null, null),
                 JSON, publisher);
     }
 
@@ -367,6 +381,11 @@ class DynamoDbCapacityOutcomeTest {
             Map<String, JsonNode> items = new HashMap<>(get(key).orElse(Map.of()));
             items.remove(entryKey);
             put(key, items);
+        }
+
+        @Override
+        public void keepOnlyKeys(Function<String, Map<String, JsonNode>> maps) {
+            // The items stay in this store, which the tests read and which refuses a write.
         }
     }
 }

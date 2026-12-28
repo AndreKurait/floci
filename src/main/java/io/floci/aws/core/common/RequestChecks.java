@@ -127,7 +127,8 @@ public final class RequestChecks {
                                  String accountId, StoredResourceArns stored, PassedRoleLookups roles,
                                  ContextReader conditionKeys, RequestConditionSpelling spelling) {
         return readChecks(operation, request.body(), request.form().isEmpty() ? null : request.form(),
-                request.added(), partition, region, accountId, stored, roles, conditionKeys, spelling);
+                request.added(), request.endpoint(), partition, region, accountId, stored, roles, conditionKeys,
+                spelling);
     }
 
     /** The same checks, with the request condition keys its service can resolve from stored metadata. */
@@ -140,8 +141,8 @@ public final class RequestChecks {
     public static List<Check> of(String operation, JsonNode body, String partition, String region, String accountId,
                                  StoredResourceArns stored, PassedRoleLookups roles, ContextReader conditionKeys,
                                  RequestConditionSpelling spelling) {
-        return readChecks(operation, body, null, Map.of(), partition, region, accountId, stored, roles, conditionKeys,
-                spelling);
+        return readChecks(operation, body, null, Map.of(), null, partition, region, accountId, stored, roles,
+                conditionKeys, spelling);
     }
 
     /**
@@ -161,8 +162,8 @@ public final class RequestChecks {
                                      RequestConditionSpelling spelling) {
         Map<String, String> form = parameters == null ? Map.of()
                 : IamConditionContextResolver.firstValues(parameters);
-        return readChecks(operation, null, form, Map.of(), partition, region, accountId, stored, roles, conditionKeys,
-                spelling);
+        return readChecks(operation, null, form, Map.of(), null, partition, region, accountId, stored, roles,
+                conditionKeys, spelling);
     }
 
     /**
@@ -194,12 +195,13 @@ public final class RequestChecks {
      * service acts as a role of this account.
      */
     private static List<Check> readChecks(String operation, JsonNode body, Map<String, String> form,
-                                          Map<String, String> added, String partition, String region, String accountId,
-                                          StoredResourceArns stored, PassedRoleLookups roles,
-                                          ContextReader conditionKeys, RequestConditionSpelling spelling) {
+                                          Map<String, String> added, String endpoint, String partition,
+                                          String region, String accountId, StoredResourceArns stored,
+                                          PassedRoleLookups roles, ContextReader conditionKeys,
+                                          RequestConditionSpelling spelling) {
         Objects.requireNonNull(roles);
-        return RequestScopes.callInAccount(accountId, region, () -> checksOf(operation, body, form, added, partition,
-                region, accountId, stored, roles, conditionKeys, spelling));
+        return RequestScopes.callInAccount(accountId, region, () -> checksOf(operation, body, form, added, endpoint,
+                partition, region, accountId, stored, roles, conditionKeys, spelling));
     }
 
     /**
@@ -215,20 +217,19 @@ public final class RequestChecks {
      * all of them.
      */
     private static List<Check> checksOf(String operation, JsonNode body, Map<String, String> form,
-                                        Map<String, String> added, String partition, String region, String accountId,
-                                        StoredResourceArns stored, PassedRoleLookups roles,
+                                        Map<String, String> added, String endpoint, String partition, String region,
+                                        String accountId, StoredResourceArns stored, PassedRoleLookups roles,
                                         ContextReader conditionKeys, RequestConditionSpelling spelling) {
         if (!RequestResources.reads(operation)) {
             return isTaggingApiWrite(operation) ? taggingApiWrite(operation, body) : List.of();
         }
         int colon = operation.indexOf(':');
         String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
+        SentRequest sent = (form == null ? SentRequest.json(body) : new SentRequest(null, form)).sentTo(endpoint);
         List<String> named = RequestResources.actsOnNoResource(operation) ? List.of()
-                : form == null ? RequestResources.ofBody(operation, body, partition, region, accountId, stored)
-                        : RequestResources.ofForm(operation, form, partition, region, accountId, stored);
+                : RequestResources.ofRequest(operation, sent, partition, region, accountId, stored);
         // A request naming none of its resources is checked on *, as the filter checks it.
         List<String> resources = named.isEmpty() ? List.of("*") : named;
-        SentRequest sent = form == null ? SentRequest.json(body) : new SentRequest(null, form);
         // The tags a launch takes from its template are checked as its own are.
         Optional<TagOnCreate.Tagging> tagging = form == null
                 ? TagOnCreate.ofBody(operation, body, S3ObjectActions.headersOfMembers(sent::value))
@@ -835,7 +836,7 @@ public final class RequestChecks {
     /** {@code lambda:PassNetworkConnector} on each network connector a request passes, as the filter checks it. */
     private static List<Check> passedConnectors(String operation, JsonNode body, String region) {
         return PassedNetworkConnectors.ofBody(operation, body, region).stream()
-                .map(connector -> new Check(PassedNetworkConnectors.ACTION, connector, Map.of())).toList();
+                .map(connector -> new Check(PassedNetworkConnectors.action(), connector, Map.of())).toList();
     }
 
     private static List<Check> passedRoleChecks(List<PassedRoles.PassedRole> passedRoles) {

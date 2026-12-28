@@ -34,6 +34,7 @@ import java.util.Map;
  *   {@code S3PresignedPostBucketPolicyAccountContextIntegrationTest},
  *   {@code LambdaLayerS3ReadIamIntegrationTest}, {@code DynamoDbImportIamIntegrationTest},
  *   {@code DynamoDbExportIamIntegrationTest}, {@code DynamoDbBulkOperationIamIntegrationTest},
+ *   {@code DynamoDbCrossAccountBucketIntegrationTest},
  *   {@code CodeBuildS3SourceCrossAccountIamIntegrationTest}, {@code ServiceRoleBucketOwnerIntegrationTest},
  *   {@code S3AccessPointIamOnlyIntegrationTest}, {@code TrailWithAKeyAndABucketElsewhereIntegrationTest} and
  *   {@code AccountRootAcrossAccountsEnforcementIntegrationTest}, which use another account's bucket, rely on

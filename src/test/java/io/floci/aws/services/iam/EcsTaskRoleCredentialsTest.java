@@ -422,6 +422,41 @@ class EcsTaskRoleCredentialsTest {
         assertEquals(1, sessions.scan(key -> true).size());
     }
 
+    @Test
+    void aWorkloadIssuedWithARenewalCheckKeepsItsSessionUntilItEndsWhileTheCheckRefusesTheNext() {
+        AtomicBoolean renewable = new AtomicBoolean(true);
+        Instant now = clock.instant();
+        String path = credentials.issue(ENVIRONMENT_ARN, roleArn, "000000000000", "collector", renewable::get, now)
+                .orElseThrow();
+        SessionCredential first = credentials.resolveByPath(path, now).orElseThrow();
+
+        renewable.set(false);
+        Instant nearExpiry = at(first.getExpiration().minusSeconds(60));
+        // The endpoint's lookups ask the check the workload was issued with, as its issues do.
+        assertEquals(first.getAccessKeyId(),
+                credentials.resolveByPath(path, nearExpiry).orElseThrow().getAccessKeyId());
+        assertEquals(Optional.of(path), credentials.issue(ENVIRONMENT_ARN, roleArn, "000000000000", "collector",
+                renewable::get, nearExpiry));
+        assertTrue(iamService.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isPresent());
+        Instant ended = at(first.getExpiration().plusSeconds(1));
+        assertTrue(credentials.resolveByPath(path, ended).isEmpty());
+        assertTrue(sessions.scan(key -> true).isEmpty());
+
+        renewable.set(true);
+        SessionCredential next = credentials.resolveByPath(path, ended).orElseThrow();
+        assertNotEquals(first.getAccessKeyId(), next.getAccessKeyId());
+        assertTrue(iamService.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isEmpty());
+    }
+
+    @Test
+    void aWorkloadIssuedWithoutARenewalCheckIsRenewedAsBefore() {
+        Instant now = clock.instant();
+        String path = credentials.issue(ENVIRONMENT_ARN, roleArn, "000000000000", "collector", now).orElseThrow();
+        SessionCredential first = credentials.resolveByPath(path, now).orElseThrow();
+        assertNotEquals(first.getAccessKeyId(), credentials.resolveByPath(path,
+                at(first.getExpiration().minusSeconds(60))).orElseThrow().getAccessKeyId());
+    }
+
     private Instant at(Instant now) {
         when(clock.instant()).thenReturn(now);
         return now;

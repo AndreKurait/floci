@@ -111,16 +111,17 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
                         ProvisionContext ctx) {
         Settings held = Settings.of(current);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        Set<String> managed = ctx.leavesTags(r) ? Set.of() : Ec2Tags.touched(owned, tags);
         ObjectNode snapshot = MAPPER.createObjectNode().put("accountId", ctx.accountId())
                 .put("instanceArn", held.instanceArn());
         held.clientIds().forEach(snapshot.putArray("clientIds")::add);
         held.thumbprints().forEach(snapshot.putArray("thumbprints")::add);
         snapshot.set("context", MAPPER.valueToTree(held.context()));
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), current.getTags());
+        CfnRollback.putTagSnapshot(snapshot, managed, current.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> settle(current.getArn(), desired, owned, tags));
+                () -> settle(current.getArn(), desired, managed, CfnRollback.valuesOf(tags, managed)));
     }
 
     private void restore(StackResource r, JsonNode snapshot) {

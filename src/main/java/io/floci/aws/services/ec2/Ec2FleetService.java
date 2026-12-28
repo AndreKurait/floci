@@ -569,6 +569,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 launch.blockDeviceMappings(), spot, null, launch.capacityReservationSpecification(),
                 launch.deleteInterface(), launch.shutdownBehavior(), launch.addresses());
         try {
+            ec2.recordLaunchOptions(fleet.region(), made.getInstances(), launch.settings());
             // AWS: "For instant fleet types, you can tag volumes that are attached to On-Demand Instances and Spot
             // Instances. You can also tag network interfaces for instant fleet types. For request or maintain fleet
             // types, you can only tag volumes that are attached to On-Demand Instances."
@@ -598,6 +599,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
         // The template stored them unchecked; the launch would refuse them, so the dry run does.
         Ec2Service.validateMetadataOptions(launch.metadataOptions());
         Ec2Service.requireValidLaunchDevices(launch.blockDeviceMappings());
+        launch.settings().validate();
         return launch;
     }
 
@@ -624,7 +626,8 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                 override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
                         : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
                 taken.getCapacityReservationSpecification(), template.effectiveDeleteInterfaceOnTermination(),
-                template.getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(template));
+                template.getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(template),
+                Ec2InstanceLaunchSettings.ofTemplate(template));
     }
 
     private static Ec2FleetTags launchTags(LaunchTemplateData taken, Ec2FleetTags given) {
@@ -659,6 +662,7 @@ public class Ec2FleetService implements Ec2TaggableResourceProvider {
                                List<String> securityGroupIds, Ec2FleetTags tags,
                                List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings,
                                LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification,
-                               Boolean deleteInterface, String shutdownBehavior, LaunchAddresses addresses) {
+                               Boolean deleteInterface, String shutdownBehavior, LaunchAddresses addresses,
+                               Ec2InstanceLaunchSettings settings) {
     }
 }

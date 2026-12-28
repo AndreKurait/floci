@@ -18,6 +18,7 @@ import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMap
 import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.EbsKeyUser;
+import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
@@ -987,6 +988,8 @@ public class AutoScalingReconciler {
         // launch template."
         Ec2Service.validateNewResourceTags(launchSource.volumeTags());
         Ec2Service.validateNewResourceTags(launchSource.networkInterfaceTags());
+        Ec2InstanceLaunchSettings settings = Ec2InstanceLaunchSettings.ofTemplate(launchSource.options());
+        settings.validate();
         Reservation reservation;
         try (EbsKeyUser.Scope role = launchRole(asg).enter()) {
             reservation = ec2Service.runInstances(
@@ -998,7 +1001,7 @@ public class AutoScalingReconciler {
                     launchSource.associatePublicIpAddress(), null, 0, launchZone, launchSource.metadataOptions(), null,
                     launchSource.encodedUserData() != null ? launchSource.encodedUserData()
                             : encodeLegacyUserData(launchSource.userData()),
-                    false, null, null, launchSource.blockDeviceMappings(), false, null,
+                    false, null, launchSource.tenancy(), launchSource.blockDeviceMappings(), false, null,
                     capacitySpecification, launchSource.deleteInterface(), launchSource.shutdownBehavior(),
                     launchSource.addresses());
         }
@@ -1010,6 +1013,7 @@ public class AutoScalingReconciler {
             }
         }
         try {
+            ec2Service.recordLaunchOptions(asg.getRegion(), reservation.getInstances(), settings);
             ec2Service.tagLaunch(asg.getRegion(), reservation, launchSource.volumeTags(),
                     launchSource.networkInterfaceTags());
         } catch (RuntimeException failure) {
@@ -1323,7 +1327,7 @@ public class AutoScalingReconciler {
                     // "fall back to the subnet default".
                     lc.getAssociatePublicIpAddress(),
                     launchConfigurationBlockDevices(lc), lc.getMetadataOptions(), null, null, null,
-                    LaunchAddresses.NONE);
+                    LaunchAddresses.NONE, lc.getPlacementTenancy(), launchConfigurationOptions(lc));
         }
 
         LaunchTemplate launchTemplate = resolveLaunchTemplate(asg);
@@ -1357,7 +1361,8 @@ public class AutoScalingReconciler {
                     version.getData().getBlockDeviceMappings(), version.getData().getMetadataOptions(),
                     version.getData().getCapacityReservationSpecification(),
                     version.getData().effectiveDeleteInterfaceOnTermination(),
-                    version.getData().getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(version.getData()));
+                    version.getData().getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(version.getData()),
+                    null, version.getData());
         }
 
         MixedInstancesPolicy.LaunchTemplateSpecification specification =
@@ -1397,7 +1402,8 @@ public class AutoScalingReconciler {
                         version.getData().getBlockDeviceMappings(), version.getData().getMetadataOptions(),
                     version.getData().getCapacityReservationSpecification(),
                     version.getData().effectiveDeleteInterfaceOnTermination(),
-                    version.getData().getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(version.getData()));
+                    version.getData().getInstanceInitiatedShutdownBehavior(), LaunchAddresses.of(version.getData()),
+                    null, version.getData());
             }
         }
 
@@ -1527,6 +1533,21 @@ public class AutoScalingReconciler {
         return version.getData().getInstanceType();
     }
 
+    /**
+     * The options of a launch configuration as those of launch template data. Its instances have detailed monitoring
+     * unless it says otherwise: "The default value is true (enabled)".
+     */
+    private static LaunchTemplateData launchConfigurationOptions(LaunchConfiguration lc) {
+        LaunchTemplateData options = new LaunchTemplateData();
+        options.setKernelId(lc.getKernelId());
+        options.setRamDiskId(lc.getRamDiskId());
+        options.setEbsOptimized(lc.getEbsOptimized());
+        LaunchTemplateData.Monitoring monitoring = new LaunchTemplateData.Monitoring();
+        monitoring.setEnabled(!Boolean.FALSE.equals(lc.getInstanceMonitoringEnabled()));
+        options.setMonitoring(monitoring);
+        return options;
+    }
+
     private record LaunchSource(
             String launchConfigurationName,
             String imageId,
@@ -1548,7 +1569,9 @@ public class AutoScalingReconciler {
             LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification,
             Boolean deleteInterface,
             String shutdownBehavior,
-            LaunchAddresses addresses) {}
+            LaunchAddresses addresses,
+            String tenancy,
+            LaunchTemplateData options) {}
 
     // Override for describeAutoScalingGroups with null region (all regions)
     // The service only filters by region when non-null; null means all.

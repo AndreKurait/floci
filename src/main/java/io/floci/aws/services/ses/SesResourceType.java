@@ -13,7 +13,8 @@ public enum SesResourceType implements ArnResourcePrefix {
     REPUTATION_POLICY("reputation-policy/"),
     CONTACT_LIST("contact-list/"),
     CUSTOM_VERIFICATION_EMAIL_TEMPLATE("custom-verification-email-template/"),
-    DEDICATED_IP_POOL("dedicated-ip-pool/");
+    DEDICATED_IP_POOL("dedicated-ip-pool/"),
+    MULTI_REGION_ENDPOINT("multi-region-endpoint/");
 
     private final String prefix;
 

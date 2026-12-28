@@ -1,13 +1,20 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.ResourceRecordSet;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -16,6 +23,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
@@ -24,11 +32,13 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -383,7 +393,7 @@ class CloudMapCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(cloudMap).updateNamespace("ns-1", "d2", null, "us-east-1");
-        verify(cloudMap).updateNamespace("ns-1", "d1", Namespace.DEFAULT_SOA_TTL, "us-east-1");
+        verify(cloudMap).restoreNamespace("ns-1", "d1", null, null, "us-east-1");
         verify(cloudMap).tagResource(NS_ARN, Map.of("k1", "v1"), "us-east-1");
         assertFalse(r.getAttributes().containsKey(SNAPSHOT_ATTR));
         assertEquals("ns-1", r.getPhysicalId());
@@ -395,8 +405,9 @@ class CloudMapCfnProvisionerTest {
         Namespace stored = new Namespace();
         stored.setId("ns-1");
         stored.setArn(NS_ARN);
-        stored.setSoaTtl(60);
+        stored.setSoaTtl(60L);
         when(cloudMap.getNamespace("ns-1", "us-east-1")).thenReturn(stored);
+        when(cloudMap.zoneSoaTtl("ns-1", "us-east-1")).thenReturn(Optional.of(60L));
         StackResource r = resource(PRIVATE_DNS_NAMESPACE, "Ns");
 
         provisioner.provision(r, props("""
@@ -409,7 +420,108 @@ class CloudMapCfnProvisionerTest {
 
         verify(cloudMap).createPrivateDnsNamespace("svc.internal", "vpc-1", null, null, Map.of(), "us-east-1", 60);
         verify(cloudMap).updateNamespace("ns-1", null, 90, "us-east-1");
-        verify(cloudMap).updateNamespace("ns-1", null, 60, "us-east-1");
+        verify(cloudMap).restoreNamespace("ns-1", null, 60L, 60L, "us-east-1");
+    }
+
+    @Test
+    void aRollbackLeavesTheZonesSoaTtlAloneUnlessTheFailedUpdateSetOne() throws Exception {
+        Route53Service route53 = route53();
+        CloudMapService namespaces = namespaces(route53);
+        CloudMapCfnProvisioner onZone = new CloudMapCfnProvisioner(namespaces);
+        StackResource r = resource(PRIVATE_DNS_NAMESPACE, "Ns");
+        onZone.provision(r, props("""
+                {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d1"}"""), ctx(null));
+        String id = r.getPhysicalId();
+        String zoneId = r.getAttributes().get("HostedZoneId");
+        assertEquals(Namespace.DEFAULT_SOA_TTL, soa(route53, zoneId).getTtl());
+        // As the record is in the zone of a namespace an earlier Floci created.
+        writeSoaTtl(route53, zoneId, 900);
+
+        onZone.provision(r, props("""
+                {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d2"}"""), ctx(id));
+        writeSoaTtl(route53, zoneId, 600);
+        assertTrue(onZone.rollbackUpdate(r));
+
+        assertEquals("d1", namespaces.getNamespace(id, "us-east-1").getDescription());
+        assertNull(namespaces.getNamespace(id, "us-east-1").getSoaTtl());
+        assertEquals(600, soa(route53, zoneId).getTtl());
+
+        onZone.provision(r, props("""
+                {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d1",
+                 "Properties": {"DnsProperties": {"SOA": {"TTL": 90}}}}"""), ctx(id));
+        assertEquals(90L, namespaces.getNamespace(id, "us-east-1").getSoaTtl());
+        assertEquals(90, soa(route53, zoneId).getTtl());
+        assertTrue(onZone.rollbackUpdate(r));
+
+        assertNull(namespaces.getNamespace(id, "us-east-1").getSoaTtl());
+        assertEquals(600, soa(route53, zoneId).getTtl());
+    }
+
+    @Test
+    void aCreatedNamespaceHasTheSoaTtlOfAnUpdatedOne() throws Exception {
+        Route53Service route53 = route53();
+        CloudMapCfnProvisioner onZone = new CloudMapCfnProvisioner(namespaces(route53));
+        StackResource created = resource(PUBLIC_DNS_NAMESPACE, "Created");
+        onZone.provision(created, props("""
+                {"Name": "created.example.com", "Properties": {"DnsProperties": {"SOA": {"TTL": 20}}}}"""), ctx(null));
+        StackResource updated = resource(PUBLIC_DNS_NAMESPACE, "Updated");
+        onZone.provision(updated, props("""
+                {"Name": "updated.example.com", "Properties": {"DnsProperties": {"SOA": {"TTL": 30}}}}"""), ctx(null));
+        onZone.provision(updated, props("""
+                {"Name": "updated.example.com", "Properties": {"DnsProperties": {"SOA": {"TTL": 20}}}}"""),
+                ctx(updated.getPhysicalId()));
+
+        assertEquals(20, soa(route53, created.getAttributes().get("HostedZoneId")).getTtl());
+        assertEquals(20, soa(route53, updated.getAttributes().get("HostedZoneId")).getTtl());
+    }
+
+    @Test
+    void theSnapshotOfAnEarlierUpdateLeavesTheRecordThatUpdateDidNotWrite() throws Exception {
+        Route53Service route53 = route53();
+        CloudMapService namespaces = namespaces(route53);
+        CloudMapCfnProvisioner onZone = new CloudMapCfnProvisioner(namespaces);
+        StackResource r = resource(PRIVATE_DNS_NAMESPACE, "Ns");
+        onZone.provision(r, props("""
+                {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d2",
+                 "Properties": {"DnsProperties": {"SOA": {"TTL": 90}}}}"""), ctx(null));
+        String zoneId = r.getAttributes().get("HostedZoneId");
+        writeSoaTtl(route53, zoneId, 900);
+        r.getAttributes().put(SNAPSHOT_ATTR, """
+                {"Region": "us-east-1", "Description": "d1", "SoaTtl": 60, "DnsConfig": null,
+                 "HealthCheckConfig": null, "Tags": {}}""");
+
+        assertTrue(onZone.rollbackUpdate(r));
+
+        Namespace restored = namespaces.getNamespace(r.getPhysicalId(), "us-east-1");
+        assertEquals("d1", restored.getDescription());
+        assertEquals(60L, restored.getSoaTtl());
+        assertEquals(900, soa(route53, zoneId).getTtl());
+    }
+
+    private static CloudMapService namespaces(Route53Service route53) {
+        return new CloudMapService(new InMemoryStorageFactory("000000000000"),
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), new RegionResolver("us-east-1", "000000000000"),
+                JacksonConfig.jsonMapper(), route53);
+    }
+
+    private static Route53Service route53() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.defaultAccountId()).thenReturn("000000000000");
+        EmulatorConfig.Route53ServiceConfig nameServers = mock(EmulatorConfig.Route53ServiceConfig.class);
+        when(config.services().route53()).thenReturn(nameServers);
+        return new Route53Service(new InMemoryStorageFactory("000000000000"), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(Ec2Service.class));
+    }
+
+    private static ResourceRecordSet soa(Route53Service route53, String zoneId) {
+        return route53.listResourceRecordSets(zoneId, null, null, 10).stream()
+                .filter(record -> "SOA".equals(record.getType())).findFirst().orElseThrow();
+    }
+
+    private static void writeSoaTtl(Route53Service route53, String zoneId, long ttl) {
+        ResourceRecordSet record = new ResourceRecordSet(soa(route53, zoneId));
+        record.setTtl(ttl);
+        route53.changeResourceRecordSets(zoneId, List.of(Map.of("action", "UPSERT", "rrs", record)), null);
     }
 
     @Test

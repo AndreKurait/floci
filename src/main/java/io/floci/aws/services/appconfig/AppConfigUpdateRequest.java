@@ -1,10 +1,6 @@
 package io.floci.aws.services.appconfig;
 
 import io.floci.aws.core.common.AwsException;
-import tools.jackson.core.JacksonException;
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.util.Map;
@@ -15,18 +11,6 @@ final class AppConfigUpdateRequest {
     private static final Pattern STRATEGY_ID = Pattern.compile("(?:[a-z0-9]{4,7}|AppConfig\\.[A-Za-z0-9]{9,40})");
 
     private AppConfigUpdateRequest() {
-    }
-
-    static Map<String, Object> read(ObjectMapper mapper, String body) {
-        try {
-            JsonNode document = mapper.readTree(body);
-            if (document == null || !document.isObject()) {
-                throw invalid("The request must be a JSON object");
-            }
-            return mapper.convertValue(document, new TypeReference<>() {});
-        } catch (JacksonException | IllegalArgumentException exception) {
-            throw invalid("The request must be a JSON object");
-        }
     }
 
     static void environment(Map<String, Object> request) {

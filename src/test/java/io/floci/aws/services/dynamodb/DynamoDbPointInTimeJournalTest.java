@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -74,6 +75,7 @@ class DynamoDbPointInTimeJournalTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().dynamodb().backend()).thenReturn("native");
         when(config.storage().services().dynamodb().itemLayout()).thenReturn("single-file");
+        when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
         return new DynamoDbService(factory, new RegionResolver(REGION, ACCOUNT), null, null, null, MAPPER, config);
     }
 

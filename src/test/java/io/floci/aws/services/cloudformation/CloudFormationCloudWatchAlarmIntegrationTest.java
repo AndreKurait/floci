@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.CfnTemplates.tags;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -482,5 +483,51 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
         }
         tags.keySet().removeIf(key -> key.startsWith("aws:"));
         return tags;
+    }
+
+    @Test
+    void tagsFollowTheTemplateAndKeepTheOnesAddedOutsideTheStack() {
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            stacks.add(stackName);
+            CfnStackWaits.createStack(cfn, stackName, tagged("team", "core", "stage", "dev"), "CREATE_COMPLETE");
+            assertEquals(Map.of("team", "core", "stage", "dev"), alarmTags(cloudWatch));
+            cloudWatch.tagResource(request -> request.resourceARN(alarmArn(cloudWatch))
+                    .tags(tag -> tag.key("owner").value("ops")));
+
+            CfnStackWaits.updateStack(cfn, stackName, tagged("team", "data", "tier", "1"), "UPDATE_COMPLETE");
+            assertEquals(Map.of("team", "data", "tier", "1", "owner", "ops"), alarmTags(cloudWatch));
+
+            CfnStackWaits.updateStack(cfn, stackName, ROLLBACK_TEMPLATE.formatted(stackName, 10, "", ""),
+                    "UPDATE_COMPLETE");
+            assertEquals(Map.of("owner", "ops"), alarmTags(cloudWatch));
+        }
+    }
+
+    @Test
+    void failedUpdateRestoresTheTags() {
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
+            stacks.add(stackName);
+            CfnStackWaits.createStack(cfn, stackName, tagged("team", "core", "stage", "dev"), "CREATE_COMPLETE");
+            String update = ROLLBACK_TEMPLATE.formatted(stackName, 10, ", " + tags("team", "data", "added", "yes"),
+                    CfnStackWaits.failingResourceAfter("Alarm"));
+
+            CfnStackWaits.updateStack(cfn, stackName, update, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(Map.of("team", "core", "stage", "dev"), alarmTags(cloudWatch));
+        }
+    }
+
+    private String tagged(String key, String value, String otherKey, String otherValue) {
+        return ROLLBACK_TEMPLATE.formatted(stackName, 10, ", " + tags(key, value, otherKey, otherValue), "");
+    }
+
+    private String alarmArn(CloudWatchClient cloudWatch) {
+        return cloudWatch.describeAlarms(request -> request.alarmNames(stackName)).metricAlarms().getFirst().alarmArn();
+    }
+
+    private Map<String, String> alarmTags(CloudWatchClient cloudWatch) {
+        return tagsOf(cloudWatch, alarmArn(cloudWatch));
     }
 }

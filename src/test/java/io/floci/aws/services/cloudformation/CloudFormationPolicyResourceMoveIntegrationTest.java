@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -20,9 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A stack update that moves a topic, a queue, a bucket and a role's inline policy from one policy resource to a new
- * one writes the new policy first and deletes the old resource after. The delete must leave what the new resource
- * wrote, a Deny included, and a policy resource that is simply removed must still take its own policy off.
+ * A stack update that moves a topic, a queue and a role's inline policy from one policy resource to a new one writes
+ * the new policy first and deletes the old resource after. The delete must leave what the new resource wrote, a Deny
+ * included, and a policy resource that is simply removed must still take its own policy off. A bucket cannot move so:
+ * it identifies its policy, and a stack holds one entity under one logical ID.
  */
 @QuarkusTest
 class CloudFormationPolicyResourceMoveIntegrationTest {
@@ -54,7 +56,7 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
                 "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
                   "Sid": "%2$s", "Effect": "%3$s", "Principal": "*",
                   "Action": "sqs:SendMessage", "Resource": {"Fn::GetAtt": ["Queue", "Arn"]}}]}}},
-              "%1$sBucketPolicy": {"Type": "AWS::S3::BucketPolicy", "Properties": {
+              "BucketPolicy": {"Type": "AWS::S3::BucketPolicy", "Properties": {
                 "Bucket": {"Ref": "Bucket"},
                 "PolicyDocument": {"Version": "2012-10-17", "Statement": [{
                   "Sid": "%2$s", "Effect": "%3$s", "Principal": {"AWS": "arn:aws:iam::000000000000:root"},
@@ -119,21 +121,24 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
         assertThrows(NoSuchEntityException.class, () -> rolePolicy());
     }
 
+    /** The bucket identifies the policy, so the stack holds it for the old resource until the update ends. */
     @Test
-    void replacingABucketPolicyWhileAnotherResourceTakesItsBucketOverLeavesThatPolicy() {
+    void anotherResourceDoesNotTakeTheBucketOfAReplacedBucketPolicy() {
         String bucketOne = stack.name() + "-b1";
         String bucketTwo = stack.name() + "-b2";
-        stack.create(twoBuckets(bucketPolicyResource("Policy", "BucketOne", bucketOne, "AllowOld", "Allow")));
+        Stack created = stack.create(
+                twoBuckets(bucketPolicyResource("Policy", "BucketOne", bucketOne, "AllowOld", "Allow")));
         assertTrue(bucketPolicy(bucketOne).contains("AllowOld"), bucketPolicy(bucketOne));
 
         stack.update(twoBuckets(bucketPolicyResource("Policy", "BucketTwo", bucketTwo, "AllowOld", "Allow")
-                + bucketPolicyResource("Taker", "BucketOne", bucketOne, "DenyNew", "Deny")), "UPDATE_COMPLETE");
+                + bucketPolicyResource("Taker", "BucketOne", bucketOne, "DenyNew", "Deny")),
+                "UPDATE_ROLLBACK_COMPLETE");
 
-        // Guards the bucket the other resource took over: whatever cleanup a replaced policy gets, it must leave the
-        // policy that resource wrote to that bucket in the same update.
-        assertTrue(bucketPolicy(bucketOne).contains("DenyNew"), bucketPolicy(bucketOne));
-        assertFalse(bucketPolicy(bucketOne).contains("AllowOld"), bucketPolicy(bucketOne));
-        assertTrue(bucketPolicy(bucketTwo).contains("AllowOld"), bucketPolicy(bucketTwo));
+        assertEquals(bucketOne + " already exists in stack " + created.stackId(),
+                CfnStackWaits.failedResourceReason(stack.name()));
+        assertTrue(bucketPolicy(bucketOne).contains("AllowOld"), bucketPolicy(bucketOne));
+        assertFalse(bucketPolicy(bucketOne).contains("DenyNew"), bucketPolicy(bucketOne));
+        assertEquals(404, assertThrows(S3Exception.class, () -> bucketPolicy(bucketTwo)).statusCode());
     }
 
     private String twoBuckets(String policies) {
@@ -175,7 +180,8 @@ class CloudFormationPolicyResourceMoveIntegrationTest {
         stack.update(template("New", "DenyNew", "Deny"), "UPDATE_COMPLETE");
 
         // Catches: deleting the old policy resource after the new one wrote its policy took that policy off
-        // again, so the Deny the update added was gone from the topic, the queue, the bucket and the role.
+        // again, so the Deny the update added was gone from the topic, the queue and the role. The bucket's
+        // policy keeps its logical ID, as another one may not take its bucket.
         for (String policy : new String[] {topicPolicy(topicArn), queuePolicy(queueUrl), bucketPolicy(bucket),
                 rolePolicy()}) {
             assertTrue(policy.contains("DenyNew"), policy);

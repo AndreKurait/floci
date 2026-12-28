@@ -4,6 +4,9 @@ ACMPCACertificateAuthorityActivation	both	acm-pca-authorities.certificates	an au
 ACMPCACertificateAuthorityActivation	both	acm-pca-authorities.csrPem	an authority has a key and certificates of its own
 Accelerator	ba	globalaccelerator-accelerators.IpSets[].IpAddresses[]	each accelerator gets IPv6 addresses of its own
 AgentCoreHarness	both	bedrock-agentcore-harnesses.versions	an update gives a harness its next version and keeps the former ones
+AmplifyApp	ba	amplify-apps.customHeaders	AWS's published handler sends only what the template has, so what it drops stays
+AmplifyApp	ba	amplify-apps.enableBranchAutoDeletion	AWS's published handler sends only what the template has, so what it drops stays
+AmplifyBranch	ba	amplify-branches.framework	AWS's published handler sends only what the template has, so what it drops stays
 ApiGatewayV2Api	ba	apigatewayv2-apis.corsConfiguration	open: no AWS page says what dropping it does
 ApiGatewayV2Api	ba	apigatewayv2-apis.description	open: no AWS page says what dropping it does
 ApiGatewayV2Api	ba	apigatewayv2-apis.disableExecuteApiEndpoint	open: no AWS page says what dropping it does
@@ -64,12 +67,10 @@ ECSCapacityProvider	both	ecs-capacity-providers.updateStatus	the status names th
 EMRServerlessApplication	ba	emr-serverless-applications.autoStopConfiguration	open: no AWS page says what dropping it does
 EMRServerlessApplication	ba	emr-serverless-applications.maximumCapacity	open: no AWS page says what dropping it does
 Ec2CapacityReservation	both	ec2-capacity-reservations.creationParameters	the create request, which a repeated ClientToken is compared with
-Ec2CapacityReservation	both	ec2-capacity-reservations.requestParameters	the create request, which a repeated ClientToken is compared with
 EksClusterAuto	ba	eks-access-entries	open: no AWS page says what turning Auto Mode off does to the node role's entry
 EksClusterOneWay	ab	eks-clusters.k3sVersion	an update changes the version a cluster reports, not the one its node runs
 ElastiCacheCacheCluster	both	elasticache-redis-clusters	gap: a cache cluster is not changed in place, which the documentation says
 ElastiCacheReplicationGroup	both	elasticache-groups.description	gap: not taken by ModifyReplicationGroup, which the documentation says
-ElastiCacheUser	ab	elasticache-users	the account's default user, made by the first use of the service
 EventInvoke	ba	lambda-event-invoke-configs	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.functionResponseTypes	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.parallelizationFactor	the default is written instead of none
@@ -106,6 +107,7 @@ Hook	ba	autoscaling-lifecycle-hooks.notificationMetadata	open: no AWS page says 
 Hook	ba	autoscaling-lifecycle-hooks.notificationTargetArn	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.roleArn	open: no AWS page says what dropping it does
 IAMServerCertificate	both	iam-server-certificates.formerArns	Floci keeps the ARNs that a certificate had
+Instance	ba	ec2-instances.placement.tenancy	no AWS page says what an instance whose tenancy is no longer declared becomes, so it stays where it is
 InstanceConnectEndpoint	both	ec2-instance-connect-endpoints.creationTags[]	what the endpoint was created with
 IoTAuthorizer	ba	iot-authorizers.enableCachingForHttp	open: no AWS page says what dropping it does
 IoTPolicy	both	iot-policies.versions	the previous version stays
@@ -156,8 +158,6 @@ RDSEventSubscription	ba	rds-event-subscriptions.sourceType	open: no AWS page say
 RDSIntegration	ba	rds-integrations.Description	open: no AWS page says what dropping it does
 RedshiftClusterParameterGroup	ba	redshift-events	the event of the change
 ResolverConfig	both	route53resolver-resolver-configs	the VPC whose rules are on again stays a configured one
-RestApi	ba	apigateway-apis.apiKeySource	open: no AWS page says what dropping it does
-RestApi	ba	apigateway-apis.binaryMediaTypes	open: no AWS page says what dropping it does
 RestApi	ba	apigateway-apis.disableExecuteApiEndpoint	open: no AWS page says what dropping it does
 RestApi	ba	apigateway-apis.endpointAccessMode	open: no AWS page says what dropping it does
 RestApi	ba	apigateway-apis.securityPolicy	open: no AWS page says what dropping it does
@@ -192,9 +192,12 @@ SecurityHubHub	ab	securityhub-state	the settings of the account, made by the fir
 SecurityHubHub	ba	securityhub-state.autoEnableControls	open: no AWS page says what dropping it does
 SecurityHubHub	ba	securityhub-state.controlFindingGenerator	open: no AWS page says what dropping it does
 SecurityHubStandard	ab	securityhub-state	the settings of the account, made by the first use of the service
+Service	ba	ecs-services.enableExecuteCommand	an update that does not name it keeps the stored value, as measured on AWS
+Service	ba	ecs-services.healthCheckGracePeriodSeconds	an update that does not name it keeps the stored value, as measured on AWS
 Service	ba	ecs-services.loadBalancers	AWS removes load balancers only through an empty list
 Service	ba	ecs-services.unparsed	open: no AWS page says what dropping Monitoring, GatewayConnectors or VpcLatticeConfigurations does, and AWS removes volume configurations only through an empty list
 ServiceDiscoveryPublicDnsNamespace	ba	cloudmap-namespaces.soaTtl	open: no AWS page says what dropping it does
+ServiceDiscoveryPublicDnsNamespace	ba	route53-records[].ttl	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterEnabled	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterSize	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterStatus	the status follows the cache cluster, which stays
@@ -217,7 +220,8 @@ TransferServer	ba	transfer-servers.settings	open: no AWS page says what dropping
 UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent
 VerifiedPermissionsPolicyStore	ba	verifiedpermissions-policy-stores.description	taken away by an empty one
 Volume	both	ec2-volume-modifications	EC2 keeps the last modification of a volume
-Volume	both	ec2-volumes.requestParameters[]	what the volume was created with
+Volume	both	ec2-volumes.creationParameters[]	the create request, which a repeated ClientToken is compared with
+Volume	both	ec2-volumes.creationTags	the tags of the create request, which a repeated ClientToken is compared with
 VpcOrigin	ab	ec2-security-group	CloudFront's own group stays in the VPC the first of its VPC origins made it in
 VpcOrigin	ab	iam-roles	the service-linked role the account's first VPC origin made stays
 VpcPeeringConnection	both	ec2-vpc-peering-connections.tags[]	what the connection was created with; its tags are in the tag store

@@ -93,7 +93,7 @@ class AppConfigServiceUpdateIsolationTest {
                 Map.of("Name", "settings", "LocationUri", "hosted", "Type", "AWS.Freeform"));
         ConfigurationProfile before = service.getConfigurationProfile(appId, created.getId());
 
-        service.updateConfigurationProfile(appId, created.getId(),
+        service.replaceConfigurationProfile(appId, created.getId(),
                 Map.of("Name", "renamed", "Description", "Now described"));
 
         assertEquals("settings", before.getName());

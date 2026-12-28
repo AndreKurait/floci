@@ -604,6 +604,13 @@ INTERFACE_ADDRESSES = {
         "Ipv4PrefixCount", "Ipv4Prefixes", "Ipv6AddressCount", "Ipv6Addresses", "Ipv6PrefixCount", "Ipv6Prefixes",
         "PrivateIpAddress", "PrivateIpAddresses", "SecondaryPrivateIpAddressCount")},
     **by("ec2:ModifyPublicIpDnsNameOptions", "PublicIpDnsHostnameTypeSpecification")}
+# "associate an Elastic IP address and private IP address with a public Nat gateway", "assign one or more secondary private
+# IP addresses to a private NAT gateway", and their opposites. Which of them an update makes, and for which Elastic IPs,
+# depends on what the gateway has, so the stack asks for those it makes. An `AllocationId` of the request is never the
+# property of that name, which a gateway keeps for its life.
+GATEWAY_ADDRESSES = reference("amazonec2", {name: () for name in (
+    "AvailabilityZoneAddresses", "SecondaryAllocationIds", "SecondaryPrivateIpAddressCount",
+    "SecondaryPrivateIpAddresses")}) | {"open": ("AllocationIds[]",)}
 # "associate a CIDR block with a subnet", "disassociate a CIDR block from a subnet", "modify an attribute of a subnet".
 SUBNET_PARTS = {"Ipv6CidrBlock": ("ec2:AssociateSubnetCidrBlock", "ec2:DisassociateSubnetCidrBlock"),
                 **by("ec2:ModifySubnetAttribute", "PrivateDnsNameOptionsOnLaunch")}
@@ -871,6 +878,7 @@ PAGES = {
         "page": TEMPLATE.format("ec2-networkinterface"), "members": {"Groups[]": "GroupSet"}},
     ("AWS::EC2::Instance", UPDATE): INSTANCE_ATTRIBUTES | {"writes": INSTANCE_PARTS},
     ("AWS::EC2::NetworkInterface", UPDATE): INTERFACE_ATTRIBUTES | {"writes": INTERFACE_ADDRESSES},
+    ("AWS::EC2::NatGateway", UPDATE): GATEWAY_ADDRESSES,
     ("AWS::EC2::Subnet", CREATE): SUBNET_ATTRIBUTES,
     ("AWS::EC2::Subnet", UPDATE): SUBNET_ATTRIBUTES | {"writes": SUBNET_PARTS},
     ("AWS::EC2::SecurityGroup", CREATE): {"page": GROUP_RULES, "own": INBOUND, "covers": ("SecurityGroupEgress",)},
@@ -880,6 +888,13 @@ PAGES = {
         "ec2", by("ec2:ModifyTransitGatewayVpcAttachment", "Options", "SubnetIds")),
     ("AWS::EC2::TransitGatewayVpcAttachment", UPDATE): TRANSIT_GATEWAY_ATTACHMENT,
     ("AWS::EC2::TransitGatewayVpcAttachment", DELETE): TRANSIT_GATEWAY_ATTACHMENT,
+    # "Specifies whether to exclude internet gateway traffic from encryption enforcement.", InternetGatewayExclusionInput,
+    # and so on: the request has each without the "Input".
+    ("AWS::EC2::VPCEncryptionControl", UPDATE): {
+        "page": TEMPLATE.format("ec2-vpcencryptioncontrol"),
+        "reads": {f"{resource}Exclusion": f"{resource}ExclusionInput" for resource in (
+            "ApiGatewayV2", "EgressOnlyInternetGateway", "ElasticFileSystem", "GlobalAccelerator", "InternetGateway",
+            "Lambda", "NatGateway", "VirtualPrivateGateway", "VpcLattice", "VpcPeering")}},
     # CancelCapacityReservation "Cancels the specified Capacity Reservation, releases the reserved capacity"; the schema
     # lists the action that makes one too.
     ("AWS::EC2::CapacityReservation", DELETE): {

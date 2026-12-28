@@ -137,7 +137,8 @@ public class ResourcePolicyCfnProvisioner implements CfnResourceProvisioner {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("document", previous)
                     .put("claims", priorClaims);
             if (ctx.priorProperties() != null && ctx.priorProperties().has(BLOCK_PUBLIC_POLICY)) {
-                snapshot.put("blockPublic", ctx.priorEngine().resolve(ctx.priorProperties().get(BLOCK_PUBLIC_POLICY)));
+                snapshot.put("blockPublic",
+                        ctx.deployedEngine().resolve(ctx.priorProperties().get(BLOCK_PUBLIC_POLICY)));
             }
             r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         }

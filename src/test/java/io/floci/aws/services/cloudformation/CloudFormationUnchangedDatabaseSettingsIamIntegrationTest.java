@@ -1,19 +1,27 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RdsMockEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DBClusterRole;
+import software.amazon.awssdk.services.rds.model.DBInstanceRole;
 
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** As {@link CloudFormationUnchangedSettingsIamIntegrationTest}, for the databases of the RDS API. */
@@ -159,6 +167,64 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
                 allow("rds:AddRoleToDBInstance", "rds:RemoveRoleFromDBInstance")),
                 retagged.replace("role/given", "role/other"), "UPDATE_COMPLETE");
         assertEquals(List.of(false, true, false, 1), settings.get());
+        rds.close();
+    }
+
+    /**
+     * One the next update leaves stays, and an update of the roles takes it off for a caller who may do that. The
+     * rollback of that gives it back. Both need the right to pass the role, too.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Cluster | "Engine": "aurora-postgresql"
+            Instance | "Engine": "postgres", "DBInstanceClass": "db.t4g.small", "AllocatedStorage": 20
+            """)
+    void theRoleOfASkippedRollbackGoesWithTheNextUpdateOfTheRoles(String kind, String properties) {
+        String type = "AWS::RDS::DB" + kind;
+        String before = LOGIN + properties;
+        String role = ", \"AssociatedRoles\": [{\"RoleArn\": \"arn:aws:iam::" + account
+                + ":role/%s\", \"FeatureName\": \"s3Import\"}]";
+        String remove = "rds:RemoveRoleFromDB" + kind;
+        String all = allow("*");
+        String mayNotRemove = statement("Deny", remove, "*");
+        RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri);
+        Supplier<List<String>> roles = () -> "Cluster".equals(kind)
+                ? rds.describeDBClusters().dbClusters().getFirst().associatedRoles().stream()
+                        .map(DBClusterRole::roleArn).toList()
+                : rds.describeDBInstances().dbInstances().getFirst().associatedRoles().stream()
+                        .map(DBInstanceRole::roleArn).toList();
+        List<String> left = List.of("arn:aws:iam::" + account + ":role/left");
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        assertUndoRefused(caller(all, statement("Deny", "sns:CreateTopic", "*"), mayNotRemove),
+                resource(type, before + role.formatted("left")), remove);
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+
+        String next = before + ", \"DeletionProtection\": false, \"BackupRetentionPeriod\": 9";
+        deploy("UpdateStack", caller(all, mayNotRemove), resource(type, next), "UPDATE_COMPLETE");
+        assertEquals(left, roles.get());
+
+        String other = resource(type, next + role.formatted("other"));
+        deploy("UpdateStack", caller(all, mayNotRemove), other, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(left, roles.get());
+
+        String mayNotPass = statement("Deny", "iam:PassRole", left.getFirst());
+        deploy("UpdateStack", caller(all, mayNotPass), other, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: iam:PassRole on resource: " + left.getFirst()));
+        assertEquals(left, roles.get());
+
+        String give = "rds:AddRoleToDB" + kind;
+        assertUndoRefused(caller(all, statement("Deny", "sns:CreateTopic", "*"), statement("Deny", give, "*")),
+                resource(type, next + ", \"AssociatedRoles\": []"), give);
+        assertEquals(List.of(), roles.get());
+        continueRollback(caller(all, mayNotPass), "UPDATE_ROLLBACK_FAILED");
+        assertEquals(List.of(), roles.get());
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(left, roles.get());
+
+        deploy("UpdateStack", root, other, "UPDATE_COMPLETE");
+        assertEquals(List.of("arn:aws:iam::" + account + ":role/other"), roles.get());
         rds.close();
     }
 

@@ -4,7 +4,6 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -33,7 +32,7 @@ public class Service {
     private String region;
     private long revision;
     private volatile Map<String, String> tags = new HashMap<>();
-    private Map<String, String> attributes = new LinkedHashMap<>();
+    private volatile Map<String, String> attributes = new HashMap<>();
 
     public Service() {}
 

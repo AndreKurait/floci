@@ -164,8 +164,37 @@ class SnsCfnProvisionerTest {
         assertEquals(TOPIC_ARN, r.getPhysicalId());
         // TopicArn is the attribute aws-sns-topic.json declares; Arn is kept for templates written
         // against earlier releases.
-        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events"),
-                r.getAttributes());
+        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[]"), r.getAttributes());
+    }
+
+    @Test
+    void anUpdateWritesOnlyTheTagKeysTheStackOwns() {
+        when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
+        Topic live = topic(TOPIC_ARN);
+        live.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(sns.createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION)))
+                .thenReturn(new SnsService.TopicCreation(live, false));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource r = new StackResource();
+        r.setLogicalId("Topic");
+        r.setResourceType("AWS::SNS::Topic");
+        r.setPhysicalId(TOPIC_ARN);
+        r.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[\"team\",\"env\"]")));
+
+        provisioner.provision(r, props("""
+                {"TopicName": "events", "Tags": [{"Key": "team", "Value": "platform"}]}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+
+        verify(sns).untagResource(TOPIC_ARN, List.of("env"), REGION);
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "platform"), REGION);
+        assertEquals("[\"team\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "core", "env", "dev"), REGION);
+        assertEquals("[\"team\",\"env\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
     }
 
     @Test
@@ -632,7 +661,7 @@ class SnsCfnProvisionerTest {
                 {"TopicName": "events", "Tags": [{"Key": "env", "Value": "prod"}]}
                 """);
 
-        verify(sns).tagResource(TOPIC_ARN, Map.of("env", "prod"), REGION);
+        verify(sns).createTopicWithStatus(eq("events"), anyMap(), eq(Map.of("env", "prod")), eq(REGION));
         verify(sns, never()).untagResource(anyString(), anyList(), anyString());
     }
 
@@ -947,9 +976,10 @@ class SnsCfnProvisionerTest {
     void rollingBackAnUpdateRestoresTheTagsAndTracingItChanged() {
         Topic live = topic(TOPIC_ARN);
         live.getAttributes().put("TracingConfig", "PassThrough");
+        live.setTags(Map.of("env", "dev"));
         when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
         when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
-        Map<String, String> tags = new HashMap<>(Map.of("env", "dev"));
+        Map<String, String> tags = new HashMap<>(live.getTags());
         when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenAnswer(i -> new HashMap<>(tags));
         doAnswer(i -> {
             Map<String, String> added = i.getArgument(1);
@@ -1001,7 +1031,10 @@ class SnsCfnProvisionerTest {
     /** Every topic of a stack has the tags CloudFormation gives it, which tell nothing about whose name it is. */
     @Test
     void theUndoOfADisplayNameLeavesATopicMadeAgainAlone() {
-        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        Topic live = topic(TOPIC_ARN);
+        live.getAttributes().put("DisplayName", "one");
+        live.setTags(Map.of("cost", "1"));
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
         when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
         when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenReturn(Map.of("cost", "1"));
         StackResource resource = provisionUpdate("{\"TopicName\": \"events\", \"DisplayName\": \"one\"}", """

@@ -208,6 +208,12 @@ class KinesisServiceAccountTest {
         return svc.describeStreamConsumer(null, null, consumerArn, "us-east-1").getConsumerName();
     }
 
+    private List<String> consumerNamesFor(KinesisService svc, String account) {
+        request.setAccountId(account);
+        return svc.listStreamConsumers(OWNER_STREAM_ARN, "us-east-1").stream()
+                .map(KinesisConsumer::getConsumerName).toList();
+    }
+
     @Test
     void aStreamStoredBeforeAccountsIsFoundByTheAccountItsArnNamesAfterARestartAndByNoOther() {
         rawStreams.put(BARE_STREAM_KEY, storedStream(OWNER_STREAM_ARN, "owned"));
@@ -263,6 +269,7 @@ class KinesisServiceAccountTest {
 
     @Test
     void aConsumerStoredBeforeAccountsIsFoundByTheAccountItsArnNamesAfterARestartAndByNoOther() {
+        rawStreams.put(OWNER + "/" + BARE_STREAM_KEY, storedStream(OWNER_STREAM_ARN, "owned"));
         rawConsumers.put(BARE_CONSUMER_KEY, new KinesisConsumer("owned", OWNER_CONSUMER_ARN, OWNER_STREAM_ARN));
 
         KinesisService svc = serviceOverRawStores();
@@ -275,6 +282,7 @@ class KinesisServiceAccountTest {
 
     @Test
     void anotherAccountAskingFirstDoesNotGetAConsumerStoredBeforeAccountsAndTheOwnerStillFindsIt() {
+        rawStreams.put(OWNER + "/" + BARE_STREAM_KEY, storedStream(OWNER_STREAM_ARN, "owned"));
         KinesisService svc = serviceOverRawStores();
         rawConsumers.put(BARE_CONSUMER_KEY, new KinesisConsumer("owned", OWNER_CONSUMER_ARN, OWNER_STREAM_ARN));
 
@@ -290,18 +298,23 @@ class KinesisServiceAccountTest {
             "arn:aws:kinesis:us-east-1:12345:stream/s2/consumer/c:1",
             "arn:aws:kinesis:us-east-1:abcdefghijkl:stream/s2/consumer/c:1"})
     void aConsumerWhoseArnNamesNoUsableAccountBelongsToTheDefaultAccountOnly(String consumerArn) {
+        // Each account finds the stream, so only the consumer's own account decides who sees the consumer.
+        for (String account : List.of(DEFAULT_ACCOUNT, OWNER, OTHER)) {
+            rawStreams.put(account + "/" + BARE_STREAM_KEY, storedStream(OWNER_STREAM_ARN, "shared"));
+        }
         rawConsumers.put("us-east-1::c1", new KinesisConsumer("unnamed", consumerArn, OWNER_STREAM_ARN));
 
         KinesisService svc = serviceOverRawStores();
 
-        assertNoConsumerFor(svc, OWNER, "c1");
-        assertNoConsumerFor(svc, OTHER, "c1");
-        assertEquals("unnamed", consumerNameFor(svc, DEFAULT_ACCOUNT, "c1"));
+        assertEquals(List.of(), consumerNamesFor(svc, OWNER));
+        assertEquals(List.of(), consumerNamesFor(svc, OTHER));
+        assertEquals(List.of("unnamed"), consumerNamesFor(svc, DEFAULT_ACCOUNT));
         assertEquals(Set.of(DEFAULT_ACCOUNT + "/us-east-1::c1"), rawConsumers.keys());
     }
 
     @Test
     void whereTheArnsAccountAlreadyHoldsTheConsumerItsConsumerStaysTheOldOneIsDroppedAndOneWarningSaysSo() {
+        rawStreams.put(OWNER + "/" + BARE_STREAM_KEY, storedStream(OWNER_STREAM_ARN, "owned"));
         rawConsumers.put(BARE_CONSUMER_KEY, new KinesisConsumer("stale", OWNER_CONSUMER_ARN, OWNER_STREAM_ARN));
         rawConsumers.put(OWNER + "/" + BARE_CONSUMER_KEY,
                 new KinesisConsumer("current", OWNER_CONSUMER_ARN, OWNER_STREAM_ARN));

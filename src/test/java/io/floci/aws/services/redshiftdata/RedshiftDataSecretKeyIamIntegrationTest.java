@@ -98,7 +98,7 @@ class RedshiftDataSecretKeyIamIntegrationTest {
                 mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(url)));
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
                 mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                         .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
         RedshiftServerlessClient redshift = AwsTestClients.create(RedshiftServerlessClient.builder(), "test",
                 Region.US_EAST_1, endpoint);

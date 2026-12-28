@@ -16,6 +16,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -95,9 +97,14 @@ class EcrLifecyclePreviewStateTest {
             fixture.service.putImage(NAME, manifest, EcrLifecyclePreviewRegistry.OCI, "native-retag", null, null, REGION);
             ImageMetadata metadata = fixture.metadata.get(KEY + "::" + digest).orElseThrow();
             assertFalse(metadata.isNativeFirstPush());
-            assertEquals("ServerException", assertThrows(AwsException.class,
-                    () -> fixture.start(countPolicy())).getErrorCode());
-            assertNull(fixture.repositories.get(KEY).orElseThrow().getLifecyclePolicyPreview());
+            fixture.push("newer", "prod");
+            EcrLifecyclePreviews.View preview = fixture.start(countPolicy());
+            assertEquals(1, preview.results().size());
+            assertEquals(digest, preview.results().getFirst().imageDigest());
+            assertEquals(metadata.getPushedAt(), preview.results().getFirst().imagePushedAt(),
+                    "the preview goes by the time the image was first seen, as the sweep does");
+            assertEquals(List.of("docker", "native-retag"), preview.results().getFirst().imageTags());
+            assertSame(metadata, fixture.metadata.get(KEY + "::" + digest).orElseThrow());
         }
     }
 
@@ -425,6 +432,20 @@ class EcrLifecyclePreviewStateTest {
                 assertTrue(fixture.repositories.get(KEY).isEmpty());
             }
         }
+    }
+
+    @Test
+    void aCompletedPreviewKeepsItsOwnCopiesOfTheResultsAndTheirTags() {
+        Instant now = Instant.parse("2026-01-31T00:00:00Z");
+        List<String> tags = new ArrayList<>(List.of("prod"));
+        LifecyclePolicyPreview.Result row = new LifecyclePolicyPreview.Result("digest", now, tags, 1);
+        List<LifecyclePolicyPreview.Result> rows = new ArrayList<>(List.of(row));
+        LifecyclePolicyPreview preview = new LifecyclePolicyPreview("id", "generation", "policy", now, rows);
+        tags.clear();
+        rows.clear();
+        assertEquals(List.of("prod"), preview.results().getFirst().imageTags());
+        assertThrows(UnsupportedOperationException.class, () -> preview.results().clear());
+        assertThrows(UnsupportedOperationException.class, () -> row.imageTags().clear());
     }
 
     private static EcrLifecyclePreviewSupport fixture() throws Exception {

@@ -2,7 +2,6 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -14,7 +13,6 @@ import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Optional;
@@ -73,7 +71,7 @@ public class SchedulerExecutionRole {
      * Region, which is where a resource the request names by name is found (a Redshift Serverless workgroup), as the
      * call itself then runs there; the dispatcher's own thread serves no request of the schedule's account.
      */
-    Optional<String> refusal(Schedule schedule, String operation, JsonNode request, String region) {
+    Optional<String> refusal(Schedule schedule, String operation, SentRequest request, String region) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
@@ -84,7 +82,7 @@ public class SchedulerExecutionRole {
         String roleArn = schedule.getTarget().getRoleArn();
         return RequestScopes.callAs(owner.accountId(), region, () -> LAMBDA_INVOKE.equals(operation)
                 ? invokeRefusal(roleArn, operation, request, owner, region)
-                : roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request), owner.partition(), region,
+                : roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
                         owner.accountId())).map(message -> AccessDeniedMessages.withCaller(message,
                         sessionArn(roleArn)));
     }
@@ -125,13 +123,14 @@ public class SchedulerExecutionRole {
      * checked on that function alone. The request-resource table also checks an ARN of another account as the
      * caller's resource of that name, for a handler that might act on that one, which Lambda's Invoke never does.
      */
-    private Optional<String> invokeRefusal(String roleArn, String operation, JsonNode request, AwsArnUtils.Arn owner,
-                                           String region) {
-        String functionArn = JsonNodes.asText(request.path("FunctionName"), null);
-        return roleAccess.requestRefusalAs(operation, SentRequest.json(request), owner.partition(), region,
-                owner.accountId(), (check, context) -> namesAnotherCopy(check.resource(), functionArn)
-                        ? Optional.empty()
-                        : roleAccess.refusal(roleArn, check.action(), check.resource(), region, context, request));
+    private Optional<String> invokeRefusal(String roleArn, String operation, SentRequest request,
+                                           AwsArnUtils.Arn owner, String region) {
+        String functionArn = request.value("FunctionName");
+        return roleAccess.requestRefusalAs(operation, request, owner.partition(), region, owner.accountId(),
+                (check, context) -> namesAnotherCopy(check.resource(), functionArn) ? Optional.empty()
+                        : roleAccess.refusal(roleArn, check.action(), check.resource(), region, context,
+                                request.body()),
+                roleAccess.heldDecision(roleArn));
     }
 
     /** Whether {@code resource} is the function {@code functionArn} names, but in another account or Region. */

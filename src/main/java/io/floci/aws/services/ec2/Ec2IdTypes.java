@@ -13,9 +13,9 @@ final class Ec2IdTypes {
     // come first so that eni-attach- is read as one type, not as eni-.
     private static final String PREFIXES = "(cvpn-endpoint|subnet-cidr-assoc|vpc-cidr-assoc"
             + "|ipam-pool-alloc|ipam-scope|ipam-pool|ipam"
-            + "|traf-mir-fil|traf-mir-tar|iip-assoc|eni-attach|tgw-attach|tgw-rtb|vpce-svc|aclassoc|eipassoc"
+            + "|traf-mir-fil|traf-mir-tar|iip-assoc|eni-attach|tgw-attach|tgw-rtb|vpce-svc|vpcec|aclassoc|eipassoc"
             + "|eipalloc|rtbassoc|subnet|fleet|cagw|dopt|eice|eigw|snap|vpce|acl|ami|cgw|eni|igw|key|nat|pcx|rtb|scr"
-            + "|sfr|sgr|sir|tgw|tms|vgw|vol|vpc|vpn|cr|fl|lt|pl|sg|h|i|r)-";
+            + "|sfr|sgr|sir|tgw|tms|vgw|vol|vpc|vpn|cr|fl|lt|pg|pl|sg|h|i|r)-";
     private static final String DIGITS = "[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     static final Pattern ID = Pattern.compile(PREFIXES + "(?:" + DIGITS + ")");
     static final Pattern PREFIX = Pattern.compile(PREFIXES);
@@ -47,6 +47,7 @@ final class Ec2IdTypes {
             Map.entry("lt", Ec2ResourceType.LAUNCH_TEMPLATE.typeName()),
             Map.entry("nat", Ec2ResourceType.NAT_GATEWAY.typeName()),
             Map.entry("pcx", Ec2ResourceType.VPC_PEERING_CONNECTION.typeName()),
+            Map.entry("pg", Ec2ResourceType.PLACEMENT_GROUP.typeName()),
             Map.entry("pl", Ec2ResourceType.PREFIX_LIST.typeName()),
             Map.entry("rtb", Ec2ResourceType.ROUTE_TABLE.typeName()),
             Map.entry("scr", Ec2ResourceType.SUBNET_CIDR_RESERVATION.typeName()),
@@ -60,11 +61,14 @@ final class Ec2IdTypes {
             Map.entry("tgw-attach", "transit-gateway-attachment"),
             Map.entry("tgw-rtb", "transit-gateway-route-table"),
             Map.entry("tms", "traffic-mirror-session"),
+            Map.entry("traf-mir-fil", "traffic-mirror-filter"),
+            Map.entry("traf-mir-tar", "traffic-mirror-target"),
             Map.entry("vgw", Ec2ResourceType.VPN_GATEWAY.typeName()),
             Map.entry("vol", Ec2ResourceType.VOLUME.typeName()),
             Map.entry("vpc", Ec2ResourceType.VPC.typeName()),
             Map.entry("vpce", Ec2ResourceType.VPC_ENDPOINT.typeName()),
             Map.entry("vpce-svc", "vpc-endpoint-service"),
+            Map.entry("vpcec", Ec2ResourceType.VPC_ENCRYPTION_CONTROL.typeName()),
             Map.entry("vpn", "vpn-connection"));
 
     private Ec2IdTypes() {

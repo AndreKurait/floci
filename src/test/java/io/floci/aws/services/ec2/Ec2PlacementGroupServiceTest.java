@@ -9,6 +9,8 @@ import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
+import io.floci.aws.services.ec2.model.Tag;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,7 +34,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class Ec2PlacementGroupServiceTest {
@@ -115,12 +120,74 @@ class Ec2PlacementGroupServiceTest {
     }
 
     @Test
+    void aTagChangeKeepsTheGroupAndReachesNoOther() {
+        Fixture fixture = new Fixture();
+        Ec2PlacementGroup first = fixture.create(REGION, "one", Map.of("owner", "one"));
+        Ec2PlacementGroup sibling = fixture.create(REGION, "two", Map.of("owner", "two"));
+
+        fixture.service.tagged(REGION, first.groupId(), List.of(new Tag("owner", "three"), new Tag("empty", null)));
+
+        assertEquals(List.of(first.withTags(Map.of("owner", "three", "empty", "")), sibling), fixture.all(REGION));
+        assertEquals(first.generation(), fixture.all(REGION).getFirst().generation());
+        assertEquals(1, fixture.service.describe(REGION, List.of(), List.of(),
+                List.of(Map.entry("tag:owner", List.of("three"))), false).size());
+        fixture.account.set("222222222222");
+        assertCode("InvalidPlacementGroup.Unknown", () -> fixture.service.requireResource(REGION, first.groupId()));
+        fixture.service.tagged(REGION, first.groupId(), List.of());
+        fixture.account.set(OWNER);
+        assertEquals("three", fixture.all(REGION).getFirst().tags().get("owner"));
+    }
+
+    @Test
+    void aGroupWhoseTagsChangeAfterTheyAuthorizedItsDeletionStays() {
+        Fixture fixture = new Fixture();
+        Ec2PlacementGroup group = fixture.create(REGION, "one", Map.of("owner", "one"));
+        assertEquals(group, fixture.service.authorizationTarget(REGION, "one"));
+        fixture.service.tagged(REGION, group.groupId(), List.of(new Tag("owner", "two")));
+
+        assertCode("ConcurrentTagAccess", () -> fixture.service.delete(REGION, "one", false));
+
+        assertEquals(List.of(group.withTags(Map.of("owner", "two"))), fixture.all(REGION));
+        fixture.request.fresh();
+        fixture.service.authorizationTarget(REGION, "one");
+        fixture.service.delete(REGION, "one", false);
+        assertTrue(fixture.all(REGION).isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theTagsOfAStoredGroupAreInTheTagStoreAfterAStartAndGoWithTheGroup() {
+        Fixture fixture = new Fixture();
+        Ec2PlacementGroup tagged = fixture.create(REGION, "one", Map.of("owner", "one"));
+        fixture.create(REGION, "two", Map.of());
+        Ec2Service ec2 = mock(Ec2Service.class);
+        fixture.service.ec2 = mock(Instance.class);
+        when(fixture.service.ec2.isResolvable()).thenReturn(true);
+        when(fixture.service.ec2.get()).thenReturn(ec2);
+
+        fixture.service.onStart(null);
+
+        verify(ec2).adoptTags(eq(OWNER), eq(REGION), eq(tagged.groupId()), argThat(tags -> tags.size() == 1
+                && "owner".equals(tags.getFirst().getKey()) && "one".equals(tags.getFirst().getValue())));
+        verify(ec2, times(1)).adoptTags(any(), any(), any(), any());
+        fixture.service.delete(REGION, "one", false);
+        verify(ec2).removeTags(OWNER, REGION, tagged.groupId());
+        // A change that finds the group deleted leaves no tags of it behind.
+        fixture.service.tagged(REGION, tagged.groupId(), List.of(new Tag("owner", "late")));
+        verify(ec2, times(2)).removeTags(OWNER, REGION, tagged.groupId());
+    }
+
+    @Test
     void invalidAndUnsupportedRequestsNeverPublishMetadata() {
         Fixture fixture = new Fixture();
         assertCode("MissingParameter", () -> fixture.create(REGION, "", Map.of()));
         assertCode("MissingParameter", () -> fixture.service.create(REGION, "n", null, null, null, Map.of(), false));
         assertCode("UnsupportedOperation",
                 () -> fixture.service.create(REGION, "n", "precision-time", null, null, Map.of(), false));
+        assertCode("InvalidParameterValue",
+                () -> fixture.service.create(REGION, "n", "scattered", null, null, Map.of(), false));
+        assertCode("InvalidParameterValue",
+                () -> fixture.service.create(REGION, "n", "spread", null, "row", Map.of(), false));
         assertCode("InvalidParameterValue",
                 () -> fixture.service.create(REGION, "n", "partition", 8, null, Map.of(), false));
         assertCode("InvalidParameterValue",
@@ -135,6 +202,30 @@ class Ec2PlacementGroupServiceTest {
                 List.of(Map.entry("unknown-filter", List.of("x"))), false));
         assertTrue(fixture.raw.keys().isEmpty());
         assertEquals(0, fixture.raw.writes.get());
+    }
+
+    @Test
+    void aSpreadGroupIsSpreadOverRacksUnlessItSaysOtherwise() {
+        Fixture fixture = new Fixture();
+        assertEquals("rack", fixture.service.create(REGION, "n", "spread", null, null, Map.of(), false).spreadLevel());
+    }
+
+    @Test
+    void aGroupHeldForALaunchIsNotDeletedBeforeEveryLaunchIsThrough() {
+        Fixture fixture = new Fixture();
+        Ec2PlacementGroup group = fixture.create(REGION, "held", Map.of());
+        InstancePlacementRequest named = InstancePlacementRequest.inGroup("held");
+        InstancePlacementRequest byId = new InstancePlacementRequest(null, null, null, null, group.groupId(), null);
+        try (Ec2PlacementGroupService.Hold first = fixture.service.hold(REGION, named, "default")) {
+            try (Ec2PlacementGroupService.Hold second = fixture.service.hold(REGION, byId, "dedicated")) {
+                assertEquals(group, first.group());
+                assertEquals(group, second.group());
+            }
+            assertCode("InvalidPlacementGroup.InUse", () -> fixture.service.delete(REGION, "held", false));
+        }
+        assertCode("InvalidParameterCombination", () -> fixture.service.hold(REGION, named, "host"));
+        fixture.service.delete(REGION, "held", false);
+        assertTrue(fixture.all(REGION).isEmpty());
     }
 
     @Test

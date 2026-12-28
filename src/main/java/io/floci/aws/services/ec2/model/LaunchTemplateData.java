@@ -54,6 +54,7 @@ public class LaunchTemplateData {
     private List<BlockDeviceMapping> blockDeviceMappings = new ArrayList<>();
     private List<NetworkInterface> networkInterfaces = new ArrayList<>();
     private List<TagSpecification> tagSpecifications = new ArrayList<>();
+    private List<LicenseSpecification> licenseSpecifications = new ArrayList<>();
 
     public LaunchTemplateData() {}
 
@@ -86,6 +87,7 @@ public class LaunchTemplateData {
         this.blockDeviceMappings = new ArrayList<>(source.blockDeviceMappings);
         this.networkInterfaces = new ArrayList<>(source.networkInterfaces);
         this.tagSpecifications = new ArrayList<>(source.tagSpecifications);
+        this.licenseSpecifications = new ArrayList<>(source.licenseSpecifications);
     }
 
     /**
@@ -175,6 +177,9 @@ public class LaunchTemplateData {
         }
         if (!override.tagSpecifications.isEmpty()) {
             merged.tagSpecifications = new ArrayList<>(override.tagSpecifications);
+        }
+        if (!override.licenseSpecifications.isEmpty()) {
+            merged.licenseSpecifications = new ArrayList<>(override.licenseSpecifications);
         }
         return merged;
     }
@@ -270,6 +275,12 @@ public class LaunchTemplateData {
     public List<String> getSecurityGroupIds() { return securityGroupIds; }
     public void setSecurityGroupIds(List<String> securityGroupIds) {
         this.securityGroupIds = securityGroupIds != null ? new ArrayList<>(securityGroupIds) : new ArrayList<>();
+    }
+
+    public List<LicenseSpecification> getLicenseSpecifications() { return licenseSpecifications; }
+    public void setLicenseSpecifications(List<LicenseSpecification> licenseSpecifications) {
+        this.licenseSpecifications = licenseSpecifications != null ? new ArrayList<>(licenseSpecifications)
+                : new ArrayList<>();
     }
 
     public List<BlockDeviceMapping> getBlockDeviceMappings() { return blockDeviceMappings; }
@@ -797,6 +808,24 @@ public class LaunchTemplateData {
 
         public Boolean getConfigured() { return configured; }
         public void setConfigured(Boolean configured) { this.configured = configured; }
+    }
+
+    /** A license configuration of License Manager that a launch is counted under. */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class LicenseSpecification {
+        private String licenseConfigurationArn;
+
+        public LicenseSpecification() {}
+
+        public LicenseSpecification(String licenseConfigurationArn) {
+            this.licenseConfigurationArn = licenseConfigurationArn;
+        }
+
+        public String getLicenseConfigurationArn() { return licenseConfigurationArn; }
+        public void setLicenseConfigurationArn(String licenseConfigurationArn) {
+            this.licenseConfigurationArn = licenseConfigurationArn;
+        }
     }
 
     @RegisterForReflection

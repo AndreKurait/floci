@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeType;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -30,6 +31,8 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     private static final int DEFAULT_PERIOD_SECONDS = 60;
     private static final int DEFAULT_EVALUATION_PERIODS = 1;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The tag keys the last deployment wrote: the next update removes the ones its template omits. */
+    static final String TAG_KEYS_ATTR = "__FlociCloudWatchAlarmTagKeys";
 
     private final CloudWatchMetricsService cloudWatchMetricsService;
 
@@ -52,20 +55,29 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "AlarmName"),
                 r.getLogicalId(), ALARM_NAME_MAX_LENGTH, false);
+        Set<String> ownedTagKeys = ownedTagKeys(r, ctx, name);
         PutAlarm put = CfnRollback.firstWrite(r, ctx, () -> put(name, r, props, ctx));
-        // An alarm that was deleted outside the stack is made again, with its tags.
+        // A put leaves the tags of an existing alarm alone, as PutMetricAlarm does. An alarm that was deleted
+        // outside the stack is made again, with its tags.
         if (put.made() || !ctx.leavesTags(r)) {
-            reconcileTags(props, ctx, put.arn());
+            CfnRollback.reconcileTags(ownedTagKeys, put.tags(),
+                    dropped -> cloudWatchMetricsService.untagResource(put.arn(), dropped, ctx.region()),
+                    desired -> cloudWatchMetricsService.tagResource(put.arn(), desired, ctx.region()));
         }
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, put.tags());
         // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", put.arn());
     }
 
-    /** @param made whether there was no alarm to update */
-    private record PutAlarm(String arn, boolean made) {}
+    /**
+     * @param made whether there was no alarm to update
+     * @param tags the tags the template declares
+     */
+    private record PutAlarm(String arn, boolean made, Map<String, String> tags) {}
 
-    private PutAlarm put(String name, StackResource r, JsonNode props, ProvisionContext ctx) {
+    private PutAlarm put(
+String name, StackResource r, JsonNode props, ProvisionContext ctx) {
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName(name);
         alarm.setAlarmDescription(ctx.resolveOptional(props, "AlarmDescription"));
@@ -135,6 +147,9 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         // AWS::NoValue by now.
         Set<String> members = CloudWatchMetricsService.PROMQL_EXCLUDED_MEMBERS.stream()
                 .filter(member -> props != null && props.hasNonNull(member)).collect(Collectors.toSet());
+        CloudWatchMetricsService.AlarmEvaluation evaluation = new CloudWatchMetricsService.AlarmEvaluation(
+                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         // PutMetricAlarm overwrites a metric alarm of that name, and a delete or a rollback would then remove it as
         // the stack's own: a name the resource does not already hold is refused while an alarm, metric or composite,
         // has it, with the same error for both.
@@ -146,33 +161,10 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         List<MetricAlarm> held = holdsName
                 ? cloudWatchMetricsService.describeAlarms(List.of(name), null, ctx.region()) : List.of();
         if (!held.isEmpty() && ctx.changesTagsAlone(r)) {
-            return new PutAlarm(held.getFirst().getAlarmArn(), false);
+            return new PutAlarm(held.getFirst().getAlarmArn(), false, tags);
         }
-        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
-                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
-        return new PutAlarm(alarm.getAlarmArn(), held.isEmpty());
-    }
-
-    /**
-     * A put leaves an existing alarm's tags alone, as PutMetricAlarm does, so the template's Tags
-     * are brought in line through the tag API: a key it no longer lists is removed, the rest are
-     * written. A template that never declared Tags leaves the alarm's tags untouched, and one that
-     * declared them before and no longer does removes the ones the stack had set.
-     */
-    private void reconcileTags(JsonNode props, ProvisionContext ctx, String alarmArn) {
-        boolean declared = props != null && props.hasNonNull("Tags");
-        if (!declared && !ctx.previouslyDeclared("Tags")) {
-            return;
-        }
-        Map<String, String> desired = declared ? ctx.resolveTags(props, "Tags") : Map.of();
-        List<String> stale = ProvisionContext.staleTagKeys(
-                cloudWatchMetricsService.listTagsForResource(alarmArn, ctx.region()), desired);
-        if (!stale.isEmpty()) {
-            cloudWatchMetricsService.untagResource(alarmArn, stale, ctx.region());
-        }
-        if (!desired.isEmpty()) {
-            cloudWatchMetricsService.tagResource(alarmArn, desired, ctx.region());
-        }
+        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), evaluation);
+        return new PutAlarm(alarm.getAlarmArn(), held.isEmpty(), tags);
     }
 
     private <T> T structure(JsonNode props, String property, ProvisionContext ctx, Class<T> type) {
@@ -182,6 +174,19 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         JsonNode node = ctx.engine().resolveNode(props.get(property));
         CfnPropertyTypes.requireType(property, node, JsonNodeType.OBJECT);
         return MAPPER.convertValue(node, type);
+    }
+
+    /**
+     * The tag keys the stack wrote on the alarm. A rollback provisions the previous properties again, where the prior
+     * ones are those of the failed update, so the keys that update added count as the stack's too.
+     */
+    private static Set<String> ownedTagKeys(StackResource r, ProvisionContext ctx, String name) {
+        Set<String> owned = new LinkedHashSet<>();
+        if (name.equals(ctx.priorPhysicalId())) {
+            owned.addAll(Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx));
+            owned.addAll(ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet());
+        }
+        return owned;
     }
 
     private void addAlarmActions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {

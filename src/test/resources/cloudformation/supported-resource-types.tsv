@@ -10,6 +10,13 @@ AWS::APS::Workspace	PrometheusCfnProvisioner
 AWS::AccessAnalyzer::Analyzer	AccessAnalyzerCfnProvisioner
 AWS::AmazonMQ::Broker	AmazonMqCfnProvisioner
 AWS::AmazonMQ::Configuration	AmazonMqCfnProvisioner
+AWS::Amplify::App	AmplifyCfnProvisioner
+AWS::Amplify::Branch	AmplifyCfnProvisioner
+AWS::Amplify::Domain	AmplifyCfnProvisioner
+AWS::Amplify::Webhook	AmplifyCfnProvisioner
+AWS::AmplifyUIBuilder::Component	AmplifyUiBuilderCfnProvisioner
+AWS::AmplifyUIBuilder::Form	AmplifyUiBuilderCfnProvisioner
+AWS::AmplifyUIBuilder::Theme	AmplifyUiBuilderCfnProvisioner
 AWS::ApiGateway::Account	ApiGatewayAccountCfnProvisioner
 AWS::ApiGateway::ApiKey	ApiGatewayApiKeyCfnProvisioner
 AWS::ApiGateway::Authorizer	ApiGatewayRestApiCfnProvisioner
@@ -253,6 +260,7 @@ AWS::EC2::TransitGatewayVpcAttachment	Ec2TransitGatewayCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
 AWS::EC2::VPCCidrBlock	Ec2VpcCidrBlockCfnProvisioner
 AWS::EC2::VPCDHCPOptionsAssociation	Ec2DhcpCfnProvisioner
+AWS::EC2::VPCEncryptionControl	Ec2VpcEncryptionControlCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCEndpointService	Ec2VpcEndpointServiceCfnProvisioner
 AWS::EC2::VPCEndpointServicePermissions	Ec2VpcEndpointServiceCfnProvisioner
@@ -496,7 +504,7 @@ AWS::Redshift::ClusterParameterGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSecurityGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::ClusterSubnetGroup	RedshiftClusterCfnProvisioner
 AWS::Redshift::EventSubscription	RedshiftEventSubscriptionCfnProvisioner
-AWS::Redshift::ScheduledAction	RedshiftSnapshotCfnProvisioner
+AWS::Redshift::ScheduledAction	RedshiftScheduledActionCfnProvisioner
 AWS::Redshift::Snapshot	RedshiftSnapshotCfnProvisioner
 AWS::Redshift::SnapshotCopyGrant	RedshiftSnapshotCfnProvisioner
 AWS::Redshift::SnapshotSchedule	RedshiftSnapshotCfnProvisioner

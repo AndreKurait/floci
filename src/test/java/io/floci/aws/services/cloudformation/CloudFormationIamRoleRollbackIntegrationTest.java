@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
@@ -168,6 +169,27 @@ class CloudFormationIamRoleRollbackIntegrationTest {
         String inline = URLDecoder.decode(iam.getRolePolicy(request -> request.roleName(roleName)
                 .policyName("inline")).policyDocument(), StandardCharsets.UTF_8);
         assertTrue(inline.contains("s3:GetObject") && !inline.contains("s3:PutObject"), inline);
+    }
+
+    @Test
+    void stackDeleteLeavesARoleRecreatedUnderTheSameNameAlone() {
+        String roleName = roleName(stack.create(template(properties("", "", "lambda", null), "")));
+        String trustPolicy = """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                  "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}""";
+        iam().deleteRole(r -> r.roleName(roleName));
+        iam().createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trustPolicy));
+        try {
+            iam().attachRolePolicy(r -> r.roleName(roleName).policyArn(OUTSIDE));
+            RoleState recreated = state(roleName);
+
+            CfnStackWaits.deleteStack(stack.client(CloudFormationClient.builder()), stack.name());
+
+            assertEquals(recreated, state(roleName));
+        } finally {
+            iam().detachRolePolicy(r -> r.roleName(roleName).policyArn(OUTSIDE));
+            iam().deleteRole(r -> r.roleName(roleName));
+        }
     }
 
     private record RoleState(String roleId, String trustPolicy, String boundary, Set<String> managedPolicies,

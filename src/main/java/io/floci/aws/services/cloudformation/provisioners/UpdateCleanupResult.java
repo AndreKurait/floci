@@ -19,6 +19,9 @@ public record UpdateCleanupResult(
         int attempts,
         String failureReason) {
 
+    /** After how many the caller asks no more. */
+    public static final int MAX_ATTEMPTS = 3;
+
     /** The answer of a resource type that owes no replacement cleanup. */
     public static UpdateCleanupResult notApplicable() {
         return new UpdateCleanupResult(false, true, null, 0, null);

@@ -193,8 +193,9 @@ class AppConfigLambdaDeploymentBoundaryTest {
     }
 
     @Test
-    void nativeValidatorUpdateWaitsForDeploymentValidationAndPublicationThenAppliesToTheNextValidation()
+    void nativeValidatorUpdateWaitsForTheDeploymentsPublicationThenAppliesToTheNextValidation()
             throws Exception {
+        // An update made while the old validator still runs is a conflict: ConfigurationValidatorsTest has that case.
         String oldFunction = "arn:aws:lambda:us-east-1:111111111111:function:old-validator";
         String newFunction = "arn:aws:lambda:us-east-1:111111111111:function:new-validator";
         ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -252,16 +253,6 @@ class AppConfigLambdaDeploymentBoundaryTest {
                 return startOn(own, ownApp, ownEnvironment, ownProfile, ownStrategy, two);
             });
             assertTrue(entered.await(5, TimeUnit.SECONDS), "deployment entered the old Lambda declaration");
-            AtomicReference<Thread> updateThread = new AtomicReference<>();
-            AtomicReference<String> activeWhenUpdateReturned = new AtomicReference<>();
-            Future<ConfigurationProfile> updating = workers.submit(() -> {
-                updateThread.set(Thread.currentThread());
-                ConfigurationProfile updated = own.updateConfigurationProfile(ownApp, ownProfile,
-                        Map.of("Validators", List.of(Map.of("Type", "LAMBDA", "Content", newFunction))));
-                activeWhenUpdateReturned.set(own.getActiveVersion(ownEnvironment, ownProfile));
-                return updated;
-            });
-            assertBlockedOnService(updateThread, updating, deploymentThread, own);
             assertEquals(1, slowValidator.pendingInvocations());
             assertEquals(List.of(new Validator("LAMBDA", oldFunction)),
                     own.getConfigurationProfile(ownApp, ownProfile).getValidators());
@@ -274,6 +265,15 @@ class AppConfigLambdaDeploymentBoundaryTest {
             assertTrue(parkedActive.awaitParked(),
                     "validated deployment reached the actual active-store publication");
             assertFalse(starting.isDone());
+            AtomicReference<Thread> updateThread = new AtomicReference<>();
+            AtomicReference<String> activeWhenUpdateReturned = new AtomicReference<>();
+            Future<ConfigurationProfile> updating = workers.submit(() -> {
+                updateThread.set(Thread.currentThread());
+                ConfigurationProfile updated = own.updateConfigurationProfile(ownApp, ownProfile,
+                        Map.of("Validators", List.of(Map.of("Type", "LAMBDA", "Content", newFunction))));
+                activeWhenUpdateReturned.set(own.getActiveVersion(ownEnvironment, ownProfile));
+                return updated;
+            });
             assertBlockedOnService(updateThread, updating, deploymentThread, own);
             assertEquals(List.of(new Validator("LAMBDA", oldFunction)),
                     own.getConfigurationProfile(ownApp, ownProfile).getValidators());

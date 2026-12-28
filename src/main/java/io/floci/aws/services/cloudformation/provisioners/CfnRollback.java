@@ -55,6 +55,12 @@ public final class CfnRollback {
     /** The value of the marker above where no provisioner says so, but none keeps anything to restore from either. */
     public static final String RESTORED_AS_FAR_AS_KNOWN = "unknown";
 
+    /** Its value where the update wrote nothing of the resource, which may owe the undo of an earlier one as before. */
+    public static final String WROTE_NOTHING = "wroteNothing";
+
+    /** Why the rollback of an update that wrote nothing could not undo an earlier one, until the stack has said so. */
+    public static final String EARLIER_UNDO_FAILURE_ATTR = "__FlociEarlierUndoFailure";
+
     /**
      * Carries the reason a provisioner's own restoration attempt did not complete after a failed
      * update, so the rollback walker of {@code CloudFormationService} reports UPDATE_ROLLBACK_FAILED
@@ -298,6 +304,18 @@ public final class CfnRollback {
     public static final String APIGW_MODEL_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayModelUpdateSnapshot";
 
     public static final String APIGW_VALIDATOR_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayValidatorUpdateSnapshot";
+
+    /**
+     * The Amplify app, branch, domain or webhook as it was stored before an in-place update, so a failed stack update
+     * can put it back. Written and spent by {@code AmplifyCfnProvisioner}.
+     */
+    public static final String AMPLIFY_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUpdateSnapshot";
+
+    /**
+     * The Amplify UI Builder component, form or theme as it was stored before an in-place update, so a failed stack
+     * update can put it back. Written and spent by {@code AmplifyUiBuilderCfnProvisioner}.
+     */
+    public static final String AMPLIFY_UI_BUILDER_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyUiBuilderUpdateSnapshot";
 
     public static final String STACK_SET_UPDATE_SNAPSHOT_ATTR = "__FlociStackSetUpdateSnapshot";
 
@@ -626,10 +644,11 @@ public final class CfnRollback {
     public static final String USES_ATTR_PREFIX = "__FlociUses";
 
     /**
-     * Holds the tags, stream setting and time-to-live setting a DynamoDB table carried before an
-     * in-place update changed them, with the account and region that address it, so a failed
-     * stack update can put all three back. Written by {@code DynamoDbCfnProvisioner} before its
-     * first mutating call and spent by its {@code rollbackUpdate}.
+     * Holds the settings a DynamoDB table or global table carried before an in-place update
+     * changed them, including its replica regions for a global table, with the account and region
+     * that address it, so a failed stack update can put them back. Written by
+     * {@code DynamoDbCfnProvisioner} before its first mutating call and spent by its
+     * {@code rollbackUpdate}.
      */
     public static final String DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR = "__FlociDynamoDbTableUpdateSnapshot";
 
@@ -1013,6 +1032,12 @@ public final class CfnRollback {
         valuesOf(current, keys).forEach(tags::put);
     }
 
+    /** As above, with no key where the update leaves the tags of {@code resource}: its rollback leaves them, too. */
+    static void putTagSnapshot(ObjectNode snapshot, StackResource resource, ProvisionContext ctx,
+                               Collection<String> managedKeys, Map<String, String> current) {
+        putTagSnapshot(snapshot, ctx.leavesTags(resource) ? List.of() : managedKeys, current);
+    }
+
     /** The tag keys {@link #putTagSnapshot} recorded as managed by the update. */
     public static List<String> snapshotTagKeys(JsonNode snapshot) {
         List<String> keys = new ArrayList<>();
@@ -1022,8 +1047,8 @@ public final class CfnRollback {
 
     /**
      * The values {@code current} holds for {@code keys}, in the keys' order: the one filter the tag
-     * snapshots and the IAM Role provisioner's failure cleanup all restore from, which keeps a
-     * key's null value as no value rather than the text "null".
+     * snapshots all restore from, which keeps a key's null value as no value rather than the text
+     * "null".
      */
     public static Map<String, String> valuesOf(Map<String, String> current, Collection<String> keys) {
         Map<String, String> values = new LinkedHashMap<>();

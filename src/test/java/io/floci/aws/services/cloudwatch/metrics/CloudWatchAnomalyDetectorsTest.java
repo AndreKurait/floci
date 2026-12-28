@@ -28,9 +28,9 @@ class CloudWatchAnomalyDetectorsTest {
             new CloudWatchAnomalyDetectorsService(new InMemoryStorage<>(), new CloudWatchMetricsService(
                     new InMemoryStorage<>(), new InMemoryStorage<String, Alarm>(), regions), regions));
     private final CloudWatchMetricsQueryHandler query =
-            new CloudWatchMetricsQueryHandler(null, null, null, null, detectors, null, null);
+            new CloudWatchMetricsQueryHandler(null, null, null, null, detectors, null, null, null);
     private final CloudWatchMetricsJsonHandler json =
-            new CloudWatchMetricsJsonHandler(null, null, null, MAPPER, null, detectors, null, null);
+            new CloudWatchMetricsJsonHandler(null, null, null, MAPPER, null, detectors, null, null, null);
 
     @Test
     void bothProtocolsReachTheOneModelOfAMetric() {

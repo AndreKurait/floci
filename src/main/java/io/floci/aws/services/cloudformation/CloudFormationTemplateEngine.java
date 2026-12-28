@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
@@ -29,7 +30,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -127,6 +127,13 @@ public class CloudFormationTemplateEngine {
      * including nested intrinsic calls.
      */
     private int dynamicReferencesSuspended;
+    /** This engine with the values of the deployment, or null where they are not known; see {@link #deployed}. */
+    private CloudFormationTemplateEngine deployed;
+    /** The engine whose {@link #deployed} this is, which reads the parameters; null for any other. */
+    private CloudFormationTemplateEngine reading;
+    /** What the Parameter Store references had in a deployment, where this engine resolves them to that. */
+    private Map<String, String> deployedReferences = Map.of();
+    private Map<String, String> stablePhysicalIds = Map.of();
     /** During {@link #readingOnce}, each value read from outside the stack by what names it; else null. */
     private Map<List<String>, String> outsideValues;
 
@@ -301,6 +308,82 @@ public class CloudFormationTemplateEngine {
     CloudFormationTemplateEngine withUndeletedResources(Supplier<List<StackResource>> undeleted) {
         undeletedResources = undeleted;
         return this;
+    }
+
+    /**
+     * A copy of this engine whose dynamic references {@code resolver} resolves, to {@code references} for those of
+     * Parameter Store that are there.
+     */
+    CloudFormationTemplateEngine resolving(Map<String, String> references, UnaryOperator<String> resolver) {
+        CloudFormationTemplateEngine copy = new CloudFormationTemplateEngine(accountId, region, stackName, stackId,
+                parameters, physicalIds, resourceAttributes, conditions, mappings, objectMapper, importValueResolver,
+                resolver, stackOutputResolver, parameterTypes, attributeValueResolver, retainFailedResources);
+        copy.templateResources = templateResources;
+        copy.stackTagKeys = stackTagKeys;
+        copy.undeletedResources = undeletedResources;
+        return copy.withDeployedReferences(references);
+    }
+
+    /** Gives the engine the values its resolver has for references to Parameter Store: {@link #deployedReferences}. */
+    CloudFormationTemplateEngine withDeployedReferences(Map<String, String> references) {
+        deployedReferences = Map.copyOf(references);
+        return this;
+    }
+
+    /**
+     * The engine of the {@code previous} deployment for a property that {@code current} cannot change on the resource
+     * that is there: it makes another one, or fails. The same reference to Parameter Store has the same value on both
+     * sides, so that a parameter that moved is no reason for either: what the parameter has now, or where
+     * {@code current} goes back to an earlier deployment ({@link #deployedReferences}), what it had then.
+     */
+    public static CloudFormationTemplateEngine forReplacement(CloudFormationTemplateEngine previous,
+                                                              CloudFormationTemplateEngine current) {
+        if (previous == null || current == null) {
+            return previous;
+        }
+        if (!current.deployedReferences().isEmpty()) {
+            return previous.resolving(current.deployedReferences(), current.dynamicReferenceResolver);
+        }
+        return previous.reading == null ? previous : previous.reading;
+    }
+
+    /** Gives the engine of a previous deployment the one that {@link #deployed} returns. */
+    CloudFormationTemplateEngine withDeployed(CloudFormationTemplateEngine asDeployed) {
+        deployed = asDeployed;
+        asDeployed.reading = this;
+        return this;
+    }
+
+    /**
+     * For the engine of a previous deployment, the one that resolves what its {@code {{resolve:ssm:...}}} references
+     * had in that deployment, also where the parameter holds another value by now: what an update changes from, and
+     * what a rollback puts back. This engine reads the parameter. Null where nothing was kept of them.
+     */
+    public CloudFormationTemplateEngine deployed() {
+        return deployed;
+    }
+
+    /**
+     * The values {@link #deployed} has for these references, by the reference, for a provisioner that resolves one
+     * itself. Empty for an engine that reads the parameters.
+     */
+    public Map<String, String> deployedReferences() {
+        return deployedReferences;
+    }
+
+    /** Gives the engine the physical IDs of the last stable state, where the operation goes back to it. */
+    CloudFormationTemplateEngine withStablePhysicalIds(Map<String, String> ids) {
+        stablePhysicalIds = Map.copyOf(ids);
+        return this;
+    }
+
+    /**
+     * Whether the operation goes back to a state that {@code resource} is from. The updates since then changed it in
+     * place, whatever they changed, so it does not take another one to go back.
+     */
+    public boolean goesBackWith(StackResource resource) {
+        return resource.getPhysicalId() != null
+                && resource.getPhysicalId().equals(stablePhysicalIds.get(resource.getLogicalId()));
     }
 
     /** Gives the engine the keys of the stack's own tags, which {@link #stackTagKeys} returns. */
@@ -536,6 +619,17 @@ public class CloudFormationTemplateEngine {
     /** Resolves optional structured properties, omitting only selected AWS::NoValue expressions. */
     public JsonNode resolveNodeOmittingNoValue(JsonNode node) {
         return resolveNode(omitNoValue(node));
+    }
+
+    /** Returns null if a reference did not resolve and leaves the unresolved list as it was. */
+    JsonNode resolveKnownNode(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        try {
+            JsonNode resolved = resolveNodeOmittingNoValue(node);
+            return unresolvedIntrinsics.size() == before ? resolved : null;
+        } finally {
+            unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size()).clear();
+        }
     }
 
     /**
@@ -1417,7 +1511,6 @@ public class CloudFormationTemplateEngine {
      * reference: the service's message followed by the SDK's description of the call.
      */
     static String sdkErrorMessage(String message, String service, int status, String errorCode) {
-        return message + " (Service: " + service + "; Status Code: " + status + "; Error Code: " + errorCode
-                + "; Request ID: " + UUID.randomUUID() + "; Proxy: null)";
+        return AwsErrorMessages.relayedBySdkV1(message, service, status, errorCode);
     }
 }

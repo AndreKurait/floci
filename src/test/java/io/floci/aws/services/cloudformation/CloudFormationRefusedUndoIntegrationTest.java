@@ -28,6 +28,7 @@ import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.elasticache.model.Subnet;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DbParameterGroupNotFoundException;
 import software.amazon.awssdk.services.rds.model.Parameter;
 import software.amazon.awssdk.services.rds.model.Tag;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
@@ -38,6 +39,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -57,6 +59,11 @@ class CloudFormationRefusedUndoIntegrationTest {
             "Two": {"Type": "AWS::EC2::InternetGateway"},
             "Subject": {"Type": "AWS::EC2::VPCGatewayAttachment", "Properties": {"VpcId": {"Ref": "Net"},
               "InternetGatewayId": {"Ref": "%s"}}}""";
+    private static final String GROUP = """
+            "Subject": {"Type": "AWS::RDS::DBParameterGroup", "Properties": {"Description": "refused undo",
+              "Family": "postgres16", "Parameters": {"log_statement": "%s"},
+              "Tags": [{"Key": "stage", "Value": "%s"}]}}""";
+    private static final String QUEUE = ", \"More\": {\"Type\": \"AWS::SQS::Queue\"}";
 
     @InjectSpy
     Ec2Service ec2;
@@ -102,8 +109,7 @@ class CloudFormationRefusedUndoIntegrationTest {
     @Test
     void theNextUpdateAttachesAGatewayThatTheRollbackSkipped() {
         failToSwapTheGateways();
-        CfnStackWaits.continueUpdateRollback(stack.name(), null, "Subject");
-        CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+        skip();
         assertEquals(List.of(), networksOf("One"));
 
         stack.update("{\"Resources\": {" + GATEWAYS.formatted("One") + ", \"More\": {\"Type\": \"AWS::SQS::Queue\"}}}",
@@ -182,21 +188,163 @@ class CloudFormationRefusedUndoIntegrationTest {
         String group = "pg:" + physicalId("Subject");
         assertEquals(Map.of("team", "one"), tags(group));
 
-        synchronized (this) {
-            plan = "+----";
-        }
+        plan("+----");
         stack.update(resources.formatted("all", ""), Map.of("team", "two", "zone", "a"), "UPDATE_ROLLBACK_FAILED");
         assertEquals(Map.of("team", "two", "zone", "a"), tags(group));
 
         if (skipped) {
-            CfnStackWaits.continueUpdateRollback(stack.name(), null, "Subject");
-            CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+            skip();
             assertEquals(Map.of("team", "two", "zone", "a"), tags(group));
             stack.update(resources.formatted("ddl", ", \"More\": {\"Type\": \"AWS::SQS::Queue\"}"), "UPDATE_COMPLETE");
         } else {
             continueRollback();
         }
         assertEquals(Map.of("team", "one"), tags(group));
+    }
+
+    /** The next update puts right what the rollback skipped, or the one after it where that one is undone. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void anUpdateThatIsUndoneLeavesASkippedGroupToTheNext(int undone) {
+        skipTheGroup();
+        for (int i = 0; i < undone; i++) {
+            failAfterTheGroup();
+            assertEquals("two", stage());
+        }
+
+        stack.update(template(GROUP.formatted("ddl", "one") + QUEUE), "UPDATE_COMPLETE");
+        assertEquals("one", stage());
+
+        long events = eventsOfTheGroup();
+        stack.update(template(GROUP.formatted("ddl", "one")), "UPDATE_COMPLETE");
+        assertEquals(events, eventsOfTheGroup());
+    }
+
+    /** The second update got through the group, so all that tells of the first is what the group owed before. */
+    @Test
+    void aGroupSkippedTwiceIsPutRightByTheNextUpdate() {
+        skipTheGroup();
+        plan("+-");
+        stack.update(template(withLater(GROUP.formatted("ddl", "three"))), "UPDATE_ROLLBACK_FAILED");
+        assertPlanned();
+        skip();
+        assertEquals("three", stage());
+
+        stack.update(template(GROUP.formatted("ddl", "one") + QUEUE), "UPDATE_COMPLETE");
+
+        assertEquals("one", stage());
+    }
+
+    @Test
+    void aGroupThatTheRollbackPutBackIsNotWrittenAgain() {
+        failToChangeTheGroup();
+        continueRollback();
+        assertEquals("one", stage());
+        long events = eventsOfTheGroup();
+
+        failAfterTheGroup();
+        stack.update(template(GROUP.formatted("ddl", "one") + QUEUE), "UPDATE_COMPLETE");
+
+        assertEquals("one", stage());
+        assertEquals(events, eventsOfTheGroup());
+    }
+
+    /** The rollback to the last stable state is refused, too, before it is continued. */
+    @Test
+    void rollbackStackPutsAGroupRightThatAnUpdateWithoutRollbackLeft() {
+        planTheGroup();
+        stack.create(template(GROUP.formatted("ddl", "one")));
+        updateWithoutRollback("+----");
+        assertEquals("two", stage());
+
+        rollBack("-", "UPDATE_ROLLBACK_FAILED");
+        assertEquals("two", stage());
+        continueRollback();
+
+        assertEquals("one", stage());
+    }
+
+    @Test
+    void rollbackStackPutsAGroupRightThatAnEarlierRollbackSkipped() {
+        skipTheGroup();
+        updateWithoutRollback("+-");
+        assertEquals("two", stage());
+
+        rollBack("", "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("one", stage());
+    }
+
+    @Test
+    void aStackIsDeletedWithAGroupThatIsStillToBePutRight() {
+        skipTheGroup();
+        failAfterTheGroup();
+        String group = physicalId("Subject");
+
+        CfnStackWaits.deleteStack(stack.name());
+
+        RdsClient client = stack.client(RdsClient.builder());
+        assertThrows(DbParameterGroupNotFoundException.class,
+                () -> client.describeDBParameterGroups(request -> request.dbParameterGroupName(group)));
+    }
+
+    /** The group keeps the tag of the update that failed, as the rollback is told to skip it. */
+    private void skipTheGroup() {
+        failToChangeTheGroup();
+        skip();
+        assertEquals("two", stage());
+    }
+
+    private void skip() {
+        CfnStackWaits.continueUpdateRollback(stack.name(), null, "Subject");
+        CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    private void failToChangeTheGroup() {
+        planTheGroup();
+        // The tags are changed. The parameters are not, and neither is the tags' undo, twice.
+        failToRollBack(GROUP.formatted("ddl", "one"), GROUP.formatted("all", "two"), "+----");
+    }
+
+    private void planTheGroup() {
+        doAnswer(this::asPlanned).when(rds).replaceTags(any(), any(), any());
+        doAnswer(this::asPlanned).when(rds).modifyDbParameterGroup(any(), any(), any(), any());
+    }
+
+    /** An update that does nothing to the group but what is still to be done, and fails after that. */
+    private void failAfterTheGroup() {
+        stack.update(template(withLater(GROUP.formatted("ddl", "one"))), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    private void updateWithoutRollback(String calls) {
+        plan(calls);
+        CloudFormationClient client = stack.client(CloudFormationClient.builder());
+        client.updateStack(request -> request.stackName(stack.name()).disableRollback(true)
+                .templateBody(template(GROUP.formatted("all", "two"))));
+        CfnStackWaits.awaitStatus(client, stack.name(), "UPDATE_FAILED");
+        assertPlanned();
+    }
+
+    private void rollBack(String calls, String expectedStatus) {
+        plan(calls);
+        CloudFormationClient client = stack.client(CloudFormationClient.builder());
+        client.rollbackStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStatus(client, stack.name(), expectedStatus);
+        assertPlanned();
+    }
+
+    private String stage() {
+        return tags("pg:" + physicalId("Subject")).get("stage");
+    }
+
+    private long eventsOfTheGroup() {
+        return stack.client(CloudFormationClient.builder())
+                .describeStackEventsPaginator(request -> request.stackName(stack.name())).stackEvents().stream()
+                .filter(event -> "Subject".equals(event.logicalResourceId())).count();
+    }
+
+    private static String template(String resources) {
+        return "{\"Resources\": {" + resources + "}}";
     }
 
     /** The tags of what has the ARN of {@code resource}, but those CloudFormation gives itself. */
@@ -299,19 +447,23 @@ class CloudFormationRefusedUndoIntegrationTest {
         return call.callRealMethod();
     }
 
+    private synchronized void plan(String calls) {
+        plan = calls;
+    }
+
+    private synchronized void assertPlanned() {
+        assertEquals("", plan, "every call that was planned was made");
+    }
+
     private static String withLater(String resources) {
         return resources + CfnStackWaits.failingResourceAfter("Subject");
     }
 
     private void failToRollBack(String before, String after, String calls) {
         stack.create("{\"Resources\": {" + before + "}}");
-        synchronized (this) {
-            plan = calls;
-        }
+        plan(calls);
         stack.update("{\"Resources\": {" + after + "}}", "UPDATE_ROLLBACK_FAILED");
-        synchronized (this) {
-            assertEquals("", plan, "every call that was planned was made");
-        }
+        assertPlanned();
         StackResourceDetail subject = stack.client(CloudFormationClient.builder()).describeStackResource(request ->
                 request.stackName(stack.name()).logicalResourceId("Subject")).stackResourceDetail();
         assertEquals("UPDATE_FAILED", subject.resourceStatusAsString());

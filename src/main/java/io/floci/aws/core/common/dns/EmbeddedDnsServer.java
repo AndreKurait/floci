@@ -15,6 +15,12 @@ import io.floci.aws.core.common.docker.ConnectionAdmission;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.HostListenerAddresses;
+import io.floci.core.dns.DnsForwarder;
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsRecord;
+import io.floci.core.dns.DnsTarget;
+import io.floci.core.dns.DnsUpstreams;
+import io.floci.core.dns.EmulatorNamesResolver;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.lifecycle.Resettable;
 import io.netty.util.NetUtil;
@@ -35,7 +41,6 @@ import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.DatagramPacket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -44,9 +49,6 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -125,7 +127,7 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
     private final Set<String> guardedAddresses = ConcurrentHashMap.newKeySet();
     /** Whether Floci's own listener addresses go on the bridge side: all but an operator's listen-address. */
     private volatile boolean guardsListeners = true;
-    static final int DNS_PORT = 53;
+    static final int DNS_PORT = DnsTarget.DEFAULT_PORT;
     /** RFC 1035: "names 255 octets or less", the root's included. */
     private static final int MAX_NAME_OCTETS = 255;
     private static final int MAX_NAME_POINTERS = 16;
@@ -135,11 +137,6 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
     static final String INSTANCE_METADATA_NAME = "instance-data";
     /** How long startup waits for the listener containers are given, before any of them can be launched. */
     static final long CONTAINER_LISTENER_WAIT_SECONDS = 5;
-    private static final String FALLBACK_UPSTREAM = "127.0.0.11";
-    // EDNS0-capable resolvers (Node/c-ares, glibc) advertise UDP payloads well above the
-    // legacy 512-byte limit; CDN-backed public names return larger responses. Receiving into
-    // a 512-byte buffer silently truncates the datagram and corrupts the forwarded answer.
-    private static final int MAX_DNS_UDP_RESPONSE = 4096;
     // Per-upstream timeout. Bounded so trying every upstream stays under a typical 5s client
     // resolver timeout even in the worst case.
     private static final int FORWARD_TIMEOUT_MS = 1500;
@@ -148,7 +145,7 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
     // shared worker pool that planQuery and the rest of the emulator also run on.
     private static final String FORWARD_POOL_NAME = "floci-dns-forward";
     private static final int FORWARD_POOL_SIZE = 8;
-    public static final String DEFAULT_SUFFIX = "localhost.floci.io";
+    public static final String DEFAULT_SUFFIX = EmulatorNamesResolver.DEFAULT_SUFFIX;
     public static final String LOCALSTACK_SUFFIX = "localhost.localstack.cloud";
     private static final Pattern EC2_PUBLIC_DNS_NAME =
             Pattern.compile("^ec2-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})-(\\d{1,3})\\.(?:compute-1|((?:[a-z0-9]+-)+\\d+)\\.compute)\\.[a-z0-9.-]+$",
@@ -455,7 +452,8 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
     }
 
     private void prepare(EmulatorConfig config) {
-        upstreamDnsServers = composeUpstreams(readResolvConfNameservers(), config.dns().containerFallbackServers());
+        upstreamDnsServers = DnsUpstreams.compose(DnsUpstreams.resolvConfNameservers(),
+                config.dns().containerFallbackServers());
         defaultRegion = config.defaultRegion();
 
         suffixes.addAll(emulatorSuffixes(config, suffixSources));
@@ -803,7 +801,7 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
             short qdCount = buf.getShort();
             int questionOffset = 12;
             buf.position(questionOffset);
-            String qname = readName(buf, data);
+            String qname = DnsPackets.readName(buf, data);
             short qtype = buf.getShort();
             short qclass = buf.getShort();
             int questionEnd = buf.position();
@@ -1189,10 +1187,10 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
      * storage: an answer Floci owns, a set of resolvers a rule forwards the query to, or neither,
      * which leaves it to the upstream resolvers.
      */
-    record QueryPlan(Optional<DnsAnswer> answer, List<DnsForwardingRule.Target> ruleTargets,
+    record QueryPlan(Optional<DnsAnswer> answer, List<DnsTarget> ruleTargets,
                      boolean routedUpstream, boolean reservedAuthority) {
 
-        QueryPlan(Optional<DnsAnswer> answer, List<DnsForwardingRule.Target> ruleTargets, boolean routedUpstream) {
+        QueryPlan(Optional<DnsAnswer> answer, List<DnsTarget> ruleTargets, boolean routedUpstream) {
             this(answer, ruleTargets, routedUpstream, false);
         }
 
@@ -1207,7 +1205,7 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
             return new QueryPlan(Optional.of(answer), List.of(), false, true);
         }
 
-        static QueryPlan forwardingTo(List<DnsForwardingRule.Target> targets) {
+        static QueryPlan forwardingTo(List<DnsTarget> targets) {
             return new QueryPlan(Optional.empty(), targets, false);
         }
     }
@@ -1706,8 +1704,8 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
     }
 
     /**
-     * Whether the name at {@code position} is whole and {@link #readName} reads all of it: plain labels up to the root,
-     * at most 255 octets, and no more pointers than that follows.
+     * Whether the name at {@code position} is whole and {@link DnsPackets#readName} reads all of it: plain labels up
+     * to the root, at most 255 octets, and no more pointers than that follows.
      */
     static boolean namesOneName(byte[] data, int position) {
         int octets = 0;
@@ -1734,52 +1732,6 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
             }
         }
         return false;
-    }
-
-    static String readName(ByteBuffer buf, byte[] data) {
-        return readName(buf, data, 0);
-    }
-
-    private static String readName(ByteBuffer buf, byte[] data, int depth) {
-        if (depth > MAX_NAME_POINTERS) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        int safety = 0;
-        while (buf.hasRemaining() && safety++ < 128) {
-            int len = buf.get() & 0xFF;
-            if (len == 0) {
-                break;
-            }
-            if ((len & 0xC0) == 0xC0) {
-                // compression pointer
-                if (!buf.hasRemaining()) {
-                    break;
-                }
-                int offset = ((len & 0x3F) << 8) | (buf.get() & 0xFF);
-                if (offset >= data.length) {
-                    break;
-                }
-                ByteBuffer ptr = ByteBuffer.wrap(data);
-                ptr.position(offset);
-                if (sb.length() > 0) {
-                    sb.append('.');
-                }
-                sb.append(readName(ptr, data, depth + 1));
-                return sb.toString();
-            }
-            if (buf.remaining() < len) {
-                buf.position(buf.limit());
-                break;
-            }
-            if (sb.length() > 0) {
-                sb.append('.');
-            }
-            byte[] label = new byte[len];
-            buf.get(label);
-            sb.append(new String(label, StandardCharsets.US_ASCII));
-        }
-        return sb.toString();
     }
 
     byte[] buildAResponse(byte[] query, short txId, int questionOffset, int questionEnd, DnsAnswer answer) {
@@ -1857,7 +1809,7 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
         if (authority == null) {
             return buildAnswerlessResponse(query, txId, questionOffset, questionEnd, (short) flags);
         }
-        byte[] owner = DnsRecord.encodeName(authority.name());
+        byte[] owner = DnsPackets.encodeName(authority.name());
         byte[] soa = authority.soa().data();
         UdpPayload payload = udpPayload(query, questionEnd);
         int questionLength = questionEnd - questionOffset;
@@ -1889,7 +1841,7 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
         int additionalCount = Short.toUnsignedInt(packet.getShort(10));
         packet.position(questionEnd);
         for (int i = 0; i < additionalCount; i++) {
-            readName(packet, query);
+            DnsPackets.readName(packet, query);
             if (packet.remaining() < 10) {
                 return legacy;
             }
@@ -1902,7 +1854,7 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
             }
             packet.position(packet.position() + dataLength);
             if (type == 41 && ((ttl >>> 16) & 0xFF) == 0) {
-                return new UdpPayload(Math.max(512, Math.min(size, MAX_DNS_UDP_RESPONSE)), true);
+                return new UdpPayload(Math.max(512, Math.min(size, DnsForwarder.MAX_UDP_RESPONSE)), true);
             }
         }
         return legacy;
@@ -1920,10 +1872,10 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
         if (upstreams.isEmpty()) {
             return Future.succeededFuture();
         }
-        List<DnsForwardingRule.Target> targets = upstreams.stream()
-                .map(upstream -> new DnsForwardingRule.Target(upstream, DNS_PORT)).toList();
+        List<DnsTarget> targets = upstreams.stream()
+                .map(upstream -> new DnsTarget(upstream, DNS_PORT)).toList();
         return submitForward(forwardPool(vertx),
-                () -> tcp ? forwardToTargetsTcp(query, targets) : forwardToTargets(query, targets));
+                () -> tcp ? forwardToTargetsTcp(query, targets) : DnsForwarder.forward(query, targets));
     }
 
     /**
@@ -1936,10 +1888,10 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
      * answer for it would be the wrong answer, and resolution of every other name is untouched.
      */
     private Future<byte[]> forwardToRuleTargets(Vertx vertx, byte[] query,
-                                      List<DnsForwardingRule.Target> targets, boolean tcp, String qname,
+                                      List<DnsTarget> targets, boolean tcp, String qname,
                                       short txId, int questionOffset, int questionEnd) {
         return submitForward(forwardPool(vertx), () -> tcp
-                ? forwardToTargetsTcp(query, shuffled(targets)) : forwardToTargets(query, shuffled(targets)))
+                ? forwardToTargetsTcp(query, shuffled(targets)) : DnsForwarder.forward(query, shuffled(targets)))
                 .recover(e -> {
                     LOG.warnv("Resolver rule forwarding for {0} failed on every target {1}: {2}",
                             qname, targets, e.getMessage());
@@ -1948,9 +1900,9 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
                 });
     }
 
-    static byte[] forwardToTargetsTcp(byte[] query, List<DnsForwardingRule.Target> targets) throws Exception {
+    static byte[] forwardToTargetsTcp(byte[] query, List<DnsTarget> targets) throws Exception {
         Exception last = null;
-        for (DnsForwardingRule.Target target : targets) {
+        for (DnsTarget target : targets) {
             try (Socket socket = new Socket()) {
                 long deadline = System.nanoTime() + FORWARD_TIMEOUT_MS * 1_000_000L;
                 socket.connect(new InetSocketAddress(target.address(), target.port()), FORWARD_TIMEOUT_MS);
@@ -2014,107 +1966,13 @@ public class EmbeddedDnsServer implements Resettable, AccountPurgeable {
         return pool;
     }
 
-    private static List<DnsForwardingRule.Target> shuffled(List<DnsForwardingRule.Target> targets) {
+    private static List<DnsTarget> shuffled(List<DnsTarget> targets) {
         if (targets.size() < 2) {
             return targets;
         }
-        List<DnsForwardingRule.Target> order = new ArrayList<>(targets);
+        List<DnsTarget> order = new ArrayList<>(targets);
         Collections.shuffle(order, ThreadLocalRandom.current());
         return order;
-    }
-
-    /**
-     * Forwards the query to each upstream in order and returns the first valid UDP response.
-     * Throws if every upstream times out or errors, so the caller can log a single warning.
-     * The {@code upstreamPort} is parameterised for tests; production always uses {@link #DNS_PORT}.
-     */
-    static byte[] forwardToUpstreams(byte[] query, List<String> upstreams, int upstreamPort) throws Exception {
-        return forwardToTargets(query, upstreams.stream()
-                .map(upstream -> new DnsForwardingRule.Target(upstream, upstreamPort)).toList());
-    }
-
-    /**
-     * Forwards the query to each target in order and returns the first valid UDP response. Targets
-     * carry their own port because a resolver rule may name a resolver that does not listen on 53.
-     */
-    static byte[] forwardToTargets(byte[] query, List<DnsForwardingRule.Target> targets) throws Exception {
-        Exception last = null;
-        for (DnsForwardingRule.Target target : targets) {
-            try (java.net.DatagramSocket fwd = new java.net.DatagramSocket()) {
-                InetAddress addr = InetAddress.getByName(target.address());
-                fwd.connect(addr, target.port());
-                fwd.send(new DatagramPacket(query, query.length, addr, target.port()));
-                long deadline = System.nanoTime() + FORWARD_TIMEOUT_MS * 1_000_000L;
-                byte[] buf = new byte[MAX_DNS_UDP_RESPONSE];
-                DatagramPacket resp = new DatagramPacket(buf, buf.length);
-                while (true) {
-                    long remainingNs = deadline - System.nanoTime();
-                    if (remainingNs <= 0) {
-                        throw new SocketTimeoutException("DNS forward timeout");
-                    }
-                    resp.setLength(buf.length);
-                    // setSoTimeout(0) means wait forever, so never let the rounding reach 0.
-                    fwd.setSoTimeout((int) Math.max(1, remainingNs / 1_000_000L));
-                    fwd.receive(resp);
-                    if (isValidResponse(query, resp.getData(), resp.getLength())) {
-                        return Arrays.copyOf(resp.getData(), resp.getLength());
-                    }
-                }
-            } catch (Exception e) {
-                last = e;
-                LOG.debugv("DNS forward to {0} failed: {1}", target.address(), e.getMessage());
-            }
-        }
-        throw last != null ? last : new IOException("no resolvers to forward to");
-    }
-
-    /**
-     * Builds the ordered, de-duplicated upstream list the forwarder tries in turn: the
-     * resolver(s) from {@code /etc/resolv.conf} first (or Docker's embedded resolver as a
-     * baseline when none are usable), then the configured public fallbacks. The fallbacks let
-     * public names resolve even when the resolv.conf resolver does not answer, mirroring the
-     * {@code --dns <FlociIP> --dns 8.8.8.8} workaround.
-     */
-    static List<String> composeUpstreams(List<String> resolvConf, List<String> fallbacks) {
-        SequencedSet<String> ordered = new LinkedHashSet<>();
-        for (String server : resolvConf) {
-            if (isUsableUpstream(server)) {
-                ordered.add(server.trim());
-            }
-        }
-        if (ordered.isEmpty()) {
-            ordered.add(FALLBACK_UPSTREAM);
-        }
-        if (fallbacks != null) {
-            for (String server : fallbacks) {
-                if (isUsableUpstream(server)) {
-                    ordered.add(server.trim());
-                }
-            }
-        }
-        return List.copyOf(ordered);
-    }
-
-    private static boolean isUsableUpstream(String server) {
-        return server != null && !server.isBlank() && !server.trim().equals("127.0.0.1");
-    }
-
-    static List<String> readResolvConfNameservers() {
-        List<String> servers = new ArrayList<>();
-        try {
-            Path path = Path.of("/etc/resolv.conf");
-            if (Files.exists(path)) {
-                for (String line : Files.readAllLines(path)) {
-                    line = line.trim();
-                    if (line.startsWith("nameserver ")) {
-                        servers.add(line.substring("nameserver ".length()).trim());
-                    }
-                }
-            }
-        } catch (Exception e) {
-            LOG.debugv("Could not read /etc/resolv.conf: {0}", e.getMessage());
-        }
-        return servers;
     }
 
     /**

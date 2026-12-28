@@ -19,7 +19,6 @@ import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
@@ -91,7 +90,7 @@ class WebSocketIntegrationCallerTest {
         when(iam.resolveCallerContext(eq(KEY), any())).thenReturn(CallerContext.of(List.of(ALLOW)));
         when(iam.resolveCallerArns(KEY)).thenReturn(Optional.of(new IamService.CallerArns(USER, USER)));
         CallerCallAuthorizer callers = new CallerCallAuthorizer(config, iam, evaluator, providers, scpInstance);
-        sharedAuthorizer = spy(new ApiGatewayIntegrationAuthorizer(config, direct, null, null));
+        sharedAuthorizer = spy(WebSocketCombinedAuthorizationMergeTest.overTheTables(config, direct));
         invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class), mapper,
                 mock(VtlTemplateEngine.class), config, direct, new RegionResolver("us-east-1", OWNER), roles, callers,
                 sharedAuthorizer);
@@ -100,7 +99,8 @@ class WebSocketIntegrationCallerTest {
 
     @Test
     void sharedAuthorizerCanRefuseAnOtherwisePermittedCaller() {
-        doReturn(false).when(sharedAuthorizer).mayCall(any(), any(), any(), any(), any(), any());
+        doReturn(false).when(sharedAuthorizer)
+                .mayInvokeFunction(any(), any(), any(), any(), any(), anyBoolean());
         AwsException refusal = assertThrows(AwsException.class, () -> invoker.invoke("us-east-1", "api", "prod",
                 "$connect", integration, "{}", Map.of(), Map.of(), Map.of(), caller));
         assertEquals("AccessDeniedException", refusal.getErrorCode());
@@ -264,6 +264,8 @@ class WebSocketIntegrationCallerTest {
     void unsignedInvocationUsesTheFunctionPolicyWithoutBorrowingACaller(boolean allowed) {
         when(direct.authorize(any(), any(), any(), any(), any()))
                 .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
+        when(direct.authorize(any(), any(), any(), any(), any(), any()))
+                .thenReturn(allowed ? Decision.ALLOW : Decision.DENY);
         int status = invoker.invoke("us-east-1", "api", "prod", routeKey, integration, "{}",
                 Map.of(), Map.of(), Map.of()).statusCode();
         assertEquals(allowed ? 200 : 500, status);
@@ -277,6 +279,7 @@ class WebSocketIntegrationCallerTest {
     void unsignedInvocationCannotCrossPartitionsEvenWithAResourceGrant() {
         integration.setIntegrationUri("arn:aws-cn:lambda:cn-north-1:" + OWNER + ":function:backend:live");
         when(direct.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
+        when(direct.authorize(any(), any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
         assertThrows(AwsException.class, () -> invoker.invoke("us-east-1", "api", "prod", routeKey,
                 integration, "{}", Map.of(), Map.of(), Map.of()));
         verifyNoInteractions(lambda, iam);

@@ -11,26 +11,26 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.InstancePlacementRequest.inGroup;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * What a CloudFormation instance fixes at launch beyond RunInstances' arguments: the placement group it joins, its CPU
- * options and whether it is configured for hibernation or enclaves. Each is checked before the launch, recorded on the
- * instance after it, and answered by DescribeInstances and its filters.
+ * What a launch fixes about its instances beyond the service's launch arguments: the placement group they join, their
+ * protections, their CPU options and whether they are configured for hibernation or enclaves. Each is checked before
+ * the launch, recorded on the instance after it, and answered by DescribeInstances and its filters.
  */
 class Ec2InstanceLaunchSettingsTest {
 
     private static final String REGION = "us-east-1";
+    private static final String TYPE = "t3.micro";
     private static final String IMAGE = "ami-1234567890abcdef0";
 
     private final Ec2Service service = mockModeService(new MutableClock());
@@ -40,8 +40,8 @@ class Ec2InstanceLaunchSettingsTest {
         Instance first = launch();
         Instance second = launch();
 
-        service.applyInstanceLaunchSettings(REGION, first.getInstanceId(), new Ec2InstanceLaunchSettings("pg-1",
-                cpu(2, 2), hibernation(true), enclave(false)));
+        service.applyInstanceLaunchSettings(REGION, first.getInstanceId(),
+                new Ec2InstanceLaunchSettings(inGroup("pg-1"), cpu(2, 2), hibernation(true), enclave(false)));
 
         Instance described = settled(first.getInstanceId());
         assertEquals("pg-1", described.getPlacement().getGroupName());
@@ -70,9 +70,42 @@ class Ec2InstanceLaunchSettingsTest {
     }
 
     @Test
+    void theStopProtectionRefusesARequestButNotAShutdownFromWithinTheInstance() {
+        LaunchTemplateData options = new LaunchTemplateData();
+        options.setDisableApiStop(true);
+        String id = launch().getInstanceId();
+        service.applyInstanceLaunchSettings(REGION, id, new Ec2InstanceLaunchSettings(null, options));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.stopInstances(REGION, List.of(id)));
+        assertEquals("OperationNotPermitted", e.getErrorCode());
+        assertThrows(AwsException.class, () -> service.requireTerminationAllowed(REGION, List.of(id)));
+        assertEquals("running", settled(id).getState().getName());
+
+        service.applyGuestShutdown(settled(id));
+        assertEquals("stopped", settled(id).getState().getName());
+    }
+
+    @Test
+    void theProtectionsCanBeHeldBackFromTheOtherSettings() {
+        LaunchTemplateData options = new LaunchTemplateData();
+        options.setDisableApiStop(true);
+        options.setDisableApiTermination(true);
+        options.setKernelId("aki-0a1b2c3d");
+        Ec2InstanceLaunchSettings settings = new Ec2InstanceLaunchSettings(inGroup("pg-1"), options);
+
+        LaunchTemplateData unprotected = settings.withoutProtection().options();
+
+        assertNull(unprotected.getDisableApiStop());
+        assertNull(unprotected.getDisableApiTermination());
+        assertEquals("aki-0a1b2c3d", unprotected.getKernelId());
+        assertEquals("pg-1", settings.withoutProtection().placementGroupName());
+        assertTrue(settings.options().getDisableApiStop());
+    }
+
+    @Test
     void settingsForAnInstanceTheServiceDoesNotHoldAreRefused() {
         AwsException e = assertThrows(AwsException.class, () -> service.applyInstanceLaunchSettings(REGION,
-                "i-0123456789abcdef0", new Ec2InstanceLaunchSettings("pg-1", null, null, null)));
+                "i-0123456789abcdef0", new Ec2InstanceLaunchSettings(inGroup("pg-1"), null, null, null)));
 
         assertEquals("InvalidInstanceID.NotFound", e.getErrorCode());
     }
@@ -82,41 +115,45 @@ class Ec2InstanceLaunchSettingsTest {
         assertRefused("InvalidParameterValue", new Ec2InstanceLaunchSettings(null, cpu(0, null), null, null));
         assertRefused("InvalidParameterValue", new Ec2InstanceLaunchSettings(null, cpu(null, 3), null, null));
         assertRefused("InvalidParameterValue", new Ec2InstanceLaunchSettings(null, cpu(null, 0), null, null));
-        service.validateInstanceLaunchSettings(REGION, new Ec2InstanceLaunchSettings(null, cpu(1, 1), null, null));
-        service.validateInstanceLaunchSettings(REGION, new Ec2InstanceLaunchSettings(null, cpu(8, 2), null, null));
+        service.validateInstanceLaunchSettings(REGION, TYPE,
+                new Ec2InstanceLaunchSettings(null, cpu(1, 1), null, null));
+        service.validateInstanceLaunchSettings(REGION, TYPE,
+                new Ec2InstanceLaunchSettings(null, cpu(8, 2), null, null));
     }
 
     @Test
     void hibernationAndEnclavesTogetherAreRefusedButEitherAloneIsNot() {
         assertRefused("InvalidParameterCombination",
                 new Ec2InstanceLaunchSettings(null, null, hibernation(true), enclave(true)));
-        service.validateInstanceLaunchSettings(REGION,
+        service.validateInstanceLaunchSettings(REGION, TYPE,
                 new Ec2InstanceLaunchSettings(null, null, hibernation(true), enclave(false)));
-        service.validateInstanceLaunchSettings(REGION,
+        service.validateInstanceLaunchSettings(REGION, TYPE,
                 new Ec2InstanceLaunchSettings(null, null, hibernation(false), enclave(true)));
     }
 
     @Test
     void aPlacementGroupTheAccountDoesNotHoldIsRefusedBeforeTheLaunch() {
         Ec2PlacementGroupService groups = mock(Ec2PlacementGroupService.class);
-        when(groups.describe(eq(REGION), eq(List.of("pg-missing")), eq(List.of()), anyList(), anyBoolean()))
+        when(groups.hold(eq(REGION), eq(inGroup("pg-missing")), eq("default")))
                 .thenThrow(new AwsException("InvalidPlacementGroup.Unknown",
-                        "The placement group 'pg-missing' does not exist.", 400));
+                        "The Placement Group 'pg-missing' is unknown.", 400));
         service.placementGroupServices = resolvable(groups);
 
         assertRefused("InvalidPlacementGroup.Unknown",
-                new Ec2InstanceLaunchSettings("pg-missing", null, null, null));
-        service.validateInstanceLaunchSettings(REGION, new Ec2InstanceLaunchSettings(null, null, null, null));
-        verify(groups).describe(eq(REGION), eq(List.of("pg-missing")), eq(List.of()), anyList(), anyBoolean());
+                new Ec2InstanceLaunchSettings(inGroup("pg-missing"), null, null, null));
+        service.validateInstanceLaunchSettings(REGION, TYPE, new Ec2InstanceLaunchSettings(null, null, null, null));
+        verify(groups).hold(REGION, inGroup("pg-missing"), "default");
     }
 
     @Test
     void aServiceWithoutPlacementGroupsAdmitsAnyGroupName() {
-        service.validateInstanceLaunchSettings(REGION, new Ec2InstanceLaunchSettings("pg-any", null, null, null));
+        service.validateInstanceLaunchSettings(REGION, TYPE,
+                new Ec2InstanceLaunchSettings(inGroup("pg-any"), null, null, null));
     }
 
     private void assertRefused(String errorCode, Ec2InstanceLaunchSettings settings) {
-        AwsException e = assertThrows(AwsException.class, () -> service.validateInstanceLaunchSettings(REGION, settings));
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.validateInstanceLaunchSettings(REGION, TYPE, settings));
         assertEquals(errorCode, e.getErrorCode());
     }
 

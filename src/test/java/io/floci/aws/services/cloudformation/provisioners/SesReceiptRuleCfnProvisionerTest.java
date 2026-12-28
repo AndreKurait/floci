@@ -90,20 +90,22 @@ class SesReceiptRuleCfnProvisionerTest {
     }
 
     @Test
-    void replacementRollbackCanRetryFailedDeletionWithoutLosingEitherAddress() {
+    void aReplacementThatARollbackCannotDeleteIsLeftToTheStack() {
         StackResource resource = resource();
         provisioner.provision(resource, properties("first", "store"), context(null));
         provisioner.provision(resource, properties("second", "store"), context("store"));
         resource.setStatus("UPDATE_FAILED");
         doThrow(new AwsException("InternalFailure", "retry", 500)).doCallRealMethod()
                 .when(rules).deleteReceiptRule("second", "store", REGION);
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
-        assertTrue(provisioner.requiresUpdateRecovery(resource));
-        assertEquals("store", resource.getPhysicalId());
         assertTrue(provisioner.rollbackUpdate(resource));
         assertFalse(provisioner.requiresUpdateRecovery(resource));
-        assertEquals("store", rules.describeReceiptRule("first", "store", REGION).getName());
+        assertEquals("store", resource.getPhysicalId());
+        StackResource left = UndeletedReplacement.take(resource).orElseThrow();
+        assertEquals("retry", left.getStatusReason());
+        assertEquals("store", rules.describeReceiptRule("second", "store", REGION).getName());
+        provisioner.delete(left, REGION);
         assertMissing("second", "store");
+        assertEquals("store", rules.describeReceiptRule("first", "store", REGION).getName());
         provisioner.delete(resource, REGION);
         assertMissing("first", "store");
     }

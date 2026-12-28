@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -100,6 +101,40 @@ class EcrLifecycleEvaluatorTest {
 
         assertEquals(List.of("A"), expired(policy(rule(1, "{\"tagStatus\":\"any\",\"countType\":\"sinceImagePushed\","
                 + "\"countUnit\":\"days\",\"countNumber\":7}", EXPIRE)), images));
+    }
+
+    /** The boundary holds to the nanosecond, and the largest count ECR maps reaches further back than any push. */
+    @Test
+    void anAgeIsComparedToTheNanosecondAndTheLargestCountExpiresNothing() {
+        List<Image> images = List.of(image("older", Duration.ofDays(1).plusNanos(1), "prod"),
+                image("equal", Duration.ofDays(1), "prod"), image("newer", Duration.ofDays(1).minusNanos(1), "prod"));
+
+        assertEquals(List.of("older"), expired(policy(rule(1, anyOlderThan(1), EXPIRE)), images));
+        assertEquals(List.of(), expired(policy(rule(1, anyOlderThan(Integer.MAX_VALUE), EXPIRE)), images));
+    }
+
+    /** Only {@code *} is special in a pattern, and nothing is in a prefix, so a dot matches a dot alone. */
+    @Test
+    void everyCharacterButTheWildcardIsMatchedAsItStands() {
+        List<Image> images = List.of(image("both-old", 3, "prod-a", "release.a"),
+                image("both-new", 1, "prod-b", "release.b"), image("only-one", 4, "prod-c"),
+                image("dot-decoy", 5, "prod-d", "releaseXb"));
+
+        for (String filter : List.of("\"tagPatternList\":[\"prod-*\",\"release.*\"]",
+                "\"tagPrefixList\":[\"prod-\",\"release.\"]")) {
+            assertEquals(List.of("both-old"), expired(policy(rule(1, "{\"tagStatus\":\"tagged\"," + filter
+                    + ",\"countType\":\"imageCountMoreThan\",\"countNumber\":1}", EXPIRE)), images), filter);
+        }
+    }
+
+    @Test
+    void theImagesGivenKeepTheirOrder() {
+        List<Image> images = new ArrayList<>(List.of(image("C", 1, "prod-3"), image("A", 3, "prod-1"),
+                image("B", 2, "prod-2")));
+        List<Image> before = List.copyOf(images);
+
+        assertEquals(List.of("B", "A"), expired(policy(rule(1, any(1), EXPIRE)), images));
+        assertEquals(before, images);
     }
 
     @Test
@@ -200,6 +235,11 @@ class EcrLifecycleEvaluatorTest {
     private static String tagged(String pattern, int count) {
         return "{\"tagStatus\":\"tagged\",\"tagPatternList\":[\"" + pattern
                 + "\"],\"countType\":\"imageCountMoreThan\",\"countNumber\":" + count + "}";
+    }
+
+    private static String anyOlderThan(int days) {
+        return "{\"tagStatus\":\"any\",\"countType\":\"sinceImagePushed\",\"countUnit\":\"days\","
+                + "\"countNumber\":" + days + "}";
     }
 
     private static String any(int count) {

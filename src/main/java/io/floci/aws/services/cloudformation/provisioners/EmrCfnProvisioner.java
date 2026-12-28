@@ -249,7 +249,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         boolean inPlace = ctx.isUpdate() && !stub && !ctx.changes(CLUSTER, props).requiresReplacement()
                 && shape.equals(r.getAttributes().get(CLUSTER_SHAPE_ATTR));
         if (inPlace) {
-            updateClusterInPlace(r, ctx, applied, tags);
+            updateClusterInPlace(r, props, ctx, applied, tags);
         } else {
             ctx.requireCreate(r, props, !stub);
             warnNotStored(r.getLogicalId(), template);
@@ -468,13 +468,16 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
      * The settings that differ from the ones the stack last applied are snapshotted at those values, and the owned tags
      * at the cluster's, so a later resource's failure puts them back; a failure here puts back the ones it had applied.
      */
-    private void updateClusterInPlace(StackResource r, ProvisionContext ctx, ObjectNode desired,
+    private void updateClusterInPlace(StackResource r, JsonNode props, ProvisionContext ctx, ObjectNode desired,
                                       Map<String, String> tags) {
         String id = ctx.priorPhysicalId();
         EmrCluster live = liveCluster(id);
         JsonNode last = CfnRollback.updateSnapshot(r, CLUSTER_APPLIED_ATTR);
         ObjectNode prior = MAPPER.createObjectNode();
         Map<String, JsonNode> changed = changedSettings(last == null ? desired : last, desired, prior);
+        // Most have an action of their own, so one the update leaves is not written.
+        changed.keySet().removeIf(setting -> ctx.leaves(CLUSTER, props, propertyOf(setting)));
+        prior.retain(changed.keySet());
         Set<String> owned = Ec2Tags.ownedKeys(r, CLUSTER_TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("clusterId", id);
@@ -522,6 +525,14 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         desired.path(FLEETS).properties().forEach(fleet -> compare(changed, prior, "fleet:" + fleet.getKey(),
                 last.path(FLEETS).get(fleet.getKey()), fleet.getValue()));
         return changed;
+    }
+
+    private static String propertyOf(String setting) {
+        return switch (setting) {
+            case "VisibleToAllUsers", "StepConcurrencyLevel", "ManagedScalingPolicy", "AutoTerminationPolicy" ->
+                    setting;
+            default -> "Instances";
+        };
     }
 
     private static void compare(Map<String, JsonNode> changed, ObjectNode prior, String key, JsonNode before,
@@ -608,9 +619,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         });
         if (tagsTouched) {
             JsonNode tags = snapshot.path("tags");
-            List<String> touched = new ArrayList<>();
-            tags.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-            reconcileTags(id, touched, CfnRollback.snapshotTags(tags));
+            reconcileTags(id, Ec2Tags.touchedKeys(tags), CfnRollback.snapshotTags(tags));
         }
     }
 
@@ -750,8 +759,16 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put("clusterId", clusterId);
             snapshot.put("groupId", id);
             snapshot.put("region", ctx.region());
-            snapshot.put("count", live.getRequestedInstanceCount());
-            snapshot.set("policy", lastPolicy);
+            boolean counts = count != live.getRequestedInstanceCount()
+                    && !ctx.leaves(INSTANCE_GROUP, props, "InstanceCount");
+            boolean scales = !Objects.equals(policy, lastPolicy)
+                    && !ctx.leaves(INSTANCE_GROUP, props, "AutoScalingPolicy");
+            if (counts) {
+                snapshot.put("count", live.getRequestedInstanceCount());
+            }
+            if (scales) {
+                snapshot.set("policy", lastPolicy);
+            }
             publishCapacity(r, id, clusterId);
             r.getAttributes().put("InstanceGroupId", id);
             r.getAttributes().put(CAPACITY_SNAPSHOT_ATTR, snapshot.toString());
@@ -759,12 +776,12 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             AtomicBoolean policyChanged = new AtomicBoolean();
             CfnRollback.guarded(r, ctx, false, () -> { },
                     () -> restoreCapacity(snapshot, countChanged.get(), policyChanged.get()), () -> {
-                        if (count != live.getRequestedInstanceCount()) {
+                        if (counts) {
                             emrService.modifyInstanceGroups(clusterId, ctx.region(),
                                     List.of(new InstanceGroupModification(id, count, null)));
                             countChanged.set(true);
                         }
-                        if (!Objects.equals(policy, lastPolicy)) {
+                        if (scales) {
                             applyGroupPolicy(clusterId, id, policy);
                             policyChanged.set(true);
                         }
@@ -959,13 +976,13 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         String groupId = JsonNodes.asText(snapshot.path("groupId"));
-        if (first) {
+        if (first && snapshot.has("count")) {
             emrService.modifyInstanceGroups(clusterId, JsonNodes.asText(snapshot.path("region")),
                     List.of(new InstanceGroupModification(groupId, JsonNodes.asInt(snapshot.path("count"), 0), null)));
         }
-        if (second) {
+        if (second && snapshot.has("policy")) {
             JsonNode policy = snapshot.get("policy");
-            applyGroupPolicy(clusterId, groupId, policy == null || policy.isNull() ? null : policy);
+            applyGroupPolicy(clusterId, groupId, policy.isNull() ? null : policy);
         }
     }
 

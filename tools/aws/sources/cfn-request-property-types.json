@@ -32,6 +32,7 @@
     "AWS::Cognito::UserPoolDomain": "AWS::Cognito::UserPoolDomain",
     "AWS::DynamoDB::GlobalTable": "AWS::DynamoDB::GlobalTable",
     "AWS::EC2::EIP": "AWS::EC2::EIP",
+    "AWS::EC2::NatGateway": "AWS::EC2::NatGateway",
     "AWS::EC2::SecurityGroup": "AWS::EC2::SecurityGroup",
     "AWS::EC2::TransitGateway": "AWS::EC2::TransitGateway",
     "AWS::EC2::VPCPeeringConnection": "AWS::EC2::VPCPeeringConnection",
@@ -6362,6 +6363,75 @@
       "members": {
         "Key": "String",
         "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
+    "AWS::EC2::NatGateway": {
+      "type": "structure",
+      "members": {
+        "SubnetId": "String",
+        "NatGatewayId": "String",
+        "ConnectivityType": "String",
+        "PrivateIpAddress": "String",
+        "Tags": "AWS::EC2::NatGateway.Tags",
+        "AllocationId": "String",
+        "SecondaryAllocationIds": "AWS::EC2::NatGateway.SecondaryAllocationIds",
+        "SecondaryPrivateIpAddresses": "AWS::EC2::NatGateway.SecondaryPrivateIpAddresses",
+        "SecondaryPrivateIpAddressCount": "Integer",
+        "MaxDrainDurationSeconds": "Integer",
+        "VpcId": "String",
+        "EniId": "String",
+        "RouteTableId": "String",
+        "AvailabilityMode": "String",
+        "AvailabilityZoneAddresses": "AWS::EC2::NatGateway.AvailabilityZoneAddresses",
+        "AutoProvisionZones": "String",
+        "AutoScalingIps": "String"
+      }
+    },
+    "AWS::EC2::NatGateway.AvailabilityZoneAddresses": {
+      "type": "list",
+      "member": "AWS::EC2::NatGateway/AvailabilityZoneAddress",
+      "uniqueItems": true
+    },
+    "AWS::EC2::NatGateway.SecondaryAllocationIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::NatGateway.SecondaryPrivateIpAddresses": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::NatGateway.Tags": {
+      "type": "list",
+      "member": "AWS::EC2::NatGateway/Tag",
+      "uniqueItems": false
+    },
+    "AWS::EC2::NatGateway/AvailabilityZoneAddress": {
+      "type": "structure",
+      "members": {
+        "AvailabilityZone": "String",
+        "AvailabilityZoneId": "String",
+        "AllocationIds": "AWS::EC2::NatGateway/AvailabilityZoneAddress.AllocationIds"
+      },
+      "required": [
+        "AllocationIds"
+      ]
+    },
+    "AWS::EC2::NatGateway/AvailabilityZoneAddress.AllocationIds": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::EC2::NatGateway/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
       },
       "required": [
         "Value",

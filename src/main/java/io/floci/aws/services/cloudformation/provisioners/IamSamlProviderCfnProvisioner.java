@@ -97,12 +97,13 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         }
         SAMLProvider held = providers.getForAccount(ctx.accountId(), arn);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        Set<String> managed = ctx.leavesTags(r) ? Set.of() : Ec2Tags.touched(owned, tags);
         ObjectNode snapshot = MAPPER.createObjectNode().put("metadata", held.getMetadataDocument());
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), held.getTags());
+        CfnRollback.putTagSnapshot(snapshot, managed, held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> publish(r, settle(arn, metadata, owned, tags)));
+                () -> publish(r, settle(arn, metadata, managed, CfnRollback.valuesOf(tags, managed))));
     }
 
     private void restore(StackResource r, JsonNode snapshot) {

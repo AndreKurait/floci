@@ -11,8 +11,9 @@ import java.util.Optional;
 /**
  * What IAM asks Elastic Beanstalk of the resources a request names: the environment a request names by its name
  * alone, its application left open in the ARN the table renders, whose stored ARN carries its application's name, the
- * solution stacks there are, and the tags Elastic Beanstalk keeps on an application, an application version, a
- * configuration template or an environment, the types the Service Reference gives {@code aws:ResourceTag/<key>}.
+ * one a request names by its id alone, the solution stacks there are, and the tags Elastic Beanstalk keeps on an
+ * application, an application version, a configuration template or an environment, the types the Service Reference
+ * gives {@code aws:ResourceTag/<key>}.
  */
 @ApplicationScoped
 public class ElasticBeanstalkStoredResourceArns implements StoredResourceArns {
@@ -40,6 +41,18 @@ public class ElasticBeanstalkStoredResourceArns implements StoredResourceArns {
         return Optional.empty();
     }
 
+    /**
+     * The environment a request names by its id alone, its name left out, the one member the table finds an
+     * environment by; empty for another type or when no environment of the caller's has that id.
+     */
+    @Override
+    public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
+        if (!"environment".equals(type) || names.size() != 1) {
+            return Optional.empty();
+        }
+        return service.storedEnvironmentArnById(region, names.getFirst());
+    }
+
     /** The environment an ARN names by its name alone, its application open. */
     @Override
     public Optional<String> resolveStoredArn(String arn) {
@@ -50,6 +63,15 @@ public class ElasticBeanstalkStoredResourceArns implements StoredResourceArns {
     @Override
     public List<String> listed(String type, String region) {
         return SOLUTION_STACK.equals(type) ? service.listAvailableSolutionStacks() : List.of();
+    }
+
+    /**
+     * Whether Elastic Beanstalk holds the application, version, configuration template or environment of those names,
+     * which settles an ARN whose names hold a {@code /}.
+     */
+    @Override
+    public boolean holds(String type, Map<String, String> values) {
+        return service.holds(type, values);
     }
 
     @Override

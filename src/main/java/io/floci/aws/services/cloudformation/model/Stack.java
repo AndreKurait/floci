@@ -76,7 +76,13 @@ public class Stack {
     // update compares what the string resolves to now against it, so a stored value that moved is a
     // change, as on AWS; the digest keeps a secret the reference resolves to out of the stored stack.
     private Map<String, String> dynamicReferenceDigests = orderedMap();
-    // The stack's own random key for those digests.
+    /**
+     * What each {@code {{resolve:ssm:...}}} reference of the stack's template resolved to when its last operation
+     * committed, keyed by the reference, for an update that finds the parameter gone. Never the value of a
+     * {@code ssm-secure} or {@code secretsmanager} reference. Empty on a stack stored before they were kept.
+     */
+    private Map<String, String> ssmReferenceValues = orderedMap();
+    // The stack's own random key for the digests of its dynamic references.
     private String dynamicReferenceKey;
     private Map<String, String> outputs = orderedMap();
     private Map<String, String> exports = orderedMap();
@@ -184,6 +190,13 @@ public class Stack {
     }
     @JsonProperty("dynamicReferenceDigests")
     public Map<String, String> dynamicReferenceDigestsSnapshot() { return snapshot(dynamicReferenceDigests); }
+    public void replaceSsmReferenceValues(Map<String, String> source) { replace(ssmReferenceValues, source); }
+    @JsonProperty("ssmReferenceValues")
+    public void setSsmReferenceValues(Map<String, String> ssmReferenceValues) {
+        this.ssmReferenceValues = orderedMap(ssmReferenceValues);
+    }
+    @JsonProperty("ssmReferenceValues")
+    public Map<String, String> ssmReferenceValuesSnapshot() { return snapshot(ssmReferenceValues); }
     /** The key of the stack's dynamic reference digests, made the first time one is needed. */
     @JsonProperty("dynamicReferenceKey")
     public synchronized String dynamicReferenceKey() {

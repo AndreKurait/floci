@@ -307,7 +307,8 @@ public class EventBridgeTargetAccess {
                             // to that account's resource, never to the rule's account's resource of the same name.
                             (check, context) -> namesake(check.resource(), targetArn, ruleAccount) ? Optional.empty()
                                     : roleAccess.sessionRefusal(session.caller(), session.principal(), check.action(),
-                                            check.resource(), region, withKeys(context, forwarded), request)),
+                                            check.resource(), region, withKeys(context, forwarded), request),
+                            roleAccess.sessionHeldDecision(session.caller(), session.principal())),
                     Optional.of("No session of the role " + roleArn + " could be issued to decide " + operation
                             + " with."));
         };

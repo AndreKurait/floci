@@ -23,6 +23,17 @@ public final class CfnTrackedSets {
     }
 
     /**
+     * What to record after an update: the {@code declared} values, and where the update {@code left} the property the
+     * {@code recorded} ones too. One an earlier update gave, whose rollback was skipped, is still on the resource then,
+     * and the update that changes the property takes it off.
+     */
+    static Set<String> after(boolean left, Collection<String> recorded, Collection<String> declared) {
+        Set<String> values = new LinkedHashSet<>(left ? recorded : List.of());
+        values.addAll(declared);
+        return values;
+    }
+
+    /**
      * Newline separated because an IAM policy name may contain a comma, per the
      * {@code [\w+=,.@-]+} pattern CloudFormation documents for {@code PolicyName}.
      */

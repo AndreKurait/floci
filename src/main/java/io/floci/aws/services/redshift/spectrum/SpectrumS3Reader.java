@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import io.floci.aws.services.redshift.proxy.S3CopySimulator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -53,12 +54,7 @@ public final class SpectrumS3Reader {
                 || !session.databaseName().equals(table.databaseName())) {
             throw new SpectrumReadException(SQLSTATE_AUTHORIZATION, "Spectrum session does not match external table");
         }
-        String roleArn = schema.iamRoleArn();
-        if (roleArn != null && !session.iamRoleArns().contains(roleArn)) {
-            throw new SpectrumReadException(SQLSTATE_AUTHORIZATION,
-                    "Spectrum IAM role is not associated with the Redshift cluster");
-        }
-        return read(schema, table, roleArn, session.iamRoleArns());
+        return read(schema, table, schema.iamRoleArn(), session.roleCaller());
     }
 
     /**
@@ -66,13 +62,13 @@ public final class SpectrumS3Reader {
      * must close it (try-with-resources) even when they stop reading early.
      */
     private Stream<SpectrumRow> read(SpectrumExternalSchema schema, SpectrumExternalTable table, String roleArn,
-                                     List<String> associatedRoleArns) {
+                                     RedshiftRoleCaller caller) {
         String accountId = schema.accountId();
         Location location = Location.parse(table.location());
         RedshiftRoleAccess.RoleSession roleSession = null;
         try {
             if (roleArn != null) {
-                roleSession = RedshiftRoleAccess.resolveBackendRoleSession(roleArn, iamService, accountId, associatedRoleArns,
+                roleSession = RedshiftRoleAccess.resolveBackendRoleSession(roleArn, iamService, caller,
                         RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
             }
             RedshiftRoleAccess.RoleSession session = roleSession;

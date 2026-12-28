@@ -6,12 +6,18 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackResource;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.SecurityGroup;
+import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 import software.amazon.awssdk.services.ec2.model.Tag;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -133,6 +139,84 @@ class CloudFormationSecurityGroupUpdateRollbackIntegrationTest {
         assertEquals(60, afterRollback.size());
         assertTrue(afterRollback.contains("10.66.0.0/24"));
         assertFalse(afterRollback.contains("10.67.0.0/24"));
+    }
+
+    /** A changed port is another rule. The one the resource had stands until the update is through. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Ingress", "Egress"})
+    void aRuleOfItsOwnIsBackAfterAFailedUpdate(String direction) {
+        String before = separateRules(direction, 443, 8443);
+        String groupId = createWith(before);
+        List<SecurityGroupRule> rules = rules(groupId);
+        assertEquals(Set.of(443, 8443), ports(rules));
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Tags\": []", separateRules(direction, 9443, 8443)
+                + CfnStackWaits.failingResourceAfter("First")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(rules, rules(groupId));
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Tags\": []", separateRules(direction, 9443, 8443)),
+                "UPDATE_COMPLETE");
+        assertEquals(Set.of(9443, 8443), ports(rules(groupId)));
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Tags\": []", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(), rules(groupId));
+    }
+
+    /** Each takes the rule that the other one leaves, which stands as it is, also when the update fails. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Ingress", "Egress"})
+    void twoRulesOfTheirOwnCanChangePlaces(String direction) {
+        String groupId = createWith(separateRules(direction, 443, 8443));
+        List<SecurityGroupRule> rules = rules(groupId);
+        Map<String, String> held = held();
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Tags\": []", separateRules(direction, 8443, 443)
+                + CfnStackWaits.failingResourceAfter("Second")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(rules, rules(groupId));
+        assertEquals(held, held());
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Tags\": []", separateRules(direction, 8443, 443)),
+                "UPDATE_COMPLETE");
+        assertEquals(rules, rules(groupId));
+        assertEquals(Map.of("First", held.get("Second"), "Second", held.get("First")), held());
+
+        CfnStackWaits.updateStack(cfn, stackName, template("\"Tags\": []", ""), "UPDATE_COMPLETE");
+        assertEquals(List.of(), rules(groupId));
+    }
+
+    private String createWith(String moreResources) {
+        stackCreated = true;
+        return CfnStackWaits.createStack(cfn, stackName, template("\"Tags\": []", moreResources), "CREATE_COMPLETE")
+                .outputs().getFirst().outputValue();
+    }
+
+    /** Two resources with a rule each, the second made after the first. */
+    private static String separateRules(String direction, int first, int second) {
+        String rule = """
+                ,
+                    "%1$s": {"Type": "AWS::EC2::SecurityGroup%2$s", %3$s"Properties": {"GroupId": {"Ref": "Group"},
+                      "IpProtocol": "tcp", "FromPort": %4$d, "ToPort": %4$d, "CidrIp": "10.6.0.0/16"}}""";
+        return rule.formatted("First", direction, "", first)
+                + rule.formatted("Second", direction, "\"DependsOn\": \"First\", ", second);
+    }
+
+    /** Those of {@link #separateRules}, without the one that lets everything out. */
+    private List<SecurityGroupRule> rules(String groupId) {
+        return ec2.describeSecurityGroupRules(request -> request.filters(filter -> filter.name("group-id")
+                .values(groupId))).securityGroupRules().stream().filter(rule -> "10.6.0.0/16".equals(rule.cidrIpv4()))
+                .sorted(Comparator.comparing(SecurityGroupRule::securityGroupRuleId)).toList();
+    }
+
+    private static Set<Integer> ports(List<SecurityGroupRule> rules) {
+        return rules.stream().map(SecurityGroupRule::fromPort).collect(Collectors.toSet());
+    }
+
+    /** The rule that each of the two resources has. */
+    private Map<String, String> held() {
+        return cfn.describeStackResources(request -> request.stackName(stackName)).stackResources().stream()
+                .filter(resource -> !"Group".equals(resource.logicalResourceId())
+                        && !"DELETE_COMPLETE".equals(resource.resourceStatusAsString()))
+                .collect(Collectors.toMap(StackResource::logicalResourceId, StackResource::physicalResourceId));
     }
 
     private static String quotaIngress(String lastCidr) {

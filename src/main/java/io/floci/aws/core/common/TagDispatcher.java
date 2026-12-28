@@ -59,7 +59,7 @@ public class TagDispatcher {
         TagHandler handler = resolveHandler(arn);
         String region = regionResolver.resolveRegion(headers);
         Map<String, String> tags = handler.listTags(region, arn);
-        return Response.ok(buildListResponse(handler, tags)).build();
+        return Response.ok(buildListResponse(handler, arn, tags)).build();
     }
 
     public Response tagResourcePost(HttpHeaders headers, String arn, String body, Response successResponse) {
@@ -121,8 +121,11 @@ public class TagDispatcher {
         return successResponse;
     }
 
-    private ObjectNode buildListResponse(TagHandler handler, Map<String, String> tags) {
+    private ObjectNode buildListResponse(TagHandler handler, String arn, Map<String, String> tags) {
         ObjectNode root = objectMapper.createObjectNode();
+        if (handler.listsResourceArn()) {
+            root.put("ResourceArn", arn);
+        }
         String key = handler.tagsBodyKey();
         if (handler.tagsBodyIsList()) {
             ArrayNode arr = root.putArray(key);

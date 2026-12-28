@@ -156,7 +156,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
                 .put("pendingWindow", r.getAttributes().get(PENDING_WINDOW_ATTR));
         snapshot.putObject("before").put("policy", held.getPolicy()).put("enabled", held.isEnabled())
                 .put("description", Objects.requireNonNullElse(held.getDescription(), ""));
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), held.getTags());
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         KmsService.GrantCaller caller = KmsCfnProvisioner.operationCaller(kms, ctx);

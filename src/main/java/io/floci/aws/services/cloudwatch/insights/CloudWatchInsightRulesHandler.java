@@ -46,7 +46,13 @@ public class CloudWatchInsightRulesHandler {
                 && CloudWatchInsightRulesService.isInsightRuleArn(resourceArn);
     }
 
+    /** Whether the caller has stored a rule of that name in the Region. */
+    public boolean holds(String ruleName, String region) {
+        return ruleName != null && service.find(ruleName, region).isPresent();
+    }
+
     public Response json(String operation, JsonNode request, String region) {
+
         return Response.ok(result(operation, request, region)).build();
     }
 

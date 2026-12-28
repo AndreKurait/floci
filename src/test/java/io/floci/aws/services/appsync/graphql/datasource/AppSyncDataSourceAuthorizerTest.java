@@ -11,20 +11,25 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.testing.TableKeyFixtures;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -130,7 +135,7 @@ class AppSyncDataSourceAuthorizerTest {
     }
 
     private void authorizeDynamoDb(DataSource source, String operation, String request) {
-        authorizer.authorizeDynamoDb(source, operation, mapper.readTree(request), "us-east-1");
+        authorizer.authorizeRequest(source, "dynamodb:" + operation, mapper.readTree(request), "us-east-1");
     }
 
     @Test
@@ -405,6 +410,95 @@ class AppSyncDataSourceAuthorizerTest {
                 """);
         role(TRUST, allow("dynamodb:Query", TABLE_ARN));
         dynamoDbRefused(source, "Query", byCategory);
+    }
+
+    /**
+     * A DynamoDB data source's role is decided on each request its invoker sends, not before: authorizing the data
+     * source asks only that AppSync may take the role on.
+     */
+    @Test
+    void aDynamoDbDataSourcesRoleIsDecidedOnTheRequestsItsInvokerSends() {
+        DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
+        role(TRUST, allow("lambda:InvokeFunction", "*"));
+
+        authorizer.authorize(source, "us-east-1");
+
+        verify(iam, never()).resolvePrincipalContext(ROLE_ARN);
+    }
+
+    /** The action and the resource are the generated tables' for the native request: the table it names. */
+    @Test
+    void aDynamoDbRequestIsDecidedOnTheTableItNames() {
+        DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
+        role(TRUST, allow("dynamodb:GetItem", TABLE_ARN));
+        authorizeDynamoDb(source, "GetItem", GET);
+
+        AwsException error = dynamoDbRefused(source, "GetItem", """
+                {"TableName": "Orders", "Key": {"id": {"S": "7"}}}
+                """);
+        assertThat(error.getMessage(), containsString("is not authorized to perform: dynamodb:GetItem on resource: "
+                + "arn:aws:dynamodb:us-east-1:000000000000:table/Orders"));
+    }
+
+    /**
+     * DynamoDB reads a table under a customer managed key with the key as the caller: the role needs
+     * {@code kms:Decrypt} on it as well as the read on the table.
+     */
+    @Test
+    void aReadOfATableUnderACustomerManagedKeyNeedsTheRoleToDecryptWithIt() {
+        StoredResourceArns tables = TableKeyFixtures.tables(true);
+        StoredResourceArns keys = TableKeyFixtures.keys(true);
+        AppSyncDataSourceAuthorizer keyed = AppSyncAuthorizers.authorizerOver(TableKeyFixtures.builder(tables, keys),
+                iam, rds, regionResolver, mapper, config, tables, keys);
+        String account = TableKeyFixtures.ACCOUNT;
+        String roleArn = "arn:aws:iam::" + account + ":role/appsync/Resolver";
+        DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
+        source.setDataSourceArn("arn:aws:appsync:us-east-1:" + account + ":apis/example/datasources/Products");
+        source.setServiceRoleArn(roleArn);
+        when(iam.findRole(account, "Resolver"))
+                .thenReturn(Optional.of(new IamRole("id", "Resolver", "/appsync/", roleArn, TRUST)));
+        when(iam.resolvePrincipalContext(anyString()))
+                .thenReturn(CallerContext.of(List.of(allow("dynamodb:GetItem", TableKeyFixtures.TABLE))));
+        JsonNode request = mapper.readTree("""
+                {"TableName": "orders", "Key": {"id": {"S": "7"}}}
+                """);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> keyed.authorizeRequest(source, "dynamodb:GetItem", request, "us-east-1"));
+        assertEquals(DYNAMODB_REFUSAL, error.getErrorCode());
+        assertThat(error.getMessage(), containsString("kms:Decrypt on resource: " + TableKeyFixtures.KEY));
+
+        when(iam.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"%s"},
+                              {"Effect":"Allow","Action":"kms:Decrypt","Resource":"%s"}]}
+                """.formatted(TableKeyFixtures.TABLE, TableKeyFixtures.KEY))));
+        keyed.authorizeRequest(source, "dynamodb:GetItem", request, "us-east-1");
+    }
+
+    /** The role is one AppSync takes on for the data source before any request of it is decided. */
+    @Test
+    void aDynamoDbRequestOfARoleNotTrustingAppSyncIsRefused() {
+        DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
+        role("""
+                {"Statement":{"Effect":"Allow","Action":"sts:AssumeRole",
+                  "Principal":{"Service":"lambda.amazonaws.com"}}}
+                """, allow("dynamodb:GetItem", "*"));
+
+        AwsException error = assertThrows(AwsException.class, () -> authorizeDynamoDb(source, "GetItem", GET));
+        assertEquals("AccessDeniedException", error.getErrorCode());
+        assertEquals("AppSync data source Products: service role does not trust appsync.amazonaws.com",
+                error.getMessage());
+    }
+
+    @Test
+    void aDynamoDbRequestOfARoleIamDoesNotHoldIsRefused() {
+        DataSource source = dataSource(DataSourceType.AMAZON_DYNAMODB);
+        when(iam.findRole("000000000000", "Resolver")).thenReturn(Optional.empty());
+
+        AwsException error = assertThrows(AwsException.class, () -> authorizeDynamoDb(source, "GetItem", GET));
+
+        assertEquals("AppSync data source Products: service role does not exist", error.getMessage());
+        verify(iam, never()).resolvePrincipalContext(anyString());
     }
 
     // Catches: the role checked on a table of the account called like the ARN, where DynamoDB reads the ARN's table.

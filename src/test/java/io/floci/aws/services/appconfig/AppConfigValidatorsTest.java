@@ -58,8 +58,7 @@ class AppConfigValidatorsTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "[]", "true", "not-json", "{} {}", "{\"type\":\"not-a-type\"}",
             "{\"maximum\":\"100\"}", "{\"required\":[]}", "{\"pattern\":\"[\"}",
-            "{\"$ref\":\"#/definitions/missing\"}", "{\"$ref\":\"https://example.invalid/schema\"}",
-            "{\"$schema\":\"http://json-schema.org/draft-07/schema#\"}"})
+            "{\"$ref\":\"#/definitions/missing\"}", "{\"$ref\":\"https://example.invalid/schema\"}"})
     void malformedOrUnsupportedSchemasAreStoredAndRefusedDuringValidation(String declaration) {
         List<Validator> validators = schema(declaration);
         assertEquals(declaration, validators.getFirst().content());
@@ -68,8 +67,19 @@ class AppConfigValidatorsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"", "   ", "{", "{} {}", "{\"limit\":1} trailing", "raw-text"})
-    void validationRequiresExactlyOneJsonValue(String content) {
-        assertInvalid(() -> validate(schema("{}"), content));
+    void contentThatIsNotExactlyOneJsonValueIsCheckedAsAString(String content) {
+        assertInvalid(() -> validate(schema("{\"type\":\"object\"}"), content));
+        assertDoesNotThrow(() -> validate(schema("{\"type\":\"string\"}"), content));
+    }
+
+    /** "exclusiveMinimum" is a boolean in version 4 and a number from version 6 on. */
+    @Test
+    void aSchemaThatNamesALaterVersionIsReadAsVersion4() {
+        String later = "\"$schema\":\"http://json-schema.org/draft-07/schema#\"";
+        List<Validator> validators = schema("{" + later + ",\"minimum\":1,\"exclusiveMinimum\":true}");
+        assertDoesNotThrow(() -> validate(validators, "2"));
+        assertInvalid(() -> validate(validators, "1"));
+        assertInvalid(() -> validate(schema("{" + later + ",\"exclusiveMinimum\":1}"), "2"));
     }
 
     @Test

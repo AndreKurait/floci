@@ -53,6 +53,10 @@ class DynamoDbImportIamIntegrationTest extends DynamoDbS3IamTestSupport {
     private static final String LIST = statement("Allow", "s3:ListBucket", "*");
     private static final String READ = statement("Allow", "s3:GetObject", "*");
     private static final String STACKS = statement("Allow", "cloudformation:*", "*");
+    /** The services an import's use of an object's key is called via, and the address its request came from. */
+    private static final String VIA = "\"StringEquals\":{\"aws:CalledViaFirst\":\"%s\",\"aws:CalledViaLast\":\"%s\"}";
+    private static final String VIA_DYNAMODB_THEN_S3 = VIA.formatted("dynamodb.amazonaws.com", "s3.amazonaws.com");
+    private static final String VIA_S3_ALONE = VIA.formatted("s3.amazonaws.com", "s3.amazonaws.com");
 
     @Test
     void aCallerWhoMayReadTheBucketImportsIt() {
@@ -82,7 +86,7 @@ class DynamoDbImportIamIntegrationTest extends DynamoDbS3IamTestSupport {
         assertRefused(user(DYNAMODB, LIST), bucket(ACCOUNT), null, "s3:GetObject on resource");
         String bucket = bucket(ACCOUNT);
         assertRefused(user(DYNAMODB, LIST, READ, statement("Deny", "s3:GetObject", object(bucket, SECOND))), bucket,
-                null, "s3:GetObject on resource: \"" + object(bucket, SECOND));
+                null, "s3:GetObject on resource: " + object(bucket, SECOND));
     }
 
     @Test
@@ -135,13 +139,66 @@ class DynamoDbImportIamIntegrationTest extends DynamoDbS3IamTestSupport {
 
     @Test
     void anObjectsKeyIsUsedByTheCaller() {
-        String bucket = bucket(ACCOUNT);
         String key = kmsKey();
-        s3(ACCOUNT, s3 -> s3.putObject(r -> r.bucket(bucket).key(SECOND)
-                .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(key), line("2")));
+        String bucket = bucketUnder(key);
 
         assertRefused(user(DYNAMODB, LIST, READ), bucket, null, "kms:Decrypt");
         assertImported(user(DYNAMODB, LIST, READ, statement("Allow", "kms:Decrypt", key)), bucket, null);
+    }
+
+    /** S3 asks AWS KMS for the caller DynamoDB asked it for, whose request came from the address of the first one. */
+    @Test
+    void anObjectsKeyIsUsedViaDynamoDbAndThenS3FromTheCallersAddress() {
+        String key = kmsKey();
+        String bucket = bucketUnder(key);
+
+        assertImported(user(DYNAMODB, LIST, READ, decrypt(key, VIA_DYNAMODB_THEN_S3
+                + ",\"IpAddress\":{\"aws:SourceIp\":[\"127.0.0.0/8\",\"::1/128\"]}")), bucket, null);
+        assertRefused(user(DYNAMODB, LIST, READ, decrypt(key, VIA_S3_ALONE)), bucket, null, "kms:Decrypt");
+        assertRefused(user(DYNAMODB, LIST, READ, decrypt(key, "\"IpAddress\":{\"aws:SourceIp\":\"203.0.113.0/24\"}")),
+                bucket, null, "kms:Decrypt");
+    }
+
+    @Test
+    void aRolesUseOfAnObjectsKeyIsCalledViaDynamoDbAndThenS3() throws Exception {
+        StepFunctionsTestClient states = new StepFunctionsTestClient(endpoint.getPort(), cleanup);
+        String key = kmsKey();
+        String bucket = bucketUnder(key);
+
+        ImportTableDescription refused = importedBy(states, policy(DYNAMODB, LIST, READ, decrypt(key, VIA_S3_ALONE)),
+                bucket);
+        assertEquals(ImportStatus.FAILED, refused.importStatus());
+        assertThat(refused.failureMessage(), containsString("kms:Decrypt"));
+
+        ImportTableDescription imported = importedBy(states,
+                policy(DYNAMODB, LIST, READ, decrypt(key, VIA_DYNAMODB_THEN_S3)), bucket);
+        assertEquals(ImportStatus.COMPLETED, imported.importStatus(), imported.failureMessage());
+    }
+
+    /** A stack's role calls DynamoDB itself, so the first service its use of the key is called via is DynamoDB. */
+    @Test
+    void aStackRolesUseOfAnObjectsKeyIsCalledViaDynamoDbAndThenS3() {
+        String key = kmsKey();
+        String bucket = bucketUnder(key);
+        AwsCredentials caller = user(STACKS, statement("Allow", "iam:PassRole", "*"));
+
+        assertStackRefused(caller, stackRole(DYNAMODB, LIST, READ, decrypt(key, VIA_S3_ALONE)), bucket, ACCOUNT,
+                "kms:Decrypt");
+        assertStackImports(caller, stackRole(DYNAMODB, LIST, READ, decrypt(key, VIA_DYNAMODB_THEN_S3)), bucket,
+                ACCOUNT);
+    }
+
+    /** A bucket of the account with one item in each of two objects, the second under {@code key}. */
+    private String bucketUnder(String key) {
+        String bucket = bucket(ACCOUNT);
+        s3(ACCOUNT, s3 -> s3.putObject(r -> r.bucket(bucket).key(SECOND)
+                .serverSideEncryption(ServerSideEncryption.AWS_KMS).ssekmsKeyId(key), line("2")));
+        return bucket;
+    }
+
+    private static String decrypt(String key, String condition) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"kms:Decrypt\",\"Resource\":\"" + key + "\",\"Condition\":{"
+                + condition + "}}";
     }
 
     @Test
@@ -240,11 +297,16 @@ class DynamoDbImportIamIntegrationTest extends DynamoDbS3IamTestSupport {
 
     /** The finished import a state machine starts with a role of {@code policy}. */
     private ImportTableDescription importedBy(StepFunctionsTestClient states, String policy) throws Exception {
+        return importedBy(states, policy, bucket(ACCOUNT));
+    }
+
+    private ImportTableDescription importedBy(StepFunctionsTestClient states, String policy, String bucket)
+            throws Exception {
         String table = "import-" + suffix();
         String role = states.role(ACCOUNT, "import-task-", STATES_TRUST, policy);
         String machine = states.machine(ACCOUNT, "import-", Map.of("Type", "Task", "Resource",
                 "arn:aws:states:::aws-sdk:dynamodb:importTable", "Parameters", Map.of(
-                        "S3BucketSource", Map.of("S3Bucket", bucket(ACCOUNT), "S3KeyPrefix", "in/"),
+                        "S3BucketSource", Map.of("S3Bucket", bucket, "S3KeyPrefix", "in/"),
                         "InputFormat", "DYNAMODB_JSON",
                         "TableCreationParameters", Map.of("TableName", table, "BillingMode", "PAY_PER_REQUEST",
                                 "KeySchema", List.of(Map.of("AttributeName", "pk", "KeyType", "HASH")),

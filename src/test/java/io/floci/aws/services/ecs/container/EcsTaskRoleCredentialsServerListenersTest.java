@@ -464,7 +464,7 @@ class EcsTaskRoleCredentialsServerListenersTest {
     }
 
     private void awaitRefused(String address) {
-        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
+        await("no listener left on " + address).atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50))
                 .until(() -> !accepts(address));
     }
 }

@@ -86,7 +86,7 @@ public class RedshiftServerlessRuntime {
      */
     public Backend start(String accountId, String region, String workgroupName, String masterUsername,
                          String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
-                         Supplier<Optional<AdminCredentials>> admin) {
+                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn) {
         String backendId = backendId(region, workgroupName);
         try {
             RedshiftContainerHandle handle = adopt
@@ -96,7 +96,7 @@ public class RedshiftServerlessRuntime {
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     masterUsername, masterPassword, dbName,
                     PasswordValidator.in(() -> workgroupVpcs.of(accountId, region, workgroupName),
-                            validator(accountId, backendId, admin)), List.of());
+                            validator(accountId, backendId, admin)), List.of(), null, workgroupArn);
             return new Backend(handle.getHost(), handle.getPort());
         } catch (RuntimeException e) {
             rollback(accountId, backendId);

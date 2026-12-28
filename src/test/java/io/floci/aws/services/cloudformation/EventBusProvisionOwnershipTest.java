@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import org.junit.jupiter.api.BeforeEach;
@@ -163,6 +164,26 @@ class EventBusProvisionOwnershipTest {
         assertTrue(provisioner.rollbackUpdate(r));
         verify(eventBridgeService).restoreEventBusPolicy(BUS, "{\"Version\":\"2008-10-17\"}", REGION);
         assertEquals("{\"Version\":\"2008-10-17\"}", r.getAttributes().get(MANAGED_POLICY_ATTR));
+    }
+
+    /** The update that then drops the policy takes the statement of the skipped rollback off by this record. */
+    @Test
+    void theStatementOfASkippedRollbackStaysOnRecordWhereTheUpdateLeavesThePolicy() {
+        when(eventBridgeService.createEventBus(eq(BUS), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                .thenThrow(new AwsException("ResourceAlreadyExistsException", "exists", 400));
+        when(eventBridgeService.describeEventBus(BUS, REGION)).thenReturn(bus(Instant.parse("2026-01-01T00:00:00Z")));
+        JsonNode before = props(true);
+        ObjectNode after = ((ObjectNode) props(true)).put("Description", "orders");
+        String left = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"left\"}]}";
+
+        StackResource r = provisioner.provision("OrdersBus", "AWS::Events::EventBus", after, engine(), REGION,
+                "000000000000", "my-stack", BUS, Map.of(MANAGED_POLICY_ATTR, left), event -> { }, before,
+                PropertyChanges.between("AWS::Events::EventBus", true, before, after), null, engine(), null, null,
+                null);
+
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertEquals(left, r.getAttributes().get(MANAGED_POLICY_ATTR));
+        verify(eventBridgeService, never()).putPermission(any(), any(), any(), any(), any(), any(), any());
     }
 
     /**

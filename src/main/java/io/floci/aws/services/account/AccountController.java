@@ -7,7 +7,9 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AccountRegion;
 import io.floci.aws.services.account.model.AlternateContact;
+import io.floci.aws.services.account.model.GovCloudAccount;
 import io.floci.aws.services.account.model.PrimaryContact;
+import io.floci.aws.services.account.model.PrimaryEmailUpdate;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -151,6 +153,46 @@ public class AccountController {
     public Response disableRegion(String body) {
         regionService.disableRegion(requestContext.getAccountId(), readTree(body));
         return Response.ok().build();
+    }
+
+    @POST
+    @Path("/getPrimaryEmail")
+    public Response getPrimaryEmail(String body) {
+        String email = accountService.getPrimaryEmail(requestContext.getAccountId(), readTree(body));
+        return Response.ok(objectMapper.createObjectNode().put("PrimaryEmail", email)).build();
+    }
+
+    @POST
+    @Path("/startPrimaryEmailUpdate")
+    public Response startPrimaryEmailUpdate(String body) {
+        String status = accountService.startPrimaryEmailUpdate(
+                requestContext.getAccountId(), readTree(body), requestContext.getRegion());
+        return Response.ok(objectMapper.createObjectNode().put("Status", status)).build();
+    }
+
+    @POST
+    @Path("/acceptPrimaryEmailUpdate")
+    public Response acceptPrimaryEmailUpdate(String body) {
+        String status = accountService.acceptPrimaryEmailUpdate(requestContext.getAccountId(), readTree(body));
+        return Response.ok(objectMapper.createObjectNode().put("Status", status)).build();
+    }
+
+    @POST
+    @Path("/getPrimaryEmailUpdateStatus")
+    public Response getPrimaryEmailUpdateStatus(String body) {
+        PrimaryEmailUpdate update = accountService.getPrimaryEmailUpdateStatus(
+                requestContext.getAccountId(), readTree(body));
+        return Response.ok(objectMapper.createObjectNode().put("Status", update.status())
+                .put("UpdatedAt", update.updatedAt().getEpochSecond())).build();
+    }
+
+    @POST
+    @Path("/getGovCloudAccountInformation")
+    public Response getGovCloudAccountInformation(String body) {
+        GovCloudAccount linked = accountService.getGovCloudAccountInformation(
+                requestContext.getAccountId(), readTree(body));
+        return Response.ok(objectMapper.createObjectNode().put("GovCloudAccountId", linked.accountId())
+                .put("AccountState", linked.state())).build();
     }
 
     private JsonNode readTree(String body) {

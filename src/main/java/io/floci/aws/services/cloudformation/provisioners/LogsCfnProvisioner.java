@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Provisions {@code AWS::Logs::LogGroup}.
@@ -158,11 +159,9 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             String held = CfnRollback.snapshotText(snapshot, FIELD_INDEX_POLICY);
             reconcileFieldIndexPolicy(name, held, held == null, region);
         }
-        JsonNode retention = snapshot.path(RETENTION);
-        if (retention.isNumber()) {
-            logsService.putRetentionPolicy(name, retention.intValue(), region);
-        } else {
-            logsService.deleteRetentionPolicy(name, region);
+        if (snapshot.has(RETENTION)) {
+            JsonNode retention = snapshot.get(RETENTION);
+            reconcileRetention(name, retention.isNumber() ? retention.intValue() : null, region);
         }
         CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot),
                 dropped -> logsService.untagLogGroup(name, dropped, region),
@@ -246,26 +245,32 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             boolean protectionDropped = deletionProtection == null
                     && changes.dropped().contains("DeletionProtectionEnabled");
             boolean policyDropped = resourcePolicy == null && changes.dropped().contains("ResourcePolicyDocument");
+            // Each setting has actions of its own, so one the update leaves is not written.
+            Predicate<String> left = property -> ctx.leaves("AWS::Logs::LogGroup", props, property);
+            boolean setsKey = hasKey && !left.test("KmsKeyId");
+            boolean protects = deletionProtection != null && !left.test("DeletionProtectionEnabled");
+            String writtenPolicy = left.test("ResourcePolicyDocument") ? null : resourcePolicy;
+            boolean retains = !left.test("RetentionInDays");
             // Only a template that changed the policy acts on it: one that left it alone keeps what the group holds.
-            boolean indexes = !ctx.leaves("AWS::Logs::LogGroup", props, FIELD_INDEX_POLICIES);
+            boolean indexes = !left.test(FIELD_INDEX_POLICIES);
             boolean indexDropped = indexes && fieldIndexPolicy == null
                     && (declaredIndex != null || changes.dropped().contains(FIELD_INDEX_POLICIES));
             // The update handler of AWS's schema has no request that deletes the policy: one the template drops stays.
-            boolean protectsData = dataProtectionPolicy != null
-                    && !ctx.leaves("AWS::Logs::LogGroup", props, DATA_PROTECTION_POLICY);
+            boolean protectsData = dataProtectionPolicy != null && !left.test(DATA_PROTECTION_POLICY);
             // Refused before the first change, so an update that is refused records nothing to put back.
-            String heldKey = hasKey || keyDropped ? logsService.logGroupKey(name, ctx.region()) : null;
-            String key = hasKey
+            String heldKey = setsKey || keyDropped ? logsService.logGroupKey(name, ctx.region()) : null;
+            String key = setsKey
                     ? keys.requireDeclared(kmsKeyId, heldKey, logsService.buildArn(name, ctx.region())) : null;
-            r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey, tags,
-                    new Writes(hasKey || keyDropped, deletionProtection != null || protectionDropped,
-                            resourcePolicy != null || policyDropped,
+            Map<String, String> writtenTags = ctx.leavesTags(r) ? null : tags;
+            r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey, writtenTags,
+                    new Writes(retains, setsKey || keyDropped, protects || protectionDropped,
+                            writtenPolicy != null || policyDropped,
                             indexes && fieldIndexPolicy != null || indexDropped, protectsData),
                     ctx.region()).toString());
             if (protectsData) {
                 reconcileDataProtectionPolicy(name, dataProtectionPolicy, ctx.region());
             }
-            if (hasKey) {
+            if (setsKey) {
                 // The resource reference gives an update of KmsKeyId no interruption; what was stored under
                 // an earlier key stays encrypted with that.
                 if (!key.equals(heldKey)) {
@@ -274,14 +279,19 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             } else if (keyDropped) {
                 logsService.disassociateKmsKey(name, ctx.region());
             }
-            reconcileLogGroup(name, retentionInDays, tags, ctx.region());
+            if (retains) {
+                reconcileRetention(name, retentionInDays, ctx.region());
+            }
+            if (writtenTags != null) {
+                reconcileTags(name, writtenTags, ctx.region());
+            }
             // A removed DeletionProtectionEnabled is the schema default, false.
-            if (deletionProtection != null) {
+            if (protects) {
                 logsService.putLogGroupDeletionProtection(name, deletionProtection, ctx.region());
             } else if (protectionDropped) {
                 logsService.putLogGroupDeletionProtection(name, false, ctx.region());
             }
-            reconcileResourcePolicy(name, resourcePolicy, policyDropped, ctx.region());
+            reconcileResourcePolicy(name, writtenPolicy, policyDropped, ctx.region());
             if (indexes) {
                 reconcileFieldIndexPolicy(name, fieldIndexPolicy, indexDropped, ctx.region());
             }
@@ -482,25 +492,30 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The settings of a group that an update writes or drops, which the snapshot records only for those. */
-    private record Writes(boolean key, boolean protection, boolean policy, boolean fieldIndex,
+    private record Writes(boolean retention, boolean key, boolean protection, boolean policy, boolean fieldIndex,
                           boolean dataProtection) { }
 
     /**
-     * What an in-place update is about to change: the retention and every tag key it manages with the value the
-     * group holds, and, only when the update writes or drops them, the KMS key, the deletion protection and the
-     * policies the group holds (JSON null for none), so a setting the update never touches is not put back.
+     * What an in-place update is about to change: every tag key it manages with the value the group holds, and, only
+     * when the update writes or drops them, the retention, the KMS key, the deletion protection and the policies the
+     * group holds (JSON null for none), so a setting the update never touches is not put back.
      */
     private ObjectNode snapshot(String name, LogGroup held, String heldKey, Map<String, String> desiredTags,
                                 Writes writes, String region) {
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("logGroupName", name);
-        if (held == null || held.getRetentionInDays() == null) {
-            snapshot.putNull(RETENTION);
-        } else {
-            snapshot.put(RETENTION, held.getRetentionInDays());
+        if (writes.retention()) {
+            if (held == null || held.getRetentionInDays() == null) {
+                snapshot.putNull(RETENTION);
+            } else {
+                snapshot.put(RETENTION, held.getRetentionInDays());
+            }
         }
         Map<String, String> current = logsService.listTagsLogGroup(name, region);
-        Set<String> managed = new HashSet<>(current.keySet());
-        managed.addAll(desiredTags.keySet());
+        Set<String> managed = new HashSet<>();
+        if (desiredTags != null) {
+            managed.addAll(current.keySet());
+            managed.addAll(desiredTags.keySet());
+        }
         CfnRollback.putTagSnapshot(snapshot, managed, current);
         if (writes.key()) {
             putText(snapshot, KMS_KEY, heldKey);
@@ -553,13 +568,15 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         }, "ResourceNotFoundException");
     }
 
-    private void reconcileLogGroup(String name, Integer retentionInDays, Map<String, String> tags,
-                                   String region) {
+    private void reconcileRetention(String name, Integer retentionInDays, String region) {
         if (retentionInDays != null) {
             logsService.putRetentionPolicy(name, retentionInDays, region);
         } else {
             logsService.deleteRetentionPolicy(name, region);
         }
+    }
+
+    private void reconcileTags(String name, Map<String, String> tags, String region) {
         Map<String, String> existingTags = logsService.listTagsLogGroup(name, region);
         List<String> tagsToRemove = existingTags.keySet().stream()
                 .filter(key -> !tags.containsKey(key))

@@ -31,8 +31,7 @@ import java.util.Map;
 public class WebIdentityTrustPolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(WebIdentityTrustPolicyEvaluator.class);
-    private static final String WEB_IDENTITY_ACTION = "sts:assumerolewithwebidentity";
-    private static final String ROLE_SESSION_NAME_KEY = "sts:RoleSessionName";
+    private static final String WEB_IDENTITY_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity");
 
     private final ObjectMapper objectMapper;
     private final IamPolicyEvaluator policyEvaluator;
@@ -236,9 +235,6 @@ public class WebIdentityTrustPolicyEvaluator {
         Map<String, List<String>> context = new HashMap<>(roleTags);
         claims.forEach((name, values) -> context.put("sts:SourceIdentity".equals(name)
                 ? name : issuerKeyPrefix + ":" + name, values));
-        if (roleSessionName != null) {
-            context.put(ROLE_SESSION_NAME_KEY, List.of(roleSessionName));
-        }
-        return context;
+        return TrustPolicyStatements.withRoleSessionName(context, roleSessionName);
     }
 }

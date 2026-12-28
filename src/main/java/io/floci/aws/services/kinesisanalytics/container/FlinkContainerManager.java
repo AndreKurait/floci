@@ -20,11 +20,14 @@ import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.kinesisanalytics.ApplicationConfigurations;
+import io.floci.aws.services.kinesisanalytics.ApplicationConfigurations.LogDestination;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsResourceType;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsRuntimes;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
+import io.floci.aws.services.kinesisanalytics.model.VpcConfiguration;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.docker.ContainerDetector;
@@ -39,6 +42,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.List;
@@ -171,6 +175,7 @@ public class FlinkContainerManager implements ShutdownHook {
         // container is created. (S3 read runs on the request thread → account context is available.)
         byte[] jarBytes = app.hasCode() ? readJar(app) : null;
         String region = regionOf(app);
+        Optional<VpcConfiguration> vpc = app.getVpcConfigurations().stream().findFirst();
         List<String> awsBaselineEnv = awsEnv.sdkBaselineEnv(region, Optional.empty(),
                 LaunchedContainerAwsEnv.Launch.of("Managed Service for Apache Flink").inAccount(app.getAccountId()));
         awsEnv.warnRoleNotVended("Managed Service for Apache Flink", "application " + app.getApplicationName(),
@@ -200,8 +205,8 @@ public class FlinkContainerManager implements ShutdownHook {
                         config, SERVICE, app.getApplicationName(),
                         app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region))
                 .inVpcOf(app.getAccountId() != null ? app.getAccountId() : regionResolver.getAccountId(), region, null,
-                        app.getVpcConfiguration() == null ? null : app.getVpcConfiguration().subnetIds(),
-                        app.getVpcConfiguration() == null ? null : app.getVpcConfiguration().securityGroupIds());
+                        vpc.map(VpcConfiguration::subnetIds).orElse(null),
+                        vpc.map(VpcConfiguration::securityGroupIds).orElse(null));
         // Named volume (not the container's ephemeral filesystem) so snapshots survive a
         // Stop/StartApplication cycle — stopCluster() removes the JobManager container, but this
         // volume is only removed on DeleteApplication (removeSavepointsVolume), mirroring how other
@@ -923,21 +928,65 @@ public class FlinkContainerManager implements ShutdownHook {
                 && ContainerStorageHelper.isAdoptable(config, running.getLabels(), SERVICE));
     }
 
-    private void attachLogs(FlinkApplication app, String containerId) {
+    /** Sends what a running cluster logs from now on to the stream the application's logging options name. */
+    public void redirectLogs(FlinkApplication app) {
+        String containerId = containerIds.get(runtimeKey(app));
+        if (containerId == null) {
+            return;
+        }
+        Closeable previous = logStreams.remove(runtimeKey(app));
+        if (previous != null) {
+            try {
+                previous.close();
+            } catch (IOException e) {
+                LOG.warnv(e, "Could not stop forwarding the logs of application {0} to its previous stream",
+                        app.getApplicationName());
+            }
+        }
+        LogDestination destination = logDestination(app, containerId);
+        keepLogStream(app, asExecutionRole(app).attachPolledFromNowForAccount(destination.accountId(), containerId,
+                destination.group(), destination.stream(), destination.region(), logPrefix(app)));
+    }
+
+    /** The stream of the application's first logging option, or one in a group of Floci's own when it has none. */
+    private LogDestination logDestination(FlinkApplication app, String containerId) {
+        return app.getLoggingOptions().stream().findFirst()
+                .flatMap(option -> ApplicationConfigurations.logDestination(option.logStreamArn()))
+                .orElseGet(() -> ownLogDestination(app, containerId));
+    }
+
+    private LogDestination ownLogDestination(FlinkApplication app, String containerId) {
         String shortId = containerId.length() >= 8 ? containerId.substring(0, 8) : containerId;
-        String logGroup = "/aws/kinesis-analytics/" + app.getApplicationName();
-        String logStream = logStreamer.generateLogStreamName(shortId);
-        String region = regionOf(app);
-        ServiceRole role = executionRole(app);
+        LogDestination own = new LogDestination(executionRole(app).accountId(), regionOf(app),
+                "/aws/kinesis-analytics/" + app.getApplicationName(), logStreamer.generateLogStreamName(shortId));
         // On AWS the log group and stream are there before the application, whose role only writes to them:
         // https://docs.aws.amazon.com/managed-flink/latest/java/cloudwatch-logs.html
-        logStreamer.ensureLogGroupAndStreamForAccount(role.accountId(), logGroup, logStream, region);
-        Closeable logHandle = logStreamer.writingAs(new ContainerLogSink.Writer(role.accountId(), role.arn(),
-                role.servicePrincipal(), role.sourceArn())).attachPolledForAccount(role.accountId(), containerId,
-                logGroup, logStream, region, "kinesisanalytics:" + runtimeKey(app));
+        // Nobody else makes this one. A stream a logging option names is the customer's to make.
+        logStreamer.ensureLogGroupAndStreamForAccount(own.accountId(), own.group(), own.stream(), own.region());
+        return own;
+    }
+
+    /** Writes the application's logs as its service execution role, whichever stream they go to. */
+    private ContainerLogStreamer asExecutionRole(FlinkApplication app) {
+        ServiceRole role = executionRole(app);
+        return logStreamer.writingAs(new ContainerLogSink.Writer(role.accountId(), role.arn(),
+                role.servicePrincipal(), role.sourceArn()));
+    }
+
+    private String logPrefix(FlinkApplication app) {
+        return "kinesisanalytics:" + runtimeKey(app);
+    }
+
+    private void keepLogStream(FlinkApplication app, Closeable logHandle) {
         if (logHandle != null) {
             logStreams.put(runtimeKey(app), logHandle);
         }
+    }
+
+    private void attachLogs(FlinkApplication app, String containerId) {
+        LogDestination destination = logDestination(app, containerId);
+        keepLogStream(app, asExecutionRole(app).attachPolledForAccount(destination.accountId(), containerId,
+                destination.group(), destination.stream(), destination.region(), logPrefix(app)));
     }
 
     private ContainerExec.Result execInContainer(String containerId, String[] cmd) throws Exception {

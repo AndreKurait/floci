@@ -165,6 +165,47 @@ class Ec2PlacementGroupIamIntegrationTest {
         fixture.absent(Region.US_EAST_1, name);
     }
 
+    @Test
+    void deleteReadsTheTagsTheGroupHasNow() {
+        Fixture fixture = fixture();
+        String name = fixture.name(Region.US_EAST_1);
+        String id = fixture.root.createPlacementGroup(r -> r.groupName(name).strategy("cluster")
+                .tagSpecifications(tags("former"))).placementGroup().groupId();
+        fixture.policy(allow("ec2:DeletePlacementGroup", arn(name), Map.of("aws:ResourceTag/audit-owner", "former")));
+        fixture.root.createTags(r -> r.resources(id).tags(Tag.builder().key("audit-owner").value("now").build()));
+        denied(fixture, arn(name), false, "DeletePlacementGroup",
+                () -> fixture.user.deletePlacementGroup(r -> r.groupName(name)));
+
+        fixture.policy(allow("ec2:DeletePlacementGroup", arn(name), Map.of("aws:ResourceTag/audit-owner", "now")));
+        fixture.user.deletePlacementGroup(r -> r.groupName(name));
+        fixture.absent(Region.US_EAST_1, name);
+    }
+
+    /** CreateTags and DeleteTags name the group by its ID, and are checked on its ARN, which ends in its name. */
+    @Test
+    void tagChangesAreCheckedOnTheArnOfTheGroupTheIdNames() {
+        Fixture fixture = fixture();
+        String open = fixture.name(Region.US_EAST_1);
+        String kept = fixture.name(Region.US_EAST_1);
+        String openId = fixture.root.createPlacementGroup(r -> r.groupName(open).strategy("cluster"))
+                .placementGroup().groupId();
+        String keptId = fixture.root.createPlacementGroup(r -> r.groupName(kept).strategy("cluster"))
+                .placementGroup().groupId();
+        Tag tag = Tag.builder().key("audit-owner").value("now").build();
+        fixture.policy(allow(List.of("ec2:CreateTags", "ec2:DeleteTags"), arn(open), Map.of()));
+
+        denied(fixture, arn(kept), false, "CreateTags",
+                () -> fixture.user.createTags(r -> r.resources(keptId).tags(tag)));
+        denied(fixture, arn(kept), false, "DeleteTags",
+                () -> fixture.user.deleteTags(r -> r.resources(keptId).tags(tag)));
+        fixture.user.createTags(r -> r.resources(openId).tags(tag));
+        assertEquals(List.of(tag), fixture.root.describePlacementGroups(r -> r.groupNames(open)).placementGroups()
+                .getFirst().tags());
+        fixture.user.deleteTags(r -> r.resources(openId).tags(tag));
+        assertTrue(fixture.root.describePlacementGroups(r -> r.groupNames(open)).placementGroups().getFirst().tags()
+                .isEmpty());
+    }
+
     private Fixture fixture() {
         return new Fixture();
     }

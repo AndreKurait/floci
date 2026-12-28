@@ -87,6 +87,45 @@ class AcmPcaCfnProvisionerTest {
         assertFalse(provisioner.rollbackUpdate(resource));
     }
 
+    /** The rollback of the update before was skipped, so what undoes that one is still there. */
+    @Test
+    void theNextUpdateIsUndoneToTheTagsItFound() throws Exception {
+        StackResource resource = updatedAuthority();
+        assertTrue(provisioner.retainsFailedUpdateState(resource));
+        String authority = resource.getPhysicalId();
+        when(service.listTags(any(), anyString())).thenReturn((ObjectNode) mapper.readTree("""
+                {"Tags":[{"Key":"team","Value":"skipped"}]}
+                """));
+        provisioner.provision(resource, (ObjectNode) mapper.readTree("""
+                {"Type":"SUBORDINATE","KeyAlgorithm":"RSA_2048","SigningAlgorithm":"SHA256WITHRSA",
+                 "Subject":{"CommonName":"Test"},"Tags":[{"Key":"team","Value":"next"}]}
+                """), new ProvisionContext(passThroughEngine(), "us-east-1", "000000000000", "stack", authority));
+        when(service.listTags(any(), anyString())).thenReturn((ObjectNode) mapper.readTree("""
+                {"Tags":[{"Key":"team","Value":"next"}]}
+                """));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals(authority, resource.getPhysicalId());
+        verify(service).tag(argThat(request -> "skipped".equals(
+                request.path("Tags").path(0).path("Value").asString())), eq("us-east-1"));
+        verify(service, never()).tag(argThat(request -> "original".equals(
+                request.path("Tags").path(0).path("Value").asString())), anyString());
+        assertFalse(provisioner.retainsFailedUpdateState(resource));
+    }
+
+    @Test
+    void aReplacementAfterASkippedUndoLeavesTheTagsOfThePriorAuthorityAlone() throws Exception {
+        StackResource resource = replacedAuthority("""
+                {"arn":"prior","region":"us-east-1","tags":[{"Key":"team","Value":"original"}]}""");
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals("prior", resource.getPhysicalId());
+        verify(service, never()).tag(any(), anyString());
+        assertFalse(provisioner.retainsFailedUpdateState(resource));
+    }
+
     @Test
     void ownUpdateFailureKeepsTagSnapshotForRollback() throws Exception {
         when(service.csr(any(), anyString())).thenThrow(new AwsException("InternalFailure", "CSR read failed", 500));
@@ -145,7 +184,15 @@ class AcmPcaCfnProvisionerTest {
     }
 
     private StackResource replacedAuthority() throws Exception {
+        return replacedAuthority(null);
+    }
+
+    /** @param skipped what undoes an earlier update, or null */
+    private StackResource replacedAuthority(String skipped) throws Exception {
         StackResource resource = new StackResource();
+        if (skipped != null) {
+            resource.getAttributes().put(CfnRollback.ACM_PCA_TAGS_SNAPSHOT_ATTR, skipped);
+        }
         resource.setResourceType(TYPE);
         resource.setPhysicalId("prior");
         resource.getAttributes().put("Arn", "prior");

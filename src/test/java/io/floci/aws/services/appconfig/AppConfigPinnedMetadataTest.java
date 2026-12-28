@@ -95,8 +95,12 @@ class AppConfigPinnedMetadataTest {
         assertEquals("mine", service.getConfigurationProfile(app, profile).getDescription());
         assertEquals(null, service.listConfigurationProfiles(other).get(0).getDescription());
 
-        controller.deleteConfigurationProfile("orders", "p");
-        controller.deleteEnvironment("orders", "production");
+        controller.updateEnvironment("orders", "production", "{\"Description\":\"mine\"}");
+        assertEquals("mine", service.getEnvironment(app, env).getDescription());
+        assertEquals(null, service.listEnvironments(other).get(0).getDescription());
+
+        controller.deleteConfigurationProfile("orders", "p", null);
+        controller.deleteEnvironment("orders", "production", null);
         assertEquals(1, service.listConfigurationProfiles(app).size());
         assertEquals(1, service.listEnvironments(app).size());
         assertEquals(1, service.listConfigurationProfiles(other).size());
@@ -122,8 +126,9 @@ class AppConfigPinnedMetadataTest {
         assertNotFound(() -> controller.listConfigurationProfiles("orders", null, null, uri));
         assertNotFound(() -> controller.getConfigurationProfile("orders", "p"));
         assertNotFound(() -> controller.updateConfigurationProfile("orders", "p", "{\"Description\":\"mine\"}"));
-        assertNotFound(() -> controller.deleteEnvironment("orders", "production"));
-        assertNotFound(() -> controller.deleteConfigurationProfile("orders", "p"));
+        assertNotFound(() -> controller.updateEnvironment("orders", "production", "{\"Description\":\"mine\"}"));
+        assertNotFound(() -> controller.deleteEnvironment("orders", "production", null));
+        assertNotFound(() -> controller.deleteConfigurationProfile("orders", "p", null));
         // What IAM resolved is gone, so it is not found: the application now called orders stays.
         assertNotFound(() -> controller.deleteApplication("orders"));
         assertTrue(service.findApplication(other).isPresent());
@@ -142,7 +147,7 @@ class AppConfigPinnedMetadataTest {
     void aSessionStartedAfterARenameKeepsTheResourcesIamResolved() throws Exception {
         iamResolves();
         service.updateEnvironment(app, env, Map.of("Name", "retired"));
-        service.updateConfigurationProfile(app, profile, "retired", null);
+        service.updateConfigurationProfile(app, profile, Map.of("Name", "retired"));
         String otherEnv = service.createEnvironment(app, Map.of("Name", "production")).getId();
         String otherProfile = service.createConfigurationProfile(app,
                 Map.of("Name", "p", "LocationUri", "hosted")).getId();

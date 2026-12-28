@@ -3,6 +3,7 @@ package io.floci.aws.services.sqs;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -952,32 +953,19 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public Queue createQueue(String queueName, Map<String, String> attributes, Map<String, String> tags, String region) {
-        if (queueName == null) {
-            throw new AwsException("MissingParameter", "The request must contain the parameter QueueName.", 400);
-        }
-        if (queueName.isEmpty()) {
-            throw new AwsException("InvalidParameterValue", "Queue name cannot be empty", 400);
-        }
         try (Operation operation = resetAdmission.enter()) {
             boolean fifoRequested = attributes != null && "true".equalsIgnoreCase(attributes.get("FifoQueue"));
-            boolean hasFifoSuffix = queueName.endsWith(".fifo");
-            if (fifoRequested && !hasFifoSuffix) {
-                throw new AwsException("InvalidParameterValue",
-                        "The name of a FIFO queue can only end with '.fifo'.", 400);
-            }
-            if (!hasFifoSuffix && attributes != null && attributes.containsKey("FifoQueue")) {
+            validateQueueName(queueName, fifoRequested);
+            if (!fifoRequested && attributes != null && attributes.containsKey("FifoQueue")) {
+                // A standard queue has no FifoQueue attribute, so SQS refuses even an explicit false.
                 throw new AwsException("InvalidAttributeName", "Unknown Attribute FifoQueue.", 400);
-            }
-            if (hasFifoSuffix && !fifoRequested) {
-                // Auto-set FifoQueue attribute when name ends with .fifo
-                attributes = attributes == null ? new HashMap<>() : new HashMap<>(attributes);
-                attributes.put("FifoQueue", "true");
             }
 
             validateMaximumMessageSize(attributes);
             attributes = validateMessageRetentionPeriod(attributes);
             validateTimeoutAttributes(attributes);
             validatePolicy(attributes);
+            String redrivePolicy = validateRedrivePolicy(attributes);
             attributes = compactRedrivePolicies(attributes);
 
             String accountId = regionResolver.getAccountId();
@@ -1020,6 +1008,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     return withCurrentQueueUrl(existing, region);
                 }
 
+                requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
                 Queue queue = new Queue(queueName, queueUrl);
                 Instant createdAt = timing.clock().instant();
                 queue.setCreatedTimestamp(createdAt);
@@ -1050,6 +1039,27 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 LOG.infov("Created {0} queue: {1} in region {2}", queue.isFifo() ? "FIFO" : "standard", queueName, region);
                 return queue;
             }
+        }
+    }
+
+    private static void validateQueueName(String queueName, boolean fifoRequested) {
+        if (queueName == null) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value for parameter QueueName is invalid. Reason: Must specify a queue name.", 400);
+        }
+        if (queueName.isEmpty()) {
+            throw new AwsException("InvalidParameterValue", "Queue name cannot be empty", 400);
+        }
+        boolean allowed = AwsArnShapes.isSqsQueueName(queueName);
+        if (fifoRequested && !(allowed && queueName.endsWith(".fifo"))) {
+            throw new AwsException("InvalidParameterValue",
+                    "The name of a FIFO queue can only include alphanumeric characters, hyphens, or underscores, "
+                            + "must end with .fifo suffix and be 1 to 80 in length.", 400);
+        }
+        // The dot in .fifo is only allowed in a FIFO queue's name.
+        if (!allowed || (!fifoRequested && queueName.endsWith(".fifo"))) {
+            throw new AwsException("InvalidParameterValue",
+                    "Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length", 400);
         }
     }
 
@@ -1162,8 +1172,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      */
     public String getQueueUrl(String queueName, String region, String ownerAccountId) {
         boolean named = ownerAccountId != null && !ownerAccountId.isEmpty();
-        if (queueName == null || queueName.length() > 80
-                || !queueName.matches("[a-zA-Z0-9_-]+(?:\\.fifo)?")
+        if (!AwsArnShapes.isSqsQueueName(queueName)
                 || named && !ownerAccountId.matches("\\d{12}")) {
             throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                     "The specified queue does not exist for this wsdl version.", 400);
@@ -1583,10 +1592,14 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
+    /** An integer from 1 to 1000, leading zeros included. */
+    private static final Pattern MAX_RECEIVE_COUNT = Pattern.compile("0*([1-9]\\d{0,2}|1000)");
+
     /**
      * AWS stores RedrivePolicy and RedriveAllowPolicy as compact JSON, so a document sent with
-     * whitespace (a trailing newline, pretty-printing) reads back without it. A value that is not
-     * a JSON object is left as supplied.
+     * whitespace (a trailing newline, pretty-printing) reads back without it. It stores a RedrivePolicy's
+     * maxReceiveCount as a number, also when it was sent as a string. A value that is not a JSON object
+     * is left as supplied.
      */
     private static Map<String, String> compactRedrivePolicies(Map<String, String> attributes) {
         if (attributes == null) {
@@ -1603,6 +1616,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 JsonNode document = STRICT_JSON_MAPPER.readTree(value);
                 if (document == null || !document.isObject()) {
                     continue;
+                }
+                if ("RedrivePolicy".equals(name)) {
+                    JsonNode count = document.path("maxReceiveCount");
+                    if (count.isString() && MAX_RECEIVE_COUNT.matcher(count.asString()).matches()) {
+                        ((ObjectNode) document).put("maxReceiveCount", Integer.parseInt(count.asString()));
+                    }
                 }
                 compact = STRICT_JSON_MAPPER.writeValueAsString(document);
             } catch (JacksonException ignored) {
@@ -1655,6 +1674,74 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         } catch (JacksonException ignored) {
             throw invalidPolicy();
         }
+    }
+
+    /**
+     * Refuses a RedrivePolicy that is not a JSON object, that lacks maxReceiveCount or deadLetterTargetArn, or whose
+     * maxReceiveCount is an integer outside 1 to 1000. Returns the policy as sent, whitespace included, which is how AWS repeats it in a refusal.
+     */
+    private static String validateRedrivePolicy(Map<String, String> attributes) {
+        String value = attributes == null ? null : attributes.get("RedrivePolicy");
+        // An empty value removes the policy.
+        if (value == null || value.isEmpty()) {
+            return value;
+        }
+        JsonNode policy;
+        try {
+            policy = STRICT_JSON_MAPPER.readTree(value);
+            if (!policy.isObject()) {
+                throw redrivePolicyNotAJsonMap();
+            }
+        } catch (JacksonException ignored) {
+            throw redrivePolicyNotAJsonMap();
+        }
+        for (String name : List.of("maxReceiveCount", "deadLetterTargetArn")) {
+            if (!policy.has(name)) {
+                throw invalidRedrivePolicy(value,
+                        "Redrive policy does not contain mandatory attribute: " + name + ".");
+            }
+        }
+        String count = JsonNodes.asText(policy.get("maxReceiveCount"));
+        if (count.matches("-?\\d+") && !MAX_RECEIVE_COUNT.matcher(count).matches()) {
+            throw invalidRedrivePolicy(value, "Invalid value for maxReceiveCount: " + count
+                    + ", valid values are from 1 to 1000 both inclusive.");
+        }
+        return value;
+    }
+
+    /** Refuses a RedrivePolicy whose target is not a queue ARN, is in another Region, does not exist, or is of the other type. */
+    private void requireDeadLetterTarget(String redrivePolicy, boolean fifo, String region) {
+        String dlqArn = redriveDlqArn(redrivePolicy);
+        if (dlqArn == null) {
+            return;
+        }
+        if (!AwsArnUtils.isArn(dlqArn)) {
+            throw invalidRedrivePolicy(redrivePolicy, "Invalid value for deadLetterTargetArn.");
+        }
+        if (!AwsArnUtils.isArnFor(dlqArn, "sqs")) {
+            throw invalidRedrivePolicy(redrivePolicy, "Only SQS queues are valid resources for deadLetterTargetArn.");
+        }
+        if (!region.equals(AwsArnUtils.regionOrDefault(dlqArn, region))) {
+            throw invalidRedrivePolicy(redrivePolicy, "Dead-letter target must be in same region as the source.");
+        }
+        String dlqUrl = queueUrlFromArn(dlqArn, region);
+        if (dlqUrl == null || !queueExists(dlqUrl, region)) {
+            throw invalidRedrivePolicy(redrivePolicy, "Dead letter target does not exist.");
+        }
+        if (fifo != dlqUrl.endsWith(".fifo")) {
+            // AWS ends this message with two periods.
+            throw invalidRedrivePolicy(redrivePolicy, "Dead-letter queue must be same type of queue as the source..");
+        }
+    }
+
+    private static AwsException redrivePolicyNotAJsonMap() {
+        return new AwsException("InvalidAttributeValue",
+                "Invalid value for the parameter RedrivePolicy. Reason: Redrive policy is not a valid JSON map.", 400);
+    }
+
+    private static AwsException invalidRedrivePolicy(String policy, String reason) {
+        return new AwsException("InvalidParameterValue",
+                "Value " + policy + " for parameter RedrivePolicy is invalid. Reason: " + reason, 400);
     }
 
     private static AwsException invalidPolicy() {
@@ -2069,7 +2156,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         guardedQueue.removeExpired(retentionCutoff(queue));
         GuardedMessageQueue.ClaimResult claimResult = guardedQueue.claimVisibleMessages(
                 maxMessages, effectiveTimeout, queue.isFifo(), maxReceiveCount,
-                dlqUrl != null ? deadLetterTargetArn : null);
+                dlqUrl != null && queueExists(dlqUrl, region) ? deadLetterTargetArn : null);
 
         List<Message> dlqCandidates = claimResult.dlqCandidates();
         if (!dlqCandidates.isEmpty()) {
@@ -2315,7 +2402,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             attributes = validateMessageRetentionPeriod(attributes);
             validateTimeoutAttributes(attributes);
             validatePolicy(attributes);
+            String redrivePolicy = validateRedrivePolicy(attributes);
             attributes = compactRedrivePolicies(attributes);
+            requireDeadLetterTarget(redrivePolicy, queue.isFifo(), region);
             Map<String, String> requested = attributes;
             commitAttributes(storageKey, queue, changed -> {
                 if (requested != null) {
@@ -2670,7 +2759,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private static String redriveDlqArn(Queue queue) {
-        String raw = queue.getAttributes().get("RedrivePolicy");
+        return redriveDlqArn(queue.getAttributes().get("RedrivePolicy"));
+    }
+
+    private static String redriveDlqArn(String raw) {
         if (raw == null) {
             return null;
         }

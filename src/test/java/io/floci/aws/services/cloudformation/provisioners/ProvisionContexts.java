@@ -53,6 +53,7 @@ public final class ProvisionContexts {
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return engine;
     }
 
@@ -93,6 +94,7 @@ public final class ProvisionContexts {
                                             ProvisionContext ctx) {
         CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
         AwsException refused = new AwsException("AccessDenied", "not authorized", 403);
+        when(work.writesAll()).thenReturn(true);
         doThrow(refused).when(work).finishUndo(same(resource), any(), any());
 
         RuntimeException failure =
@@ -107,6 +109,11 @@ public final class ProvisionContexts {
         CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
         when(work.writesAll()).thenReturn(true);
         return asking(work, ctx);
+    }
+
+    /** {@code ctx} for the update after one that succeeded and whose rollback was skipped. */
+    static ProvisionContext afterASkippedRollback(ProvisionContext ctx) {
+        return asking(InlineMocks.inlineMock(CfnHandlerWork.class), ctx);
     }
 
     private static ProvisionContext asking(CfnHandlerWork work, ProvisionContext ctx) {

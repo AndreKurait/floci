@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.NestedTemplates;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -62,9 +63,7 @@ class CloudFormationNestedStackLeftoverIntegrationTest {
     void deleteStackDeletesALeftNestedStackBeforeTheVpcItPassedItsChild() {
         String stack = "nested-leftover-" + Long.toString(System.nanoTime(), 36);
         String bucket = stack + "-templates";
-        given().when().put("/" + bucket).then().statusCode(200);
-        given().contentType("application/json").body(CHILD_TEMPLATE)
-                .when().put("/" + bucket + "/child.json").then().statusCode(200);
+        String templateUrl = NestedTemplates.host(bucket, CHILD_TEMPLATE);
         AtomicBoolean failSubnetDeletes = new AtomicBoolean(true);
         doAnswer(invocation -> {
             if (failSubnetDeletes.get()) {
@@ -77,13 +76,13 @@ class CloudFormationNestedStackLeftoverIntegrationTest {
             String network = """
                 ,
                     "Network": {"Type": "AWS::CloudFormation::Stack",
-                                "Properties": {"TemplateURL": "http://localhost/%1$s/child.json",
+                                "Properties": {"TemplateURL": "%1$s",
                                                "Parameters": {"VpcId": {"Ref": "Vpc"},
                                                               "Label": "%2$s-label"}}},
                     "BadSecret": {"Type": "AWS::SecretsManager::Secret", "DependsOn": "Network",
                                   "Properties": {"Name": "%2$s-secret", "SecretString": "explicit",
                                                  "GenerateSecretString": {"PasswordLength": 32}}}"""
-                    .formatted(bucket, stack);
+                    .formatted(templateUrl, stack);
             request("UpdateStack", "StackName", stack, "TemplateBody", template(network)).statusCode(200);
             CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
             failSubnetDeletes.set(false);
@@ -109,8 +108,7 @@ class CloudFormationNestedStackLeftoverIntegrationTest {
             if (request("DescribeStacks", "StackName", stack).extract().statusCode() == 200) {
                 request("DeleteStack", "StackName", stack);
             }
-            given().when().delete("/" + bucket + "/child.json");
-            given().when().delete("/" + bucket);
+            NestedTemplates.delete(bucket);
         }
     }
 

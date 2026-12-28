@@ -227,8 +227,16 @@ public class SageMakerService {
                 throw validation("Could not find model \"" + modelName + "\".");
             }
         }
+        JsonNode async = request.path("AsyncInferenceConfig");
+        boolean asynchronous = !async.isMissingNode() && !async.isNull();
+        if (asynchronous) {
+            SageMakerRequestShapes.checkAsyncInferenceConfig(async);
+            requireS3Path(async, "S3OutputPath");
+            requireS3Path(async, "S3FailurePath");
+        }
         EndpointConfigResource cfg = new EndpointConfigResource();
         cfg.endpointConfigName = name;
+        cfg.asyncInferenceConfig = asynchronous ? map(async) : null;
         cfg.endpointConfigArn = arn(region, SageMakerResourceType.ENDPOINT_CONFIG.resource(name));
         cfg.productionVariants = variants;
         cfg.settings = settings(request, CONFIG_SETTINGS);
@@ -251,6 +259,9 @@ public class SageMakerService {
         out.put("EndpointConfigArn", cfg.endpointConfigArn);
         out.set("ProductionVariants", mapper.valueToTree(cfg.productionVariants));
         out.setAll(mapper.<ObjectNode>valueToTree(cfg.settings));
+        if (cfg.asyncInferenceConfig != null) {
+            out.set("AsyncInferenceConfig", mapper.valueToTree(cfg.asyncInferenceConfig));
+        }
         out.put("CreationTime", EpochSeconds.fromMillis(cfg.creationTime));
         return out;
     }
@@ -285,11 +296,13 @@ public class SageMakerService {
             throw new AwsException("ValidationException", "Cannot create already existing endpoint \"" + name + "\".", 400);
         }
         String cfgName = required(request, "EndpointConfigName");
-        endpointConfig(region, cfgName).orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
+        EndpointConfigResource config = endpointConfig(region, cfgName)
+                .orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
         EndpointResource ep = new EndpointResource();
         ep.endpointName = name;
         ep.endpointArn = arn(region, SageMakerResourceType.ENDPOINT.prefix() + name);
         ep.endpointConfigName = cfgName;
+        ep.asyncInferenceConfig = config.asyncInferenceConfig;
         ep.endpointStatus = "Creating";
         ep.creationTime = nowMillis();
         ep.lastModifiedTime = ep.creationTime;
@@ -308,11 +321,13 @@ public class SageMakerService {
         String name = required(request, "EndpointName");
         EndpointResource ep = endpoint(region, name).orElseThrow(() -> validation("Could not find endpoint \"" + name + "\"."));
         String cfgName = required(request, "EndpointConfigName");
-        endpointConfig(region, cfgName).orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
+        EndpointConfigResource config = endpointConfig(region, cfgName)
+                .orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
         if (ep.containerId != null) {
             endpointManager.stopEndpoint(ep);
         }
         ep.endpointConfigName = cfgName;
+        ep.asyncInferenceConfig = config.asyncInferenceConfig;
         ep.endpointStatus = "Creating";
         ep.failureReason = null;
         ep.containerId = null;
@@ -564,8 +579,32 @@ public class SageMakerService {
         return endpointStore.get(regionKey(region, name));
     }
 
+    /** The endpoint of an account named outright, for a caller outside any request, as a Redshift session is. */
+    public Optional<EndpointResource> endpoint(String accountId, String region, String name) {
+        return getInAccount(endpointStore, accountId, regionKey(region, name));
+    }
+
     Optional<TrainingJobResource> trainingJob(String region, String name) {
         return trainingJobStore.get(regionKey(region, name));
+    }
+
+    /** The name of the variant {@link #modelForEndpoint} takes the model of, empty when the configuration is gone. */
+    Optional<String> firstVariant(EndpointResource ep) {
+        return getInAccount(endpointConfigStore, ep.accountId, regionKey(ep.region, ep.endpointConfigName))
+                .map(config -> config.productionVariants.getFirst().get("VariantName"))
+                .map(String::valueOf);
+    }
+
+    /** The configuration that makes the endpoint an asynchronous one; empty for any other. */
+    Optional<JsonNode> asyncInferenceConfig(EndpointResource ep) {
+        return Optional.ofNullable(ep.asyncInferenceConfig).map(config -> mapper.<JsonNode>valueToTree(config));
+    }
+
+    private static void requireS3Path(JsonNode asyncInferenceConfig, String member) {
+        String path = text(asyncInferenceConfig.path("OutputConfig"), member);
+        if (path != null && !path.isEmpty()) {
+            S3Uri.requested("AsyncInferenceConfig.OutputConfig." + member, path, "ValidationException");
+        }
     }
 
     public ModelResource modelForEndpoint(EndpointResource ep) {
@@ -621,6 +660,8 @@ public class SageMakerService {
         ep.containerId = null;
         ep.invokeHost = null;
         ep.invokePort = 0;
+        ep.hostedVariant = null;
+        ep.hostedRoleArn = null;
         ep.generation++;
         putInAccount(endpointStore, accountId, key, ep);
         endpointManager.startEndpointAsync(startRun(ep), this);
@@ -653,6 +694,8 @@ public class SageMakerService {
         run.containerId = ep.containerId;
         run.invokeHost = ep.invokeHost;
         run.invokePort = ep.invokePort;
+        run.hostedVariant = ep.hostedVariant;
+        run.hostedRoleArn = ep.hostedRoleArn;
         run.generation = ep.generation;
         run.tags = new LinkedHashMap<>(ep.tags);
         return run;
@@ -676,6 +719,8 @@ public class SageMakerService {
         current.containerId = run.containerId;
         current.invokeHost = run.invokeHost;
         current.invokePort = run.invokePort;
+        current.hostedVariant = run.hostedVariant;
+        current.hostedRoleArn = run.hostedRoleArn;
         current.lastModifiedTime = nowMillis();
         putInAccount(endpointStore, run.accountId, key, current);
         return true;

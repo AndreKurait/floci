@@ -62,7 +62,7 @@ class SecretKeyAuthorizerSessionTest {
         secret.setArn(SECRET_ARN);
         when(service.describeSecret("db", REGION)).thenReturn(secret);
         when(roleAccess.requestRefusalAs(eq("secretsmanager:GetSecretValue"), any(SentRequest.class), eq("aws"),
-                eq(REGION), eq(ACCOUNT), any(CheckDecision.class))).thenAnswer(invocation -> invocation
+                eq(REGION), eq(ACCOUNT), any(CheckDecision.class), any())).thenAnswer(invocation -> invocation
                         .<CheckDecision>getArgument(5)
                         .refusal(new RequestChecks.Check("secretsmanager:GetSecretValue", SECRET_ARN, Map.of()),
                                 Map.of()));

@@ -87,9 +87,13 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Namespace current = cloudMapService.getNamespace(ctx.priorPhysicalId(), ctx.region());
+            boolean tagsAlone = ctx.changesTagsAlone(r);
+            // The zone's own record is put back only after an update that writes it.
+            Long zoneSoaTtl = soaTtl == null || tagsAlone ? null
+                    : cloudMapService.zoneSoaTtl(ctx.priorPhysicalId(), ctx.region()).orElse(null);
             snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? current.getSoaTtl() : null,
-                    null, ctx.region());
-            if (!ctx.changesTagsAlone(r)) {
+                    zoneSoaTtl, null, ctx.region());
+            if (!tagsAlone) {
                 cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl, ctx.region());
             }
             if (!ctx.leavesTags(r)) {
@@ -140,7 +144,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Service current = cloudMapService.getService(ctx.priorPhysicalId(), ctx.region());
             snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(),
-                    current.getTags(), null, attributes == null ? null : current.getAttributes(), ctx.region());
+                    current.getTags(), null, null, attributes == null ? null : current.getAttributes(), ctx.region());
             // The attributes and the tags have actions of their own, so each is written only where it changes.
             if (!ctx.leavesAllBut(SERVICE, props, "ServiceAttributes", "Tags")) {
                 cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
@@ -191,12 +195,13 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
     /** Keeps what an in-place update overwrites, for {@link #rollbackUpdate} to put back. */
     private static void snapshot(StackResource r, String description, String dnsConfig,
-                                 String healthCheckConfig, Map<String, String> tags, Integer soaTtl,
+                                 String healthCheckConfig, Map<String, String> tags, Long soaTtl, Long zoneSoaTtl,
                                  Map<String, String> attributes, String region) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("Region", region);
         snapshot.put("Description", description);
         snapshot.put("SoaTtl", soaTtl);
+        snapshot.put("ZoneSoaTtl", zoneSoaTtl);
         snapshot.put("DnsConfig", dnsConfig);
         snapshot.put("HealthCheckConfig", healthCheckConfig);
         snapshot.set("Tags", MAPPER.valueToTree(tags));
@@ -238,6 +243,10 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
     private static String json(JsonNode node) {
         return node.isObject() ? node.toString() : null;
+    }
+
+    private static Long number(JsonNode value) {
+        return value.isNumber() ? Long.valueOf(JsonNodes.longValue(value)) : null;
     }
 
     private static void toNumber(JsonNode parent, String field) {
@@ -354,9 +363,9 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
                 replaceAttributes(cloudMapService.getService(resource.getPhysicalId(), region), attributes);
             }
         } else {
-            JsonNode soaTtl = snapshot.path("SoaTtl");
-            cloudMapService.updateNamespace(resource.getPhysicalId(), description,
-                    soaTtl.isNumber() ? JsonNodes.intValue(soaTtl) : null, region);
+            // A snapshot of an earlier Floci has no ZoneSoaTtl: its update did not write the record either.
+            cloudMapService.restoreNamespace(resource.getPhysicalId(), description, number(snapshot.path("SoaTtl")),
+                    number(snapshot.path("ZoneSoaTtl")), region);
         }
         Map<String, String> tags = new HashMap<>();
         snapshot.path("Tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));

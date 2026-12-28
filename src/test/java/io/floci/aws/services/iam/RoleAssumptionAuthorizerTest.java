@@ -1,12 +1,9 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -17,8 +14,6 @@ import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -62,7 +57,6 @@ class RoleAssumptionAuthorizerTest {
     private RoleAssumptionAuthorizer authorizer;
 
     @BeforeEach
-    @SuppressWarnings("unchecked")
     void setUp() {
         iamService = mock(IamService.class);
         IamRole caller = new IamRole();
@@ -71,16 +65,9 @@ class RoleAssumptionAuthorizerTest {
         when(iamService.findRole(ACCOUNT, "scraper")).thenReturn(Optional.of(caller));
         target = new IamRole("AROATARGET", "writer", "/", TARGET, TRUST_ACCOUNT);
         when(iamService.findRole(ACCOUNT, "writer")).thenReturn(Optional.of(target));
-        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
-        when(providers.iterator()).thenAnswer(call -> List.<ResourcePolicyProvider>of().iterator());
-        IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
-        when(conditions.withResourceContext(any(), anyString(), anyString()))
-                .thenAnswer(call -> call.getArgument(0));
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
-        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
-                new ResourceArnBuilder(), conditions, new PassedRoleLookups(iamService, List.of()));
         authorizer = new RoleAssumptionAuthorizer(iamService, evaluator,
-                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), access);
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator));
     }
 
     private void callerPolicies(String... documents) {

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -58,10 +57,6 @@ public class CloudWatchOTelEnrichmentCfnProvisioner implements CfnResourceProvis
 
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
-        if (resource.getAttributes().containsKey(SNAPSHOT)) {
-            throw new AwsException("ResourceConflictException", "OTel enrichment update cleanup is still pending",
-                    400);
-        }
         JsonNode resolved = CfnPropertyTypes.readValidated(TYPE, props, ctx.engine());
         List<MetricStreamFilter> include = selectors(resolved, "IncludeFilters");
         List<MetricStreamFilter> exclude = selectors(resolved, "ExcludeFilters");

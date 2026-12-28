@@ -81,15 +81,16 @@ final class SesTags {
 
     /**
      * The refusal SES's own checks give a reserved key of an operation, or empty where the handler refuses it at its own
-     * place: a template's key after the template's parts, a tag's after the count and the characters of the tags, an
-     * untag's after the resource is found. Any other request refuses with the system-tag words.
+     * place: a configuration set's key last, after its options and its name, a template's after the template's parts, a
+     * tag's after the count and the characters of the tags, an untag's after the resource is found. Any other request
+     * refuses with the system-tag words.
      */
     static Optional<AwsException> reservedKeyRefusal(String operation, String key) {
         if (!ReservedTagKeys.isReserved(key)) {
             return Optional.empty();
         }
         return switch (operation.substring(operation.indexOf(':') + 1)) {
-            case "CreateEmailTemplate", "TagResource", "UntagResource" -> Optional.empty();
+            case "CreateConfigurationSet", "CreateEmailTemplate", "TagResource", "UntagResource" -> Optional.empty();
             default -> Optional.of(new AwsException("BadRequestException", SYSTEM_TAG_MESSAGE, 400));
         };
     }

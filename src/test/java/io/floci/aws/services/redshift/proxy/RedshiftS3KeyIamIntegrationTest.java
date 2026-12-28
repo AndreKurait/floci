@@ -158,7 +158,8 @@ class RedshiftS3KeyIamIntegrationTest {
     private String copy(String sql, String role) throws Exception {
         CopyStatementParser.S3CopyFrom statement = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(sql);
         return onConnectionThread(() -> {
-            S3CopySimulator.CopyInput input = S3CopySimulator.prepareCopy(statement, s3, iam, ACCOUNT, roles(role));
+            S3CopySimulator.CopyInput input = S3CopySimulator.prepareCopy(statement, s3, iam,
+                    new RedshiftRoleCaller(ACCOUNT, roles(role)));
             try {
                 ByteArrayOutputStream backend = new ByteArrayOutputStream();
                 S3CopySimulator.streamCopyInput(input, backend);
@@ -173,8 +174,8 @@ class RedshiftS3KeyIamIntegrationTest {
     private void unload(String sql, String role) throws Exception {
         CopyStatementParser.S3Unload statement = (CopyStatementParser.S3Unload) CopyStatementParser.parse(sql);
         onConnectionThread(() -> {
-            try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(statement, s3, iam, ACCOUNT,
-                    roles(role), null)) {
+            try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(statement, s3, iam,
+                    new RedshiftRoleCaller(ACCOUNT, roles(role)), null)) {
                 collector.accept("1\n".getBytes(StandardCharsets.UTF_8));
                 collector.complete();
             }

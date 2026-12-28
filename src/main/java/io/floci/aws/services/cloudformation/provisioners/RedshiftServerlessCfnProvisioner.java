@@ -28,6 +28,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -253,11 +254,10 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                                 + "remove the namespace from the template and add it back",
                         400);
             }
-            if (r.getAttributes().containsKey(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR)) {
-                throw new AwsException("ConflictException", "Namespace update rollback is still pending.", 400);
-            }
+            Map<String, String> held = new HashMap<>(r.getAttributes());
+            held.remove(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
-            snapshot.set("attributes", MAPPER.valueToTree(r.getAttributes()));
+            snapshot.set("attributes", MAPPER.valueToTree(held));
             snapshot.set("state", MAPPER.valueToTree(service.snapshotNamespaceUpdate(name, ctx.region())));
             snapshot.set("snapshotCopies", copiesAsJson(currentCopies(name, ctx.region())));
             r.getAttributes().put(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
@@ -289,6 +289,7 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                         operationCaller.caller(ctx.region())));
                 throw failure;
             }
+            r.getAttributes().remove(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
         }
 
         r.setPhysicalId(name);

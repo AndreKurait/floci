@@ -982,6 +982,12 @@ agent does with the function's credentials:
 Under enforcement, attaching an AWS-managed layer is decided as `lambda:GetLayerVersion` on its layer version, which
 the layer grants to any principal, as a public layer's policy does.
 
+Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
+and neither does Floci. A function deleted and created again under the same name goes on with the
+number after the last one published, also after a restart with persistent storage. A stack that is
+deleted and deployed again therefore publishes the next version, not version 1. For this Floci keeps
+one counter per account, Region and function name that has published a version.
+
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
 `{lambda.codePath}/layers/{name}/{version}`. `ListLayers` and `ListLayerVersions` honour

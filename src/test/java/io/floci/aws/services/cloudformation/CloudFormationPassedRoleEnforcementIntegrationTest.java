@@ -18,6 +18,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -318,13 +319,35 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         deploy("UpdateStack", caller(PASSES_NONE, pass(second, "states")),
                 template(Passing.STATE_MACHINE, "second", failing), "UPDATE_ROLLBACK_COMPLETE");
 
-        String machine = cfn("DescribeStackResource", root).formParam("LogicalResourceId", "Resource").when().post("/")
-                .then().statusCode(200).extract().xmlPath().getString("**.find { it.name() == 'PhysicalResourceId' }");
         String described = given().header("Authorization", auth(account, "states"))
                 .header("X-Amz-Target", "AWSStepFunctions.DescribeStateMachine")
-                .contentType("application/x-amz-json-1.0").body("{\"stateMachineArn\":\"" + machine + "\"}")
+                .contentType("application/x-amz-json-1.0").body("{\"stateMachineArn\":\"" + physicalId() + "\"}")
                 .when().post("/").then().statusCode(200).extract().asString();
         assertThat(described, containsString(first));
+    }
+
+    /** As above, for a type whose previous properties are written again and a role that came from a parameter. */
+    @Test
+    void aRollbackPutsTheEarlierRoleOfAParameterThatMovedBackWithoutAskingForIt() {
+        String reference = "{{resolve:ssm:/role-" + suffix + "}}";
+        parameter(first);
+        deploy("CreateStack", root, template(Passing.FUNCTION, "first", "").replace(first, reference),
+                "CREATE_COMPLETE");
+        parameter(second);
+        String failing = ",\"Fails\":{\"Type\":\"AWS::SQS::Queue\",\"DependsOn\":\"Resource\","
+                + "\"Properties\":{\"MessageRetentionPeriod\":1}}";
+
+        deploy("UpdateStack", caller(PASSES_NONE, pass(second, "lambda")),
+                template(Passing.FUNCTION, "first", failing).replace(first, reference), "UPDATE_ROLLBACK_COMPLETE");
+
+        given().header("Authorization", auth(account, "lambda"))
+                .when().get("/2015-03-31/functions/" + physicalId() + "/configuration").then().statusCode(200)
+                .body("Role", equalTo(first));
+    }
+
+    private String physicalId() {
+        return cfn("DescribeStackResource", root).formParam("LogicalResourceId", "Resource").when().post("/")
+                .then().statusCode(200).extract().xmlPath().getString("**.find { it.name() == 'PhysicalResourceId' }");
     }
 
     private String role(String name) {

@@ -18,8 +18,10 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.EcsService;
+import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.BatchParameters;
 import io.floci.aws.services.eventbridge.model.Connection;
@@ -682,23 +684,30 @@ public class EventBridgeInvoker {
                 .orElse(ecs.getTaskDefinitionArn());
         int count = ecs.getTaskCount() != null ? ecs.getTaskCount() : 1;
         LaunchType launchType = parseLaunchType(ecs.getLaunchType());
-        String startedBy = ecs.getGroup() != null ? ecs.getGroup() : "eventbridge";
         String ruleAccount = ruleAccount(ruleArn);
         targetAccess.requireSameAccount(ruleArn, ruleAccount, target.getArn(), "The ECS cluster " + target.getArn()
                 + " is another account's: EventBridge runs tasks in no cluster of another account.");
         targetAccess.requireAllowed(ruleArn, ruleAccount, target.getArn(), target.getRoleArn(), "ecs:RunTask",
-                ecsRunTaskRequest(target, taskDefinition, count, launchType, startedBy, containerOverridesNode),
+                ecsRunTaskRequest(target, taskDefinition, count, launchType, "eventbridge", containerOverridesNode),
                 region);
-        ecsService.runTask(
+        RunTaskRequest request = EcsService.runTaskRequest(
                 target.getArn(),
                 taskDefinition,
                 count,
                 launchType,
-                null,
-                startedBy,
+                ecs.getGroup(),
+                "eventbridge",
                 containerOverrides,
-                ecsNetworkConfiguration(ecs.getNetworkConfiguration()),
-                region);
+                ecsNetworkConfiguration(ecs.getNetworkConfiguration()));
+        request.setCapacityProviderStrategy(
+                EcsJsonHandler.parseCapacityProviderStrategy(ecs.getCapacityProviderStrategy()));
+        request.setPlatformVersion(ecs.getPlatformVersion());
+        request.setReferenceId(ecs.getReferenceId());
+        request.setEnableExecuteCommand(Boolean.TRUE.equals(ecs.getEnableExecuteCommand()));
+        request.setEnableECSManagedTags(Boolean.TRUE.equals(ecs.getEnableECSManagedTags()));
+        request.setPropagateTags(ecs.getPropagateTags());
+        request.setTags(EcsJsonHandler.parseTagMap(ecs.getTags(), "Key", "Value"));
+        ecsService.runTask(request, region);
     }
 
     /** The RunTask request {@link #deliverToEcsRunTask} makes, in the ECS API's camelCase form. */
@@ -730,6 +739,33 @@ public class EventBridgeInvoker {
             if (vpc.getAssignPublicIp() != null) {
                 awsvpc.put("assignPublicIp", vpc.getAssignPublicIp());
             }
+        }
+        // The members the run also takes, as a RunTask request carries them, so the target's role is asked for the
+        // tags, the capacity providers and the execute-command and managed-tag switches the run uses.
+        EcsParameters ecs = target.getEcsParameters();
+        if (ecs.getGroup() != null) {
+            request.put("group", ecs.getGroup());
+        }
+        if (ecs.getPlatformVersion() != null) {
+            request.put("platformVersion", ecs.getPlatformVersion());
+        }
+        if (ecs.getReferenceId() != null) {
+            request.put("referenceId", ecs.getReferenceId());
+        }
+        request.put("enableExecuteCommand", Boolean.TRUE.equals(ecs.getEnableExecuteCommand()));
+        request.put("enableECSManagedTags", Boolean.TRUE.equals(ecs.getEnableECSManagedTags()));
+        if (ecs.getPropagateTags() != null) {
+            request.put("propagateTags", ecs.getPropagateTags());
+        }
+        List<CapacityProviderStrategyItem> strategy =
+                EcsJsonHandler.parseCapacityProviderStrategy(ecs.getCapacityProviderStrategy());
+        if (strategy != null) {
+            request.set("capacityProviderStrategy", objectMapper.valueToTree(strategy));
+        }
+        Map<String, String> tags = EcsJsonHandler.parseTagMap(ecs.getTags(), "Key", "Value");
+        if (!tags.isEmpty()) {
+            ArrayNode tagArray = request.putArray("tags");
+            tags.forEach((key, value) -> tagArray.addObject().put("key", key).put("value", value));
         }
         return request;
     }

@@ -3,6 +3,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.organizations.ManagedPolicyArns;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
@@ -683,32 +684,30 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         user.policy(allowOn("events:PutEvents", bus));
         eventsV2(user, "PutEvents", putEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
-        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(other)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(other)));
         user.policy(allowOn("events:PutEvents", EVENTS + "event-bus/default"));
-        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)));
         user.policy(allowOn("events:PutEvents", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"events:PutEvents\","
                 + "\"Resource\":\"" + bus + "\"}");
-        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)));
         eventsV2(user, "PutEvents", putEventsV2(other)).statusCode(200);
 
         user.policy(allowOn("events:PutRawEvents", bus));
         eventsV2(user, "PutRawEvents", putRawEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
-        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(other)), "events:PutRawEvents");
-        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(other)));
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)));
         user.policy(allowOn("events:PutEvents", bus));
-        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(bus)), "events:PutRawEvents");
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(bus)));
 
         String subscriber = EVENTS + "subscriber/res-v2-sub/" + suffix();
         user.policy(allowOn("events:DescribeSubscriber", subscriber));
         eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber)).statusCode(404)
                 .body(containsString("ResourceNotFoundException"));
-        refusedEventsV2(eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber + "0")),
-                "events:DescribeSubscriber");
+        refusedEventsV2(eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber + "0")));
 
         String created = "res-v2-new-" + suffix();
         user.policy(allowOn("events:CreateEventBus", EVENTS + "event-busv2/" + created + "/*"));
-        refusedEventsV2(eventsV2(user, "CreateEventBus", Map.of("Name", created + "-other", "ClientToken", suffix())),
-                "events:CreateEventBus");
+        refusedEventsV2(eventsV2(user, "CreateEventBus", Map.of("Name", created + "-other", "ClientToken", suffix())));
         String createdArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateEventBus",
                 Map.of("Name", created, "ClientToken", suffix())).statusCode(200).extract().asByteArray())
                 .path("EventBusArn").asString();
@@ -732,8 +731,7 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + allowOn("events:CreateSubscriber", EVENTS + "subscriber/*") + ","
                 + allowOn("events:TagResource", bus));
         refusedEventsV2(eventsV2(user, "CreateSubscriber", Map.of("Name", tagged + "-other", "EventBusArn", bus,
-                "InvokeConfiguration", subscriberRequest.get("InvokeConfiguration"), "Tags", Map.of("team", "orders"))),
-                "events:TagResource");
+                "InvokeConfiguration", subscriberRequest.get("InvokeConfiguration"), "Tags", Map.of("team", "orders"))));
 
         // An EventBridge request adding the ARN of a V2 bus the caller may delete is still checked on its own bus.
         String locked = "res-v1-locked-" + suffix();
@@ -1934,6 +1932,203 @@ class IamRequestResourceEnforcementIntegrationTest {
         deleteKeyPair(user, Map.of("KeyPairId", byId)).statusCode(200);
     }
 
+    /**
+     * A launch names its placement group by its {@code Placement.GroupName}, which the group's ARN ends in, or by its
+     * {@code Placement.GroupId}, and is checked on that group either way, with the group's strategy and tags. So are
+     * the tags CreateTags gives the group, which the request names by its id.
+     */
+    @Test
+    void aLaunchIsCheckedOnThePlacementGroupItsNameOrItsIdNames() {
+        String action = "ec2:RunInstances";
+        String arns = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":placement-group/";
+        String kept = "res-kept-" + suffix();
+        String keptId = placementGroup(kept, "ops", "cluster");
+        String open = "res-open-" + suffix();
+        String openId = placementGroup(open, "data", "spread");
+        User user = user("res-placement");
+
+        user.policy(allowOn(action, "*") + "," + denyOn(action, arns + kept));
+        refused(placedLaunch(user, Map.of("Placement.GroupName", kept)), action);
+        refused(placedLaunch(user, Map.of("Placement.GroupId", keptId)), action);
+        refused(placedLaunch(user, Map.of("Placement.GroupName", "", "Placement.GroupId", keptId)), action);
+        placedLaunch(user, Map.of("Placement.GroupName", open)).statusCode(412);
+        placedLaunch(user, Map.of("Placement.GroupId", openId)).statusCode(412);
+
+        for (String condition : List.of("\"aws:ResourceTag/team\":\"ops\"", "\"ec2:ResourceTag/team\":\"ops\"",
+                "\"ec2:PlacementGroupStrategy\":\"cluster\"")) {
+            user.policy(allowOn(action, "*") + ",{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\""
+                    + arns + "*\",\"Condition\":{\"StringEquals\":{" + condition + "}}}");
+            refused(placedLaunch(user, Map.of("Placement.GroupName", kept)), action);
+            refused(placedLaunch(user, Map.of("Placement.GroupId", keptId)), action);
+            placedLaunch(user, Map.of("Placement.GroupId", openId)).statusCode(412);
+        }
+
+        user.policy(allowOn("ec2:CreateTags", arns + open));
+        refused(tagResource(user, keptId), "ec2:CreateTags");
+        tagResource(user, openId).statusCode(200);
+    }
+
+    /**
+     * CreateNatGateway names the Elastic IPs beside its first in {@code SecondaryAllocationId} and, for a regional
+     * gateway, in each {@code AvailabilityZoneAddress}: it is checked on each of them.
+     */
+    @Test
+    void aNatGatewayIsCheckedOnEachElasticIpItNames() {
+        String action = "ec2:CreateNatGateway";
+        String vpc = vpcOf("10.241.0.0/16");
+        String subnet = subnetOf(vpc, "10.241.1.0/24");
+        String first = elasticIp();
+        String second = elasticIp();
+        String kept = elasticIp();
+        User user = user("res-nat-addresses");
+        user.policy(allowOn(action, "*") + ","
+                + denyOn(action, "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":elastic-ip/" + kept));
+
+        admitted(natGateway(user, subnet, first).formParam("SecondaryAllocationId.1", second));
+        refused(natGateway(user, subnet, kept).post("/").then(), action);
+        refused(natGateway(user, subnet, first).formParam("SecondaryAllocationId.1", kept).post("/").then(), action);
+        refused(natGateway(user, subnet, first).formParam("SecondaryAllocationId.1", second)
+                .formParam("SecondaryAllocationId.2", kept).post("/").then(), action);
+        refused(user.query("ec2", action.substring(4)).formParam("Version", "2016-11-15").formParam("VpcId", vpc)
+                .formParam("AvailabilityMode", "regional").formParam("DryRun", "true")
+                .formParam("AvailabilityZoneAddress.1.AvailabilityZone", REGION + "a")
+                .formParam("AvailabilityZoneAddress.1.AllocationId.1", first)
+                .formParam("AvailabilityZoneAddress.2.AvailabilityZone", REGION + "b")
+                .formParam("AvailabilityZoneAddress.2.AllocationId.1", second)
+                .formParam("AvailabilityZoneAddress.2.AllocationId.2", kept).post("/").then(), action);
+    }
+
+    /** An endpoint is checked on a subnet that only its {@code SubnetConfiguration} names. */
+    @Test
+    void aVpcEndpointIsCheckedOnTheSubnetsOfItsSubnetConfigurations() {
+        String vpc = vpcOf("10.242.0.0/16");
+        String open = subnetOf(vpc, "10.242.1.0/24");
+        String kept = subnetOf(vpc, "10.242.2.0/24");
+        String keptArn = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":subnet/" + kept;
+        User user = user("res-endpoint-subnets");
+        user.policy(allowOn("ec2:*", "*") + "," + denyOn("ec2:CreateVpcEndpoint", keptArn) + ","
+                + denyOn("ec2:ModifyVpcEndpoint", keptArn));
+
+        admitted(vpcEndpoint(user, vpc).formParam("SubnetConfiguration.1.SubnetId", open));
+        refused(vpcEndpoint(user, vpc).formParam("SubnetConfiguration.1.SubnetId", kept).post("/").then(),
+                "ec2:CreateVpcEndpoint");
+        refused(vpcEndpoint(user, vpc).formParam("SubnetId.1", open).formParam("SubnetConfiguration.1.SubnetId", open)
+                .formParam("SubnetConfiguration.2.SubnetId", kept).post("/").then(), "ec2:CreateVpcEndpoint");
+
+        String endpoint = adminEc2("CreateVpcEndpoint").formParam("VpcId", vpc)
+                .formParam("ServiceName", "com.amazonaws." + REGION + ".sqs").formParam("VpcEndpointType", "Interface")
+                .formParam("PrivateDnsEnabled", "false").formParam("SubnetId.1", open).post("/").then()
+                .statusCode(200).extract().path("CreateVpcEndpointResponse.vpcEndpoint.vpcEndpointId");
+        cleanup.register(() -> adminEc2("DeleteVpcEndpoints").formParam("VpcEndpointId.1", endpoint).post("/").then()
+                .statusCode(200));
+        refused(user.query("ec2", "ModifyVpcEndpoint").formParam("Version", "2016-11-15")
+                .formParam("VpcEndpointId", endpoint).formParam("SubnetConfiguration.1.SubnetId", kept).post("/")
+                .then(), "ec2:ModifyVpcEndpoint");
+    }
+
+    /** A dry run of a public NAT gateway in {@code subnet} on {@code allocation}. */
+    private static RequestSpecification natGateway(User user, String subnet, String allocation) {
+        return user.query("ec2", "CreateNatGateway").formParam("Version", "2016-11-15").formParam("SubnetId", subnet)
+                .formParam("AllocationId", allocation).formParam("DryRun", "true");
+    }
+
+    /** A dry run of an interface endpoint for SQS in {@code vpc}, its subnets not given yet. */
+    private static RequestSpecification vpcEndpoint(User user, String vpc) {
+        return user.query("ec2", "CreateVpcEndpoint").formParam("Version", "2016-11-15").formParam("VpcId", vpc)
+                .formParam("ServiceName", "com.amazonaws." + REGION + ".sqs").formParam("VpcEndpointType", "Interface")
+                .formParam("PrivateDnsEnabled", "false").formParam("DryRun", "true");
+    }
+
+    /** A launch is checked on the group it takes from its launch template too, which also names it either way. */
+    @Test
+    void aLaunchIsCheckedOnThePlacementGroupOfItsTemplate() {
+        String action = "ec2:RunInstances";
+        String kept = "res-kept-" + suffix();
+        String keptId = placementGroup(kept, "ops", "cluster");
+        String open = "res-open-" + suffix();
+        placementGroup(open, "data", "spread");
+        User user = user("res-template-placement");
+        user.policy(allowOn(action, "*") + ","
+                + denyOn(action, "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":placement-group/" + kept));
+
+        for (Map<String, String> named : List.of(Map.of("GroupName", kept), Map.of("GroupId", keptId))) {
+            RequestSpecification create = adminEc2("CreateLaunchTemplate")
+                    .formParam("LaunchTemplateName", "res-placement-" + suffix())
+                    .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                    .formParam("LaunchTemplateData.InstanceType", "c5.large");
+            named.forEach((member, value) -> create.formParam("LaunchTemplateData.Placement." + member, value));
+            String template = create.post("/").then().statusCode(200).extract()
+                    .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+            cleanup.register(() -> adminEc2("DeleteLaunchTemplate").formParam("LaunchTemplateId", template).post("/")
+                    .then().statusCode(200));
+            refused(templateLaunchDryRun(user, template).post("/").then(), action);
+            templateLaunchDryRun(user, template).formParam("Placement.GroupName", open).post("/").then()
+                    .statusCode(412);
+        }
+    }
+
+    /** A change of an instance's placement is checked on the instance and on the host and the group it names. */
+    @Test
+    void aPlacementChangeIsCheckedOnTheInstanceTheHostAndTheGroup() {
+        String action = "ec2:ModifyInstancePlacement";
+        String arns = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        String kept = "res-kept-" + suffix();
+        String keptId = placementGroup(kept, "ops", "spread");
+        String instance = adminEc2("RunInstances").formParam("ImageId", "ami-0abcdef1234567890")
+                .formParam("InstanceType", "c5.large").formParam("MinCount", "1").formParam("MaxCount", "1").post("/")
+                .then().statusCode(200).extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        cleanup.register(() -> adminEc2("TerminateInstances").formParam("InstanceId.1", instance).post("/").then()
+                .statusCode(200));
+        String host = adminEc2("AllocateHosts").formParam("InstanceType", "c5.large")
+                .formParam("AvailabilityZone", REGION + "a").post("/").then().statusCode(200).extract()
+                .path("AllocateHostsResponse.hostIdSet.item");
+        cleanup.register(() -> adminEc2("ReleaseHosts").formParam("HostId.1", host).post("/").then().statusCode(200));
+        User user = user("res-change-placement");
+
+        user.policy(allowOn(action, "*") + "," + denyOn(action, arns + "placement-group/" + kept) + ","
+                + denyOn(action, arns + "dedicated-host/" + host));
+        refused(changePlacement(user, instance, Map.of("GroupName", kept)), action);
+        refused(changePlacement(user, instance, Map.of("GroupId", keptId)), action);
+        refused(changePlacement(user, instance, Map.of("HostId", host)), action);
+        // Allowed, and refused by EC2 as the instance runs.
+        changePlacement(user, instance, Map.of("GroupName", "")).statusCode(400)
+                .body(containsString("InvalidInstanceState"));
+
+        user.policy(allowOn(action, arns + "placement-group/*") + "," + allowOn(action, arns + "dedicated-host/*"));
+        refused(changePlacement(user, instance, Map.of("GroupName", kept)), action);
+        user.policy(allowOn(action, "*") + ",{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"ec2:Attribute/Tenancy\":\"dedicated\"}}}");
+        refused(changePlacement(user, instance, Map.of("Tenancy", "dedicated")), action);
+        changePlacement(user, instance, Map.of("Tenancy", "default")).statusCode(400)
+                .body(containsString("InvalidInstanceState"));
+    }
+
+    private static ValidatableResponse changePlacement(User user, String instance, Map<String, String> change) {
+        return user.query("ec2", "ModifyInstancePlacement").formParam("Version", "2016-11-15")
+                .formParam("InstanceId", instance).formParams(change).post("/").then();
+    }
+
+    private static ValidatableResponse placedLaunch(User user, Map<String, String> placement) {
+        return runInstancesDryRun(user, "c5.large").formParams(placement).post("/").then();
+    }
+
+    private static ValidatableResponse tagResource(User user, String id) {
+        return user.query("ec2", "CreateTags").formParam("Version", "2016-11-15").formParam("ResourceId.1", id)
+                .formParam("Tag.1.Key", "stage").formParam("Tag.1.Value", "test").post("/").then();
+    }
+
+    /** A placement group tagged {@code team}, which an administrator makes, deleted after the test; its id. */
+    private String placementGroup(String name, String team, String strategy) {
+        RequestSpecification request = adminEc2("CreatePlacementGroup").formParam("GroupName", name)
+                .formParam("Strategy", strategy).formParam("TagSpecification.1.ResourceType", "placement-group")
+                .formParam("TagSpecification.1.Tag.1.Key", "team").formParam("TagSpecification.1.Tag.1.Value", team);
+        String id = ("spread".equals(strategy) ? request.formParam("SpreadLevel", "rack") : request).post("/").then()
+                .statusCode(200).extract().path("CreatePlacementGroupResponse.placementGroup.groupId");
+        cleanup.register(() -> adminEc2("DeletePlacementGroup").formParam("GroupName", name).post("/").then()
+                .statusCode(200));
+        return id;
+    }
+
     /** A key pair named {@code name}, tagged {@code team}, which an administrator makes, deleted after the test. */
     private String keyPair(String name, String team) {
         String id = adminEc2("CreateKeyPair").formParam("KeyName", name)
@@ -2038,7 +2233,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      * RunInstances is checked on each security group its {@code SecurityGroupId.N} names, or its primary network
      * interface's {@code NetworkInterface.1.SecurityGroupId.N} does, so a deny on one holds against a grant on
      * {@code *}. Its {@code Placement.GroupId} is the placement group's id, so a deny on a security group of the same
-     * id does not reach a launch naming it there.
+     * id does not reach a launch naming it there, which the handler refuses.
      */
     @Test
     void runInstancesIsCheckedOnItsSecurityGroupsAndNotOnItsPlacementGroupId() {
@@ -2054,8 +2249,8 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(runInstancesDryRun(user).formParam("SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
         refused(runInstancesDryRun(user).formParam("NetworkInterface.1.DeviceIndex", "0")
                 .formParam("NetworkInterface.1.SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
-        runInstancesDryRun(user).formParam("Placement.GroupId", group).post("/").then().statusCode(412)
-                .body(containsString("DryRunOperation"));
+        runInstancesDryRun(user).formParam("Placement.GroupId", group).post("/").then().statusCode(400)
+                .body(containsString("InvalidPlacementGroupId.Malformed"));
     }
 
     /**
@@ -2616,6 +2811,116 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(templateDryRun(optimized, small).formParam("EbsOptimized", "false").post("/").then(),
                 "ec2:RunInstances");
         refused(templateDryRun(optimized, large).post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
+     * The automatic recovery and the AMD SEV-SNP of the instances a launch makes are its own, else its template's, and
+     * without either automatic recovery is on: a denial of one reaches the launch wherever the value comes from.
+     */
+    @Test
+    void aLaunchIsCheckedOnTheAutomaticRecoveryAndTheAmdSevSnpItsInstancesGet() {
+        String plain = launchTemplate(Map.of("InstanceType", "m6a.large"));
+        String all = "{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":\"*\"},";
+        String deny = "{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\","
+                + "\"Resource\":\"arn:aws:ec2:*:*:instance/*\",\"Condition\":{\"StringEquals\":{\"%s\":\"%s\"}}}";
+
+        String recovery = "MaintenanceOptions.AutoRecovery";
+        String unrecovered = launchTemplate(Map.of("InstanceType", "m6a.large", recovery, "disabled"));
+        User recovering = user("res-template-recovery");
+        recovering.policy(all + deny.formatted("ec2:InstanceAutoRecovery", "disabled"));
+        admitted(templateDryRun(recovering, plain));
+        refused(templateDryRun(recovering, plain).formParam(recovery, "disabled").post("/").then(),
+                "ec2:RunInstances");
+        refused(templateDryRun(recovering, unrecovered).post("/").then(), "ec2:RunInstances");
+        admitted(templateDryRun(recovering, unrecovered).formParam(recovery, "default"));
+        User unrecovering = user("res-template-no-recovery");
+        unrecovering.policy(all + deny.formatted("ec2:InstanceAutoRecovery", "default"));
+        refused(templateDryRun(unrecovering, plain).post("/").then(), "ec2:RunInstances");
+        admitted(templateDryRun(unrecovering, unrecovered));
+
+        String snp = "CpuOptions.AmdSevSnp";
+        String confidential = launchTemplate(Map.of("InstanceType", "m6a.large", snp, "enabled"));
+        User unconfidential = user("res-template-snp");
+        unconfidential.policy(all + deny.formatted("ec2:CpuOptionsAmdSevSnp", "enabled"));
+        admitted(templateDryRun(unconfidential, plain));
+        refused(templateDryRun(unconfidential, plain).formParam(snp, "enabled").post("/").then(), "ec2:RunInstances");
+        refused(templateDryRun(unconfidential, confidential).post("/").then(), "ec2:RunInstances");
+        admitted(templateDryRun(unconfidential, confidential).formParam(snp, "disabled"));
+    }
+
+    /**
+     * RunInstances acts on the license configurations the instance is launched under, its own, else its template's, and
+     * StartInstances on those of the instance it starts.
+     */
+    @Test
+    void aLaunchAndAStartAreCheckedOnTheLicenseConfigurationsOfTheInstance() {
+        String licenses = "arn:aws:license-manager:" + REGION + ":" + ACCOUNT + ":license-configuration:";
+        String license = licenses + "lic-0123456789abcdef0123456789abcdef";
+        String other = licenses + "lic-fedcba9876543210fedcba9876543210";
+        String named = "LicenseSpecification.1.LicenseConfigurationArn";
+        String plain = launchTemplate(Map.of("InstanceType", "m5.large"));
+        String licensed = launchTemplate(Map.of("InstanceType", "m5.large", named, license));
+        User user = user("res-licensed");
+        user.policy(allowOn("ec2:RunInstances", "*") + "," + denyOn("ec2:RunInstances", license));
+        admitted(templateDryRun(user, plain));
+        refused(templateDryRun(user, plain).formParam(named, license).post("/").then(), "ec2:RunInstances");
+        refused(templateDryRun(user, licensed).post("/").then(), "ec2:RunInstances");
+        admitted(templateDryRun(user, licensed).formParam(named, other));
+
+        String unlicensedInstance = launched(plain);
+        String licensedInstance = launched(licensed);
+        String instances = allowOn("ec2:StartInstances", "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/*");
+        user.policy(instances);
+        started(user, unlicensedInstance).statusCode(200);
+        refused(started(user, licensedInstance), "ec2:StartInstances");
+        refused(started(user, unlicensedInstance, licensedInstance), "ec2:StartInstances");
+        user.policy(instances + "," + allowOn("ec2:StartInstances", license));
+        started(user, unlicensedInstance, licensedInstance).statusCode(200);
+        user.policy(allowOn("ec2:StartInstances", license));
+        refused(started(user, licensedInstance), "ec2:StartInstances");
+    }
+
+    /** A start that names an instance twice asks for each instance with that instance's own condition keys. */
+    @Test
+    void aStartNamingAnInstanceTwiceIsCheckedOnTheTypeOfEachInstance() {
+        String large = launched(launchTemplate(Map.of("InstanceType", "m5.large")));
+        String small = launched(launchTemplate(Map.of("InstanceType", "t3.micro")));
+        User user = user("res-started-twice");
+        user.policy(startOf(large, "m5.large") + "," + startOf(small, "t3.micro"));
+        started(user, large, small).statusCode(200);
+        started(user, large, small, large).statusCode(200);
+        user.policy(startOf(large, "m5.large") + "," + startOf(small, "m5.large"));
+        refused(started(user, large, small, large), "ec2:StartInstances");
+        refused(started(user, large, large, small), "ec2:StartInstances");
+    }
+
+    private static String startOf(String instance, String type) {
+        String statement = allowOn("ec2:StartInstances",
+                "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/" + instance);
+        return statement.substring(0, statement.length() - 1)
+                + ",\"Condition\":{\"StringEquals\":{\"ec2:InstanceType\":\"" + type + "\"}}}";
+    }
+
+    /** An instance an administrator launches from {@code template}, terminated after the test; its id. */
+    private String launched(String template) {
+        String id = adminEc2("RunInstances").formParam("LaunchTemplate.LaunchTemplateId", template)
+                .formParam("MinCount", "1").formParam("MaxCount", "1").post("/").then().statusCode(200).extract()
+                .path("RunInstancesResponse.instancesSet.item.instanceId");
+        cleanup.register(() -> adminEc2("TerminateInstances").formParam("InstanceId.1", id).post("/").then()
+                .statusCode(200));
+        return id;
+    }
+
+    private static ValidatableResponse started(User user, String... instances) {
+        RequestSpecification request = user.query("ec2", "StartInstances").formParam("Version", "2016-11-15");
+        for (int i = 0; i < instances.length; i++) {
+            request.formParam("InstanceId." + (i + 1), instances[i]);
+        }
+        return request.post("/").then();
+    }
+
+    private static void admitted(RequestSpecification dryRun) {
+        dryRun.post("/").then().statusCode(412).body(containsString("DryRunOperation"));
     }
 
     /** A launch template of the catalog image and {@code data}, made by the admin and removed after the test. */
@@ -4095,21 +4400,30 @@ class IamRequestResourceEnforcementIntegrationTest {
                 action + " on resource: " + every);
     }
 
-    /** A list of the account's budgets, or of their notifications, is checked on every budget, {@code budget/*}. */
+    /**
+     * A list of the account's budgets, of their notifications or of what a principal spent in each is checked on every
+     * budget, {@code budget/*}.
+     */
     @Test
     void aListOfBudgetsIsCheckedOnEveryBudget() {
         String arn = createdBudget("res-budget-listed-" + suffix(), null);
         String every = "arn:aws:budgets::" + ACCOUNT + ":budget/*";
         String account = "{\"AccountId\":\"" + ACCOUNT + "\"}";
+        String spend = "{\"AccountId\":\"" + ACCOUNT + "\",\"Principal\":{\"Type\":\"IAM_PRINCIPAL\","
+                + "\"Id\":\"arn:aws:iam::" + ACCOUNT + ":role/builder\"}}";
         User user = user("res-budget-list");
 
-        for (String operation : List.of("DescribeBudgets", "DescribeBudgetNotificationsForAccount")) {
+        for (String operation : List.of("DescribeBudgets", "DescribeBudgetNotificationsForAccount",
+                "DescribeBudgetSpendForPrincipal")) {
+            String request = operation.endsWith("ForPrincipal") ? spend : account;
             user.policy(allowOn("budgets:ViewBudget", every));
-            budgets(user, operation, account).statusCode(200);
+            budgets(user, operation, request).statusCode(200);
+            user.policy(allowOn("budgets:ViewBudget", "*"));
+            budgets(user, operation, request).statusCode(200);
             user.policy(allowOn("budgets:ViewBudget", arn));
-            refusedJson(budgets(user, operation, account), "budgets:ViewBudget on resource: " + every);
+            refusedJson(budgets(user, operation, request), "budgets:ViewBudget on resource: " + every);
             user.policy(allowOn("budgets:ViewBudget", "*") + "," + denyOn("budgets:ViewBudget", every));
-            refusedJson(budgets(user, operation, account), "budgets:ViewBudget on resource: " + every);
+            refusedJson(budgets(user, operation, request), "budgets:ViewBudget on resource: " + every);
         }
     }
 
@@ -4363,7 +4677,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aDataApiRequestIsCheckedOnTheClusterOrWorkgroupItNames() {
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
                 mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                         .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
         String name = "res-wg-" + suffix();
         String arn = createWorkgroup(name);
@@ -4400,7 +4714,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aRedshiftServerlessResourceTagConditionReadsTheTagsOfTheNamespaceAndTheWorkgroup() {
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
                 mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                         .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
         String tagged = "res-tag-rss-" + suffix();
         String other = "res-tag-rss-" + suffix();
@@ -4429,7 +4743,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     void redshiftServerlessCredentialsAreCheckedOnTheWorkgroupTheRequestNamesAlone() {
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
             when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
+                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
                     .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
             when(mock.issueCredential(any(), any(), any(), any(), anyInt()))
                     .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",
@@ -6059,6 +6373,33 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * An organization's identity store is the management account's, and takes no resource-based policy, so a member
+     * account's caller reads it on its own grant alone, on the store's ARN, whether the request names the store by its
+     * id or by that ARN; a grant on another store reads neither way.
+     */
+    @Test
+    void aMemberAccountReadsItsOrganizationsIdentityStoreOnItsOwnGrant() {
+        OrganizationsFixture organizations = new OrganizationsFixture();
+        organizations.request(ACCOUNT, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}").post("/").then()
+                .statusCode(200);
+        cleanup.register(organizations::cleanup);
+        String account = organizations.createAccount(ACCOUNT, "res-store-" + suffix() + "@example.com", "Store");
+        String arn = adminJson("identitystore", "AWSIdentityStore.ListIdentityStores").body("{}").post("/").then()
+                .statusCode(200).extract().path("IdentityStores[0].IdentityStoreArn");
+        String id = arn.substring(arn.lastIndexOf('/') + 1);
+        User member = userIn(account, "res-store-member");
+        String describe = "identitystore:DescribeIdentityStore";
+        for (String store : List.of(id, arn)) {
+            String body = "{\"IdentityStoreId\":\"" + store + "\"}";
+            member.policy(allowOn(describe, arn));
+            send(member, "identitystore", "AWSIdentityStore.DescribeIdentityStore", "1.1", body).statusCode(200)
+                    .body("IdentityStoreArn", equalTo(arn));
+            member.policy(allowOn(describe, arn + "0"));
+            refusedJson(send(member, "identitystore", "AWSIdentityStore.DescribeIdentityStore", "1.1", body), describe);
+        }
+    }
+
+    /**
      * An Identity Store membership is checked on its group and its user too, which the Service Authorization Reference
      * requires its actions on and its record holds, so a deny on one group refuses reading a membership of it and not
      * one of another group.
@@ -6519,6 +6860,22 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .statusCode(200);
         refusedJson(organizations(member, "DescribeOrganizationalUnit", "{\"OrganizationalUnitId\":\"" + web + "\"}"),
                 unit);
+
+        // AWS's delegation example names the policies it manages by an ARN of no organization.
+        String describe = "organizations:DescribePolicy";
+        String managed = "{\"PolicyId\":\"p-FullAWSAccess\"}";
+        user.policy(allowOn(describe, ManagedPolicyArns.FULL_AWS_ACCESS));
+        organizations(user, "DescribePolicy", managed).statusCode(200)
+                .body("Policy.PolicySummary.Arn", equalTo(ManagedPolicyArns.FULL_AWS_ACCESS));
+        user.policy(allowOn(describe, ManagedPolicyArns.SERVICE_CONTROL_POLICIES + "p-other"));
+        refusedJson(organizations(user, "DescribePolicy", managed), describe);
+        member.policy(allowOn(describe, "*"));
+        refusedJson(organizations(member, "DescribePolicy", managed), describe);
+        organizations.request(ORGANIZATION_OWNER, "PutResourcePolicy", delegation(dev, describe, ManagedPolicyArns.SERVICE_CONTROL_POLICIES + "*"))
+                .post("/").then().statusCode(200);
+        organizations(member, "DescribePolicy", managed).statusCode(200);
+        organizations.request(ORGANIZATION_OWNER, "DeleteResourcePolicy", "{}").post("/").then().statusCode(200);
+        refusedJson(organizations(member, "DescribePolicy", managed), describe);
 
         JsonPath invitation = organizations.request(ORGANIZATION_OWNER, "InviteAccountToOrganization",
                 "{\"Target\":{\"Id\":\"" + INVITEE + "\",\"Type\":\"ACCOUNT\"}}").post("/").then().statusCode(200)
@@ -7228,10 +7585,10 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /** EventBridge V2 writes its modeled AccessDeniedException with a {@code Message} member and the full shape id. */
-    private static void refusedEventsV2(ValidatableResponse response, String action) throws IOException {
+    private static void refusedEventsV2(ValidatableResponse response) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.statusCode(403).extract().asByteArray());
         assertEquals("com.amazon.nexus.v20250515.exceptions#AccessDeniedException", error.path("__type").asString());
-        assertTrue(error.path("Message").asString().contains(action), error.toString());
+        assertEquals("Access denied.", error.path("Message").asString());
         assertFalse(error.has("message"), error.toString());
     }
 
@@ -7338,6 +7695,166 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * An Elastic Beanstalk environment a request names by its id alone, its name left out, is checked on the ARN of
+     * the environment of that id, which Elastic Beanstalk finds; a name given beside the id names the environment
+     * instead, and the handler refuses an id that is not that environment's.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedByItsIdIsCheckedOnTheOneOfThatId() {
+        String application = beanstalkApplication();
+        String mine = beanstalkEnvironment(application, "data");
+        String other = beanstalkEnvironment(application, "web");
+
+        User user = user("res-eb-id");
+        user.policy(allowOn("elasticbeanstalk:UpdateEnvironment", "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT
+                + ":environment/" + application + "/" + mine));
+        updateEnvironmentById(user, beanstalkEnvironmentId(mine)).statusCode(200);
+        refused(updateEnvironmentById(user, beanstalkEnvironmentId(other)), "elasticbeanstalk:UpdateEnvironment");
+        beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", mine)
+                .formParam("EnvironmentId", beanstalkEnvironmentId(other)).formParam("Description", "checked")
+                .post("/").then().statusCode(400).body(containsString("InvalidParameterValue"));
+    }
+
+    /**
+     * {@code elasticbeanstalk:InApplication} holds the ARN of the application an environment lies in, whether the
+     * request names the environment by its name or by its id, so a policy allowing only the environments of one
+     * application refuses one of another.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentIsCheckedOnTheApplicationItLiesIn() {
+        String application = beanstalkApplication();
+        String elsewhere = beanstalkApplication();
+        String mine = beanstalkEnvironment(application, "data");
+        String other = beanstalkEnvironment(elsewhere, "data");
+
+        User user = user("res-eb-in-app");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:InApplication\":\"arn:aws:elasticbeanstalk:"
+                + REGION + ":" + ACCOUNT + ":application/" + application + "\"}}}");
+        updateEnvironment(user, mine).statusCode(200);
+        updateEnvironmentById(user, beanstalkEnvironmentId(mine)).statusCode(200);
+        refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+        refused(updateEnvironmentById(user, beanstalkEnvironmentId(other)), "elasticbeanstalk:UpdateEnvironment");
+    }
+
+    /**
+     * Names holding a {@code /} are read as the resource Elastic Beanstalk holds: version {@code v/1} of an application
+     * whose name holds a {@code /} lies in that application, not the one its name begins with, and is the version an
+     * UpdateEnvironment naming its environment alone deploys, so a policy on the right application allows its delete,
+     * one on the other refuses it, and a Deny on the version refuses the deploy.
+     */
+    @Test
+    void anElasticBeanstalkNameHoldingASlashIsReadAsTheResourceElasticBeanstalkHolds() {
+        String outer = beanstalkApplication();
+        String application = outer + "/team";
+        admin("elasticbeanstalk").formParam("Action", "CreateApplication").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).post("/").then().statusCode(200);
+        cleanup.register(() -> admin("elasticbeanstalk").formParam("Action", "DeleteApplication")
+                .formParam("Version", "2010-12-01").formParam("ApplicationName", application)
+                .formParam("TerminateEnvByForce", "true").post("/"));
+        admin("elasticbeanstalk").formParam("Action", "CreateApplicationVersion").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).formParam("VersionLabel", "v/1").post("/").then()
+                .statusCode(200);
+        String environment = beanstalkEnvironment(application, "data");
+        String prefix = "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-eb-slash");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromApplicationVersion\":\"" + prefix
+                + "applicationversion/" + application + "/v/1\"}}}");
+        refused(beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", environment)
+                .formParam("VersionLabel", "v/1").post("/").then(), "elasticbeanstalk:UpdateEnvironment");
+        for (String lying : List.of(outer, application)) {
+            user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:DeleteApplicationVersion\","
+                    + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:InApplication\":\""
+                    + prefix + "application/" + lying + "\"}}}");
+            ValidatableResponse delete = beanstalk(user, "DeleteApplicationVersion")
+                    .formParam("ApplicationName", application).formParam("VersionLabel", "v/1").post("/").then();
+            if (lying.equals(outer)) {
+                refused(delete, "elasticbeanstalk:DeleteApplicationVersion");
+            } else {
+                delete.statusCode(200);
+            }
+        }
+    }
+
+    /**
+     * A name of spaces beside an environment's id names no environment, so the request is refused rather than acting
+     * on the environment the id names, which a policy denies.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedBySpacesIsNotTheOneItsIdNames() {
+        String application = beanstalkApplication();
+        String environment = beanstalkEnvironment(application, "data");
+        User user = user("res-eb-blank");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\""
+                + "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":environment/" + application + "/"
+                + environment + "\"}");
+        String id = beanstalkEnvironmentId(environment);
+        beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", "    ").formParam("EnvironmentId", id)
+                .formParam("Description", "spaces").post("/").then().statusCode(not(200));
+        refused(updateEnvironmentById(user, id), "elasticbeanstalk:UpdateEnvironment");
+        admin("elasticbeanstalk").formParam("Action", "DescribeEnvironments").formParam("Version", "2010-12-01")
+                .formParam("EnvironmentNames.member.1", environment).post("/").then().statusCode(200)
+                .body(not(containsString("spaces")));
+    }
+
+    /**
+     * UpdateEnvironment's {@code elasticbeanstalk:FromApplicationVersion} holds the ARN of the version its
+     * {@code VersionLabel} names in the environment's application, whether the request names that application or the
+     * environment alone, and CreateConfigurationTemplate's and CreateEnvironment's
+     * {@code elasticbeanstalk:FromSolutionStack} the ARN of the solution stack their {@code SolutionStackName} names: a
+     * policy denying one version refuses a deploy of it and lets another through, and one allowing templates or
+     * environments on one stack refuses another.
+     */
+    @Test
+    void anElasticBeanstalkDeployOrTemplateIsCheckedOnTheVersionOrStackItNames() {
+        String application = beanstalkApplication();
+        String environment = beanstalkEnvironment(application, "data");
+        for (String label : List.of("v1", "v2")) {
+            admin("elasticbeanstalk").formParam("Action", "CreateApplicationVersion").formParam("Version", "2010-12-01")
+                    .formParam("ApplicationName", application).formParam("VersionLabel", label).post("/").then()
+                    .statusCode(200);
+        }
+        String prefix = "arn:aws:elasticbeanstalk:" + REGION + ":";
+        User user = user("res-eb-from");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:*\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromApplicationVersion\":\"" + prefix + ACCOUNT
+                + ":applicationversion/" + application + "/v2\"}}}");
+        beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", environment).formParam("VersionLabel", "v1")
+                .post("/").then().statusCode(200);
+        refused(beanstalk(user, "UpdateEnvironment").formParam("EnvironmentName", environment)
+                .formParam("VersionLabel", "v2").post("/").then(), "elasticbeanstalk:UpdateEnvironment");
+        refused(beanstalk(user, "UpdateEnvironment").formParam("ApplicationName", application)
+                .formParam("EnvironmentName", environment).formParam("VersionLabel", "v2").post("/").then(),
+                "elasticbeanstalk:UpdateEnvironment");
+
+        String stack = "64bit Amazon Linux 2023 v4.3.0 running Python 3.11";
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:CreateConfigurationTemplate\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromSolutionStack\":\""
+                + prefix + ":solutionstack/" + stack + "\"}}}");
+        beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
+                .formParam("TemplateName", "on").formParam("SolutionStackName", stack).post("/").then().statusCode(200);
+        refused(beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
+                .formParam("TemplateName", "off").formParam("SolutionStackName", stack.replace("3.11", "3.12"))
+                .post("/").then(), "elasticbeanstalk:CreateConfigurationTemplate");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:CreateEnvironment\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromSolutionStack\":\""
+                + prefix + ":solutionstack/" + stack + "\"}}}");
+        beanstalk(user, "CreateEnvironment").formParam("ApplicationName", application)
+                .formParam("EnvironmentName", "res-eb-on-" + suffix()).formParam("SolutionStackName", stack)
+                .post("/").then().statusCode(200);
+        refused(beanstalk(user, "CreateEnvironment").formParam("ApplicationName", application)
+                .formParam("EnvironmentName", "res-eb-off-" + suffix())
+                .formParam("SolutionStackName", stack.replace("3.11", "3.12")).post("/").then(),
+                "elasticbeanstalk:CreateEnvironment");
+    }
+
+    /**
      * RDS stores a subnet group's name in lower case, so a Deny on {@code subgrp:prod} refuses a delete naming it
      * {@code PROD}, which the group's handler would otherwise find as {@code prod}.
      */
@@ -7419,6 +7936,19 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .formParam("Tags.member.1.Key", "team").formParam("Tags.member.1.Value", team)
                 .post("/").then().statusCode(200);
         return name;
+    }
+
+    /** The id Elastic Beanstalk gave the environment of that name, as the admin describes it. */
+    private static String beanstalkEnvironmentId(String name) {
+        return admin("elasticbeanstalk").formParam("Action", "DescribeEnvironments").formParam("Version", "2010-12-01")
+                .formParam("EnvironmentNames.member.1", name).post("/").then().statusCode(200).extract().xmlPath()
+                .getString("DescribeEnvironmentsResponse.DescribeEnvironmentsResult.Environments.member.EnvironmentId");
+    }
+
+    /** An UpdateEnvironment naming the environment by its id alone, as {@code user}. */
+    private static ValidatableResponse updateEnvironmentById(User user, String id) {
+        return beanstalk(user, "UpdateEnvironment")
+                .formParam("EnvironmentId", id).formParam("Description", "checked").post("/").then();
     }
 
     /** An UpdateEnvironment naming the environment by its name alone, as {@code user}. */

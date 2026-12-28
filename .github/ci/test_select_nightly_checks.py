@@ -32,6 +32,10 @@ SOURCES = {
     'services/emrserverless/EmrServerlessHiveDockerNightlyIntegrationTest': '',
     'services/appconfig/AppConfigAgentDockerNightlyIntegrationTest': '',
     'services/emr/EmrDockerRunnerNightlyIntegrationTest': '',
+    'services/emr/EmrHueNightlyIntegrationTest': '',
+    'services/emr/EmrJupyterHubNightlyIntegrationTest': '',
+    'services/emr/EmrOozieNightlyIntegrationTest': '',
+    'services/emr/EmrZeppelinNightlyIntegrationTest': '',
     'services/eks/EksEcrMirrorNightlyIntegrationTest': '',
     'services/eks/EksStackDockerNightlyIntegrationTest': '',
 }
@@ -103,6 +107,10 @@ class SelectNightlyChecksTest(unittest.TestCase):
         groups = self.select()
         self.assertEqual(E2E, groups['docker-e2e'])
         self.assertEqual(['io/floci/aws/services/emr/EmrDockerRunnerNightlyIntegrationTest'], groups['docker-runner'])
+        self.assertEqual(['io/floci/aws/services/emr/EmrHueNightlyIntegrationTest',
+                          'io/floci/aws/services/emr/EmrJupyterHubNightlyIntegrationTest',
+                          'io/floci/aws/services/emr/EmrOozieNightlyIntegrationTest',
+                          'io/floci/aws/services/emr/EmrZeppelinNightlyIntegrationTest'], groups['emr-apps'])
         self.assertEqual(['io/floci/aws/services/eks/EksEcrMirrorNightlyIntegrationTest'], groups['standard'])
 
     def test_changingTheSelectorOrItsWorkflowRunsEveryCheck(self):
@@ -110,7 +118,7 @@ class SelectNightlyChecksTest(unittest.TestCase):
                      '.github/ci/test_select_nightly_checks.py', '.github/ci/run-nightly-checks.sh',
                      '.github/ci/test_run_nightly_checks.py'):
             with self.subTest(path=path):
-                self.assertEqual(3, len(self.select({path: '+x'})))
+                self.assertEqual(4, len(self.select({path: '+x'})))
 
     def test_aServiceSelectsItsOwnChecks(self):
         self.assertEqual(['io/floci/aws/services/rds/RdsMysqlDockerNightlyIntegrationTest',

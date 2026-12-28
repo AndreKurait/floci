@@ -26,6 +26,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -508,12 +509,9 @@ class CloudFormationServiceRollbackTest {
                 """.formatted(queueA, queueB);
 
         try {
-            realService.createChangeSet("queue-policy-create-rollback", "create", "CREATE", template, null,
-                    Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
-            realService.executeChangeSet("queue-policy-create-rollback", "create", REGION, ACCOUNT)
-                    .get(30, TimeUnit.SECONDS);
+            CloudFormationServiceFixture.deploy(realService, "queue-policy-create-rollback", "CREATE", template);
 
-            Stack stack = realService.describeStacks("queue-policy-create-rollback", REGION, ACCOUNT).getFirst();
+            Stack stack = CloudFormationServiceFixture.stack(realService, "queue-policy-create-rollback");
             assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
             // The rollback must reach the policy resource itself, not only the queue it wrote to first.
             StackResource policyResource = realService.describeStackResources("queue-policy-create-rollback", REGION)
@@ -2563,6 +2561,73 @@ class CloudFormationServiceRollbackTest {
         }
         when(provisioner.completeDeleteCleanup(any(), any())).thenReturn(UpdateCleanupResult.notApplicable());
         return stack;
+    }
+
+    /** CREATE_FAILED shows a moment before the execution that wrote it ends, and a RollbackStack may arrive then. */
+    @ParameterizedTest
+    @CsvSource({"RetainExceptOnCreate, false, true", "Retain, false, false", "Retain, true, true"})
+    void rollbackStack_whileTheFailedCreateEnds_keepsOnlyWhatACreateRollbackRetains(
+            String deletionPolicy, boolean retainExceptOnCreate, boolean deleted) throws Exception {
+        CfnResourceProvisioner logs = serving("AWS::Logs::LogGroup");
+        doAnswer(invocation -> {
+            StackResource resource = invocation.getArgument(0);
+            if ("Failing".equals(resource.getLogicalId())) {
+                throw new AwsException("InvalidParameterException", "injected failure", 400);
+            }
+            resource.setPhysicalId("/created");
+            return null;
+        }).when(logs).provision(any(), any(), any());
+        AtomicReference<CloudFormationService> rollingBack = new AtomicReference<>();
+        AtomicReference<Future<?>> rolledBack = new AtomicReference<>();
+        InMemoryStorage<String, Stack> store = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, Stack stack) {
+                super.put(key, stack);
+                if ("CREATE_FAILED".equals(stack.getStatus())) {
+                    CloudFormationService failed = rollingBack.getAndSet(null);
+                    if (failed != null) {
+                        rolledBack.set(failed.rollbackStack(stack.getStackId(), retainExceptOnCreate, REGION, null,
+                                null, null).done());
+                    }
+                }
+            }
+        };
+        CloudFormationService realService = CloudFormationServiceFixture.create(
+                new CfnResourceDispatcher(JacksonConfig.jsonMapper(), new CloudFormationResourceRegistry(List.of(logs)),
+                        null, null, CfnResourceAccesses.unchecked()),
+                mock(S3Service.class), Clock.systemUTC(),
+                new InMemoryStorageFactory(ACCOUNT).withStore("cloudformation-stacks.json", store));
+        realService.createChangeSet("rollback-ending", "create", "CREATE", """
+                {"Resources":{
+                  "Created":{"Type":"AWS::Logs::LogGroup","DeletionPolicy":"%s"},
+                  "Failing":{"Type":"AWS::Logs::LogGroup","DependsOn":"Created"}}}
+                """.formatted(deletionPolicy), null, Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
+        Stack stack = realService.describeStacks("rollback-ending", REGION, ACCOUNT).getFirst();
+        rollingBack.set(realService);
+
+        realService.executeCreateChangeSet("rollback-ending", "create", REGION, true).get(30, TimeUnit.SECONDS);
+
+        assertNull(rollingBack.get());
+        rolledBack.get().get(30, TimeUnit.SECONDS);
+        assertEquals("DELETE_COMPLETE", stack.getStatus());
+        verify(logs, times(deleted ? 1 : 0)).delete("AWS::Logs::LogGroup", "/created", REGION);
+    }
+
+    /** The status is read under the stack's lock, so an update that started after CREATE_FAILED showed is seen. */
+    @Test
+    void rollbackStack_whenAnUpdateStartsFirst_isRefusedAndDeletesNothing() {
+        Stack stack = liveStack("rollback-races");
+        StackResource logGroup = resource("LogGroup", "/lg", "AWS::Logs::LogGroup", "CREATE_COMPLETE");
+        stack.getResources().put(logGroup.getLogicalId(), logGroup);
+        stack.setStatus("UPDATE_IN_PROGRESS");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.rollbackStack("rollback-races", false, REGION, null, null, null));
+
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("UPDATE_IN_PROGRESS"), refused.getMessage());
+        assertEquals("UPDATE_IN_PROGRESS", stack.getStatus());
+        verify(provisioner, never()).delete(any(StackResource.class), anyString());
     }
 
     private static List<String> stackEventStatuses(Stack stack) {

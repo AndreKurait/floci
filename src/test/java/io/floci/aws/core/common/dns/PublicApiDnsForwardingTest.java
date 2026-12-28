@@ -2,6 +2,8 @@ package io.floci.aws.core.common.dns;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.dns.DnsForwarder;
+import io.floci.core.dns.DnsTarget;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -171,9 +173,9 @@ class PublicApiDnsForwardingTest {
         @Override
         Future<byte[]> forwardAsync(Vertx vertx, byte[] query, boolean tcp) {
             forwards.incrementAndGet();
-            List<DnsForwardingRule.Target> targets = List.of(new DnsForwardingRule.Target("127.0.0.1", upstreamPort));
+            List<DnsTarget> targets = List.of(new DnsTarget("127.0.0.1", upstreamPort));
             return vertx.executeBlocking(() -> tcp ? forwardToTargetsTcp(query, targets)
-                    : forwardToTargets(query, targets), false);
+                    : DnsForwarder.forward(query, targets), false);
         }
     }
 }

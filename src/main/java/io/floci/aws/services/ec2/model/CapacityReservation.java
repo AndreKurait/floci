@@ -43,8 +43,6 @@ public class CapacityReservation {
     private Integer committedInstanceCount;
     private String deliveryPreference;
     private String clientToken;
-    private List<String> requestParameters = new ArrayList<>();
-    private Map<String, String> requestTags = new LinkedHashMap<>();
     private Instant endDate;
     private String endDateType = "unlimited";
     private String instanceMatchCriteria = "open";
@@ -81,8 +79,6 @@ public class CapacityReservation {
         committedInstanceCount = other.committedInstanceCount;
         deliveryPreference = other.deliveryPreference;
         clientToken = other.clientToken;
-        requestParameters = new ArrayList<>(other.requestParameters);
-        requestTags = new LinkedHashMap<>(other.requestTags);
         endDate = other.endDate;
         endDateType = other.endDateType;
         instanceMatchCriteria = other.instanceMatchCriteria;
@@ -96,9 +92,6 @@ public class CapacityReservation {
         instanceOwners = new LinkedHashMap<>(other.instanceOwners);
         creationParameters = new LinkedHashMap<>(other.creationParameters);
     }
-
-    public Map<String, String> getRequestTags() { return requestTags; }
-    public void setRequestTags(Map<String, String> requestTags) { this.requestTags = requestTags; }
 
     public String getCapacityReservationId() { return capacityReservationId; }
     public void setCapacityReservationId(String capacityReservationId) { this.capacityReservationId = capacityReservationId; }
@@ -151,8 +144,6 @@ public class CapacityReservation {
     public void setDeliveryPreference(String value) { deliveryPreference = value; }
     public String getClientToken() { return clientToken; }
     public void setClientToken(String value) { clientToken = value; }
-    public List<String> getRequestParameters() { return requestParameters; }
-    public void setRequestParameters(List<String> value) { requestParameters = new ArrayList<>(value); }
 
     public Instant getEndDate() { return endDate; }
     public void setEndDate(Instant endDate) { this.endDate = endDate; }

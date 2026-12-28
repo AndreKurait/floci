@@ -50,7 +50,8 @@ class AppConfigSchemaPersistenceTest {
                     bytes("1"), "application/json", "valid").getVersionNumber();
             invalid = service.createHostedConfigurationVersion(application, profile,
                     bytes("0"), "application/json", "invalid").getVersionNumber();
-            ConfigurationProfile updated = service.updateConfigurationProfile(application, profile, "renamed", "retained");
+            ConfigurationProfile updated = service.updateConfigurationProfile(application, profile,
+                    Map.of("Name", "renamed", "Description", "retained"));
             assertNotSame(original, updated);
             assertEquals("schema-profile", original.getName());
             assertEquals(List.of(new Validator("JSON_SCHEMA", SCHEMA)), updated.getValidators());

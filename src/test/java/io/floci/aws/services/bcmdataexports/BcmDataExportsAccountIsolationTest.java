@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -152,7 +153,7 @@ class BcmDataExportsAccountIsolationTest {
         List<String> tables = IamAuthorizedActions.companions("bcm-data-exports:CreateExport").getFirst().actingOn();
         assertThat(tables.isEmpty(), equalTo(false));
         for (String table : tables) {
-            assertThat(table, DataExportsTables.has(table.substring("table/".length())), equalTo(true));
+            assertThat(table, BcmDataExportsTables.has(table.substring("table/".length())), equalTo(true));
         }
     }
 
@@ -205,6 +206,34 @@ class BcmDataExportsAccountIsolationTest {
         return new BcmDataExportsService(new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111"),
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111"),
                 new RegionResolver("us-east-1", "111111111111"));
+    }
+
+    // Catches: a request giving a tag that would pass for CloudFormation's; or tags a store refused to write staying on
+    // the export, where IAM reads them.
+    @Test
+    void aTagKeyOfAwsIsRefusedAndTagsThatWereNotStoredAreNotOnTheExport() {
+        AtomicBoolean refusing = new AtomicBoolean();
+        InMemoryStorage<String, Export> exports = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, Export value) {
+                if (refusing.get()) {
+                    throw new IllegalStateException("disk full");
+                }
+                super.put(key, value);
+            }
+        };
+        BcmDataExportsService service = new BcmDataExportsService(exports, new InMemoryStorage<>(),
+                new RegionResolver("us-east-1", "111111111111"));
+        Map<String, String> reserved = Map.of("aws:cloudformation:stack-name", "billing");
+        assertThrows(AwsException.class, () -> service.createExport(validExport("tagged"), reserved, "us-east-1"));
+        String arn = service.createExport(validExport("tagged"), Map.of("team", "a"), "us-east-1").getExportArn();
+        assertThrows(AwsException.class, () -> service.tagResource(arn, reserved));
+
+        refusing.set(true);
+        assertThrows(IllegalStateException.class, () -> service.tagResource(arn, Map.of("team", "b")));
+        assertThrows(IllegalStateException.class, () -> service.untagResource(arn, List.of("team")));
+
+        assertThat(service.getExport(arn).getResourceTags(), equalTo(Map.of("team", "a")));
     }
 
     private static Export validExport(String name) {

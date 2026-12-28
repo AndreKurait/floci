@@ -24,7 +24,8 @@ import java.util.TreeMap;
  * <p>The answer is made once, where the engine states the change, so no provisioner has to ask it
  * again. A {@code Ref} or {@code Fn::GetAtt} is resolved over the state the update started from and
  * over the state as the update has changed it, and a difference reads as changed. An export, a stack
- * output and a dynamic reference are read now on both sides, so the earlier value is the one stored: a
+ * output and a dynamic reference are read now on both sides, but for one to a plain parameter that the stack kept the
+ * value of ({@link CloudFormationTemplateEngine#deployed}), so the earlier value is the one stored: a
  * resource keeps a digest of what each such property resolved to when it was last given its values
  * ({@link #lookupValues}), and the property reads as changed when the digest of what it resolves to now
  * differs. A property that has no digest yet (the resource was last written by a build that kept none, or
@@ -102,6 +103,29 @@ public final class CfnResolvedChanges {
                     change.name(), logicalId, resourceType, e.getMessage());
             return true;
         }
+    }
+
+    /**
+     * {@code changes} with every CHANGED property read as UNCHANGED that resolves to what the resource was last given.
+     * For the rollback to a stack's last stable state, which cannot tell what a dynamic reference had in the update
+     * that failed: a resource that update did not reach has the value of then still.
+     */
+    static PropertyChanges withoutUnmoved(PropertyChanges changes, String logicalId,
+                                          CloudFormationTemplateEngine current, StackResource resource) {
+        Map<String, String> recorded = recorded(resource);
+        return changes.withUnmoved(change -> {
+            String before = recorded.get(change.name());
+            if (before == null) {
+                return false;
+            }
+            try {
+                return before.equals(digest(current.resolveNodeOmittingNoValue(change.current())));
+            } catch (RuntimeException e) {
+                LOG.debugv("The value of property {0} of {1} cannot be resolved, so it stays changed: {2}",
+                        change.name(), logicalId, e.getMessage());
+                return false;
+            }
+        });
     }
 
     /**

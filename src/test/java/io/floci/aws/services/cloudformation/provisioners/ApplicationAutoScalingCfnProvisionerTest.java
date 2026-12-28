@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -419,6 +421,28 @@ class ApplicationAutoScalingCfnProvisionerTest {
     }
 
     @Test
+    void aPredictiveScalingConfigurationReachesTheServiceIntact() {
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(aPolicy("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:abc"));
+        StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
+        ObjectNode props = mapper.createObjectNode()
+                .put("PolicyName", "predictive")
+                .put("PolicyType", "PredictiveScaling")
+                .put("ScalingTargetId", TARGET_ID);
+        ObjectNode config = props.putObject("PredictiveScalingPolicyConfiguration").put("SchedulingBufferTime", "600");
+        config.putArray("MetricSpecifications").addObject()
+                .putObject("TargetValue").put("Ref", "TargetCpu");
+
+        provisioner.provision(r, props, ctx());
+
+        ArgumentCaptor<PredictiveScalingConfiguration> captor =
+                ArgumentCaptor.forClass(PredictiveScalingConfiguration.class);
+        verify(service).putScalingPolicy(any(), any(), any(), any(), any(), isNull(), isNull(), captor.capture(), any());
+        assertEquals(600, captor.getValue().schedulingBufferTime());
+        assertEquals(70.0, captor.getValue().metricSpecifications().getFirst().targetValue());
+    }
+
+    @Test
     void anIntrinsicInsideSuspendedStateIsResolvedToo() {
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALABLE_TARGET, "Target");
         ObjectNode props = targetProps();
@@ -484,12 +508,14 @@ class ApplicationAutoScalingCfnProvisionerTest {
         return props;
     }
 
-    @SuppressWarnings("unchecked")
+    /** The configuration the service was given, under the names the API gives its members. */
     private Map<String, Object> capturedPredictiveConfiguration() {
-        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        ArgumentCaptor<PredictiveScalingConfiguration> captor =
+                ArgumentCaptor.forClass(PredictiveScalingConfiguration.class);
         verify(service).putScalingPolicy(any(), any(), any(), any(), any(), isNull(), isNull(),
                 captor.capture(), any());
-        return captor.getValue();
+        return mapper.convertValue(captor.getValue(), new TypeReference<Map<String, Object>>() {
+        });
     }
 
     @Test
@@ -524,7 +550,9 @@ class ApplicationAutoScalingCfnProvisionerTest {
     }
 
     @Test
-    void aPredictiveScalingConfigurationWithoutMetricSpecificationsIsRefused() {
+    void theServiceRefusesAPredictiveScalingConfigurationWithoutMetricSpecifications() throws Exception {
+        when(service.putScalingPolicy(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ValidationException", "refused by the service", 400));
         StackResource r = resource(ApplicationAutoScalingCfnProvisioner.SCALING_POLICY, "Policy");
         ObjectNode props = mapper.createObjectNode()
                 .put("PolicyName", "forecast")
@@ -533,7 +561,8 @@ class ApplicationAutoScalingCfnProvisionerTest {
         props.putObject("PredictiveScalingPolicyConfiguration").put("Mode", "ForecastOnly");
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
-        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("refused by the service", e.getMessage());
+        assertEquals("ForecastOnly", capturedPredictiveConfiguration().get("Mode"));
     }
 
     @Test

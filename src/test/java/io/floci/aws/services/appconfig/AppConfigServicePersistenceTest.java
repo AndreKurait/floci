@@ -324,7 +324,7 @@ class AppConfigServicePersistenceTest {
             assertEquals(ALARM_ROLE_ARN, restarted.getConfigurationProfile(app, profile).getRetrievalRoleArn());
             assertArrayEquals(content, restarted.getS3ConfigurationContent(app, profile, "source-one").content());
             verifyNoInteractions(unavailable);
-            restarted.deleteConfigurationProfile(app, profile);
+            restarted.deleteConfigurationProfile(app, profile, null);
             assertThrows(AwsException.class, () -> restarted.getS3ConfigurationContent(app, profile, "source-one"));
         } finally {
             second.shutdownAll();

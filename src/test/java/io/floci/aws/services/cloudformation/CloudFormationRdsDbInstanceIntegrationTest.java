@@ -13,6 +13,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.rds.RdsClient;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnStackWaits.failedResourceReason;
+import static io.floci.aws.testing.CfnStackWaits.failingResourceAfter;
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.floci.aws.testing.Ec2Requests.defaultSecurityGroupId;
 import static io.floci.aws.testing.RdsRequests.auroraClusterWithMember;
@@ -57,6 +59,9 @@ class CloudFormationRdsDbInstanceIntegrationTest {
 
     @Inject
     RdsService rdsService;
+
+    @Inject
+    CloudFormationService cloudFormationService;
 
     @Test
     void securityGroupsFollowTheTemplateThroughChangeRollbackAndRemoval() {
@@ -389,6 +394,7 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             String id = output(stack.create(withSettings(before, false)), "DbId");
             String resourceId = instance(id).dbiResourceId();
             ssm.deleteParameters(request -> request.names(values.keySet().stream().map(this::parameter).toList()));
+            forgetParameterValues();
             String after = """
                     , "BackupRetentionPeriod": 9, "PreferredBackupWindow": "07:00-08:00", "DeletionProtection": false,
                     "PubliclyAccessible": false, "EnableIAMDatabaseAuthentication": false,
@@ -423,6 +429,7 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             String settings = ", \"PubliclyAccessible\": \"%1$s\", \"PromotionTier\": %2$d";
             String id = output(stack.create(withSettings(settings.formatted(reference("yes"), 1), false)), "DbId");
             ssm.deleteParameter(request -> request.name(parameter("yes")));
+            forgetParameterValues();
 
             stack.update(withSettings(settings.formatted("false", 2), true), "UPDATE_ROLLBACK_COMPLETE");
 
@@ -449,12 +456,34 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             String zone = ", \"BackupRetentionPeriod\": 3, \"AvailabilityZone\": ";
             String id = output(stack.create(withSettings(zone + "\"" + reference("zone") + "\"", false)), "DbId");
             ssm.deleteParameter(request -> request.name(parameter("zone")));
+            forgetParameterValues();
 
             stack.update(withSettings(zone.replace("3", "5") + "\"us-east-1b\"", false), "UPDATE_ROLLBACK_COMPLETE");
 
             assertEquals(List.of(id), stackInstanceIds());
             assertEquals("us-east-1a", instance(id).availabilityZone());
             assertEquals(3, instance(id).backupRetentionPeriod());
+        }
+    }
+
+    /** The stack has the zone of its last deployment, so this update knows that it replaces the instance. */
+    @Test
+    void anUpdateReplacesTheInstanceWhenTheParameterOfItsPreviousZoneIsGone() {
+        try (SsmClient ssm = stack.client(SsmClient.builder())) {
+            ssm.putParameter(request -> request.name(parameter("zone")).value("us-east-1a").type(ParameterType.STRING));
+            String zone = ", \"AvailabilityZone\": ";
+            String id = output(stack.create(withSettings(zone + "\"" + reference("zone") + "\"", false)), "DbId");
+            ssm.deleteParameter(request -> request.name(parameter("zone")));
+
+            stack.update(withSettings(zone + "\"us-east-1b\"", true), "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+            assertEquals(List.of(id), stackInstanceIds());
+
+            String replacement = output(stack.update(withSettings(zone + "\"us-east-1b\"", false), "UPDATE_COMPLETE"),
+                    "DbId");
+            assertEquals(List.of(replacement), stackInstanceIds());
+            assertNotEquals(id, replacement);
+            assertEquals("us-east-1b", instance(replacement).availabilityZone());
         }
     }
 
@@ -469,6 +498,7 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             String restored = output(stack.update(copyTemplate("\"BackupRetentionPeriod\": 4, "
                     + "\"DBSnapshotIdentifier\": \"" + reference("source") + "\""), "UPDATE_COMPLETE"), "DbId");
             ssm.deleteParameter(request -> request.name(parameter("source")));
+            forgetParameterValues();
             rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
 
             stack.update(copyTemplate("\"BackupRetentionPeriod\": 6"), "UPDATE_COMPLETE");
@@ -476,6 +506,59 @@ class CloudFormationRdsDbInstanceIntegrationTest {
             assertEquals(List.of(restored), stackInstanceIds());
             assertEquals(6, instance(restored).backupRetentionPeriod());
         }
+    }
+
+    /** An update that turns Multi-AZ drops the zone and keeps the instance, so going back to the zone keeps it too. */
+    @Test
+    void rollbackStackKeepsTheInstanceWhoseZoneTheFailedUpdateDropped() {
+        String id = output(stack.create(withSettings(
+                ", \"BackupRetentionPeriod\": 3, \"AvailabilityZone\": \"us-east-1a\"", false)), "DbId");
+
+        failWithoutRollback(withSettings(", \"BackupRetentionPeriod\": 5, \"MultiAZ\": true", true));
+        assertEquals(List.of(5, true), List.of(instance(id).backupRetentionPeriod(), instance(id).multiAZ()));
+        rollbackStack();
+
+        assertEquals(List.of(id), stackInstanceIds());
+        assertEquals("us-east-1a", instance(id).availabilityZone());
+        assertEquals(3, instance(id).backupRetentionPeriod());
+    }
+
+    @Test
+    void rollbackStackKeepsTheInstanceWhoseSourceTheFailedUpdateDropped() {
+        String primary = output(stack.create(copyTemplate(
+                "\"SourceDBInstanceIdentifier\": {\"Ref\": \"Primary\"}")), "PrimaryId");
+        String snapshot = stack.name() + "-kept";
+        rds().createDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot).dbInstanceIdentifier(primary));
+        String restored = output(stack.update(copyTemplate("\"BackupRetentionPeriod\": 4, "
+                + "\"DBSnapshotIdentifier\": \"" + snapshot + "\""), "UPDATE_COMPLETE"), "DbId");
+
+        failWithoutRollback(copyTemplate("\"BackupRetentionPeriod\": 6").replace("}, \"Outputs\"",
+                failingResourceAfter("Db") + "}, \"Outputs\""));
+        assertEquals(6, instance(restored).backupRetentionPeriod());
+        rollbackStack();
+
+        assertEquals(List.of(restored), stackInstanceIds());
+        assertEquals(4, instance(restored).backupRetentionPeriod());
+        rds().deleteDBSnapshot(request -> request.dbSnapshotIdentifier(snapshot));
+    }
+
+    private void failWithoutRollback(String template) {
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        cloudFormation.updateStack(request -> request.stackName(stack.name()).disableRollback(true)
+                .templateBody(template));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_FAILED");
+        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+    }
+
+    private void rollbackStack() {
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        cloudFormation.rollbackStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    /** As on a stack stored before the values were kept, where what the instance has stands in for one that is gone. */
+    private void forgetParameterValues() {
+        cloudFormationService.describeStacks(stack.name(), "us-east-1").getFirst().replaceSsmReferenceValues(Map.of());
     }
 
     private String parameter(String name) {

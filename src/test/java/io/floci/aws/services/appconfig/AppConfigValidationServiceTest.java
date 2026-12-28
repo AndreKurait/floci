@@ -167,9 +167,9 @@ class AppConfigValidationServiceTest {
                 Map.of("Name", ""), Map.of("Name", "n".repeat(129)),
                 Map.of("Name", "changed", "Description", "d".repeat(1025)),
                 Map.of("Name", "changed", "RetrievalRoleArn", 17),
-                Map.of("Name", "changed", "KmsKeyIdentifier", ""),
                 Map.of("Name", "changed", "KmsKeyIdentifier", 17),
-                Map.of("Name", "changed", "KmsKeyIdentifier", "k".repeat(2049)))) {
+                Map.of("Name", "changed", "KmsKeyIdentifier", "k".repeat(2049)),
+                Map.of("Name", "changed", "Type", "AWS.Freeform"))) {
             assertBadRequest(() -> service.updateConfigurationProfile(app, profile, change));
             assertEquals("settings", service.getConfigurationProfile(app, profile).getName());
         }
@@ -190,6 +190,13 @@ class AppConfigValidationServiceTest {
         cleared.put("KmsKeyIdentifier", null);
         service.updateConfigurationProfile(app, id, cleared);
         assertNull(service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+
+        service.updateConfigurationProfile(app, id, Map.of("KmsKeyIdentifier", "alias/appconfig"));
+        assertEquals("arn:aws:kms:us-east-1:000000000000:alias/appconfig",
+                service.getConfigurationProfile(app, id).getKmsKeyArn());
+        service.updateConfigurationProfile(app, id, Map.of("KmsKeyIdentifier", ""));
+        assertNull(service.getConfigurationProfile(app, id).getKmsKeyIdentifier());
+        assertNull(service.getConfigurationProfile(app, id).getKmsKeyArn());
     }
 
     @Test

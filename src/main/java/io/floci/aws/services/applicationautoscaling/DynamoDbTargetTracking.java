@@ -441,7 +441,7 @@ final class DynamoDbTargetTracking {
         copy.setPendingAlarmDeletions(source.getPendingAlarmDeletions());
         copy.setTargetTrackingConfiguration(source.getTargetTrackingConfiguration());
         copy.setStepScalingConfiguration(source.getStepScalingConfiguration());
-        copy.setPredictiveScalingPolicyConfiguration(source.getPredictiveScalingPolicyConfiguration());
+        copy.setPredictiveScalingConfiguration(source.getPredictiveScalingConfiguration());
         copy.setLastScaleOutTime(source.getLastScaleOutTime());
         copy.setLastScaleInTime(source.getLastScaleInTime());
         copy.setLastAppliedCapacity(source.getLastAppliedCapacity());

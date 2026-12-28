@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -720,6 +721,27 @@ class RequestChecksTest {
                 tagged.stream().map(context -> context.getOrDefault("aws:ResourceTag/team", List.of())).toList());
         assertEquals(List.of(role), checks.stream().filter(check -> check.action().equals("iam:PassRole"))
                 .map(RequestChecks.Check::resource).toList());
+    }
+
+    /**
+     * A request a service sends is checked on what the service it is sent to acts on: a PutEvents on an event bus of
+     * the other EventBridge generation is not checked on the classic default bus too.
+     */
+    @Test
+    void aSentRequestIsCheckedAsTheServiceItIsSentToReadsIt() throws Exception {
+        String bus = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/a1b2c3d4e5f6g7h8i9j0k1l2m";
+        SentRequest request = SentRequest.json(MAPPER.readTree(
+                "{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"my.app\"}]}"));
+
+        assertEquals(Set.of(bus), putEventsResources(request.sentTo("eventsv2")));
+        assertEquals(Set.of("arn:aws:events:us-east-1:000000000000:event-bus/default"),
+                putEventsResources(request.sentTo("events")));
+    }
+
+    private static Set<String> putEventsResources(SentRequest request) {
+        return RequestChecks.of("events:PutEvents", request, "aws", "us-east-1", "000000000000",
+                        RequestResourcesTest.EVENTS, new PassedRoleLookups(null, List.of())).stream()
+                .map(RequestChecks.Check::resource).collect(Collectors.toSet());
     }
 
     /**

@@ -44,6 +44,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -168,6 +169,31 @@ class LeafCfnProvisionerTest {
             verify(kms).createKey(eq("imported"), eq(null), eq(null), eq(null), any(), eq("EXTERNAL"), eq(true),
                     eq(REGION), any());
             verify(kms, never()).createKey(any(), any(), any(), any(), any(), anyString());
+        }
+
+        @Test
+        void theRotationPeriodReachesTheService() {
+            KmsKey key = new KmsKey();
+            key.setKeyId("k-1");
+            when(kms.createKey(eq(null), eq(null), eq(null), eq(null), any(), eq(null), eq(false), eq(REGION), any()))
+                    .thenReturn(key);
+
+            provisioner.provision(resource("Key", "AWS::KMS::Key"),
+                    props("{\"EnableKeyRotation\": true, \"RotationPeriodInDays\": 180}"), ctx);
+
+            verify(kms).enableKeyRotation("k-1", 180, REGION);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {89, 2561})
+        void aRotationPeriodOutsideTheRangeIsRefusedEvenWithRotationOff(int period) {
+            JsonNode props = props("{\"RotationPeriodInDays\": %d}".formatted(period));
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> provisioner.provision(resource("Key", "AWS::KMS::Key"), props, ctx));
+
+            assertEquals("ValidationException", refused.getErrorCode());
+            verifyNoInteractions(kms);
         }
 
         @Test

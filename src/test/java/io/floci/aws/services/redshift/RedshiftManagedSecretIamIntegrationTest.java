@@ -378,7 +378,7 @@ class RedshiftManagedSecretIamIntegrationTest {
                 .adminUserPassword("The-First-1"));
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
             stubPasswords(mock);
-            when(mock.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+            when(mock.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
                     .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
             doAnswer(dump -> Files.writeString(dump.getArgument(5), "SELECT 1;")).when(mock)
                     .takeSnapshot(any(), any(), any(), any(), any(), any());

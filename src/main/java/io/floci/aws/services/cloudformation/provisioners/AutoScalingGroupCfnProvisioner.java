@@ -43,6 +43,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
@@ -79,6 +80,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static final int DEFAULT_HEARTBEAT_TIMEOUT = 3600;
     private static final String DEFAULT_HOOK_RESULT = "ABANDON";
     private static final String NOTIFICATION_CONFIGURATIONS = "NotificationConfigurations";
+    /** The properties that UpdateAutoScalingGroup does not write. */
+    private static final String[] WITH_ACTIONS_OF_THEIR_OWN = {"LifecycleHookSpecificationList", "LoadBalancerNames",
+            "MetricsCollection", NOTIFICATION_CONFIGURATIONS, "Tags", "TargetGroupARNs", "TrafficSources"};
 
     private final AutoScalingService autoScalingService;
 
@@ -156,65 +160,26 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             if (rawSnapshot != null) {
                 try {
                     AsgSnapshot snapshot = MAPPER.readValue(rawSnapshot, AsgSnapshot.class);
-                    // UpdateAutoScalingGroup treats null as "leave unchanged". Restore an unset
-                    // snapshot member with its API default instead; -1 removes DefaultInstanceWarmup.
-                    // InstanceMaintenancePolicy clears with -1 on both percentages. A default is stored
-                    // as a value, and the service-linked role, AZ distribution and capacity reservation
-                    // members have no clearing value, so an unset snapshot member is cleared afterwards.
-                    AsgOptionalFields optionalFields = new AsgOptionalFields(
-                            snapshot.desiredCapacityType() != null ? snapshot.desiredCapacityType() : "units",
-                            snapshot.capacityRebalance() != null ? snapshot.capacityRebalance() : false,
-                            snapshot.maxInstanceLifetime() != null ? snapshot.maxInstanceLifetime() : 0,
-                            snapshot.defaultInstanceWarmup() != null
-                                    ? snapshot.defaultInstanceWarmup()
-                                    : AsgOptionalFields.DEFAULT_INSTANCE_WARMUP_REMOVAL_SENTINEL,
-                            snapshot.serviceLinkedRoleArn(),
-                            snapshot.instanceMaintenancePolicy() != null
-                                    ? snapshot.instanceMaintenancePolicy()
-                                    : new InstanceMaintenancePolicy(InstanceMaintenancePolicy.REMOVAL_SENTINEL,
-                                            InstanceMaintenancePolicy.REMOVAL_SENTINEL),
-                            snapshot.availabilityZoneDistribution(),
-                            snapshot.capacityReservationSpecification(),
-                            snapshot.placementGroup(),
-                            snapshot.newInstancesProtectedFromScaleIn(),
-                            snapshot.deletionProtection(),
-                            snapshot.context(),
-                            snapshot.availabilityZoneIds(),
-                            snapshot.availabilityZoneImpairmentPolicy(),
-                            snapshot.instanceLifecyclePolicy()
-                    );
-                    autoScalingService.updateAutoScalingGroup(
-                            snapshot.region(),
-                            snapshot.name(),
-                            snapshot.launchConfigName(),
-                            snapshot.launchTemplateId(),
-                            snapshot.launchTemplateName(),
-                            snapshot.launchTemplateVersion(),
-                            snapshot.mixedInstancesPolicy(),
-                            snapshot.minSize(),
-                            snapshot.maxSize(),
-                            snapshot.desiredCapacity(),
-                            snapshot.cooldown(),
-                            snapshot.availabilityZones(),
-                            snapshot.subnetIds(),
-                            snapshot.healthCheckType(),
-                            snapshot.healthCheckGracePeriod(),
-                            snapshot.terminationPolicies(),
-                            optionalFields
-                    );
-                    clearUnsetSnapshotMembers(snapshot);
+                    if (snapshot.minSize() != null) {
+                        restoreFields(snapshot);
+                    }
                     if (snapshot.enabledMetrics() != null) {
                         reconcileMetricsCollection(snapshot.region(), snapshot.name(), snapshot.enabledMetrics());
                     }
-                    if (snapshot.tags() != null) { // null in a snapshot from before it held them
-                        AutoScalingGroup group = requireAutoScalingGroup(snapshot.region(), snapshot.name());
+                    AutoScalingGroup group = requireAutoScalingGroup(snapshot.region(), snapshot.name());
+                    if (snapshot.targetGroupArns() != null) {
                         reconcileAttachments(snapshot.region(), snapshot.name(), List.copyOf(group.getTargetGroupARNs()),
-                                snapshot.targetGroupArns(), List.copyOf(group.getLoadBalancerNames()),
-                                snapshot.loadBalancerNames());
+                                snapshot.targetGroupArns(), List.of(), List.of());
+                    }
+                    if (snapshot.loadBalancerNames() != null) {
+                        reconcileAttachments(snapshot.region(), snapshot.name(), List.of(), List.of(),
+                                List.copyOf(group.getLoadBalancerNames()), snapshot.loadBalancerNames());
+                    }
+                    if (snapshot.tags() != null) {
                         reconcileGroupTags(snapshot.region(), snapshot.name(), Set.copyOf(group.getTags().keySet()),
                                 snapshot.tags(), snapshot.tagPropagateAtLaunch());
                     }
-                    if (snapshot.trafficSources() != null) { // null in a snapshot from before it held them
+                    if (snapshot.trafficSources() != null) {
                         restoreTrafficSources(snapshot);
                     }
                     if (snapshot.touchedLifecycleHooks() != null && snapshot.lifecycleHooks() != null) {
@@ -235,6 +200,57 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         return false;
     }
 
+    /** Puts back what UpdateAutoScalingGroup writes. */
+    private void restoreFields(AsgSnapshot snapshot) {
+        // UpdateAutoScalingGroup treats null as "leave unchanged". Restore an unset
+        // snapshot member with its API default instead; -1 removes DefaultInstanceWarmup.
+        // InstanceMaintenancePolicy clears with -1 on both percentages. A default is stored
+        // as a value, and the service-linked role, AZ distribution and capacity reservation
+        // members have no clearing value, so an unset snapshot member is cleared afterwards.
+        AsgOptionalFields optionalFields = new AsgOptionalFields(
+                snapshot.desiredCapacityType() != null ? snapshot.desiredCapacityType() : "units",
+                snapshot.capacityRebalance() != null ? snapshot.capacityRebalance() : false,
+                snapshot.maxInstanceLifetime() != null ? snapshot.maxInstanceLifetime() : 0,
+                snapshot.defaultInstanceWarmup() != null
+                        ? snapshot.defaultInstanceWarmup()
+                        : AsgOptionalFields.DEFAULT_INSTANCE_WARMUP_REMOVAL_SENTINEL,
+                snapshot.serviceLinkedRoleArn(),
+                snapshot.instanceMaintenancePolicy() != null
+                        ? snapshot.instanceMaintenancePolicy()
+                        : new InstanceMaintenancePolicy(InstanceMaintenancePolicy.REMOVAL_SENTINEL,
+                                InstanceMaintenancePolicy.REMOVAL_SENTINEL),
+                snapshot.availabilityZoneDistribution(),
+                snapshot.capacityReservationSpecification(),
+                snapshot.placementGroup(),
+                snapshot.newInstancesProtectedFromScaleIn(),
+                snapshot.deletionProtection(),
+                snapshot.context(),
+                snapshot.availabilityZoneIds(),
+                snapshot.availabilityZoneImpairmentPolicy(),
+                snapshot.instanceLifecyclePolicy()
+        );
+        autoScalingService.updateAutoScalingGroup(
+                snapshot.region(),
+                snapshot.name(),
+                snapshot.launchConfigName(),
+                snapshot.launchTemplateId(),
+                snapshot.launchTemplateName(),
+                snapshot.launchTemplateVersion(),
+                snapshot.mixedInstancesPolicy(),
+                snapshot.minSize(),
+                snapshot.maxSize(),
+                snapshot.desiredCapacity(),
+                snapshot.cooldown(),
+                snapshot.availabilityZones(),
+                snapshot.subnetIds(),
+                snapshot.healthCheckType(),
+                snapshot.healthCheckGracePeriod(),
+                snapshot.terminationPolicies(),
+                optionalFields
+        );
+        clearUnsetSnapshotMembers(snapshot);
+    }
+
     @Override
     public boolean leavesUndoToTheStack(StackResource resource) {
         return resource.getAttributes().containsKey(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
@@ -246,6 +262,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    /**
+     * What a group was before an update. What the update leaves is null here, and {@code minSize} is when it leaves all
+     * that UpdateAutoScalingGroup writes; so is what an earlier build did not record.
+     */
     @RegisterForReflection
     public record AsgSnapshot(
             String region,
@@ -589,9 +609,14 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             JsonNode priorProps = ctx.priorProperties();
             List<TrafficSourceIdentifier> priorTrafficSources = resolveTrafficSources(priorProps, ctx.priorEngine());
             List<LifecycleHookSpec> priorHooks = resolveLifecycleHooks(priorProps, ctx.priorEngine());
-            List<String> touchedHooks = touchedHookNames(priorHooks, lifecycleHooks);
-            // Only a changed NotificationConfigurations acts, so what was changed outside the stack stays.
-            boolean notifies = !ctx.leaves(GROUP, props, NOTIFICATION_CONFIGURATIONS);
+            // Each of these has actions of its own and acts only where the update changes it, so what was changed
+            // outside the stack stays.
+            Predicate<String> left = property -> ctx.leaves(GROUP, props, property);
+            boolean leavesFields = ctx.leavesAllBut(GROUP, props, WITH_ACTIONS_OF_THEIR_OWN);
+            boolean leavesTags = ctx.leavesTags(r);
+            List<String> touchedHooks = left.test("LifecycleHookSpecificationList") ? List.of()
+                    : touchedHookNames(priorHooks, lifecycleHooks);
+            boolean notifies = !left.test(NOTIFICATION_CONFIGURATIONS);
             Map<String, List<String>> priorNotifications = notifies
                     ? resolveNotificationConfigurations(priorProps, ctx.priorEngine()) : Map.of();
             List<String> touchedTopics = notifies ? touchedTopics(priorNotifications, notifications) : List.of();
@@ -603,7 +628,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     existing.getLaunchTemplateName(),
                     existing.getLaunchTemplateVersion(),
                     existing.getMixedInstancesPolicy(),
-                    existing.getMinSize(),
+                    leavesFields ? null : existing.getMinSize(),
                     existing.getMaxSize(),
                     existing.getDesiredCapacity(),
                     existing.getDefaultCooldown(),
@@ -620,12 +645,14 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     existing.getInstanceMaintenancePolicy(),
                     existing.getAvailabilityZoneDistribution(),
                     existing.getCapacityReservationSpecification(),
-                    existing.getEnabledMetrics() != null ? List.copyOf(existing.getEnabledMetrics()) : List.of(),
-                    List.copyOf(existing.getTargetGroupARNs()),
-                    List.copyOf(existing.getLoadBalancerNames()),
-                    new LinkedHashMap<>(existing.getTags()),
-                    new LinkedHashMap<>(existing.getTagPropagateAtLaunch()),
-                    new LinkedHashMap<>(existing.getTrafficSourceTypeByIdentifier()),
+                    left.test("MetricsCollection") ? null : existing.getEnabledMetrics() != null
+                            ? List.copyOf(existing.getEnabledMetrics()) : List.of(),
+                    left.test("TargetGroupARNs") ? null : List.copyOf(existing.getTargetGroupARNs()),
+                    left.test("LoadBalancerNames") ? null : List.copyOf(existing.getLoadBalancerNames()),
+                    leavesTags ? null : new LinkedHashMap<>(existing.getTags()),
+                    leavesTags ? null : new LinkedHashMap<>(existing.getTagPropagateAtLaunch()),
+                    left.test("TrafficSources") ? null
+                            : new LinkedHashMap<>(existing.getTrafficSourceTypeByIdentifier()),
                     hookSnapshots(region, name, touchedHooks),
                     touchedHooks,
                     existing.getPlacementGroup(),
@@ -648,24 +675,35 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                         r.getLogicalId(), e.getMessage());
             }
 
-            autoScalingService.updateAutoScalingGroup(region, name,
-                    blankToNull(launchConfigName),
-                    blankToNull(launchTemplateId), blankToNull(launchTemplateName), blankToNull(launchTemplateVersion),
-                    mixedInstancesPolicy, minSize, maxSize, desiredCapacity, cooldown,
-                    availabilityZones, subnetIds, healthCheckType, healthCheckGracePeriod, terminationPolicies,
-                    optionalFields);
-            clearDroppedFields(region, name, optionalFields, ctx);
-            if (metricsCollection != null || ctx.previouslyDeclared("MetricsCollection")) {
+            if (!leavesFields) {
+                autoScalingService.updateAutoScalingGroup(region, name,
+                        blankToNull(launchConfigName),
+                        blankToNull(launchTemplateId), blankToNull(launchTemplateName),
+                        blankToNull(launchTemplateVersion),
+                        mixedInstancesPolicy, minSize, maxSize, desiredCapacity, cooldown,
+                        availabilityZones, subnetIds, healthCheckType, healthCheckGracePeriod, terminationPolicies,
+                        optionalFields);
+                clearDroppedFields(region, name, optionalFields, ctx);
+            }
+            if (!left.test("MetricsCollection")
+                    && (metricsCollection != null || ctx.previouslyDeclared("MetricsCollection"))) {
                 reconcileMetricsCollection(region, name, metricsCollection != null ? metricsCollection : List.of());
             }
             // What the previous template declared and this one does not goes; what was added outside the stack stays.
-            reconcileAttachments(region, name, priorList(priorProps, "TargetGroupARNs", ctx),
-                    ctx.resolveStringList(props, "TargetGroupARNs"), priorList(priorProps, "LoadBalancerNames", ctx),
-                    ctx.resolveStringList(props, "LoadBalancerNames"));
-            reconcileGroupTags(region, name, resolveAsgTags(priorProps, ctx.priorEngine()).keySet(),
-                    tags, tagPropagation);
-            reconcileTrafficSources(region, name, priorTrafficSources, trafficSources);
-            reconcileLifecycleHooks(region, name, priorHooks, lifecycleHooks);
+            reconcileAttachments(region, name,
+                    left.test("TargetGroupARNs") ? List.of() : priorList(priorProps, "TargetGroupARNs", ctx),
+                    left.test("TargetGroupARNs") ? List.of() : ctx.resolveStringList(props, "TargetGroupARNs"),
+                    left.test("LoadBalancerNames") ? List.of() : priorList(priorProps, "LoadBalancerNames", ctx),
+                    left.test("LoadBalancerNames") ? List.of() : ctx.resolveStringList(props, "LoadBalancerNames"));
+            reconcileGroupTags(region, name,
+                    leavesTags ? Set.of() : resolveAsgTags(priorProps, ctx.priorEngine()).keySet(),
+                    leavesTags ? stackTags : tags, tagPropagation);
+            if (!left.test("TrafficSources")) {
+                reconcileTrafficSources(region, name, priorTrafficSources, trafficSources);
+            }
+            if (!left.test("LifecycleHookSpecificationList")) {
+                reconcileLifecycleHooks(region, name, priorHooks, lifecycleHooks);
+            }
             if (notifies) {
                 reconcileNotificationConfigurations(region, name, priorNotifications, notifications);
             }

@@ -128,6 +128,10 @@ class RedshiftDataTargetSubmitterServiceTest {
         assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER)), asked.get());
 
         submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
+                "dev", " ", null, "SELECT 1", null, null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER)), asked.get());
+
+        submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
                 "dev", null, secret, null, List.of("SELECT 1"), null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
         assertEquals(List.of(new Permission("redshift-data:BatchExecuteStatement", CLUSTER)), asked.get());
 

@@ -201,22 +201,31 @@ public final class S3ObjectActions {
     }
 
     /**
-     * The condition keys an object creation offers {@code s3:PutObject} and each of
-     * {@link #settingActions} from its headers: the Object Lock keys and the encryption keys.
-     * Null when it offers none. Its {@code s3:RequestObjectTag} keys are the tag-on-create table's.
+     * The condition keys an object creation, a request of {@code entry} ({@code s3:PutObject}, or an operation the
+     * request condition key table gives apart, such as {@code s3:CopyObject}), names a resource by in its headers, which
+     * S3 finds itself: the KMS key its encryption asks for, which S3 finds in the bucket's Region, the table's
+     * {@code arnKeyResources} giving the key and its resource ({@link IamConditionContextResolver#headerConditions}).
+     * With them come the Object Lock keys of its headers ({@link #objectLockConditions}). Null when it offers none. Its
+     * other headers' keys are the table's reading of the request, and its {@code s3:RequestObjectTag} keys the
+     * tag-on-create table's. A bucket's default encryption fills none.
      *
      * @param header reads one request header, null when it is absent
      * @param now    the moment {@code s3:object-lock-remaining-retention-days} counts from
      */
-    public static Map<String, List<String>> objectCreationConditions(Function<String, String> header, Instant now) {
-        Map<String, List<String>> conditions = new LinkedHashMap<>(cannedAclConditions(header));
+    public static Map<String, List<String>> objectCreationConditions(String entry, Function<String, String> header,
+                                                                      Instant now) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>(
+                IamConditionContextResolver.headerConditions(entry, true, header));
+        // Beside the found keys: the canned ACL and the encryption keys dev offered every creation, which a request
+        // carrying none of the table's keys (an anonymous one, without IAM enforcement) would otherwise lose.
+        conditions.putAll(cannedAclConditions(header));
+        conditions.putAll(encryptionConditions(header.apply(ENCRYPTION_HEADER), header.apply(KMS_KEY_HEADER)));
         Map<String, List<String>> lock = objectLockConditions(header.apply("x-amz-object-lock-mode"),
                 header.apply("x-amz-object-lock-retain-until-date"), header.apply("x-amz-object-lock-legal-hold"),
                 now);
         if (lock != null) {
             conditions.putAll(lock);
         }
-        conditions.putAll(encryptionConditions(header.apply(ENCRYPTION_HEADER), header.apply(KMS_KEY_HEADER)));
         return conditions.isEmpty() ? null : conditions;
     }
 
@@ -227,22 +236,19 @@ public final class S3ObjectActions {
     }
 
     /**
-     * {@code s3:x-amz-server-side-encryption} and {@code s3:x-amz-server-side-encryption-aws-kms-key-id}
-     * as the request asks for them, each value as sent, which a check reads as the request condition key
-     * table does ({@link IamConditionContextResolver#withFoundResourceArns}): the ARN of the KMS key an ID
-     * or an alias names. The keys are those the table reads from a PutObject's headers of the same names
-     * ({@link IamConditionContextResolver#withHeader}). A bucket's default encryption fills neither.
+     * {@code s3:x-amz-server-side-encryption} and {@code s3:x-amz-server-side-encryption-aws-kms-key-id} of a PutObject
+     * a service sends for a caller, each value as sent, which the request condition key table reads from the headers of
+     * these names ({@link IamConditionContextResolver#headerConditions}); a check finds the ARN of the KMS key an ID or
+     * an alias names ({@link IamConditionContextResolver#withFoundResourceArns}). A bucket's default encryption fills
+     * neither.
      */
     public static Map<String, List<String>> encryptionConditions(String encryption, String kmsKeyId) {
-        String action = forOperation("PutObject");
-        Map<String, List<String>> conditions = new LinkedHashMap<>();
-        if (encryption != null && !encryption.isBlank()) {
-            conditions = IamConditionContextResolver.withHeader(conditions, action, ENCRYPTION_HEADER, encryption);
-        }
-        if (kmsKeyId != null && !kmsKeyId.isBlank()) {
-            conditions = IamConditionContextResolver.withHeader(conditions, action, KMS_KEY_HEADER, kmsKeyId);
-        }
-        return conditions;
+        return new LinkedHashMap<>(IamConditionContextResolver.headerConditions(forOperation("PutObject"), false,
+                header -> switch (header) {
+                    case ENCRYPTION_HEADER -> encryption;
+                    case KMS_KEY_HEADER -> kmsKeyId;
+                    default -> null;
+                }));
     }
 
     /** The Object Lock keys a PutObjectRetention's {@code <Retention>} body sets (see {@link #objectLockConditions}). */

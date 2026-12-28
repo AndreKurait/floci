@@ -81,6 +81,8 @@ class CfnFailedUpdateUndoTest {
     private boolean replaces;
     /** Whether the provisioner undoes an update by a record of its own alone. */
     private boolean looksForItsRecord;
+    /** Whether the provisioner keeps its record for the rollback, and makes no update while it has one. */
+    private boolean waitsForTheUndo;
     /** Whether a failed update is left as it is, with {@code DisableRollback}. */
     private boolean keepsFailures;
     private int changeSets;
@@ -102,6 +104,7 @@ class CfnFailedUpdateUndoTest {
         records = true;
         replaces = false;
         looksForItsRecord = false;
+        waitsForTheUndo = false;
         keepsFailures = false;
         failure = new AwsException("InternalFailure", "Half way", 500);
         done.clear();
@@ -140,6 +143,59 @@ class CfnFailedUpdateUndoTest {
         assertEquals(CfnRollbackPolicy.replays(type) ? List.of("write", "undo", "undo") : List.of("write", "undo"),
                 done);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+    }
+
+    /**
+     * The rollback skipped a resource that it was refused the undo of, and the next update fails before it writes that.
+     * The rollback of this one asks for what the undo takes too, and leaves the resource as it is where that is
+     * refused.
+     */
+    @ParameterizedTest
+    @MethodSource("undoneByTheirRecord")
+    void theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(String type, Update update)
+            throws Exception {
+        String stack = "wrote-nothing-" + leaves + type.replace("::", "-");
+        run(stack, "CREATE", type, update.before());
+        afterTheWrite = allow();
+        run(stack, "UPDATE", type, update.after());
+        service.continueUpdateRollback(stack, List.of("One"), false, REGION).get(30, TimeUnit.SECONDS);
+        waitsForTheUndo = true;
+
+        Set<String> actions = new TreeSet<>();
+        for (String left = updateInVain(stack, type, update, actions); left != null;
+                left = updateInVain(stack, type, update, actions)) {
+            assertTrue(left.startsWith("The following resource(s) are still as an earlier update left them: [One]. "),
+                    left);
+            Matcher refused = REFUSED.matcher(left);
+            assertTrue(refused.find() && actions.add(refused.group(1)), left);
+            assertEquals(List.of("write"), done);
+        }
+
+        assertFalse(actions.isEmpty());
+        assertEquals(List.of("write", "undo"), done);
+        assertFalse(dispatcher.requiresUpdateRecovery(stack(stack).getResources().get("One")));
+    }
+
+    /** As above, for a provisioner that leaves the undo of a failed update to the rollback of the stack. */
+    @ParameterizedTest
+    @MethodSource("undoneByTheirRecord")
+    void soDoesThatOfOneThatLeavesTheUndoToTheStack(String type, Update update) throws Exception {
+        leaves = true;
+        theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(type, update);
+    }
+
+    /** @return the reason of the stack once an update is rolled back by who may only do {@code actions} */
+    private String updateInVain(String stack, String type, Update update, Set<String> actions) throws Exception {
+        policy = allow("*");
+        afterTheWrite = allow(actions.toArray(String[]::new));
+        run(stack, "UPDATE", type, update.after());
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
+        return stack(stack).getStatusReason();
+    }
+
+    /** Others get their previous properties again, which undoes nothing that only a skipped update gave. */
+    Stream<Object[]> undoneByTheirRecord() {
+        return reached().filter(row -> !CfnRollbackPolicy.replays((String) row[0]));
     }
 
     @ParameterizedTest
@@ -476,6 +532,10 @@ class CfnFailedUpdateUndoTest {
                 writesSystemTags = SystemTags.given("aws:cloudformation:stack-name");
                 return;
             }
+            if (retainsFailedUpdateState(resource)) {
+                policy = afterTheWrite;
+                throw new AwsException("ResourceConflictException", "The last update is still to be undone", 400);
+            }
             if (ctx.changes(resource.getResourceType(), properties).requiresReplacement()) {
                 done.add("replacement");
                 return;
@@ -516,6 +576,11 @@ class CfnFailedUpdateUndoTest {
             done.add("write");
             policy = afterTheWrite;
             throw failure;
+        }
+
+        @Override
+        public boolean retainsFailedUpdateState(StackResource resource) {
+            return waitsForTheUndo && resource.getAttributes().containsKey(SNAPSHOT);
         }
 
         @Override

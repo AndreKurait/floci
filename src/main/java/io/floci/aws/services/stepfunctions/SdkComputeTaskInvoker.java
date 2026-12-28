@@ -5,10 +5,8 @@ import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.auth.LocalAwsSigningSession;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -40,7 +38,6 @@ import java.util.concurrent.TimeoutException;
 public class SdkComputeTaskInvoker {
     private static final int WIRE_LIMIT = 8 * 1024 * 1024;
     private final IamService iam;
-    private final AssumeRolePolicyEvaluator trust;
     private final EmulatorConfig config;
     private final ObjectMapper mapper;
     private final HttpServer httpServer;
@@ -50,11 +47,9 @@ public class SdkComputeTaskInvoker {
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
     @Inject
-    public SdkComputeTaskInvoker(IamService iam, AssumeRolePolicyEvaluator trust, EmulatorConfig config,
-                                 ObjectMapper mapper, HttpServer httpServer, LambdaTaskAuthorizer authorizer,
-                                 TlsProxyServer proxy) {
+    public SdkComputeTaskInvoker(IamService iam, EmulatorConfig config, ObjectMapper mapper, HttpServer httpServer,
+                                 LambdaTaskAuthorizer authorizer, TlsProxyServer proxy) {
         this.iam = iam;
-        this.trust = trust;
         this.config = config;
         this.mapper = mapper;
         this.httpServer = httpServer;
@@ -151,16 +146,7 @@ public class SdkComputeTaskInvoker {
                     "The execution role must belong to the state machine account and partition");
         }
         if (config.services().iam().enforcementEnabled()) {
-            String name = role.resource().substring(role.resource().lastIndexOf('/') + 1);
-            IamRole existing = iam.findRole(role.accountId(), name)
-                    .filter(found -> IamService.roleArnMatches(machine.getRoleArn(), found))
-                    .orElseThrow(() -> new AslExecutor.FailStateException("States.Permissions",
-                            "The execution role does not exist"));
-            if (!trust.allowsService(existing.getAssumeRolePolicyDocument(), ServicePrincipals.of("states"),
-                    machine.getStateMachineArn(), owner.accountId())) {
-                throw new AslExecutor.FailStateException("States.Permissions",
-                        "The execution role does not trust Step Functions");
-            }
+            authorizer.requireExecutionRole(machine);
         }
         if (credentialsRoleArn == null) {
             return role;

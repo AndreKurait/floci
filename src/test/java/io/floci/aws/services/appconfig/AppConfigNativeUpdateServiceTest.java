@@ -61,15 +61,17 @@ class AppConfigNativeUpdateServiceTest {
         assertEquals(snapshot(changed), snapshot(service.updateEnvironment(application, original.getId(), Map.of())));
     }
 
-    /** A monitor's AlarmRoleArn is optional ("Required: No"), on a native PATCH and on CloudFormation's update. */
+    /** AWS refuses such a monitor in UpdateEnvironment; CloudFormation's property is optional ("Required: No"). */
     @Test
-    void aMonitorWithoutAnAlarmRoleIsKeptByEitherUpdate() {
+    void aMonitorWithoutAnAlarmRoleIsRefusedByAPatchAndKeptByCloudFormation() {
         String application = service.createApplication(Map.of("Name", "application")).getId();
         Environment environment = environment(service, application);
         List<Map<String, String>> roleless = List.of(Map.of("AlarmArn", ALARM));
 
-        assertEquals(List.of(new Monitor(ALARM, null)), service.updateEnvironment(application, environment.getId(),
-                Map.of("Monitors", roleless)).getMonitors());
+        JsonNode before = snapshot(service.getEnvironment(application, environment.getId()));
+        assertEquals("BadRequestException", assertThrows(AwsException.class, () -> service.updateEnvironment(
+                application, environment.getId(), Map.of("Name", "changed", "Monitors", roleless))).getErrorCode());
+        assertEquals(before, snapshot(service.getEnvironment(application, environment.getId())));
         assertEquals(List.of(new Monitor(ALARM, null)), service.updateEnvironment(application, environment.getId(),
                 "environment", null, roleless).getMonitors());
     }

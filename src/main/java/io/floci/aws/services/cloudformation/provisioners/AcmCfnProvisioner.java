@@ -123,7 +123,9 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             if (!ctx.leaves(r.getResourceType(), props, "DomainValidationOptions")) {
                 publishValidationRecords(r, arn, zoned, ctx);
             }
-            reconcileTags(arn, tags, ctx.region());
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(arn, tags, ctx.region());
+            }
             reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
         } else {
             ctx.requireCreate(r, props, existing != null);

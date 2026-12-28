@@ -164,7 +164,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
     private static void refuseFeatureSetChange(PropertyChanges changes, ProvisionContext ctx) {
         PropertyChanges.PropertyChange change = changes.byName().get("FeatureSet");
         if (ctx.priorProperties() != null && change != null
-                && !featureSet(ctx.priorEngine(), change.prior()).equals(featureSet(ctx.engine(), change.current()))) {
+                && !featureSet(ctx.replacementEngine(), change.prior())
+                .equals(featureSet(ctx.engine(), change.current()))) {
             throw new AwsException("ValidationError",
                     "Update between ALL and CONSOLIDATED_BILLING feature set mode is not supported.", 400);
         }

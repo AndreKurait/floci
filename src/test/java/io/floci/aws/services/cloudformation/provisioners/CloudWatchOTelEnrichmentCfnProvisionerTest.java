@@ -142,16 +142,21 @@ class CloudWatchOTelEnrichmentCfnProvisionerTest {
         verify(enrichments).update(eq(REGION), any(), eq(List.of()), isNull());
     }
 
+    /** The rollback of the update before was skipped, so what undoes that one is still there. */
     @Test
-    void anUpdateWhileTheLastOnesCleanupIsPendingIsRefused() {
+    void theNextUpdateIsUndoneToWhatItFound() {
+        when(enrichments.get(REGION)).thenReturn(Optional.of(enrichment(List.of(
+                new MetricStreamFilter("AWS/Lambda", List.of())))));
         StackResource resource = resource();
-        resource.getAttributes().put(SNAPSHOT, "{}");
+        resource.getAttributes().put(SNAPSHOT, "{\"region\": \"us-east-1\", \"enrichment\": null}");
 
-        AwsException refused = assertThrows(AwsException.class,
-                () -> provisioner.provision(resource, SQS, standalone(ACCOUNT, SQS)));
+        provisioner.provision(resource, SQS, standalone(ACCOUNT, SQS));
+        assertTrue(provisioner.rollbackUpdate(resource));
 
-        assertEquals("ResourceConflictException", refused.getErrorCode());
-        verify(enrichments, never()).update(anyString(), any(), any(), any());
+        ArgumentCaptor<List<MetricStreamFilter>> restored = filters();
+        verify(enrichments).restore(eq(REGION), restored.capture(), eq(List.of()), eq(true));
+        assertEquals(List.of("AWS/Lambda[]"), render(restored.getValue()));
+        assertFalse(provisioner.retainsFailedUpdateState(resource));
     }
 
     @Test

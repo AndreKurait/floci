@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.redshift.RedshiftResourceType;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
@@ -29,6 +30,7 @@ import java.util.function.UnaryOperator;
 public class RedshiftDataTargetSubmitter {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataTargetSubmitter.class);
+    private static final String SERVICE = "redshift-data";
 
     /** The Data API fields of a target, as the service stored them, before any dynamic path is resolved. */
     public record Statement(String database, String dbUser, String secretArn, String sql, List<String> sqls,
@@ -113,8 +115,8 @@ public class RedshiftDataTargetSubmitter {
                 ? AwsArnUtils.Arn.of("redshift", region, account,
                         RedshiftResourceType.CLUSTER.prefix() + JsonNodes.asText(request.path("ClusterIdentifier"))).toString()
                 : targetArn;
-        Optional<String> refusal = roleCheck.refusal(List.of(new Permission(
-                batch ? "redshift-data:BatchExecuteStatement" : "redshift-data:ExecuteStatement", statementTarget)));
+        String action = IamAuthorizedActions.actionFor(SERVICE, batch ? "BatchExecuteStatement" : "ExecuteStatement");
+        Optional<String> refusal = roleCheck.refusal(List.of(new Permission(action, statementTarget)));
         if (refusal.isPresent()) {
             throw new AwsException("AccessDeniedException", refusal.get(), 403);
         }

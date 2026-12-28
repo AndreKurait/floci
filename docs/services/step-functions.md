@@ -211,6 +211,10 @@ The execution role itself, the state machine's `roleArn`, is one of the state ma
 enforcement on, as a role can be passed only to a service of its own account: `CreateStateMachine` and
 `UpdateStateMachine` refuse another account's with `AccessDeniedException`, and a task of a state machine stored with
 one before fails with `States.Permissions`. Another account's role is reached through a task's `Credentials`.
+Step Functions assumes the execution role for every task, so a role that does not exist or does not trust
+`states.amazonaws.com` fails the task with `States.TaskFailed` and the cause "The principal
+states.amazonaws.com is not authorized to assume the provided role. (role: X)", as on AWS, whatever its
+policies allow. A task calling API Gateway fails with `ApiGateway.403` instead, which is Floci's reading.
 
 With IAM enforcement on, the execution role has to be able to assume a role in another account
 before the call: one it cannot assume fails the task with `States.TaskFailed`, or `States.Permissions`
@@ -936,8 +940,8 @@ such a task "may complete properly using events, even when the role lacks the re
 A Lambda task, given a function ARN as its `Resource` or as the `FunctionName` of
 `arn:aws:states:::lambda:invoke` or `arn:aws:states:::aws-sdk:lambda:invoke`, runs the function in the account and Region the ARN names. With
 [IAM enforcement](iam.md#resource-based-policies) on, the task invokes the function as the state
-machine's execution role, as on AWS. In the role's own account, the role's policies or the
-function's policy can allow `lambda:InvokeFunction`. For a function in another account, both have
+machine's execution role, as on AWS, which has to exist and to trust `states.amazonaws.com`. In the
+role's own account, the role's policies or the function's policy can allow `lambda:InvokeFunction`. For a function in another account, both have
 to: the role's policies, and the function's policy through, for example, `AddPermission` naming the
 role or its account. The role's permissions boundary and its account's service control policies
 apply too, and a Deny in any of them refuses the call. A task that names a version or alias is
@@ -972,7 +976,7 @@ These tasks and their `.waitForTaskToken` forms are evaluated with
 Each attempt is decided in turn, so `Retry` and `Catch` see a refusal like any other task failure:
 
 1. The execution role has to exist and to trust `states.amazonaws.com`, or the task fails with
-   `States.Permissions`.
+   `States.TaskFailed`, as [every task](#task-credentials).
 2. If the task's `Credentials` name a role, the execution role has to be able to assume it, as for a
    [Lambda task](#lambda-tasks-under-iam-enforcement). A role it cannot assume, or one that does not
    exist, fails the task with `States.TaskFailed` and the cause "The role X is not authorized to
@@ -1005,7 +1009,7 @@ entries at all.
 A refused permission is named as the task's other errors from its service are: the integration's
 prefix and the exception the service's SDK raises. For SNS that is `AuthorizationErrorException`, the
 refusal `Publish` declares and the one a direct `Publish` under enforcement answers with, and for the
-others `AccessDeniedException`. `States.Permissions`, and these names for a refusal, are Floci's
+others `AccessDeniedException`. These names for a refusal are Floci's
 reading: they have not been verified against AWS. The policies see the global condition keys and the
 keys the target resource gives a direct request, such as its tags as `aws:ResourceTag/<key>`, so a
 Deny on a tag of a queue, a topic or a function refuses the task as it refuses the role's own request,
@@ -1067,6 +1071,17 @@ The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforc
 
 Every permission is evaluated before the call, so one refused table in a batch or a transaction writes
 nothing.
+
+A call on the items of a table encrypted under a customer managed key, or of its index, also needs what DynamoDB asks
+AWS KMS for as the role, as a [direct request](dynamodb.md#iam-enforcement) does: `kms:Decrypt` on that key through
+DynamoDB, with the table's encryption context. It is the role the task's `Credentials` name that needs it, or else the
+execution role. A table under the AWS managed key needs nothing of the role's own. A key KMS no longer uses refuses the
+task whatever its role may do. Either refusal fails the task with the integration's `AccessDeniedException`, after its
+own permissions are allowed.
+
+An `aws-sdk:dynamodb` task starting an import, an export or a bulk put items operation calls DynamoDB as the same
+role, which is then the operation's caller: its reads and writes in Amazon S3, and what S3 asks AWS KMS for them, are
+decided against that role's policies, as for a [direct request](dynamodb.md#iam-enforcement).
 
 The `aws-sdk:redshiftdata` form's statement operations (`describeStatement`, `cancelStatement`,
 `getStatementResult`, `getStatementResultV2`, `listStatements`, `listSessions`) act on no resource in
@@ -1182,9 +1197,10 @@ execution role and on a `TaskRoleArn` or `ExecutionRoleArn` override. `createClu
 service the generated data names. The `Tags` of a `runTask` need `ecs:TagResource`, with `ecs:CreateAction`
 set to `RunTask`, on the tasks it starts in its cluster (`task/<cluster>/*`), and the `Tags` of a `createCluster` need
 `elasticmapreduce:AddTags` on `*`, since `RunJobFlow` has no resource type. Both calls are checked with each tag as
-`aws:RequestTag/<key>` and the keys as `aws:TagKeys` too. The tags checked are the ones the resource gets:
-`runTask` passes its `Tags`, `PropagateTags` and `EnableECSManagedTags` to ECS as a direct `RunTask` does, and
-`createCluster` its `Tags` to `RunJobFlow`. The generated data gives `AddJobFlowSteps` no role, so `addStep`
+`aws:RequestTag/<key>` and the keys as `aws:TagKeys` too. The roles and tags checked are the ones the resource gets:
+ECS reads the parameters of a `runTask` as it does a direct `RunTask` request, with its `Overrides`, `Tags`,
+`CapacityProviderStrategy`, `PlatformVersion` and `EnableExecuteCommand`, and `createCluster` passes its `Tags` to
+`RunJobFlow`. The generated data gives `AddJobFlowSteps` no role, so `addStep`
 needs no `iam:PassRole`.
 
 An EMR Serverless API is checked as the same request made directly is, from the generated tables, on the
@@ -1266,11 +1282,9 @@ example the condition matches: `ApiEndpoint` as resolved, without `QueryParamete
 actions on the secret EventBridge keeps the connection's credentials in. A connection EventBridge does not hold has no
 secret to evaluate, and the task then fails reading it.
 
-A nested `states:startExecution` task does not refuse its execution role for not existing or not
-trusting Step Functions, as a Lambda task does not. It only needs the action, which a role that does not
-exist does not have. `.sync` needs the starting call alone, not `states:DescribeExecution`, `states:StopExecution`
-or the EventBridge permissions the CDK grants for its wait. With `Credentials`, a nested task other than
-the `.waitForTaskToken` form keeps the checks and errors of
+A nested `states:startExecution` task in its `.sync` forms needs the starting call alone, not
+`states:DescribeExecution`, `states:StopExecution` or the EventBridge permissions the CDK grants for its
+wait. With `Credentials`, a nested task other than the `.waitForTaskToken` form keeps the checks and errors of
 [task credentials](#task-credentials).
 
 Every integration that evaluates a role is refused on its `.waitForTaskToken` form the same way: the refused

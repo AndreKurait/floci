@@ -1,8 +1,7 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
+import io.floci.aws.testing.DynamoDbEnforcementFixtures;
+import io.floci.aws.testing.DynamoDbEnforcementFixtures.User;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -10,7 +9,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
@@ -30,7 +28,14 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.ACCOUNT_ID;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICATION;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICATION_ROLE;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.REPLICA_ACTIONS;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.assertDenied;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.createsServiceLinkedRole;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -40,16 +45,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * global tables security page lists beside it ("You must have the following permissions on the table resource in the
  * Regions for the replicas to be added"); one updating a replica needs UpdateTable on the table in its Region. One
  * removing a replica needs there the action its request invokes, DeleteTableReplica, and the one the page lists beside
- * it ("in each Region where you're removing a replica").
+ * it ("in each Region where you're removing a replica"). Each
+ * user here may also create the replication role DynamoDB creates for the account's first replica, so a replica is
+ * decided on its Regions whichever test made that role; {@code DynamoDbServiceLinkedRoleCreationIntegrationTest}
+ * checks the role itself.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class DynamoDbReplicaRegionEnforcementIntegrationTest {
-
-    private static final String ACCOUNT_ID = "000000000000";
-    private static final List<String> REPLICA_ACTIONS = List.of("dynamodb:CreateTable", "dynamodb:CreateTableReplica",
-            "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem",
-            "dynamodb:DeleteItem", "dynamodb:BatchWriteItem");
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -57,17 +60,14 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    private record User(String name, DynamoDbClient client) {
-    }
-
     @Test
     void addingAReplicaNeedsItsActionsOnTheTableInTheReplicasRegion() {
         String table = tableName();
         User user = userWith(table, "eu-west-1", REPLICA_ACTIONS);
         try (DynamoDbClient adding = user.client();
-             DynamoDbClient admin = admin()) {
+             DynamoDbClient admin = admin(baseUri)) {
             create(admin, table);
-            assertDenied(user, "dynamodb:CreateTableReplica", arn("us-west-2", table),
+            assertDenied(user, "dynamodb:CreateTableReplica", tableArn("us-west-2", table),
                     () -> adding.updateTable(r -> r.tableName(table).replicaUpdates(created("us-west-2"))));
             adding.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
             assertEquals(List.of("eu-west-1", "us-east-1"), admin.describeTable(r -> r.tableName(table)).table()
@@ -81,9 +81,9 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         User user = userWith(table, "eu-west-1", REPLICA_ACTIONS.stream()
                 .filter(action -> !action.equals("dynamodb:Query")).toList());
         try (DynamoDbClient adding = user.client();
-             DynamoDbClient admin = admin()) {
+             DynamoDbClient admin = admin(baseUri)) {
             create(admin, table);
-            assertDenied(user, "dynamodb:Query", arn("eu-west-1", table),
+            assertDenied(user, "dynamodb:Query", tableArn("eu-west-1", table),
                     () -> adding.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"))));
         }
     }
@@ -97,9 +97,9 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         String table = tableName();
         User user = userWith(table, "eu-west-1", REPLICA_ACTIONS);
         try (DynamoDbClient adding = user.client();
-             DynamoDbClient admin = admin()) {
+             DynamoDbClient admin = admin(baseUri)) {
             create(admin, table);
-            assertDenied(user, "dynamodb:CreateTableReplica", arn("us-fake-1", table),
+            assertDenied(user, "dynamodb:CreateTableReplica", tableArn("us-fake-1", table),
                     () -> adding.updateTable(r -> r.tableName(table).replicaUpdates(created("us-fake-1"))));
             assertEquals(List.of(), admin.describeTable(r -> r.tableName(table)).table().replicas()
                     .stream().map(ReplicaDescription::regionName).toList());
@@ -111,12 +111,12 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         String table = tableName();
         User local = userWith(table, "us-east-1", List.of());
         User everywhere = userWith(table, "*", List.of("dynamodb:UpdateTable"));
-        try (DynamoDbClient admin = admin();
+        try (DynamoDbClient admin = admin(baseUri);
              DynamoDbClient updatingHere = local.client();
              DynamoDbClient updating = everywhere.client()) {
             create(admin, table);
             admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
-            assertDenied(local, "dynamodb:UpdateTable", arn("eu-west-1", table),
+            assertDenied(local, "dynamodb:UpdateTable", tableArn("eu-west-1", table),
                     () -> updatingHere.updateTable(r -> r.tableName(table).replicaUpdates(updated("eu-west-1"))));
             updating.updateTable(r -> r.tableName(table).replicaUpdates(updated("eu-west-1")));
         }
@@ -128,17 +128,17 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         User local = userWith(table, "us-east-1", List.of("dynamodb:DeleteTableReplica", "dynamodb:DeleteTable"));
         User half = userWith(table, "eu-west-1", List.of("dynamodb:DeleteTableReplica"));
         User both = userWith(table, "eu-west-1", List.of("dynamodb:DeleteTableReplica", "dynamodb:DeleteTable"));
-        try (DynamoDbClient admin = admin();
+        try (DynamoDbClient admin = admin(baseUri);
              DynamoDbClient removingHere = local.client();
              DynamoDbClient removingHalf = half.client();
              DynamoDbClient removing = both.client()) {
             create(admin, table);
             admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"), created("us-west-2")));
-            assertDenied(local, "dynamodb:DeleteTableReplica", arn("eu-west-1", table),
+            assertDenied(local, "dynamodb:DeleteTableReplica", tableArn("eu-west-1", table),
                     () -> removingHere.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1"))));
-            assertDenied(half, "dynamodb:DeleteTable", arn("eu-west-1", table),
+            assertDenied(half, "dynamodb:DeleteTable", tableArn("eu-west-1", table),
                     () -> removingHalf.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1"))));
-            assertDenied(both, "dynamodb:DeleteTableReplica", arn("us-west-2", table),
+            assertDenied(both, "dynamodb:DeleteTableReplica", tableArn("us-west-2", table),
                     () -> removing.updateTable(r -> r.tableName(table).replicaUpdates(deleted("us-west-2"))));
             removing.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1")));
             assertEquals(List.of("us-east-1", "us-west-2"), admin.describeTable(r -> r.tableName(table)).table()
@@ -151,25 +151,25 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
     void timeToLiveNeedsItsActionInTheRegionOfEachReplica() {
         String table = tableName();
         String action = "dynamodb:UpdateTimeToLive";
-        String home = allow(List.of(action), arn("us-east-1", table));
+        String home = allow(List.of(action), tableArn("us-east-1", table));
         User local = userWith(home);
-        User half = userWith(home + "," + allow(List.of(action), arn("eu-west-1", table)));
+        User half = userWith(home + "," + allow(List.of(action), tableArn("eu-west-1", table)));
         User called = userWith(home + "," + Stream.of("eu-west-1", "us-west-2")
                 .map(region -> inRegions(region, List.of(action))).collect(Collectors.joining(",")));
-        try (DynamoDbClient admin = admin();
+        try (DynamoDbClient admin = admin(baseUri);
              DynamoDbClient asLocal = local.client();
              DynamoDbClient asHalf = half.client();
              DynamoDbClient asCalled = called.client()) {
             create(admin, table);
             asLocal.updateTimeToLive(timeToLive(table, true));
             admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"), created("us-west-2")));
-            assertDenied(local, action, arn("eu-west-1", table),
+            assertDenied(local, action, tableArn("eu-west-1", table),
                     () -> asLocal.updateTimeToLive(timeToLive(table, false)));
-            assertDenied(half, action, arn("us-west-2", table),
+            assertDenied(half, action, tableArn("us-west-2", table),
                     () -> asHalf.updateTimeToLive(timeToLive(table, false)));
             assertEquals(TimeToLiveStatus.ENABLED, admin.describeTimeToLive(r -> r.tableName(table))
                     .timeToLiveDescription().timeToLiveStatus());
-            asCalled.updateTimeToLive(timeToLive(arn("us-east-1", table), false));
+            asCalled.updateTimeToLive(timeToLive(tableArn("us-east-1", table), false));
             admin.updateTable(r -> r.tableName(table).replicaUpdates(deleted("eu-west-1"), deleted("us-west-2")));
             asLocal.updateTimeToLive(timeToLive(table, true));
         }
@@ -187,28 +187,28 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         List<String> replica = Stream.concat(REPLICA_ACTIONS.stream(),
                 Stream.of("dynamodb:DeleteTable", "dynamodb:DeleteTableReplica")).toList();
         List<String> witness = List.of("dynamodb:CreateGlobalTableWitness", "dynamodb:DeleteGlobalTableWitness");
-        String common = allow(List.of("dynamodb:UpdateTable"), arn("us-east-1", table)) + ","
-                + allow(replica, arn("us-east-2", table)) + ",";
-        User none = userWith(common + allow(witness, arn("us-west-2", table)));
-        User home = userWith(common + allow(witness, arn("us-east-1", table)));
-        User both = userWith(common + allow(witness, arn("us-east-1", table)) + ","
-                + allow(witness, arn("us-east-2", table)));
-        try (DynamoDbClient admin = admin();
+        String common = allow(List.of("dynamodb:UpdateTable"), tableArn("us-east-1", table)) + ","
+                + allow(replica, tableArn("us-east-2", table)) + ",";
+        User none = userWith(common + allow(witness, tableArn("us-west-2", table)));
+        User home = userWith(common + allow(witness, tableArn("us-east-1", table)));
+        User both = userWith(common + allow(witness, tableArn("us-east-1", table)) + ","
+                + allow(witness, tableArn("us-east-2", table)));
+        try (DynamoDbClient admin = admin(baseUri);
              DynamoDbClient asNone = none.client();
              DynamoDbClient asHome = home.client();
              DynamoDbClient asBoth = both.client()) {
             create(admin, table);
-            assertDenied(none, "dynamodb:CreateGlobalTableWitness", arn("us-east-1", table),
+            assertDenied(none, "dynamodb:CreateGlobalTableWitness", tableArn("us-east-1", table),
                     () -> asNone.updateTable(withWitness(table)));
-            assertDenied(home, "dynamodb:CreateGlobalTableWitness", arn("us-east-2", table),
+            assertDenied(home, "dynamodb:CreateGlobalTableWitness", tableArn("us-east-2", table),
                     () -> asHome.updateTable(withWitness(table)));
             asBoth.updateTable(withWitness(table));
             assertEquals("us-west-2", admin.describeTable(r -> r.tableName(table)).table().globalTableWitnesses()
                     .getFirst().regionName());
 
-            assertDenied(none, "dynamodb:DeleteGlobalTableWitness", arn("us-east-1", table),
+            assertDenied(none, "dynamodb:DeleteGlobalTableWitness", tableArn("us-east-1", table),
                     () -> asNone.updateTable(withoutWitness(table)));
-            assertDenied(home, "dynamodb:DeleteGlobalTableWitness", arn("us-east-2", table),
+            assertDenied(home, "dynamodb:DeleteGlobalTableWitness", tableArn("us-east-2", table),
                     () -> asHome.updateTable(withoutWitness(table)));
             asBoth.updateTable(withoutWitness(table));
             assertEquals(List.of(), admin.describeTable(r -> r.tableName(table)).table().globalTableWitnesses());
@@ -242,9 +242,9 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
                 + inRegions("eu-west-1", Stream.concat(REPLICA_ACTIONS.stream(), Stream.of("dynamodb:UpdateTable",
                         "dynamodb:DeleteTable", "dynamodb:DeleteTableReplica")).toList()));
         try (DynamoDbClient adding = user.client();
-             DynamoDbClient admin = admin()) {
+             DynamoDbClient admin = admin(baseUri)) {
             create(admin, table);
-            assertDenied(user, "dynamodb:CreateTableReplica", arn("us-west-2", table),
+            assertDenied(user, "dynamodb:CreateTableReplica", tableArn("us-west-2", table),
                     () -> adding.updateTable(r -> r.tableName(table).replicaUpdates(created("us-west-2"))));
             adding.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
             adding.updateTable(r -> r.tableName(table).replicaUpdates(updated("eu-west-1")));
@@ -258,7 +258,7 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         User user = userWith("{\"Effect\":\"Allow\",\"Action\":\"dynamodb:*\",\"Resource\":\"*\"},"
                 + inRegions("eu-west-1", List.of("dynamodb:*")).replace("Allow", "Deny"));
         try (DynamoDbClient adding = user.client();
-             DynamoDbClient admin = admin()) {
+             DynamoDbClient admin = admin(baseUri)) {
             create(admin, table);
             DynamoDbException denied = assertThrows(DynamoDbException.class,
                     () -> adding.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"))));
@@ -277,11 +277,11 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
                 + "{\"Effect\":\"Deny\",\"Action\":\"dynamodb:CreateTableReplica\",\"Resource\":\"*\"," + tagged);
         try (DynamoDbClient allowed = allowedByTag.client();
              DynamoDbClient denied = deniedByTag.client();
-             DynamoDbClient admin = admin()) {
+             DynamoDbClient admin = admin(baseUri)) {
             create(admin, table);
-            admin.tagResource(r -> r.resourceArn(arn("us-east-1", table)).tags(t -> t.key("team").value("red")));
+            admin.tagResource(r -> r.resourceArn(tableArn("us-east-1", table)).tags(t -> t.key("team").value("red")));
             allowed.describeTable(r -> r.tableName(table));
-            assertDenied(allowedByTag, "dynamodb:CreateTableReplica", arn("eu-west-1", table),
+            assertDenied(allowedByTag, "dynamodb:CreateTableReplica", tableArn("eu-west-1", table),
                     () -> allowed.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"))));
             denied.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
         }
@@ -295,14 +295,14 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         User deniedByPolicy = userWith("{\"Effect\":\"Allow\",\"Action\":\"dynamodb:*\",\"Resource\":\"*\"}");
         try (DynamoDbClient allowed = allowedByPolicy.client();
              DynamoDbClient denied = deniedByPolicy.client();
-             DynamoDbClient admin = admin()) {
+             DynamoDbClient admin = admin(baseUri)) {
             create(admin, table);
-            admin.putResourcePolicy(r -> r.resourceArn(arn("us-east-1", table)).policy(
+            admin.putResourcePolicy(r -> r.resourceArn(tableArn("us-east-1", table)).policy(
                     "{\"Version\":\"2012-10-17\",\"Statement\":["
                             + policyStatement("Allow", allowedByPolicy, "dynamodb:*", table) + ","
                             + policyStatement("Deny", deniedByPolicy, "dynamodb:CreateTableReplica", table) + "]}"));
             allowed.describeTable(r -> r.tableName(table));
-            assertDenied(allowedByPolicy, "dynamodb:CreateTableReplica", arn("eu-west-1", table),
+            assertDenied(allowedByPolicy, "dynamodb:CreateTableReplica", tableArn("eu-west-1", table),
                     () -> allowed.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1"))));
             denied.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
         }
@@ -310,20 +310,12 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
 
     private static String policyStatement(String effect, User user, String action, String table) {
         return "{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT_ID + ":user/"
-                + user.name() + "\"},\"Action\":\"" + action + "\",\"Resource\":\"" + arn("*", table) + "\"}";
+                + user.name() + "\"},\"Action\":\"" + action + "\",\"Resource\":\"" + tableArn("*", table) + "\"}";
     }
 
     private static String inRegions(String region, List<String> actions) {
         return "{\"Effect\":\"Allow\",\"Action\":[\"" + String.join("\",\"", actions) + "\"],\"Resource\":\"*\","
                 + "\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":[\"" + region + "\"]}}}";
-    }
-
-    private static void assertDenied(User user, String action, String resource, Runnable call) {
-        DynamoDbException denied = assertThrows(DynamoDbException.class, call::run);
-        assertEquals("AccessDeniedException", denied.awsErrorDetails().errorCode());
-        assertEquals("User: arn:aws:iam::000000000000:user/" + user.name() + " is not authorized to perform: "
-                + action + " on resource: " + resource + " because no identity-based policy allows the " + action
-                + " action", denied.awsErrorDetails().errorMessage());
     }
 
     private static ReplicationGroupUpdate created(String region) {
@@ -342,9 +334,6 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         return "replica-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
-    private static String arn(String region, String table) {
-        return "arn:aws:dynamodb:" + region + ":000000000000:table/" + table;
-    }
 
     private void create(DynamoDbClient admin, String table) {
         admin.createTable(r -> r.tableName(table)
@@ -352,38 +341,30 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
                 .attributeDefinitions(a -> a.attributeName("pk").attributeType(ScalarAttributeType.S))
                 .keySchema(k -> k.attributeName("pk").keyType(KeyType.HASH)));
         cleanup.register(() -> {
-            try (DynamoDbClient cleaning = admin()) {
+            try (DynamoDbClient cleaning = admin(baseUri)) {
                 cleaning.deleteTable(r -> r.tableName(table));
             }
         });
     }
 
-    private DynamoDbClient admin() {
-        return AwsTestClients.create(DynamoDbClient.builder(), ACCOUNT_ID, Region.US_EAST_1, baseUri);
-    }
-
     /**
-     * A user allowed UpdateTable on the table in us-east-1, where the requests are sent, and {@code actions} on the
-     * table in {@code region}.
+     * A user allowed UpdateTable on the table in us-east-1, where the requests are sent, {@code actions} on the table
+     * in {@code region}, and the replication role DynamoDB creates.
      */
     private User userWith(String table, String region, List<String> actions) {
         String statements = "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:UpdateTable\",\"Resource\":\""
-                + arn("us-east-1", table) + "\"}";
+                + tableArn("us-east-1", table) + "\"}";
         if (!actions.isEmpty()) {
             statements += ",{\"Effect\":\"Allow\",\"Action\":[" + actions.stream()
                     .map(action -> "\"" + action + "\"").collect(Collectors.joining(",")) + "],\"Resource\":\""
-                    + arn(region, table) + "\"}";
+                    + tableArn(region, table) + "\"}";
         }
         return userWith(statements);
     }
 
+    /** A user allowed {@code statements} and to create the replication role. */
     private User userWith(String statements) {
-        String userName = "replica-" + UUID.randomUUID().toString().substring(0, 8);
-        UserCredentials user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT_ID, "iam"),
-                userName);
-        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT_ID, "iam"), userName, "only",
-                "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}");
-        return new User(userName, AwsTestClients.create(DynamoDbClient.builder(), user.accessKeyId(),
-                user.secretAccessKey(), Region.US_EAST_1, baseUri));
+        return DynamoDbEnforcementFixtures.userWith(cleanup, baseUri, "replica",
+                statements + "," + createsServiceLinkedRole(REPLICATION, REPLICATION_ROLE));
     }
 }

@@ -102,7 +102,7 @@ class AppConfigHostedVersionLabelScopeIntegrationTest {
                         assertEquals(marker, service.getApplication(appId).getDescription());
                         if (profileId[0] != null && service.findConfigurationProfile(profileId[0]).isPresent()) {
                             assertEquals(marker, service.getConfigurationProfile(appId, profileId[0]).getDescription());
-                            service.deleteConfigurationProfile(appId, profileId[0]);
+                            service.deleteConfigurationProfileById(appId, profileId[0]);
                             assertFalse(service.findConfigurationProfile(profileId[0]).isPresent());
                         }
                         service.deleteApplication(appId);

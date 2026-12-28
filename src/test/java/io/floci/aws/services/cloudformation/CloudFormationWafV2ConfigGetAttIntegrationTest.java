@@ -5,11 +5,13 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
@@ -19,6 +21,7 @@ import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterType;
 
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -42,6 +45,9 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
     private static final String WAF_TARGET_PREFIX = "AWSWAF_20190729.";
     private static final String CONFIG_JSON = "application/x-amz-json-1.1";
     private static final String CONFIG_TARGET_PREFIX = "StarlingDoveService.";
+
+    @Inject
+    CloudFormationService cloudFormationService;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -389,8 +395,10 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
         }
     }
 
-    @Test
-    void failedUpdateDoesNotReplayConfigRuleWithDynamicReferenceFromParameter() {
+    /** @param kept whether the stack kept what the reference had, as one of an older Floci did not */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void failedUpdateReplaysConfigRuleWithTheKeptValueOfADynamicReferenceFromParameter(boolean kept) {
         String stackName = "cfn-config-ssm-rollback-" + Long.toString(System.nanoTime(), 36);
         String parameterName = "/" + stackName + "/description";
         String template = """
@@ -408,6 +416,17 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
             try {
                 ssm.putParameter(request -> request.name(parameterName).type(ParameterType.STRING)
                         .value("two").overwrite(true));
+                if (kept) {
+                    CfnStackWaits.updateStack(cfn, stackName, template.formatted(parameterName, stackName, "Six_Hours",
+                            CfnStackWaits.failingResourceAfter("Rule")), "UPDATE_ROLLBACK_COMPLETE");
+                    ConfigRule rule = config.describeConfigRules(request -> request.configRuleNames(stackName))
+                            .configRules().getFirst();
+                    assertEquals(List.of("One_Hour", "one"),
+                            List.of(rule.maximumExecutionFrequencyAsString(), rule.description()));
+                    return;
+                }
+                cloudFormationService.describeStacks(stackName, "us-east-1").getFirst()
+                        .replaceSsmReferenceValues(Map.of());
                 assertAll(
                         () -> CfnStackWaits.updateStack(cfn, stackName, template.formatted(parameterName, stackName,
                                 "Six_Hours", CfnStackWaits.failingResourceAfter("Rule")), "UPDATE_ROLLBACK_FAILED"),

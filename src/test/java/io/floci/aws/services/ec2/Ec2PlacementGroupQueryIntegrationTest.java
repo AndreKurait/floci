@@ -2,11 +2,14 @@ package io.floci.aws.services.ec2;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 
 @QuarkusTest
@@ -33,6 +36,48 @@ class Ec2PlacementGroupQueryIntegrationTest {
                     .formParam("Version", "2016-11-15").formParam("GroupName", name).post("/")
                     .then().statusCode(200).body("DeletePlacementGroupResponse.return", equalTo("true"));
         }
+    }
+
+    /** AWS, "Tag your Amazon EC2 resources": a placement group can be tagged when it is made and later. */
+    @Test
+    void laterTagChangesReachTheGroupItsFiltersAndDescribeTags() {
+        String name = "pg-query-" + UUID.randomUUID();
+        String id = call("CreatePlacementGroup", Map.of("GroupName", name, "Strategy", "cluster",
+                "TagSpecification.1.ResourceType", "placement-group",
+                "TagSpecification.1.Tag.1.Key", "owner", "TagSpecification.1.Tag.1.Value", "one"))
+                .statusCode(200).extract().path("CreatePlacementGroupResponse.placementGroup.groupId");
+        try {
+            tagsOf(id).body("DescribeTagsResponse.tagSet.item.key", equalTo("owner"))
+                    .body("DescribeTagsResponse.tagSet.item.resourceType", equalTo("placement-group"));
+
+            call("CreateTags", Map.of("ResourceId.1", id, "Tag.1.Key", "owner", "Tag.1.Value", "two",
+                    "Tag.2.Key", "stage", "Tag.2.Value", "test")).statusCode(200);
+            call("DescribePlacementGroups", Map.of("Filter.1.Name", "tag:owner", "Filter.1.Value.1", "two",
+                    "Filter.2.Name", "group-id", "Filter.2.Value.1", id)).statusCode(200)
+                    .body("DescribePlacementGroupsResponse.placementGroupSet.item.tagSet.item.key",
+                            contains("owner", "stage"))
+                    .body("DescribePlacementGroupsResponse.placementGroupSet.item.tagSet.item.value",
+                            contains("two", "test"));
+
+            call("DeleteTags", Map.of("ResourceId.1", id, "Tag.1.Key", "owner")).statusCode(200);
+            tagsOf(id).body("DescribeTagsResponse.tagSet.item.key", equalTo("stage"));
+            call("DescribePlacementGroups", Map.of("GroupName.1", name)).statusCode(200)
+                    .body("DescribePlacementGroupsResponse.placementGroupSet.item.tagSet.item.key", equalTo("stage"));
+        } finally {
+            call("DeletePlacementGroup", Map.of("GroupName", name)).statusCode(200);
+        }
+        tagsOf(id).body("DescribeTagsResponse.tagSet.item.size()", equalTo(0));
+        call("CreateTags", Map.of("ResourceId.1", id, "Tag.1.Key", "owner", "Tag.1.Value", "three")).statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidPlacementGroup.Unknown"));
+    }
+
+    private static ValidatableResponse tagsOf(String id) {
+        return call("DescribeTags", Map.of("Filter.1.Name", "resource-id", "Filter.1.Value.1", id)).statusCode(200);
+    }
+
+    private static ValidatableResponse call(String action, Map<String, String> parameters) {
+        return given().header("Authorization", AUTH).formParam("Action", action).formParam("Version", "2016-11-15")
+                .formParams(parameters).post("/").then();
     }
 
     @Test
