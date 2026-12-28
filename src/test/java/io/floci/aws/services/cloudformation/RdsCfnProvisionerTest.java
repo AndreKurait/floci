@@ -4811,9 +4811,13 @@ class RdsCfnProvisionerTest {
         String written = "[{\"RoleArn\":\"arn:aws:iam::000000000000:role/new\",\"FeatureName\":\"s3Import\"}]";
         StackResource r = updateFromFirstGroup(
                 "{\"Engine\":\"postgres\",\"VPCSecurityGroups\":[\"sg-second\"],\"AssociatedRoles\":" + written + "}",
-                created -> created.resource().getAttributes().putAll(Map.of("__FlociAssociatedRoles", found,
-                        "__FlociAssociatedRolesPrior", "[{\"RoleArn\":\"arn:aws:iam::000000000000:role/old\"}]")));
-        assertEquals(written, r.getAttributes().get("__FlociAssociatedRoles"), r.getStatusReason());
+                created -> {
+                    doReturn(created.onFile()).when(rdsService).addRoleToDbInstance(any(), any(), any(), any());
+                    created.resource().getAttributes().putAll(Map.of("__FlociAssociatedRoles", found,
+                            "__FlociAssociatedRolesPrior", "[{\"RoleArn\":\"arn:aws:iam::000000000000:role/old\"}]"));
+                });
+        assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        assertEquals(written, r.getAttributes().get("__FlociAssociatedRoles"));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
