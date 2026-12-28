@@ -151,6 +151,18 @@ public final class AwsPartitions {
         return forRegion(region).orElseGet(AwsPartitions::commercial);
     }
 
+    /**
+     * The Region a request to {@code service} signed for {@code region} is called in: that of the service's only
+     * endpoint where it has one for the whole partition, "because this endpoint is physically located in the US East
+     * (N. Virginia) Region, IAM calls are always made to the us-east-1 Region"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), and {@code region}
+     * for every other service.
+     */
+    public static String regionCalled(String service, String region) {
+        return forRegionOrCommercial(region).globalEndpoint(service).filter(endpoint -> !endpoint.regionalized())
+                .map(AwsPartition.GlobalEndpoint::signingRegion).orElse(region);
+    }
+
     /** True when {@code region} is in some partition's published list (pseudo-regions excluded). */
     public static boolean isPublishedRegion(String region) {
         String normalized = normalize(region);

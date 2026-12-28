@@ -152,6 +152,22 @@ class AwsPartitionsTest {
         assertEquals("us-gov-west-1", AwsPartitions.byId("aws-us-gov").globalEndpoint("iam").orElseThrow().signingRegion());
     }
 
+    /** A service with one endpoint for its partition is called there; one with Regional endpoints, where it is sent. */
+    @ParameterizedTest
+    @CsvSource({
+            "iam,           eu-west-1,      us-east-1",
+            "organizations, ap-southeast-2, us-east-1",
+            "iam,           cn-northwest-1, cn-north-1",
+            "route53,       cn-north-1,     cn-northwest-1",
+            "iam,           us-gov-east-1,  us-gov-west-1",
+            "sts,           eu-west-1,      eu-west-1",
+            "s3,            eu-west-1,      eu-west-1",
+            "sqs,           eu-west-1,      eu-west-1"
+    })
+    void aRequestIsCalledInTheRegionOfTheServicesOnlyEndpoint(String service, String region, String calledIn) {
+        assertEquals(calledIn, AwsPartitions.regionCalled(service, region));
+    }
+
     @Test
     void serviceAvailabilityFollowsThePublishedData() {
         assertTrue(AwsPartitions.commercial().offers("cloudfront"));

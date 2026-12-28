@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsPartition.GlobalEndpoint;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
@@ -280,15 +279,9 @@ public class CfnResourceAccess {
         return enforces() ? Optional.of(caller(AwsRegions.partitionFor(region))) : Optional.empty();
     }
 
-    /**
-     * The Region a stack in {@code region} makes the request {@code operation} in: that of the service's only endpoint
-     * where it has one for the whole partition, "because this endpoint is physically located in the US East (N.
-     * Virginia) Region, IAM calls are always made to the us-east-1 Region"
-     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html).
-     */
+    /** The Region a stack in {@code region} makes the request {@code operation} in. */
     private static String requestRegion(String operation, String region) {
-        return AwsPartitions.forRegionOrCommercial(region).globalEndpoint(operation.substring(0, operation.indexOf(':')))
-                .filter(endpoint -> !endpoint.regionalized()).map(GlobalEndpoint::signingRegion).orElse(region);
+        return AwsPartitions.regionCalled(operation.substring(0, operation.indexOf(':')), region);
     }
 
     private RoleResourceAccessAuthorizer.CheckDecision decision(String partition, String region, SentRequest request) {
