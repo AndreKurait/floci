@@ -34,6 +34,7 @@ AWS::Lambda::MicrovmImage	lambda-microvm-images.state = CREATED	names the last c
 AWS::Lambda::MicrovmImage	lambda-microvm-images.state = UPDATED	names the last change, which puts the image back, https://docs.aws.amazon.com/lambda/latest/microvm-api/API_UpdateMicrovmImage.html
 AWS::Lambda::MicrovmImage	lambda-microvm-images.versions	the update and the one that puts the image back each make a new version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html
 AWS::Lambda::NetworkConnector	lambda-network-connectors.latestVersion	the update and its undo each give a connector its next version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html
+AWS::Lambda::NetworkConnector	lambda-network-connectors.stateReason	the undo gives a connector its next version, whose reason is an update, https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html
 AWS::Lambda::NetworkConnector	lambda-network-connectors.versions	the update and its undo each give a connector its next version, https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html
 AWS::Logs::Destination	kinesis-streams >>	the message that tries a destination out stays in its stream, https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html
 AWS::Organizations::Policy	organizations-policies.description	an empty text for none, which the API answers alike
