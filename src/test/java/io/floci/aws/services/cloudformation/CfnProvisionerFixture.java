@@ -833,7 +833,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new SsmResourcePolicyCfnProvisioner(ssmService));
             }
             if (ssmPatchBaselines != null) {
-                discovered.add(new SsmPatchBaselineCfnProvisioner(ssmPatchBaselines));
+                discovered.add(new SsmPatchBaselineCfnProvisioner(ssmPatchBaselines, access));
             }
             if (ssmResourceDataSyncs != null) {
                 discovered.add(new SsmResourceDataSyncCfnProvisioner(ssmResourceDataSyncs));

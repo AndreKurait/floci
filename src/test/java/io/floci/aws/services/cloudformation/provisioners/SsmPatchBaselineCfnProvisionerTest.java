@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmPatchBaselineService;
@@ -40,7 +41,8 @@ class SsmPatchBaselineCfnProvisionerTest {
     private static final String ID = "pb-00000000000000001";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private final SsmPatchBaselineService baselines = mock(SsmPatchBaselineService.class);
-    private final SsmPatchBaselineCfnProvisioner provisioner = new SsmPatchBaselineCfnProvisioner(baselines);
+    private final SsmPatchBaselineCfnProvisioner provisioner =
+            new SsmPatchBaselineCfnProvisioner(baselines, CfnResourceAccesses.unchecked());
 
     @Test
     void convertsSchemaTypesAndSetsBothReferenceMechanisms() throws Exception {
@@ -206,6 +208,39 @@ class SsmPatchBaselineCfnProvisionerTest {
         assertFalse(provisioner.requiresUpdateRecovery(resource));
         assertEquals(ID, resource.getAttributes().get("Id"));
         verify(baselines, never()).delete(any(), any());
+    }
+
+    /** The baseline is taken off its groups before it is deleted, by a request that needs a right of its own. */
+    @Test
+    void aBaselineWithAPatchGroupIsDeletedOnlyByWhoMayTakeItOff() {
+        ObjectNode grouped = address();
+        grouped.putArray("PatchGroups").add("web");
+        when(baselines.get(address(), REGION)).thenReturn(grouped);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> allowing("DeletePatchBaseline").delete("AWS::SSM::PatchBaseline", ID, REGION));
+
+        assertTrue(refused.getMessage().contains("ssm:DeregisterPatchBaselineForPatchGroup"), refused.getMessage());
+        verify(baselines, never()).deregisterGroup(any(), any());
+        verify(baselines, never()).delete(any(), any());
+
+        allowing("DeregisterPatchBaselineForPatchGroup").delete("AWS::SSM::PatchBaseline", ID, REGION);
+        verify(baselines).delete(address(), REGION);
+    }
+
+    @Test
+    void aBaselineWithoutAPatchGroupIsDeletedWithoutThatRight() {
+        when(baselines.get(address(), REGION)).thenReturn(address());
+
+        allowing("DeletePatchBaseline").delete("AWS::SSM::PatchBaseline", ID, REGION);
+
+        verify(baselines).delete(address(), REGION);
+    }
+
+    private SsmPatchBaselineCfnProvisioner allowing(String action) {
+        return new SsmPatchBaselineCfnProvisioner(baselines, CfnResourceAccesses.enforcing("""
+                {"Statement": {"Effect": "Allow", "Action": "ssm:%s",
+                 "Resource": "arn:aws:ssm:*:*:patchbaseline/%s"}}""".formatted(action, ID)));
     }
 
     private static ObjectNode address() {

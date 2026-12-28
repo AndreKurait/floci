@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -653,6 +654,47 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 "UPDATE_COMPLETE");
 
         assertThat(read(set), not(containsString("red")));
+        deleteStack(root);
+    }
+
+    /** Making or deleting the baseline is no right to join it to a patch group or to take it off one. */
+    @Test
+    void aPatchBaselineJoinsAndLeavesItsGroupsOnlyByWhoMayDoThat() {
+        String grouped = resource("AWS::SSM::PatchBaseline", "\"Name\": \"" + stack + "\", \"PatchGroups\": [\""
+                + stack + "\"]");
+        String join = "ssm:RegisterPatchBaselineForPatchGroup";
+        String leave = "ssm:DeregisterPatchBaselineForPatchGroup";
+        assertCreateRefused(caller(ALL, statement("Deny", join, "*")), grouped, join, "");
+        deleteStack(root);
+        deploy("CreateStack", root, grouped, "CREATE_COMPLETE");
+
+        cfn("DeleteStack", caller(ALL, statement("Deny", leave, "*"))).when().post("/").then().statusCode(200);
+
+        assertEquals("DELETE_FAILED", terminal());
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + leave));
+        deleteStack(root);
+    }
+
+    /** A group taken off outside the stack comes back with the next change of the list, which needs the right to. */
+    @Test
+    void aPatchGroupTakenOffOutsideTheStackComesBackOnlyByWhoMayGiveIt() {
+        String type = "AWS::SSM::PatchBaseline";
+        String kept = "\"Name\": \"" + stack + "\", \"PatchGroups\": [\"" + stack + "\"";
+        deploy("CreateStack", root, resource(type, kept + ", \"" + stack + "-dropped\"]"), "CREATE_COMPLETE");
+        String baseline = "{\"BaselineId\": \""
+                + CfnRequests.physicalId(stack, "Resource", root.get("Authorization")) + "\"";
+        answer("ssm", "AmazonSSM.DeregisterPatchBaselineForPatchGroup",
+                baseline + ", \"PatchGroup\": \"" + stack + "\"}");
+        String next = resource(type, kept + "]");
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", "ssm:RegisterPatchBaselineForPatchGroup", "*")), next,
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: ssm:RegisterPatchBaselineForPatchGroup"));
+        deploy("UpdateStack", root, next, "UPDATE_COMPLETE");
+
+        assertEquals(List.of(stack), JsonPath.from(answer("ssm", "AmazonSSM.GetPatchBaseline", baseline + "}"))
+                .getList("PatchGroups"));
         deleteStack(root);
     }
 
