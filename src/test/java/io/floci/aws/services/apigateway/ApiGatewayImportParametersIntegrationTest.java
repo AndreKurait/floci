@@ -118,9 +118,9 @@ class ApiGatewayImportParametersIntegrationTest {
     @Test
     void aDocumentationPartThatIsRefusedStopsTheImport() {
         String refused = documented("x").replace("\"API\"", "\"PAGE\"");
-        int before = gateway.getRestApis().items().size();
+        int before = gateway.getRestApis(r -> r.limit(500)).items().size();
         assertAwsError("BadRequestException", 400, () -> imported(refused, Map.of()));
-        assertEquals(before, gateway.getRestApis().items().size());
+        assertEquals(before, gateway.getRestApis(r -> r.limit(500)).items().size());
 
         String id = imported(documented("first"), Map.of());
         assertAwsError("BadRequestException", 400, () -> put(id, PutMode.OVERWRITE,

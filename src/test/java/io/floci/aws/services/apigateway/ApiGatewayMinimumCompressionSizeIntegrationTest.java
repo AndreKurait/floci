@@ -179,7 +179,7 @@ class ApiGatewayMinimumCompressionSizeIntegrationTest {
                 .post("/restapis?mode=import").then().statusCode(400)
                 .body("message", equalTo(OUT_OF_RANGE));
 
-        given().get("/restapis").then().statusCode(200)
+        given().get("/restapis?limit=500").then().statusCode(200)
                 .body("item.findAll { it.name == 'compression-imported-too-big' }", hasSize(0));
     }
 

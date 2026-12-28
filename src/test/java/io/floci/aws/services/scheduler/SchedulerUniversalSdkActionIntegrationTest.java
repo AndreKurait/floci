@@ -147,7 +147,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
         String name = uniqueName("usdk-api");
         harness.fireOnce("arn:aws:scheduler:::aws-sdk:apigateway:createRestApi",
                 "{\"Name\":\"" + name + "\",\"Tags\":{\"team\":\"a b\",\"kept\":\"1\"}}", null);
-        String id = given().when().get("/restapis").then().statusCode(200)
+        String id = given().when().get("/restapis?limit=500").then().statusCode(200)
                 .extract().path("item.find { it.name == '" + name + "' }.id");
         apis.add(id);
         Map<String, String> tagsBefore = apiTags(id);
