@@ -1512,7 +1512,7 @@ address behavior.
 
 | Action | Description |
 |--------|-------------|
-| CreateVpc | Creates a VPC with the requested CIDR block, or with [blocks out of IPAM pools](#ipam) (`Ipv4IpamPoolId`, `Ipv4NetmaskLength`, `Ipv6IpamPoolId`, `Ipv6NetmaskLength`). `InstanceTenancy` accepts `default` or `dedicated`; `host` is rejected with `InvalidParameterValue`, as on AWS. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error keeps its own error; the CIDR block and the tenancy are checked only without `DryRun`. |
+| CreateVpc | Creates a VPC with the requested CIDR block, or with [blocks out of IPAM pools](#ipam) (`Ipv4IpamPoolId`, `Ipv4NetmaskLength`, `Ipv6IpamPoolId`, `Ipv6NetmaskLength`). `InstanceTenancy` accepts `default` or `dedicated`; `host` is rejected with `InvalidParameterValue`, as on AWS. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error keeps its own error; the CIDR block, the tenancy and the [encryption control](#vpc-encryption-controls) are checked only without `DryRun`. |
 | DescribeVpcs | Lists or returns stored VPCs. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVpc | Deletes a VPC from the local EC2 store, together with its default security group and rules, main route table and default network ACL. Docker network cleanup waits for an in-flight creation and prevents queued attaches from recreating the deleted network. Fails with `DependencyViolation` while the VPC still has a subnet, an associated security group, a security group, route table or network ACL other than those defaults, a VPC endpoint, an attached internet gateway or egress-only internet gateway, a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything still holding a network interface in one of its subnets: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version configured in the VPC. |
 | ModifyVpcAttribute | Updates supported VPC attributes. |
@@ -3337,6 +3337,37 @@ CloudFormation creates [`AWS::EC2::VPNGateway`](https://docs.aws.amazon.com/AWSC
 - A connection's gateways, tunnel options and tags change in place; every other change replaces it. A gateway or tunnel option the template drops stays as it is. A failed update puts all of them back; the pre-shared keys for that are held in memory, not in the stack, so a rollback after a restart fails for a key that changed.
 - A connection like one that exists already, and an attachment that exists already, fail the create instead of being taken over.
 - Turning propagation on or off is checked as `ec2:EnableVgwRoutePropagation` or `ec2:DisableVgwRoutePropagation` on the gateway and each route table, and a change of a connection as `ec2:ModifyVpnConnection` or `ec2:ModifyVpnTunnelOptions`, whichever it is. A rollback is checked the same.
+
+### VPC encryption controls
+
+An encryption control makes a VPC [monitor or enforce encryption in
+transit](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-encryption-controls.html). Floci keeps the control,
+its exclusions and its tags, and answers which resources are in the way; it encrypts no traffic and drops none.
+
+| Action | Description |
+|--------|-------------|
+| CreateVpcEncryptionControl | Gives a VPC a control in `monitor` mode, with tags. The answer says `creating`, the next read `available`. A VPC has one at most. |
+| DescribeVpcEncryptionControls | Lists the controls, those named, or those of the VPCs named, with `MaxResults` and `NextToken`, filtered by `mode`, `state`, `vpc-encryption-control-id`, `vpc-id`, `tag:<key>` and `tag-key`. AWS documents no filter names. |
+| ModifyVpcEncryptionControl | Changes the mode, any of the ten exclusions, or both. Exclusions exist in `enforce` mode only. |
+| DeleteVpcEncryptionControl | Deletes the control. Deleting the VPC deletes it too. |
+| GetVpcResourcesBlockingEncryptionEnforcement | Lists what keeps the VPC from enforcing encryption and is not excluded. Every answer has a `nextToken`, an empty list's too, as on AWS. |
+| DescribeAccountVpcEncryptionControl | Returns what the account asks for in all its VPCs of the Region, `unmanaged` at first. |
+| ModifyAccountVpcEncryptionControl | Sets that, and changes each VPC of the account in the Region to it. `State` says whether all, some or none of them could be. `unmanaged` leaves them as they are. |
+
+`CreateVpc` takes a `VpcEncryptionControl` with a mode and exclusions; the control gets the VPC's tags. The VPC shows
+it as `encryptionControl`. Without one, a new VPC gets the account's mode unless that is `unmanaged`.
+
+- These are in the way of `enforce` mode: internet gateways, egress-only internet gateways, NAT gateways, virtual
+  private gateways and Lambda functions of the VPC, and peerings with a VPC that does not itself enforce encryption
+  without exclusions. Each can be excluded. Instances of a type without `EncryptionInTransitSupported` and Gateway Load
+  Balancer endpoints cannot.
+- A change to `enforce` with something in the way leaves the control as it was, in the state `enforce-failed`, with the
+  IDs in `StateMessage`. The change back to `monitor` ends as `monitor-failed` while a peered VPC enforces encryption
+  and neither of the two excludes peering.
+- Elastic File System mount targets, VPC Lattice, Global Accelerator, API Gateway and the instances of other services,
+  such as RDS and ElastiCache, are not looked at.
+- AWS refuses to create or attach a resource that an enforcing VPC does not allow. Floci creates it, and
+  `GetVpcResourcesBlockingEncryptionEnforcement` lists it from then on.
 
 ### Customer Gateways
 

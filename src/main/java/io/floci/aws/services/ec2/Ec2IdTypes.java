@@ -13,7 +13,7 @@ final class Ec2IdTypes {
     // come first so that eni-attach- is read as one type, not as eni-.
     private static final String PREFIXES = "(cvpn-endpoint|subnet-cidr-assoc|vpc-cidr-assoc"
             + "|ipam-pool-alloc|ipam-scope|ipam-pool|ipam"
-            + "|traf-mir-fil|traf-mir-tar|iip-assoc|eni-attach|tgw-attach|tgw-rtb|vpce-svc|aclassoc|eipassoc"
+            + "|traf-mir-fil|traf-mir-tar|iip-assoc|eni-attach|tgw-attach|tgw-rtb|vpce-svc|vpcec|aclassoc|eipassoc"
             + "|eipalloc|rtbassoc|subnet|fleet|cagw|dopt|eice|eigw|snap|vpce|acl|ami|cgw|eni|igw|key|nat|pcx|rtb|scr"
             + "|sfr|sgr|sir|tgw|tms|vgw|vol|vpc|vpn|cr|fl|lt|pl|sg|h|i|r)-";
     private static final String DIGITS = "[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -65,6 +65,7 @@ final class Ec2IdTypes {
             Map.entry("vpc", Ec2ResourceType.VPC.typeName()),
             Map.entry("vpce", Ec2ResourceType.VPC_ENDPOINT.typeName()),
             Map.entry("vpce-svc", "vpc-endpoint-service"),
+            Map.entry("vpcec", Ec2ResourceType.VPC_ENCRYPTION_CONTROL.typeName()),
             Map.entry("vpn", "vpn-connection"));
 
     private Ec2IdTypes() {

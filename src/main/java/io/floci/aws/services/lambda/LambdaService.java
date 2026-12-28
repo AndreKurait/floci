@@ -24,8 +24,10 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ec2.VpcEncryptionBlocker;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.VpcEncryptionExclusion;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.efs.EfsResourceType;
@@ -4090,6 +4092,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public boolean hasVpcDependency(String region, String vpcId) {
         return functionStore.listWithVersionsForAccount(regionResolver.getAccountId(), region).stream()
                 .anyMatch(fn -> vpcId.equals(fn.getVpcId()));
+    }
+
+    /** The functions of the caller's account that are configured in the VPC, or a version of which is. */
+    @Override
+    public List<VpcEncryptionBlocker> encryptionBlockers(String region, String vpcId) {
+        return functionStore.listWithVersionsForAccount(regionResolver.getAccountId(), region).stream()
+                .filter(fn -> vpcId.equals(fn.getVpcId())).map(LambdaFunction::getFunctionName).distinct()
+                .map(name -> new VpcEncryptionBlocker(name, "lambda-function", "Lambda function in the VPC",
+                        VpcEncryptionExclusion.LAMBDA))
+                .toList();
     }
 
     private static boolean namesSubnet(LambdaFunction fn, String subnetId) {

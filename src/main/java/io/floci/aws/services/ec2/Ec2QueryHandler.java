@@ -190,6 +190,8 @@ public class Ec2QueryHandler {
     private final Ec2VpnGatewayService vpnGateways;
     private final Ec2VpnHandler vpnHandler;
     private final Ec2FleetHandler fleetHandler;
+    private final Ec2VpcEncryptionControlService encryptionControls;
+    private final Ec2VpcEncryptionControlHandler encryptionControlHandler;
 
     @Inject
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -201,6 +203,7 @@ public class Ec2QueryHandler {
                            Ec2PrivateLinkService privateLinkService,
                            Ec2CustomerGatewayService customerGateways, Ec2VpnGatewayService vpnGateways,
                            Ec2VpnConnectionService vpnConnections, Ec2FleetService fleets,
+                           Ec2VpcEncryptionControlService encryptionControls,
                            ForwardedRequestAuthorizer forwardedRequests) {
         this.service = service;
         this.config = config;
@@ -220,9 +223,15 @@ public class Ec2QueryHandler {
                 : new Ec2VpnHandler(vpnGateways, vpnConnections, customerGateways, service);
         this.fleetHandler = new Ec2FleetHandler(fleets, service, forwardedRequests, regionResolver,
                 ISO_FMT::format);
+        this.encryptionControls = encryptionControls;
+        this.encryptionControlHandler = new Ec2VpcEncryptionControlHandler(encryptionControls, service,
+                ISO_FMT::format);
     }
 
-    /** For tests that end no fleet's instances: the fleets are kept in memory, and nothing decides who may end them. */
+    /**
+     * For tests that end no fleet's instances: the fleets and the VPC encryption controls are kept in memory, and
+     * nothing decides who may end a fleet's instances.
+     */
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
@@ -235,7 +244,10 @@ public class Ec2QueryHandler {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
                 regionResolver, clientVpnService, placementGroupService, privateLinkService, customerGateways,
                 vpnGateways, vpnConnections, new Ec2FleetService(AccountAwareStorageBackend.inMemory("000000000000"),
-                        service, regionResolver, Clock.systemUTC()), null);
+                        service, regionResolver, Clock.systemUTC()),
+                new Ec2VpcEncryptionControlService(AccountAwareStorageBackend.inMemory("000000000000"),
+                        AccountAwareStorageBackend.inMemory("000000000000"), service, regionResolver, null,
+                        Clock.systemUTC()), null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -559,6 +571,18 @@ public class Ec2QueryHandler {
                         parseTagsForResource(params, "customer-gateway", Set.of("customer-gateway")));
                 case "DescribeCustomerGateways" -> customerGatewayHandler.describe(params, region);
                 case "DeleteCustomerGateway" -> customerGatewayHandler.delete(params, region);
+                // VPC encryption controls
+                case "CreateVpcEncryptionControl" -> encryptionControlHandler.create(params, region,
+                        parseTagsForResource(params, Ec2ResourceType.VPC_ENCRYPTION_CONTROL.typeName(),
+                                Set.of(Ec2ResourceType.VPC_ENCRYPTION_CONTROL.typeName())));
+                case "DescribeVpcEncryptionControls" -> encryptionControlHandler.describe(params, region);
+                case "ModifyVpcEncryptionControl" -> encryptionControlHandler.modify(params, region);
+                case "DeleteVpcEncryptionControl" -> encryptionControlHandler.delete(params, region);
+                case "DescribeAccountVpcEncryptionControl" ->
+                        encryptionControlHandler.describeAccount(params, region);
+                case "ModifyAccountVpcEncryptionControl" -> encryptionControlHandler.modifyAccount(params, region);
+                case "GetVpcResourcesBlockingEncryptionEnforcement" ->
+                        encryptionControlHandler.blockers(params, region);
 
                 // Route Tables
                 case "CreateRouteTable" -> handleCreateRouteTable(params, region);
@@ -2166,6 +2190,9 @@ public class Ec2QueryHandler {
             throw new AwsException("MissingParameter",
                     "Either 'cidrBlock' or 'ipv4IpamPoolId' should be provided.", 400);
         }
+        // AWS answers a dry run even with a value it refuses otherwise.
+        Ec2VpcEncryptionControlService.Settings encryption = dryRun(p) ? null
+                : Ec2VpcEncryptionControlHandler.ofNewVpc(p);
         Vpc vpc;
         if (ipv4.ofPool() || ipv6.ofPool()) {
             checkDryRun(p);
@@ -2175,10 +2202,12 @@ public class Ec2QueryHandler {
                     p.getFirst("InstanceTenancy"), Boolean.parseBoolean(p.getFirst("DryRun")));
         }
         applyResourceTags(vpcTags, region, vpc.getVpcId());
+        encryptionControls.startVpc(region, vpc.getVpcId(), encryption, vpcTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("vpc").raw(vpcXml(vpc)).end("vpc")
+                .start("vpc").raw(vpcXml(vpc)).raw(encryptionControlHandler.ofVpcXml(region, vpc.getVpcId()))
+                .end("vpc")
                 .end("CreateVpcResponse");
         return xmlResponse(xml.build());
     }
@@ -2204,7 +2233,8 @@ public class Ec2QueryHandler {
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("vpcSet");
         for (Vpc vpc : vpcs) {
-            xml.start("item").raw(vpcXml(vpc)).end("item");
+            xml.start("item").raw(vpcXml(vpc)).raw(encryptionControlHandler.ofVpcXml(region, vpc.getVpcId()))
+                    .end("item");
         }
         xml.end("vpcSet").end("DescribeVpcsResponse");
         return xmlResponse(xml.build());

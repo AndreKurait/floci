@@ -26,6 +26,7 @@ public enum Ec2ResourceType implements ArnResourcePrefix {
     KEY_PAIR("key-pair/"),
     ELASTIC_IP("elastic-ip/"),
     VPC_ENDPOINT("vpc-endpoint/"),
+    VPC_ENCRYPTION_CONTROL("vpc-encryption-control/"),
     VPC("vpc/"),
     ROUTE_TABLE("route-table/"),
     INTERNET_GATEWAY("internet-gateway/"),

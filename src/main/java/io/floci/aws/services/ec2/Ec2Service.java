@@ -118,6 +118,7 @@ import io.floci.aws.services.ec2.model.VolumeListResult;
 import io.floci.aws.services.ec2.model.VolumeModification;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
+import io.floci.aws.services.ec2.model.VpcEncryptionExclusion;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointDnsEntry;
 import io.floci.aws.services.ec2.model.VpcEndpointDnsOptions;
@@ -13100,6 +13101,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             deleteVpcDefaultResources(region, vpcId);
             vpcs.delete(key(region, vpcId));
             removeTags(region, vpcId);
+            if (vpcDependencyProviders != null) {
+                vpcDependencyProviders.forEach(provider -> provider.vpcDeleted(region, vpcId));
+            }
         }
         // A router holds an endpoint on the network, which Docker would refuse to remove.
         removePeeringRoutersOf(callerAccountId(), region, vpcId);
@@ -13107,6 +13111,43 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (vpcNetworkManager != null) {
             vpcNetworkManager.deleteVpcNetwork(callerAccountId(), region, vpcId);
         }
+    }
+
+    /** The caller's EC2 resources in the VPC, its peering connections aside, whose traffic may be unencrypted. */
+    List<VpcEncryptionBlocker> encryptionBlockers(String region, String vpcId) {
+        List<VpcEncryptionBlocker> blockers = new ArrayList<>();
+        describeInternetGateways(region, List.of(), Map.of("attachment.vpc-id", List.of(vpcId)))
+                .forEach(gateway -> blockers.add(new VpcEncryptionBlocker(gateway.getInternetGatewayId(),
+                        Ec2ResourceType.INTERNET_GATEWAY.typeName(), "Internet gateway attached to the VPC",
+                        VpcEncryptionExclusion.INTERNET_GATEWAY)));
+        describeEgressOnlyInternetGateways(region, List.of(), Map.of()).stream()
+                .filter(gateway -> gateway.getAttachments().stream()
+                        .anyMatch(attachment -> vpcId.equals(attachment.getVpcId())))
+                .forEach(gateway -> blockers.add(new VpcEncryptionBlocker(gateway.getEgressOnlyInternetGatewayId(),
+                        "egress-only-internet-gateway", "Egress-only internet gateway of the VPC",
+                        VpcEncryptionExclusion.EGRESS_ONLY_INTERNET_GATEWAY)));
+        describeNatGateways(region, List.of(), Map.of("vpc-id", List.of(vpcId),
+                "state", List.of("pending", "available")))
+                .forEach(gateway -> blockers.add(new VpcEncryptionBlocker(gateway.getNatGatewayId(),
+                        Ec2ResourceType.NAT_GATEWAY.typeName(), "NAT gateway in the VPC",
+                        VpcEncryptionExclusion.NAT_GATEWAY)));
+        describeVpcEndpoints(region, List.of(), Map.of("vpc-id", List.of(vpcId),
+                "vpc-endpoint-type", List.of("GatewayLoadBalancer")))
+                .forEach(endpoint -> blockers.add(new VpcEncryptionBlocker(endpoint.getVpcEndpointId(),
+                        Ec2ResourceType.VPC_ENDPOINT.typeName(), "Gateway Load Balancer endpoint in the VPC", null)));
+        describeInstances(region, List.of(), Map.of("vpc-id", List.of(vpcId))).stream()
+                .flatMap(reservation -> reservation.getInstances().stream())
+                .filter(instance -> !"terminated".equals(instance.getState().getName())
+                        && !encryptsInTransit(instance.getInstanceType()))
+                .forEach(instance -> blockers.add(new VpcEncryptionBlocker(instance.getInstanceId(),
+                        Ec2ResourceType.INSTANCE.typeName(), "Instance of type " + instance.getInstanceType()
+                                + ", which does not encrypt traffic between instances", null)));
+        return blockers;
+    }
+
+    /** Whether the instance type encrypts traffic between instances; one the catalog does not know counts as one. */
+    private boolean encryptsInTransit(String instanceType) {
+        return instanceTypeCatalog.find(instanceType).map(type -> type.encryptionInTransitSupported).orElse(true);
     }
 
     /**

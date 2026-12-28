@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -51,5 +52,14 @@ public interface VpcDependencyProvider {
     /** The same for IPv6 addresses, of all subnets. */
     default Set<String> ipv6Addresses(String region) {
         return Set.of();
+    }
+
+    /** What the service has in the VPC that keeps it from enforcing encryption in transit. */
+    default List<VpcEncryptionBlocker> encryptionBlockers(String region, String vpcId) {
+        return List.of();
+    }
+
+    /** Called with the lock held once the VPC is deleted, for a service whose resources go with their VPC. */
+    default void vpcDeleted(String region, String vpcId) {
     }
 }
