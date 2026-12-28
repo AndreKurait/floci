@@ -4380,6 +4380,8 @@ class Ec2ContainerManagerTest {
 
         harness.manager.start(instance);
         verify(harness.dockerClient, timeout(5000)).startContainerCmd(TEST_CONTAINER_ID);
+        // A reboot asked for while the instance is still pending does nothing.
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
         harness.manager.reboot(instance);
         verify(harness.dockerClient, timeout(5000)).restartContainerCmd(TEST_CONTAINER_ID);
 
