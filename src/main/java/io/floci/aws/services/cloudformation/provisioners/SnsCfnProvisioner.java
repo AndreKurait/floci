@@ -1161,6 +1161,11 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         throw firstFailure;
     }
 
+    @Override
+    public String takeoverRecord() {
+        return POLICY_TAKEOVER_ATTR;
+    }
+
     /** Puts {@code taken} back on the topic while it still holds the policy the create wrote, true when it did. */
     private boolean restorePolicyOfAnotherResource(String topicArn, JsonNode taken, String region) {
         String held = currentTopicPolicy(topicArn, region);

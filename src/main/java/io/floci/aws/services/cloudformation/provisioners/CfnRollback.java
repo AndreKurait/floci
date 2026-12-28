@@ -425,6 +425,9 @@ public final class CfnRollback {
      */
     public static final String MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR = "__FlociManagedPolicyUpdateSnapshot";
 
+    /** On a {@code DELETE_FAILED} resource that a failed update added: only its delete is left to do. */
+    public static final String UNDELETED_CREATE_ATTR = "__FlociUndeletedCreate";
+
     /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
      * create or update that completed, or a Cloud Control create that succeeded. A delete after

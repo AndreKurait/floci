@@ -1957,9 +1957,9 @@ public class CloudFormationService implements ResourceProvider {
                     changedConditions.add(name);
                 }
             });
-            // One whose create failed is deleted and created again.
+            // One whose create failed or was rolled back is deleted and created again.
             Set<String> deployedIds = stack.resourcesSnapshot().values().stream()
-                    .filter(resource -> !"CREATE_FAILED".equals(resource.getStatus()))
+                    .filter(resource -> !isUndoneCreate(resource))
                     .map(StackResource::getLogicalId).collect(Collectors.toSet());
 
             // A resource is modified when what CloudFormation compares of it differs (see
@@ -5107,6 +5107,11 @@ public class CloudFormationService implements ResourceProvider {
                     JsonNode props = engine.omitNoValue(resDef.path("Properties"));
 
                     StackResource resource = stack.getResources().get(logicalId);
+                    if (isUndeletedCreate(resource)) {
+                        // What a rollback could not delete is not updated: the resource is made anew.
+                        stack.getUndeletedResources().add(resource);
+                        resource = null;
+                    }
                     StackResource previousResource = resource;
                     String priorId = previousResource != null ? previousResource.getPhysicalId() : null;
                     Map<String, String> priorAttrs = new HashMap<>();
@@ -5592,6 +5597,7 @@ public class CloudFormationService implements ResourceProvider {
             persistStack(stack);
         } else if (rollingBack || hasReplacementUpdates(stack)
                 || hasRemovedOrConditionFalseResources(stack, resources, conditions)
+                || !stack.getUndeletedResources().isEmpty()
                 || stack.resourcesSnapshot().values().stream().anyMatch(this::isUpdatedNestedStack)) {
             reportUpdateCleanup(stack, null);
         }
@@ -5614,6 +5620,7 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         cleanupFailures.addAll(displacedFailures);
+        cleanupFailures.addAll(deleteUndeleted(stack, region));
         if (rollingBack) {
             commitCreates(stack, region);
         }
@@ -6666,7 +6673,7 @@ public class CloudFormationService implements ResourceProvider {
         JsonNode previous = parsePreviousTemplate(stack, deployedTemplateBody(stack, previousState.templateBody()));
         Map<String, Boolean> deployed = new LinkedHashMap<>();
         for (StackResource resource : stack.resourcesSnapshot().values()) {
-            if (!"CREATE_FAILED".equals(resource.getStatus())) {
+            if (!isUndoneCreate(resource)) {
                 deployed.put(resource.getLogicalId(), reached.contains(resource.getLogicalId()));
             }
         }
@@ -6726,28 +6733,57 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Deletes what a failed create left: "Resources without a last known stable state will be deleted upon the next
      * stack operation" (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html).
+     * So does what a rollback could not delete, which holds up no update when it stays again.
      */
     private void deleteFailedCreates(Stack stack, String region) {
         List<StackResource> failed = resourcesInCreationOrder(stack, region);
-        failed.removeIf(resource -> !"CREATE_FAILED".equals(resource.getStatus()));
+        failed.removeIf(resource -> !isUndoneCreate(resource));
         putDependentsFirst(failed);
         for (StackResource resource : failed) {
-            if (resource.getPhysicalId() != null && isDeletableOnStackDelete(resource)) {
-                // Asked before a takeover is undone, too: the caller need not be the one whose create failed.
-                Optional<String> refused = retainsResource(resource, true) ? Optional.empty()
-                        : dispatcher.deleteRefusal(resource, region);
-                String failure = refused.isPresent() ? refused.get() : undoCreate(stack, resource, region);
-                if (failure != null) {
-                    addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(), resource.getResourceType(),
-                            "DELETE_FAILED", failure);
-                    // A rollback leaves behind what it may not delete, like that of an update that was not kept.
-                    if (!isRollingBack(stack)) {
-                        throw new IllegalStateException(failure);
-                    }
-                }
+            if (deleteFailedCreate(stack, resource, region)) {
+                stack.getResources().remove(resource.getLogicalId());
             }
-            stack.getResources().remove(resource.getLogicalId());
         }
+        deleteUndeleted(stack, region);
+    }
+
+    /** Tries once to delete what a rollback could not, where the stack has no place for that any more. */
+    private List<UpdateCleanupFailure> deleteUndeleted(Stack stack, String region) {
+        List<StackResource> undeleted = stack.undeletedResourcesSnapshot();
+        putDependentsFirst(undeleted);
+        List<UpdateCleanupFailure> failures = new ArrayList<>();
+        for (StackResource resource : undeleted) {
+            if (deleteFailedCreate(stack, resource, region)) {
+                stack.getUndeletedResources().remove(resource);
+            } else {
+                failures.add(new UpdateCleanupFailure(resource.getLogicalId(), resource.getPhysicalId(),
+                        resource.getStatusReason()));
+            }
+        }
+        return failures;
+    }
+
+    /** @return whether nothing of the resource is left, or its {@code DeletionPolicy} keeps that */
+    private boolean deleteFailedCreate(Stack stack, StackResource resource, String region) {
+        if (resource.getPhysicalId() == null || !isDeletableOnStackDelete(resource)
+                || skipHeldResource(stack, resource)) {
+            return true;
+        }
+        // Asked before a takeover is undone, too: the caller need not be the one whose create failed.
+        Optional<String> refused = retainsResource(resource, true) ? Optional.empty()
+                : dispatcher.deleteRefusal(resource, region);
+        String failure = refused.isPresent() ? refused.get() : undoCreate(stack, resource, region);
+        if (failure == null) {
+            return true;
+        }
+        addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(), resource.getResourceType(),
+                "DELETE_FAILED", failure);
+        // A rollback leaves behind what it may not delete, like that of an update that was not kept.
+        if (!isRollingBack(stack) && !isUndeletedCreate(resource)) {
+            throw new IllegalStateException(failure);
+        }
+        leaveUndeleted(stack, resource, failure, region);
+        return false;
     }
 
     /** What commits the update of a nested stack, and what its rollback needs. */
@@ -6895,7 +6931,8 @@ public class CloudFormationService implements ResourceProvider {
         // balancer is moved back before the subnet the update moved it onto is deleted.
         List<String> walkOrder = new ArrayList<>(attemptedResourceIds);
         Collections.reverse(walkOrder);
-        List<String> failures = new ArrayList<>();
+        Set<String> failed = new HashSet<>();
+        Map<String, String> undeleted = new LinkedHashMap<>();
         for (String attemptedId : walkOrder) {
             StackResource resource = stack.getResources().get(attemptedId);
             if (resource == null) {
@@ -6903,10 +6940,10 @@ public class CloudFormationService implements ResourceProvider {
             }
             try {
                 StackResource previous = previousResources.get(resource.getLogicalId());
-                if (previous == null) {
+                if (previous == null || isUndeletedCreate(previous)) {
                     boolean rollbackOwned = "true".equals(resource.getAttributes().get(
                             CfnRollback.ROLLBACK_OWNED_ATTR));
-                    String kept = null;
+                    Leftover kept = null;
                     if (resource.getPhysicalId() != null || rollbackOwned) {
                         addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                                 resource.getResourceType(), "DELETE_IN_PROGRESS",
@@ -6915,18 +6952,18 @@ public class CloudFormationService implements ResourceProvider {
                     }
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), kept == null ? "DELETE_COMPLETE" : "DELETE_FAILED",
-                            kept == null ? "Resource creation cancelled during update rollback" : kept);
-                    stack.getResources().remove(attemptedId);
+                            kept == null ? "Resource creation cancelled during update rollback" : kept.reason());
+                    if (kept != null && kept.owed()) {
+                        undeleted.put(attemptedId, kept.reason());
+                        continue;
+                    }
+                    removeAdded(stack, attemptedId);
                     rolledBack(stack, attemptedId);
                 } else if (resource.getAttributes().containsKey(
                         CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
-                    String reason = resource.getAttributes().remove(
-                            CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-                    failures.add(resource.getLogicalId());
-                    resource.setStatus("UPDATE_FAILED");
-                    resource.setStatusReason(reason);
-                    addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
-                            resource.getResourceType(), "UPDATE_FAILED", reason);
+                    failed.add(attemptedId);
+                    leaveUpdateFailed(stack, resource, resource.getAttributes().remove(
+                            CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
                 } else if (putBack(stack, resource, previous, region, deployment, continuation)) {
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "UPDATE_COMPLETE",
@@ -6934,48 +6971,96 @@ public class CloudFormationService implements ResourceProvider {
                     rolledBack(stack, attemptedId);
                 } else if (resource.getStatus() != null
                         && resource.getStatus().startsWith("UPDATE_")) {
-                    String reason = failureReason.apply(resource);
-                    failures.add(resource.getLogicalId());
-                    resource.setStatus("UPDATE_FAILED");
-                    resource.setStatusReason(reason);
-                    addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
-                            resource.getResourceType(), "UPDATE_FAILED", reason);
+                    failed.add(attemptedId);
+                    leaveUpdateFailed(stack, resource, failureReason.apply(resource));
                 }
             } catch (Exception e) {
-                failures.add(resource.getLogicalId());
-                resource.setStatus("UPDATE_FAILED");
-                resource.setStatusReason(e.getMessage());
-                addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
-                        resource.getResourceType(), "UPDATE_FAILED", e.getMessage());
+                failed.add(attemptedId);
+                leaveUpdateFailed(stack, resource, e.getMessage());
                 LOG.errorv("Could not roll back resource {0}: {1}",
                         resource.getLogicalId(), e.getMessage());
             }
         }
-        // Back to update order, as the ids are stored on the stack.
-        Collections.reverse(failures);
+        boolean othersAreBack = failed.isEmpty();
+        undeleted.forEach((logicalId, reason) -> {
+            StackResource resource = stack.getResources().get(logicalId);
+            if (othersAreBack) {
+                leaveUndeleted(stack, resource, reason, region);
+                rolledBack(stack, logicalId);
+            } else {
+                // One that is not back can use it, so a continued rollback deletes it after that one.
+                failed.add(logicalId);
+                leaveUpdateFailed(stack, resource, reason);
+            }
+        });
+        // In update order, as the ids are stored on the stack.
+        List<String> failures = new ArrayList<>(attemptedResourceIds);
+        failures.retainAll(failed);
         return failures;
+    }
+
+    /** Takes a new resource that is gone off the stack. What still is to be deleted has its logical ID again then. */
+    private static void removeAdded(Stack stack, String logicalId) {
+        stack.getResources().remove(logicalId);
+        stack.undeletedResourcesSnapshot().stream().filter(left -> logicalId.equals(left.getLogicalId())).findFirst()
+                .ifPresent(left -> {
+                    stack.getResources().put(logicalId, left);
+                    stack.getUndeletedResources().remove(left);
+                });
+    }
+
+    private void leaveUpdateFailed(Stack stack, StackResource resource, String reason) {
+        resource.setStatus("UPDATE_FAILED");
+        resource.setStatusReason(reason);
+        addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(), resource.getResourceType(),
+                "UPDATE_FAILED", reason);
+    }
+
+    /** Keeps a new resource that a rollback could not delete, for the next update or the delete of the stack to. */
+    private void leaveUndeleted(Stack stack, StackResource resource, String reason, String region) {
+        resource.setStatus("DELETE_FAILED");
+        resource.setStatusReason(reason);
+        resource.getAttributes().put(CfnRollback.UNDELETED_CREATE_ATTR, "true");
+        dispatcher.recordIdentity(resource, region, ownerAccount(stack));
+    }
+
+    /** Whether the stack has the resource only to delete it. */
+    private static boolean isUndoneCreate(StackResource resource) {
+        return "CREATE_FAILED".equals(resource.getStatus()) || isUndeletedCreate(resource);
+    }
+
+    private static boolean isUndeletedCreate(StackResource resource) {
+        return resource != null && "DELETE_FAILED".equals(resource.getStatus())
+                && resource.getAttributes().containsKey(CfnRollback.UNDELETED_CREATE_ATTR);
+    }
+
+    /** Why a new resource stays, and whether the stack still owes its delete. */
+    private record Leftover(String reason, boolean owed) {
     }
 
     /**
      * Deletes a resource that the failed update had added. CloudFormation deletes these in
-     * UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS, with the stack already rolled back, so one that is not allowed to
-     * go stays behind and fails nothing, and neither does a custom resource whose handler does not delete it.
+     * UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS, with the stack already rolled back, so one that is not deleted
+     * fails nothing. A custom resource is done with once its handler was told. What the create wrote over is not new,
+     * so the rollback fails where that is not back.
      *
      * @return why the resource stays, or null when it is gone
      */
-    private String deleteAdded(Stack stack, StackResource resource, String region) throws Exception {
+    private Leftover deleteAdded(Stack stack, StackResource resource, String region) throws Exception {
+        String accountId = ownerAccount(stack);
         Optional<String> refused = dispatcher.deleteRefusal(resource, region);
-        if (refused.isPresent()) {
-            return refused.get();
-        }
         try {
-            deleteResourcePhysically(stack, resource, region, ownerAccount(stack), true);
-            return null;
-        } catch (AwsException | IllegalStateException failure) {
-            if (staysByItsHandler(resource, region, ownerAccount(stack))) {
-                return failure.getMessage();
+            if (refused.isPresent()) {
+                throw new AwsException("AccessDenied", refused.get(), 403);
             }
-            throw failure;
+            deleteResourcePhysically(stack, resource, region, accountId, true);
+            return null;
+        } catch (RuntimeException failure) {
+            if (resource.getPhysicalId() == null || tookOver(resource, region, accountId)) {
+                throw failure;
+            }
+            return new Leftover(Objects.requireNonNullElse(failure.getMessage(), failure.getClass().getSimpleName()),
+                    refused.isPresent() || !staysByItsHandler(resource, region, accountId));
         }
     }
 
@@ -6988,10 +7073,21 @@ public class CloudFormationService implements ResourceProvider {
         if (!STACK_TYPE.equals(resource.getResourceType())) {
             return dispatcher.isCustomResourceType(resource.getResourceType());
         }
-        Stack child = resolveStack(resource.getPhysicalId(), region, accountId);
-        List<StackResource> kept = child == null ? List.of() : child.resourcesSnapshot().values().stream()
-                .filter(each -> "DELETE_FAILED".equals(each.getStatus())).toList();
+        List<StackResource> kept = undeletedIn(resource, region, accountId);
         return !kept.isEmpty() && kept.stream().allMatch(each -> staysByItsHandler(each, region, accountId));
+    }
+
+    /** Whether the create of a resource, or one in a stack nested in it, wrote over something that is not back. */
+    private boolean tookOver(StackResource resource, String region, String accountId) {
+        return STACK_TYPE.equals(resource.getResourceType())
+                ? undeletedIn(resource, region, accountId).stream().anyMatch(each -> tookOver(each, region, accountId))
+                : dispatcher.tookOver(resource);
+    }
+
+    private List<StackResource> undeletedIn(StackResource nestedStack, String region, String accountId) {
+        Stack child = resolveStack(nestedStack.getPhysicalId(), region, accountId);
+        return child == null ? List.of() : child.resourcesSnapshot().values().stream()
+                .filter(each -> "DELETE_FAILED".equals(each.getStatus())).toList();
     }
 
     /** Undoes what the update did to the resource, and answers false where nothing can. */
@@ -8065,6 +8161,7 @@ public class CloudFormationService implements ResourceProvider {
         try {
             recoverResourceOwnership(stack, region, accountId, true, Set.copyOf(retainResources));
             List<StackResource> resources = resourcesInCreationOrder(stack, region);
+            resources.addAll(stack.undeletedResourcesSnapshot());
             putDependentsFirst(resources);
 
             List<String> failedResources = new ArrayList<>();
@@ -8092,7 +8189,8 @@ public class CloudFormationService implements ResourceProvider {
                 addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                         resource.getResourceType(), "DELETE_IN_PROGRESS", null);
                 try {
-                    if (skipReplacedResource(stack, resource, region, accountId)) {
+                    if (skipHeldResource(stack, resource)
+                            || skipReplacedResource(stack, resource, region, accountId)) {
                         continue;
                     }
                     if (undoesCreates) {
@@ -8231,6 +8329,19 @@ public class CloudFormationService implements ResourceProvider {
     private boolean skipTakenOverResource(Stack stack, StackResource resource) {
         return leftInPlace(stack, resource, dispatcher.takenOverBy(resource, stack)
                 .map(logicalId -> "The resource " + logicalId + " of this stack holds it now."));
+    }
+
+    /**
+     * Leaves alone what a rollback could not delete and another resource of the stack holds since: one that was made
+     * under the same name after that, by a create that takes what is there.
+     *
+     * @return {@code true} when the entity was left in place
+     */
+    private boolean skipHeldResource(Stack stack, StackResource resource) {
+        return isUndeletedCreate(resource) && leftInPlace(stack, resource, stack.resourcesSnapshot().values().stream()
+                .filter(peer -> peer != resource && !isUndoneCreate(peer) && !"DELETE_COMPLETE".equals(peer.getStatus())
+                        && dispatcher.isSameEntity(peer, resource)).findFirst()
+                .map(peer -> "The resource " + peer.getLogicalId() + " of this stack holds it now."));
     }
 
     /** Reports {@code resource} as {@code DELETE_SKIPPED} for {@code reason}, or does nothing without one. */

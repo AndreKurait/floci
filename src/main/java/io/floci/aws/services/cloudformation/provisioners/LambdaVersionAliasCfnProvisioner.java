@@ -131,6 +131,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
+    public String takeoverRecord() {
+        return FOUND_ATTR;
+    }
+
+    @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         // The update committed, so what an in-place change snapshotted for a rollback is spent. clearUpdate runs
         // only after a replacement, and a snapshot left here would be put back by the rollback of a later update.

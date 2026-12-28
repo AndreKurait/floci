@@ -544,6 +544,19 @@ public final class CfnHandlerAccess {
         }
     }
 
+    /**
+     * Whether what {@link #keep} kept leaves open that two resources of a type and physical ID are one entity. An ARN
+     * can name what a name does, so one beside a name tells nothing.
+     */
+    public static boolean mayNameOneEntity(StackResource one, StackResource other) {
+        JsonNode second = kept(other.getAttributes());
+        return kept(one.getAttributes()).properties().stream().allMatch(property -> {
+            String value = property.getValue().asString("");
+            String others = second.path(property.getKey()).asString(value);
+            return value.equals(others) || AwsArnUtils.isArn(value) != AwsArnUtils.isArn(others);
+        });
+    }
+
     private static String service(String action) {
         return action.substring(0, action.indexOf(':'));
     }

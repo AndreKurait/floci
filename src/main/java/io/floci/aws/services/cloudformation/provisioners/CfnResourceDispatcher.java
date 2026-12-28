@@ -817,6 +817,20 @@ public class CfnResourceDispatcher {
                         () -> owner.undoTakeover(resource, region))).isPresent();
     }
 
+    /** Whether the create of the resource wrote over what was there, which is not back yet. */
+    public boolean tookOver(StackResource resource) {
+        return registry.forType(resource.getResourceType())
+                .filter(owner -> resource.getAttributes().containsKey(owner.takeoverRecord())).isPresent();
+    }
+
+    /** Whether two resources of a stack name one entity; see {@link CfnResourceProvisioner#isSameEntity}. */
+    public boolean isSameEntity(StackResource one, StackResource other) {
+        return one.getResourceType().equals(other.getResourceType()) && one.getPhysicalId() != null
+                && one.getPhysicalId().equals(other.getPhysicalId())
+                && !isStub(one.getPhysicalId(), one.getAttributes())
+                && registry.forType(one.getResourceType()).filter(owner -> owner.isSameEntity(one, other)).isPresent();
+    }
+
     /** Whether another resource of {@code stack} still declares what {@code resource} made, so its delete keeps it. */
     public boolean isDeclaredElsewhere(StackResource resource, String region, Stack stack) {
         return registry.forType(resource.getResourceType())

@@ -3550,7 +3550,8 @@ of another account also has to allow it in its own policy. Without the permissio
 - The rollback of a refused update sends nothing either. An update that did reach the handler and may not be undone
   leaves the stack `UPDATE_ROLLBACK_FAILED`, and `ContinueUpdateRollback` sends the undo once it is allowed.
 - A refused delete leaves the resource and the stack `DELETE_FAILED`. The delete of an id that an update or a rollback
-  replaced, or of a resource that a failed update had added, is reported as `DELETE_FAILED` and fails neither.
+  replaced, or of a resource that a failed update had added, is reported as `DELETE_FAILED` and fails neither. The added
+  resource [stays in the stack](#failed-update-rollbacks), and gets its `Delete` once that is allowed.
 
 The role `cdk bootstrap` makes for CloudFormation
 [has the `AdministratorAccess` policy](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-customizing.html) unless
@@ -3775,6 +3776,15 @@ a failed delete leads to. The rollback still fails where the replacement keeps s
 that takes the place of the one attached before, a schedule moved to another group, or a policy written over one that
 another function or bucket had.
 
+The same goes for a resource that the failed update had added. When everything else is back, one that the rollback
+cannot delete does not fail it: it stays in the stack as `DELETE_FAILED` with the reason. The next update deletes it
+before anything else, and tries once more in its cleanup, and the delete of the stack deletes it, too. An update whose
+template names it again creates it anew, and `DescribeStackResources` then lists the new resource. The stack still
+deletes the old one, unless the new one took over the same entity. Two cases still fail the rollback, with the resource
+`UPDATE_FAILED` for `ContinueUpdateRollback` to delete: another resource is not back either, as that one may use it, and
+the resource wrote over something that is not as it was, such as the policy of a bucket. A custom resource whose handler
+was sent the `Delete` and failed it leaves the stack, and is not sent another.
+
 The rollback of a resource changed in place gives it back what it held before the update. That includes what was
 changed outside the stack before, and for some types more than the template says:
 
@@ -3954,7 +3964,8 @@ statuses:
 - `CREATE_COMPLETE`, `UPDATE_COMPLETE`
 - `UPDATE_FAILED`, which a failed update rollback leaves on the resources it could not restore, so
   deleting a stack in `UPDATE_ROLLBACK_FAILED` removes them
-- `DELETE_FAILED`, which a retried `DeleteStack` attempts again
+- `DELETE_FAILED`, which a retried `DeleteStack` attempts again, and which a rollback leaves on a resource that the
+  failed update had added and that it could not delete
 - `CREATE_FAILED`, only when the stack created the backing entity, since a failed create can name
   an entity that existed before and belongs to someone else
 

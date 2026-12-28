@@ -1404,6 +1404,11 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         return putBackPolicyOfAnotherResource(resource, resource.getPhysicalId());
     }
 
+    @Override
+    public String takeoverRecord() {
+        return POLICY_TAKEOVER_ATTR;
+    }
+
     /**
      * As {@link #undoTakeover}, for the bucket {@code bucketName} that the write took over. That is not the bucket the
      * resource names once an update that moved the resource to it is rolled back. A record of another bucket is not
