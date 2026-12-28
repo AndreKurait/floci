@@ -68,6 +68,27 @@ class RdsDataResourceResolverTest {
     }
 
     @Test
+    void aDatabaseThatIsBeingDeletedTakesNoStatement() {
+        RdsService rdsService = mock(RdsService.class);
+        DbCluster cluster = new DbCluster();
+        cluster.setDbClusterArn("arn:aws:rds:us-east-1:000000000000:cluster:ending");
+        cluster.setStatus(DbInstanceStatus.DELETING);
+        cluster.setContainerHost("127.0.0.1");
+        cluster.setContainerPort(3306);
+        when(rdsService.getDbCluster("ending", "us-east-1")).thenReturn(cluster);
+        DbInstance instance = new DbInstance();
+        instance.setDbInstanceArn("arn:aws:rds:us-east-1:000000000000:db:ending");
+        instance.setStatus(DbInstanceStatus.DELETING);
+        when(rdsService.getDbInstance("ending", "us-east-1")).thenReturn(instance);
+
+        for (String arn : List.of(cluster.getDbClusterArn(), instance.getDbInstanceArn())) {
+            assertEquals("DatabaseUnavailableException", assertThrows(AwsException.class,
+                    () -> new RdsDataResourceResolver(rdsService).resolve(arn)).getErrorCode());
+        }
+        verify(rdsService, never()).ensureInstanceBackend(anyString(), anyString());
+    }
+
+    @Test
     void missingResourceUsesModeledDataApiBadRequestCode() {
         RdsService rdsService = mock(RdsService.class);
         when(rdsService.getDbCluster("missing", "us-east-1"))

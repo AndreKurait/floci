@@ -3199,12 +3199,21 @@ class RdsServiceTest {
         assertEquals(List.of("writer", "reader"), service.getDbCluster("ending").getDbClusterMembers());
 
         IllegalStateException failure = new IllegalStateException("the disk is full");
-        doThrow(failure).doCallRealMethod().when(instances).delete("us-east-1::writer");
+        doThrow(failure).doCallRealMethod().when(instances).delete("us-east-1::reader");
+        DbCluster cluster = service.getDbCluster("ending");
+        DbInstance writer = service.getDbInstance("writer");
+        clearInvocations(proxyManager);
         assertSame(failure, assertThrows(IllegalStateException.class, delete));
+
+        // Nobody writes to what is left, as the snapshot that the next delete keeps has none of it.
+        verify(proxyManager).stopProxy("rds-resource:" + cluster.getDbClusterArn());
+        verify(proxyManager).stopProxy("rds-resource:" + writer.getDbInstanceArn());
         assertEquals(DbInstanceStatus.DELETING, service.getDbCluster("ending").getStatus());
-        assertThrows(AwsException.class, () -> service.getDbInstance("reader"));
+        assertEquals(DbInstanceStatus.DELETING, service.getDbInstance("writer").getStatus());
 
         assertDoesNotThrow(delete);
+
+        assertThrows(AwsException.class, () -> service.getDbInstance("reader"));
 
         assertThrows(AwsException.class, () -> service.getDbInstance("writer"));
         assertThrows(AwsException.class, () -> service.getDbCluster("ending"));

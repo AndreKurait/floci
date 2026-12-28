@@ -8318,7 +8318,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBCluster.html), and whatever keeps one of
      * the instances from being deleted by itself.
      */
-    private void requireDeletableWithInstances(DbCluster cluster, String region) {
+    private void requireDeletableWithInstances(DbCluster cluster) {
         String id = cluster.getDbClusterIdentifier();
         if (!isAuroraEngine(engineName(cluster))) {
             throw new AwsException("InvalidParameterCombination", "DeleteDBInstances is supported for Aurora DB "
@@ -8340,7 +8340,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + id + " is the source of a read "
                     + "replica DB cluster and cannot be deleted with its DB instances.", 400);
         }
-        for (DbInstance member : instancesOf(cluster, region)) {
+        for (DbInstance member : membersOf(cluster)) {
             // One this cluster's own delete began to delete before it failed is taken up again.
             if (member.getStatus() == DbInstanceStatus.DELETING && cluster.getStatus() != DbInstanceStatus.DELETING) {
                 throw new AwsException("InvalidDBInstanceState",
@@ -8350,20 +8350,33 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /**
+     * Has a cluster and all its DB instances deleting and out of reach of clients before the first instance goes. When
+     * one then cannot be deleted, nothing is written that the final snapshot does not have, and a delete sent again
+     * goes on with what is left.
+     */
+    private void closeForDelete(DbCluster cluster, String region) {
+        String accountId = currentAccountId();
+        cluster.setStatus(DbInstanceStatus.DELETING);
+        putClusterForScope(accountId, region, cluster.getDbClusterIdentifier(), cluster);
+        List<DbInstance> members = membersOf(cluster);
+        for (DbInstance member : members) {
+            member.setStatus(DbInstanceStatus.DELETING);
+            putInstanceForScope(accountId, region, member.getDbInstanceIdentifier(), member);
+        }
+        if (!config.services().rds().mock() || cluster.isBackendCleanupRequired()) {
+            stopClusterRelays(cluster, members);
+        }
+    }
+
     /** Deletes the DB instances of a cluster, the writer last, so that no reader is promoted on the way. */
     private void deleteInstancesOf(DbCluster cluster, String region) {
         String writer = cluster.resolveWriterIdentifier();
-        List<DbInstance> members = new ArrayList<>(instancesOf(cluster, region));
+        List<DbInstance> members = new ArrayList<>(membersOf(cluster));
         members.sort(Comparator.comparing(member -> member.getDbInstanceIdentifier().equals(writer)));
         for (DbInstance member : members) {
             doDeleteDbInstance(member.getDbInstanceIdentifier(), region, true, null);
         }
-    }
-
-    private List<DbInstance> instancesOf(DbCluster cluster, String region) {
-        String accountId = currentAccountId();
-        return cluster.getDbClusterMembers().stream().map(member -> findInstanceForScope(accountId, region, member))
-                .filter(Objects::nonNull).toList();
     }
 
     private void requireDeletable(DbInstance instance) {
@@ -9746,7 +9759,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "DB cluster " + id + " still has DB instances.", 400);
         }
         if (hasInstances) {
-            requireDeletableWithInstances(cluster, effectiveRegion);
+            requireDeletableWithInstances(cluster);
         }
         if (isRegisteredProxyTarget(
                 "TRACKED_CLUSTER", id, regionResolver.regionOf(cluster.getDbClusterArn()))) {
@@ -9760,12 +9773,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Taken before the cluster changes, so a failed copy of its data leaves it as it was.
         DbClusterAutomatedBackup retained = deleteAutomatedBackups ? null
                 : retainedClusterBackupOf(cluster, effectiveRegion);
+        if (hasInstances) {
+            closeForDelete(cluster, effectiveRegion);
+        }
         if (finalSnapshotId != null) {
             cluster.setFinalSnapshotTaken(finalSnapshotId);
         }
         if (hasInstances) {
-            // Deleting from here on, so that a delete sent again after a failure goes on with what is left.
-            cluster.setStatus(DbInstanceStatus.DELETING);
             putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
             deleteInstancesOf(cluster, effectiveRegion);
         }
