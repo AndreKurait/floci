@@ -61,6 +61,25 @@ final class MovedTags {
         }
     }
 
+    /**
+     * The tags {@code props} has, where the update in flight changes them and an earlier one recorded what the stack
+     * gave: for {@link #keep}, before the update writes anything.
+     */
+    static Map<String, String> given(StackResource resource, JsonNode props, ProvisionContext ctx) {
+        return resource.getAttributes().containsKey(KEYS_ATTR) && !ctx.leavesTags(resource)
+                ? ctx.resolveTags(props, "Tags") : null;
+    }
+
+    /**
+     * Has the record name {@code given}, which may be null for no change: an update that made the resource anew gave it
+     * its tags then, and {@link #move} was not called. The record would still be that of the resource before.
+     */
+    static void keep(StackResource resource, Map<String, String> given) {
+        if (given != null) {
+            Ec2Tags.recordKeys(resource, KEYS_ATTR, given);
+        }
+    }
+
     private static void move(StackResource resource, JsonNode props, ProvisionContext ctx, String arn,
                              BiFunction<String, String, Calls> tagging, Calls calls, Map<String, String> held,
                              Set<String> owned) {

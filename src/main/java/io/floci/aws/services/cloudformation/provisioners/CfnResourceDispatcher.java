@@ -484,6 +484,7 @@ public class CfnResourceDispatcher {
         // After every check of what the stack's role or the caller may do: CloudFormation gives these, not they.
         Map<String, String> ownTags = CfnStackTags.own(resource.getResourceType(), ctx.stackOwnTags(resource));
         JsonNode given = CfnStackTags.merged(resource.getResourceType(), properties, ownTags, ctx.engine());
+        Map<String, String> tags = MovedTags.given(resource, given, ctx);
         try {
             SystemTags.during(ownTags.keySet(), () -> owner.provision(resource, given, ctx));
         } catch (RuntimeException e) {
@@ -505,6 +506,7 @@ public class CfnResourceDispatcher {
             throw e;
         }
         CfnHandlerAccess.keep(resource, told);
+        MovedTags.keep(resource, tags);
     }
 
     /**

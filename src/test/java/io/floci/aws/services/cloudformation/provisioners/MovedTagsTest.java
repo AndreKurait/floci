@@ -3,11 +3,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 
@@ -127,6 +130,58 @@ class MovedTagsTest {
                 held);
         assertTrue(MovedTags.restore(resource, this::tagging));
         assertEquals(FOUND, held);
+    }
+
+    /** The other one got its tags when it was made, so what the stack gave the first one says nothing about it. */
+    @ParameterizedTest
+    @ValueSource(strings = {ARN, "arn:aws:ecs:us-east-1:000000000000:task-definition/web:2"})
+    void aTagOfAResourceMadeAnewGoesWithTheTemplate(String madeAnew) {
+        StackResource first = ProvisionContexts.provisionUpdate(new Tagging(null), resource, AFTER,
+                changing(BEFORE, AFTER));
+        assertEquals(Map.of("kept", "1", "changed", "new", "added", "y", "outside", "z",
+                "aws:cloudformation:stack-name", "my-stack"), held);
+
+        JsonNode other = props("\"kept\": \"1\", \"later\": \"2\"");
+        StackResource second = ProvisionContexts.provisionUpdate(new Tagging(madeAnew), first, other,
+                changing(AFTER, other));
+        assertEquals(Map.of("kept", "1", "later", "2"), held);
+        held.put("added", "by hand");
+
+        JsonNode last = props("\"kept\": \"1\"");
+        ProvisionContexts.provisionUpdate(new Tagging(null), second, last,
+                ProvisionContexts.changing(TYPE, madeAnew, other, last));
+        assertEquals(Map.of("kept", "1", "added", "by hand"), held);
+    }
+
+    /** As the provisioners do: tags are part of making a resource, and are moved where there is one. */
+    private final class Tagging implements CfnResourceProvisioner {
+
+        private final String madeAnew;
+
+        private Tagging(String madeAnew) {
+            this.madeAnew = madeAnew;
+        }
+
+        @Override
+        public Set<String> resourceTypes() {
+            return Set.of(TYPE);
+        }
+
+        @Override
+        public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+            if (madeAnew == null) {
+                MovedTags.move(r, props, ctx, r.getPhysicalId(), (arn, region) -> tagging(ARN, region));
+                return;
+            }
+            r.setPhysicalId(madeAnew);
+            held.clear();
+            held.putAll(ctx.resolveTags(props, "Tags"));
+        }
+
+        @Override
+        public void delete(String resourceType, String physicalId, String region) {
+            throw new UnsupportedOperationException();
+        }
     }
 
     private MovedTags.Calls tagging(String arn, String region) {
