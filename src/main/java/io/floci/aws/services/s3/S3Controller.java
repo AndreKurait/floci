@@ -3894,7 +3894,7 @@ public class S3Controller {
         String sourceBucket = sourceObject.bucket();
         S3AccessPoint sourceAp = resolvedSource.sourceAccessPoint();
         withAccessPointRoute(sourceAp, () -> s3Service.requireExpectedBucketOwner(sourceBucket,
-                sourceObject.objectKey(), httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER)));
+                sourceObject.objectKey(), expectedSourceOwner(httpHeaders, uriInfo)));
         // The AWS SDK (and real S3) marshal the copy annotation directive as
         // x-amz-object-annotation-directive, which the API reference says a presigned URL may send as a query
         // parameter instead; the user guide also names x-amz-annotation-directive, so it is accepted too.
@@ -3998,6 +3998,12 @@ public class S3Controller {
         return eTag == null ? null : eTag.replace("\"", "");
     }
 
+    /** The account a copy expects its source bucket to belong to, sent as a header or in a presigned URL's query. */
+    private static String expectedSourceOwner(HttpHeaders httpHeaders, UriInfo uriInfo) {
+        return UrlEncodedTags.headerOrQuery(httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER),
+                ResteasyRequests.queryParameters(uriInfo), SOURCE_EXPECTED_BUCKET_OWNER);
+    }
+
     private Response handleUploadPartCopy(String copySource, String destBucket, String destKey,
                                           String uploadId, int partNumber, HttpHeaders httpHeaders,
                                           UriInfo uriInfo, S3Service.RequestAuthorization authorization) {
@@ -4006,7 +4012,7 @@ public class S3Controller {
         String sourceBucket = sourceObject.bucket();
         S3AccessPoint sourceAp = resolvedSource.sourceAccessPoint();
         withAccessPointRoute(sourceAp, () -> s3Service.requireExpectedBucketOwner(sourceBucket,
-                sourceObject.objectKey(), httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER)));
+                sourceObject.objectKey(), expectedSourceOwner(httpHeaders, uriInfo)));
         withAccessPointRoute(sourceAp,
                 () -> authorizeCopySourceRead(httpHeaders, uriInfo, "s3:UploadPartCopy", sourceObject, authorization));
         requireSameRegionThroughAccessPoint(sourceAp, sourceBucket, destBucket);

@@ -302,6 +302,7 @@ class SchedulerScheduleGroupCfnProvisionerTest {
         when(schedulerService.getScheduleGroup("my-group", "us-east-1"))
                 .thenReturn(group("my-group", Map.of("Old", "value", "Keep", "same")));
         StackResource r = resource("MyGroup");
+        TagFixtures.gave(r, "Old");
         ObjectNode props = mapper.createObjectNode().put("Name", "my-group");
         ObjectNode tag = mapper.createObjectNode().put("Key", "Keep").put("Value", "same");
         props.set("Tags", mapper.createArrayNode().add(tag));
@@ -310,7 +311,7 @@ class SchedulerScheduleGroupCfnProvisionerTest {
 
         verify(schedulerService).untagScheduleGroup(eq("my-group"), eq("us-east-1"),
                 argThat(keys -> keys.size() == 1 && keys.contains("Old")));
-        verify(schedulerService).tagScheduleGroup("my-group", "us-east-1", Map.of("Keep", "same"));
+        verify(schedulerService, never()).tagScheduleGroup(anyString(), anyString(), any());
     }
 
     @Test
@@ -320,6 +321,7 @@ class SchedulerScheduleGroupCfnProvisionerTest {
         when(schedulerService.getScheduleGroup("my-group", "us-east-1"))
                 .thenReturn(group("my-group", Map.of("Old", "value")));
         StackResource r = resource("MyGroup");
+        TagFixtures.gave(r, "Old");
         ObjectNode props = mapper.createObjectNode().put("Name", "my-group");
 
         provisioner.provision(r, props, ctx("my-group"));

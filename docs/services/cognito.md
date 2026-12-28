@@ -428,7 +428,7 @@ further divergences, both deliberate:
 |--------|-------------|
 | AdminCreateUser | Creates a user and sends the invitation, or with `MessageAction` `RESEND` gives an existing `FORCE_CHANGE_PASSWORD` user a new temporary password and sends the invitation again. See [AdminCreateUser invitations](#admincreateuser-invitations). Creating a user invokes the pre sign-up trigger with triggerSource `PreSignUp_AdminCreateUser`, the request's `ValidationData` and `ClientMetadata`, and `callerContext.clientId` `CLIENT_ID_NOT_APPLICABLE`. A trigger error refuses the user with `UserLambdaValidationException`, and its `autoConfirmUser`, `autoVerifyEmail` and `autoVerifyPhone` are ignored, as on AWS. |
 | AdminGetUser | Returns a user's stored attributes and status, and the MFA settings (`UserMFASettingList`, `PreferredMfaSetting`) once any is turned on. |
-| AdminListUserAuthEvents | Lists a user's recorded sign-in events, newest first, `MaxResults` 0 to 60 (0 or absent means 60) with an opaque `NextToken`. Requires threat protection as AWS does: a pool with `UserPoolTier` `PLUS` and `UserPoolAddOns.AdvancedSecurityMode` `AUDIT` or `ENFORCED`, otherwise `UserPoolAddOnNotEnabledException`. Floci stores `AdvancedSecurityMode` on any pool, and does not reject it on a non-`PLUS` pool at `CreateUserPool` or `UpdateUserPool`; such a pool just has no events. Only sign-ins made while the pool qualifies are recorded, for a user that exists, through `InitiateAuth` or `AdminInitiateAuth` with `USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH`, `ADMIN_NO_SRP_AUTH` or `USER_SRP_AUTH`. `CUSTOM_AUTH`, `USER_AUTH`, refresh, managed login, federated sign-in and passwordless sign-in record nothing. Every event has `EventType` `SignIn`. A wrong password (or SRP proof) is `Fail` with `Password` `Failure`. A right password that gets tokens at once is `Pass` with `Password` `Success`. A right password followed by a challenge (`NEW_PASSWORD_REQUIRED`, `SMS_MFA`, `EMAIL_OTP`, `SOFTWARE_TOKEN_MFA`, `SELECT_MFA_TYPE`, `MFA_SETUP`) is `InProgress`, and becomes `Pass` when the challenges end in tokens, with `Mfa` `Success` added when an MFA code was verified. A wrong MFA code leaves the event `InProgress`, as does an abandoned challenge. Floci does no risk evaluation and captures no device or location data, so `EventRisk` and `EventContextData` are never returned. `EventFeedback` (`FeedbackValue`, `Provider`, `FeedbackDate`) appears once `AdminUpdateAuthEventFeedback` has rated the event. `SignUp`, `ForgotPassword`, `PasswordChange` and `ResendCode` events are not recorded. Events are removed with the user (`AdminDeleteUser`, `DeleteUser`) or the pool. |
+| AdminListUserAuthEvents | Lists a user's recorded sign-in events, newest first, `MaxResults` 0 to 60 (0 or absent means 60) with an opaque `NextToken`. Requires threat protection as AWS does: a pool with `UserPoolTier` `PLUS` and `UserPoolAddOns.AdvancedSecurityMode` `AUDIT` or `ENFORCED`, otherwise `UserPoolAddOnNotEnabledException`. Floci stores `AdvancedSecurityMode` on any pool, and does not reject it on a non-`PLUS` pool at `CreateUserPool` or `UpdateUserPool`; such a pool just has no events. Only sign-ins made while the pool qualifies are recorded, for a user that exists, through `InitiateAuth` or `AdminInitiateAuth` with `USER_PASSWORD_AUTH`, `ADMIN_USER_PASSWORD_AUTH`, `ADMIN_NO_SRP_AUTH` or `USER_SRP_AUTH`. `CUSTOM_AUTH`, `USER_AUTH`, refresh, managed login, federated sign-in and passwordless sign-in record nothing, except when their address is [blocked](#threat-protection-settings). Every event has `EventType` `SignIn`. A wrong password (or SRP proof) is `Fail` with `Password` `Failure`. A right password that gets tokens at once is `Pass` with `Password` `Success`. A right password followed by a challenge (`NEW_PASSWORD_REQUIRED`, `SMS_MFA`, `EMAIL_OTP`, `SOFTWARE_TOKEN_MFA`, `SELECT_MFA_TYPE`, `MFA_SETUP`) is `InProgress`, and becomes `Pass` when the challenges end in tokens, with `Mfa` `Success` added when an MFA code was verified. A wrong MFA code leaves the event `InProgress`, as does an abandoned challenge. Floci does no risk evaluation and captures no device or location data, so `EventRisk` (`RiskDecision` `Block`) and `EventContextData` (`IpAddress`) are returned only for a sign-in from a blocked address, which is `Fail` without a challenge. `EventFeedback` (`FeedbackValue`, `Provider`, `FeedbackDate`) appears once `AdminUpdateAuthEventFeedback` has rated the event. `SignUp`, `ForgotPassword`, `PasswordChange` and `ResendCode` events are not recorded. Events are removed with the user (`AdminDeleteUser`, `DeleteUser`) or the pool. |
 | AdminUpdateAuthEventFeedback | Records `FeedbackValue` (`Valid` or `Invalid`) on one of the user's sign-in events, which `AdminListUserAuthEvents` then returns as the event's `EventFeedback` with `Provider` `Admin`. Rating the event again replaces the value. Needs threat protection, as `AdminListUserAuthEvents` does. A username the pool does not have fails with `NotAuthorizedException` (`Incorrect username or password.`), so the answer does not say whether the user exists, and an `EventId` that is not one of the user's events with `InvalidParameterException` (`EventId is invalid`). `EventId` (1 to 50 characters of `[\w+-]+`) and `FeedbackValue` are validated first. |
 | AdminDeleteUser | Deletes a user from a user pool. An API Gateway Cognito authorizer rejects the user's existing tokens afterwards. Once a user of the same name exists again, the deleted user's access and refresh tokens are refused. |
 | AdminSetUserPassword | Sets a user's password and permanent-password status. |
@@ -801,8 +801,8 @@ disabled key, "Unable to encrypt CustomEmailSender/CustomSMSSender code using th
 Key" otherwise) and keeps a sign-up's user; a function that cannot be invoked fails it with
 `UnexpectedLambdaException`. What the function does once invoked does not reach the caller.
 `CustomEmailSender_AdminCreateUser` and `CustomEmailSender_AccountTakeOverNotification` are not
-emulated, since Floci sends no invitations and has no threat protection, and neither is the
-`CustomSMSSender` trigger: SMS codes still go through SNS.
+emulated, since Floci sends no invitations and no threat protection notifications, and neither is
+the `CustomSMSSender` trigger: SMS codes still go through SNS.
 
 ## User Attribute Update Verification
 
@@ -852,6 +852,82 @@ value or change its verified state.
 | AdminRemoveUserFromGroup | Removes a user from a group. |
 | AdminListGroupsForUser | Lists the groups assigned to a user. |
 
+### Terms Documents
+
+| Action | Description |
+|--------|-------------|
+| CreateTerms | Adds the links to an app client's `terms-of-use` or `privacy-policy` document, one of each per client. |
+| DescribeTerms | Returns a terms document by its id. |
+| DescribeTermsByClient | Returns an app client's terms document of the given name. |
+| UpdateTerms | Replaces a document's source, enforcement and links, and its name when given one. As on AWS, `TermsSource`, `Enforcement` and `Links` are needed on every call. |
+| DeleteTerms | Deletes a terms document. |
+| ListTerms | Lists the terms documents of a user pool's clients, 1 to 60 per page. |
+
+`Links` maps a language, such as `cognito:french`, to a URL and always needs `cognito:default`.
+Once a client has both documents, the managed login sign-up page says "By signing up, you agree to
+our Terms of use and Privacy policy." with a link to each, in the language its `lang` parameter
+names or else at the default link. The classic hosted UI does not show them, as on AWS. A link that
+is not an `http` or `https` URL is shown as text. The documents go when their client is deleted.
+
+### Classic Hosted UI Branding
+
+| Action | Description |
+|--------|-------------|
+| SetUICustomization | Replaces the CSS and logo of an app client, or of every client without its own (`ClientId` `ALL`, the default). |
+| GetUICustomization | Returns the branding in effect for an app client, its own or the user pool's, or an empty object when there is none. |
+
+As on AWS, the user pool needs a domain, each call replaces both the CSS and the logo, and a logo
+is at most 100 KB. `ImageUrl` serves the logo from Floci until the next `SetUICustomization`.
+
+The sign-in and sign-up pages of a domain with branding version 1 (`ManagedLoginVersion` 1, the
+default) carry the CSS and logo. Pages on Floci's own host follow the pool's prefix domain. The CSS
+can select these classes:
+`background-customizable`, `banner-customizable`, `logo-customizable`,
+`textDescription-customizable`, `errorMessage-customizable`, `idpButton-customizable`,
+`label-customizable`, `inputField-customizable` and `submitButton-customizable`. A rule for anything
+else, or an `@import`, `@supports`, `@page` or `@media` statement, fails with `InvalidParameterException`, as
+[the developer guide](https://docs.aws.amazon.com/cognito/latest/developerguide/hosted-ui-classic-branding.html)
+says. Floci does not limit the CSS to the properties AWS accepts.
+
+A stack sets the branding with `AWS::Cognito::UserPoolUICustomizationAttachment`.
+
+### Threat Protection Settings
+
+| Action | Description |
+|--------|-------------|
+| SetRiskConfiguration | Replaces the threat protection settings of a user pool, or of one app client. A call that gives no settings removes them. |
+| DescribeRiskConfiguration | Returns the settings of the user pool or app client itself. A client that uses the pool's has none of its own, so the answer leaves out `RiskConfiguration`. |
+
+Both need threat protection, as `AdminListUserAuthEvents` does, and fail with `UserPoolAddOnNotEnabledException`
+without it. Address ranges must be in CIDR notation.
+
+An address in `BlockedIPRangeList` cannot sign in or sign up while the pool has `UserPoolTier`
+`PLUS` and `AdvancedSecurityMode` `ENFORCED`. The settings of the app client apply when it has any,
+and otherwise the pool's. `InitiateAuth`, `AdminInitiateAuth`, `RespondToAuthChallenge`,
+`AdminRespondToAuthChallenge`, `SignUp` and the managed login pages then fail with
+`NotAuthorizedException` (`Request not allowed due to security reasons.`), before the password is
+checked, and a browser's managed login session does not sign it in either. Token refresh and
+federated sign-in are not affected. A refused sign-in is listed by `AdminListUserAuthEvents`.
+Custom authentication follows `AdvancedSecurityAdditionalFlows.CustomAuthMode` when the user pool
+sets it, and `AdvancedSecurityMode` when it does not.
+
+The address is the one the request came from. With Floci in a container that may be the container
+network's gateway. For the administrative operations it is `ContextData.IpAddress` when the request
+gives one. An app can give `UserContextData.IpAddress` only through a client with
+`EnablePropagateAdditionalUserContextData`, and otherwise gets `InvalidParameterException`. Only a
+client with a secret can turn that setting on. An address that cannot be read is blocked while there
+is a list.
+
+`NotifyConfiguration.SourceArn` must name an SES identity of the pool's account that SES has
+verified, and the identity is checked as the one in a user pool's `EmailConfiguration` is,
+[above](#user-pools).
+
+Floci computes no risk score, so `CompromisedCredentialsRiskConfiguration`,
+`AccountTakeoverRiskConfiguration` and `SkippedIPRangeList` are stored and returned, and no
+notification email is sent.
+
+A stack sets them with `AWS::Cognito::UserPoolRiskConfigurationAttachment`, whose `ClientId` is `ALL` for the user pool.
+
 ### Managed Login Branding
 
 | Action | Description |
@@ -880,8 +956,8 @@ up, so an oversized request naming something that does not exist reports the req
 problem rather than `ResourceNotFoundException`, and an update violating both reports them
 in one message with the asset list first.
 
-Branding is presentation for the managed login pages. Floci's sign-in page is deliberately
-plain, so branding is stored and returned rather than rendered. Two divergences follow from that:
+Branding is presentation for the managed login pages. Floci's managed login page is
+deliberately plain, so this branding is stored and returned rather than rendered. Two divergences follow from that:
 
 - **`Settings` is stored opaquely.** AWS validates it against a deep schema, rejecting
   unknown properties with `Invalid settings provided. Validation errors: [{property:
@@ -895,57 +971,6 @@ plain, so branding is stored and returned rather than rendered. Two divergences 
   settings and assets into the response: on a pool with 8 configured assets it returns 38.
   Reproducing that needs Cognito's default corpus, so Floci returns the stored branding
   either way.
-
-### Classic Hosted UI Branding
-
-| Action | Description |
-|--------|-------------|
-| SetUICustomization | Sets the CSS and the logo of an app client or, with a `ClientId` of `ALL` or none, of every client without branding of its own. |
-| GetUICustomization | Returns the app client's branding, else the user pool's, else an empty `UICustomization`. |
-
-The user pool needs a domain, as [SetUICustomization](https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_SetUICustomization.html)
-says. `CSS` may style only the classes
-[the developer guide](https://docs.aws.amazon.com/cognito/latest/developerguide/hosted-ui-classic-branding.html)
-lists, without `@import`, `@supports`, `@page` or `@media`; anything else fails with `InvalidParameterException`. A
-request with neither `CSS` nor `ImageFile` removes the branding. The CSS is stored and returned with a `CSSVersion`,
-but Floci's sign-in page is not styled with it. An `ImageFile` is checked for its size and not kept, so `ImageUrl` is
-never returned.
-
-A stack sets it with `AWS::Cognito::UserPoolUICustomizationAttachment`.
-
-### Risk Configuration
-
-| Action | Description |
-|--------|-------------|
-| SetRiskConfiguration | Sets the threat protection settings of a user pool or, with a `ClientId`, of one app client. |
-| DescribeRiskConfiguration | Returns the settings given to the user pool or to the app client, and only the ids when there are none. |
-
-Both need threat protection, as `AdminListUserAuthEvents` does, and fail with `UserPoolAddOnNotEnabledException`
-without it. A request replaces all the settings of what it names, and one with only the ids removes them. An app client
-with settings of its own no longer has the user pool's. Requests are checked against the types, required members,
-lengths, patterns and values of the API's model, and IP address ranges must be in CIDR notation.
-
-Floci evaluates no risk and knows no compromised credentials. It stores and returns
-`CompromisedCredentialsRiskConfiguration`, `AccountTakeoverRiskConfiguration` and `SkippedIPRangeList`, but takes none of
-their actions and sends none of their emails. The SES identity in `NotifyConfiguration.SourceArn` is still checked as
-the one in a user pool's `EmailConfiguration` is, [above](#user-pools).
-
-`BlockedIPRangeList` is enforced while `AdvancedSecurityMode` is `ENFORCED`. As
-[the developer guide](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pool-settings-threat-protection.html)
-says, "Devices with IP addresses in an Always block IP range can't sign up or sign in with SDK-based or managed login
-applications, but they can sign in with third-party IdPs", and token refresh is not affected. `SignUp`, `InitiateAuth`,
-`RespondToAuthChallenge`, their administrator's versions, and signing in or up on Floci's managed login pages fail with
-`NotAuthorizedException`; a browser's managed login session does not sign it in either.
-
-- The address is the one Floci sees the request come from. With Floci in a container that may be the container
-  network's gateway.
-- `AdminInitiateAuth` and `AdminRespondToAuthChallenge` use `ContextData.IpAddress` when the request has it. The other
-  operations use `UserContextData.IpAddress` only for an app client with `EnablePropagateAdditionalUserContextData`. An
-  address that cannot be read is blocked while there is a list.
-- Custom authentication follows `AdvancedSecurityAdditionalFlows.CustomAuthMode` when the user pool sets it, and
-  `AdvancedSecurityMode` when it does not.
-
-A stack sets it with `AWS::Cognito::UserPoolRiskConfigurationAttachment`, whose `ClientId` is `ALL` for the user pool.
 
 ## Well-Known And OAuth Endpoints
 
@@ -1138,7 +1163,7 @@ Differences from AWS:
 - **Limited challenge pages.** A user who must change or reset their password, or who is not
   confirmed, sees an error on the form instead. Passkey pages are not served,
   choice-based sign-in offers no `SMS_OTP` or `WEB_AUTHN` factor, and
-  `prompt`, `lang` and `idp_identifier` are ignored.
+  `prompt` and `idp_identifier` are ignored. `lang` picks the terms links and does not translate the pages.
 - **Errors are JSON.** An authorization request error returns `400` with an OAuth error body,
   even after `redirect_uri` is validated, where AWS redirects the error to the callback. The
   exception is an unallowed `scope`, which is redirected as on AWS.

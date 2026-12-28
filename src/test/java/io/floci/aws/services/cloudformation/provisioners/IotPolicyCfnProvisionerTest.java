@@ -182,8 +182,9 @@ class IotPolicyCfnProvisionerTest {
     @Test
     void policyUpdateDrivesTheTagsToTheTemplate() throws Exception {
         when(iot.getPolicy("device-policy", REGION)).thenReturn(policy("device-policy", DOCUMENT));
-        when(iot.listTagsForResource(ARN)).thenReturn(Map.of("stale", "1", "env", "old"));
+        when(iot.listTagsForResource(ARN)).thenReturn(Map.of("stale", "1", "env", "old", "outside", "2"));
         StackResource r = resource(TYPE, "Policy");
+        TagFixtures.gave(r, "stale", "env");
 
         provisioner.provision(r, props("device-policy", document(), Map.of("env", "test")), ctx("device-policy"));
 
@@ -192,10 +193,11 @@ class IotPolicyCfnProvisionerTest {
     }
 
     @Test
-    void policyUpdateWithoutTagsRemovesEveryStoredTag() throws Exception {
+    void policyUpdateWithoutTagsRemovesEveryTagOfTheStack() throws Exception {
         when(iot.getPolicy("device-policy", REGION)).thenReturn(policy("device-policy", DOCUMENT));
-        when(iot.listTagsForResource(ARN)).thenReturn(Map.of("stale", "1"));
+        when(iot.listTagsForResource(ARN)).thenReturn(Map.of("stale", "1", "outside", "2"));
         StackResource r = resource(TYPE, "Policy");
+        TagFixtures.gave(r, "stale");
 
         provisioner.provision(r, props("device-policy", document(), null), ctx("device-policy"));
 

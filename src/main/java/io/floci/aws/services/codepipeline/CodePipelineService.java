@@ -80,6 +80,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -140,8 +141,9 @@ public class CodePipelineService implements StoredResourceArns {
     // monitor for its whole run, so counting under that monitor would block StartPipelineExecution
     // until the running execution finished.
     private final KeyedLockPool startLocks = new KeyedLockPool();
-    // Serializes the create, delete and tag writes of each custom action type, so two creates cannot both
-    // pass the existence check and a tag write cannot bring back a deleted type. Package-private for tests.
+    // Serializes the create, delete and tag writes of each custom action type and of each webhook, so two creates of a
+    // type cannot both pass the existence check and a tag write cannot bring back a deleted one. Package-private for
+    // tests.
     final KeyedLockPool actionTypeLocks = new KeyedLockPool();
     private final Map<String, byte[]> runtimeArtifacts = new ConcurrentHashMap<>();
     // An execution's status turns Failed as soon as one action fails, while its runner is still waiting
@@ -1574,14 +1576,21 @@ public class CodePipelineService implements StoredResourceArns {
         if (request.path("tags").isArray() && !request.path("tags").isEmpty()) {
             item.set("tags", request.path("tags").deepCopy());
         }
-        storeItem(account, region, CodePipelineResourceType.WEBHOOK.stem(), name, "DEREGISTERED", item);
+        withWebhook(account, region, name, key ->
+                storeItem(account, region, CodePipelineResourceType.WEBHOOK.stem(), name, "DEREGISTERED", item));
         return mapper.createObjectNode().set("webhook", item);
     }
 
     private ObjectNode deleteWebhook(JsonNode request, String region, String account) {
         String name = text(request, "name");
-        itemStore.deleteForAccount(account, itemKey(region, CodePipelineResourceType.WEBHOOK.stem(), name));
+        withWebhook(account, region, name, key -> itemStore.deleteForAccount(account, key));
         return mapper.createObjectNode();
+    }
+
+    /** Runs {@code write} with the key that the webhook is stored under, one write of a webhook at a time. */
+    private void withWebhook(String account, String region, String name, Consumer<String> write) {
+        String key = itemKey(region, CodePipelineResourceType.WEBHOOK.stem(), name);
+        actionTypeLocks.withLock(account + ":" + key, () -> write.accept(key));
     }
 
     private ObjectNode listWebhooks(JsonNode request, String region, String account) {
@@ -1595,11 +1604,14 @@ public class CodePipelineService implements StoredResourceArns {
     }
 
     private ObjectNode setWebhookRegistration(JsonNode request, String region, String account, boolean registered) {
-        CodePipelineStoredItem webhook = requireItem(
-                account, region, CodePipelineResourceType.WEBHOOK.stem(), text(request, "webhookName"), "WebhookNotFoundException");
-        webhook.setStatus(registered ? "REGISTERED" : "DEREGISTERED");
-        webhook.setUpdated(now());
-        putItem(webhook);
+        String name = text(request, "webhookName");
+        withWebhook(account, region, name, key -> {
+            CodePipelineStoredItem webhook = requireItem(
+                    account, region, CodePipelineResourceType.WEBHOOK.stem(), name, "WebhookNotFoundException");
+            webhook.setStatus(registered ? "REGISTERED" : "DEREGISTERED");
+            webhook.setUpdated(now());
+            putItem(webhook);
+        });
         return mapper.createObjectNode();
     }
 
@@ -1624,6 +1636,8 @@ public class CodePipelineService implements StoredResourceArns {
         Map<String, String> tags = actionTypeKey(account, region, arn)
                 .flatMap(key -> itemStore.getForAccount(account, key))
                 .map(CodePipelineStoredItem::getTags)
+                .or(() -> webhookName(account, region, arn)
+                        .map(name -> webhookTags(requireWebhook(account, region, name, arn).getData().path("tags"))))
                 .orElseGet(() -> requirePipelineByArn(account, region, arn).getTags());
         return mapper.createObjectNode().set("tags", tagsNode(tags));
     }
@@ -1644,6 +1658,17 @@ public class CodePipelineService implements StoredResourceArns {
                 Map<String, String> previous = item.getTags();
                 item.setTags(update.apply(new LinkedHashMap<>(previous)));
                 TagCommits.commit(() -> putItem(item), previous, item::setTags);
+            });
+            return;
+        }
+        Optional<String> webhookName = webhookName(account, region, arn);
+        if (webhookName.isPresent()) {
+            withWebhook(account, region, webhookName.get(), key -> {
+                CodePipelineStoredItem webhook = requireWebhook(account, region, webhookName.get(), arn);
+                JsonNode data = webhook.getData();
+                Map<String, String> previous = webhookTags(data.path("tags"));
+                webhook.setData(tagged(data, update.apply(new LinkedHashMap<>(previous))));
+                TagCommits.commit(() -> putItem(webhook), previous, tags -> webhook.setData(data));
             });
             return;
         }
@@ -1671,11 +1696,11 @@ public class CodePipelineService implements StoredResourceArns {
      * The tags of the pipeline, the webhook or the custom action type whose ARN is {@code arn}, in the account the ARN
      * names, whichever account the request is made in, so a Deny on the resource's tags holds for a request of another
      * account too. Read in place under the Region the ARN names, a record stored before storage was account-aware
-     * included: a pipeline under its name and a webhook
-     * under its name, each matched on the whole ARN it recorded, and an action type under the key its ARN gives, as
-     * the tag handlers find it, the type recording no ARN of its own. A webhook's tags are the ones PutWebhook gave
-     * it. A stage's or an action's ARN reads nothing, Floci holding no tags of their own. Tags are replaced by a new
-     * map under the resource's lock, never changed in place, so the read is of one whole set.
+     * included: a pipeline and a webhook under their names, each matched on the whole ARN it recorded, and an action
+     * type under the key its ARN gives, as the tag handlers find it, the type recording no ARN of its own. A webhook's
+     * tags are in the entry ListWebhooks gives of it. A stage's or an action's ARN reads nothing, Floci holding no
+     * tags of their own. Tags are replaced by a new map under the resource's lock, never changed in place, so the read
+     * is of one whole set.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -1715,7 +1740,28 @@ public class CodePipelineService implements StoredResourceArns {
         return copy;
     }
 
-    /** The {@code key}/{@code value} pairs of the tags PutWebhook stored with a webhook. */
+    private Optional<String> webhookName(String account, String region, String arn) {
+        return AwsArnUtils.parseIfArnIn(arn, "codepipeline", region)
+                .filter(parsed -> account.equals(parsed.accountId()) && parsed.resource().startsWith(WEBHOOK_RESOURCE))
+                .map(parsed -> parsed.resource().substring(WEBHOOK_RESOURCE.length()));
+    }
+
+    private CodePipelineStoredItem requireWebhook(String account, String region, String name, String arn) {
+        return itemStore.getForAccount(account, itemKey(region, CodePipelineResourceType.WEBHOOK.stem(), name))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Resource not found: " + arn, 400));
+    }
+
+    private JsonNode tagged(JsonNode webhook, Map<String, String> tags) {
+        ObjectNode copy = webhook.deepCopy().asObject();
+        if (tags.isEmpty()) {
+            copy.remove("tags");
+        } else {
+            copy.set("tags", tagsNode(tags));
+        }
+        return copy;
+    }
+
+    /** The {@code key}/{@code value} pairs of the tags a webhook is stored with. */
     private static Map<String, String> webhookTags(JsonNode tags) {
         Map<String, String> read = new LinkedHashMap<>();
         tags.forEach(tag -> read.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"), "")));

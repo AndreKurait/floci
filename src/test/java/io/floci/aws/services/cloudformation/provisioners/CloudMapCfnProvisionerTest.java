@@ -171,6 +171,7 @@ class CloudMapCfnProvisionerTest {
         stored.put("stale", "x");
         when(cloudMap.listTagsForResource(NS_ARN, "us-east-1")).thenReturn(stored);
 
+        TagFixtures.gave(r, "stale");
         provisioner.provision(r, props("""
                 {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d2",
                  "Tags": [{"Key": "k1", "Value": "v2"}]}"""), ctx("ns-1"));
@@ -202,7 +203,7 @@ class CloudMapCfnProvisionerTest {
                 any(), any());
         verify(cloudMap).updateService("srv-1", "d2", "{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":120}]}",
                 "{\"Type\":\"HTTP\",\"FailureThreshold\":1}", "us-east-1");
-        verify(cloudMap).tagResource(SRV_ARN, Map.of(), "us-east-1");
+        verify(cloudMap, never()).tagResource(any(), any(), any());
         assertEquals("srv-1", r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
@@ -264,7 +265,7 @@ class CloudMapCfnProvisionerTest {
         stored.setDnsConfig("{\"DnsRecords\":[{\"Type\":\"A\",\"TTL\":60}]}");
         stored.setHealthCheckConfig("{\"Type\":\"HTTP\",\"ResourcePath\":\"/\",\"FailureThreshold\":1}");
         stored.setTags(new HashMap<>(Map.of("k1", "v1")));
-        when(cloudMap.listTagsForResource(SRV_ARN, "us-east-1")).thenReturn(Map.of("k1", "v2"));
+        when(cloudMap.listTagsForResource(SRV_ARN, "us-east-1")).thenReturn(Map.of("k1", "v1"), Map.of("k1", "v2"));
 
         provisioner.provision(r, props("""
                 {"Name": "main", "NamespaceId": "ns-1", "Description": "d2",
@@ -381,6 +382,7 @@ class CloudMapCfnProvisionerTest {
         stored.setDescription("d1");
         stored.setTags(new HashMap<>(Map.of("k1", "v1")));
         when(cloudMap.getNamespace("ns-1", "us-east-1")).thenReturn(stored);
+        when(cloudMap.listTagsForResource(NS_ARN, "us-east-1")).thenReturn(Map.of("k1", "v1"), Map.of("k1", "v2"));
         StackResource r = resource(PRIVATE_DNS_NAMESPACE, "Ns");
         provisioner.provision(r, props("""
                 {"Name": "svc.internal", "Vpc": "vpc-1", "Description": "d1",

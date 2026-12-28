@@ -223,6 +223,8 @@ def test_a_create_gives_the_member_naming_the_source_whose_value_a_key_takes_whe
     # One that names the resource the request is checked on is a member of it already.
     assert "DBSnapshotIdentifier" not in restores["rds:RestoreDBInstanceFromDBSnapshot"]["conditions"]
     assert "SourceDBInstanceIdentifier" not in restores["rds:CreateDBInstance"]["conditions"]
+    assert restores["rds:CreateDBInstanceReadReplica"]["with"] == [
+        "SourceDBInstanceIdentifier", "SourceDBClusterIdentifier"]
 
 
 def test_an_update_gives_the_member_associating_its_resource_with_another_and_any_other_where_it_changes():
@@ -1459,12 +1461,25 @@ def test_an_attachment_is_changed_by_the_action_that_modifies_its_interface():
         "delete": ["ec2:DetachNetworkInterface"]}
 
 
+def test_the_tier_of_a_zone_is_changed_by_an_action_of_its_own():
+    zone = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::Route53::HostedZone"]
+
+    assert {action: written for action, written in zone["writes"].items() if action.startswith(
+        "route53:UpdateHostedZone")} == {
+            "route53:UpdateHostedZoneComment": ["HostedZoneConfig"],
+            "route53:UpdateHostedZoneFeatures": ["HostedZoneFeatures"],
+            "route53:UpdateHostedZoneTier": ["HostedZoneConfig/HostedZoneTier"]}
+    assert zone["missing"] == {"HostedZoneConfig": {}}
+
+
 def test_only_a_key_and_a_deletion_with_the_instance_are_on_where_their_template_does_not_say():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 
     assert {name: entry["missing"] for name, entry in types.items() if "missing" in entry} == {
         "AWS::EC2::NetworkInterfaceAttachment": {"DeleteOnTermination": True},
-        "AWS::KMS::Key": {"Enabled": True}, "AWS::KMS::ReplicaKey": {"Enabled": True}}
+        "AWS::KMS::Key": {"Enabled": True}, "AWS::KMS::ReplicaKey": {"Enabled": True},
+        # A zone without a comment and a tier: nothing is on, and a tier taken out is a change of the tier.
+        "AWS::Route53::HostedZone": {"HostedZoneConfig": {}}}
 
 
 def test_a_policy_inside_another_property_has_the_actions_a_page_gives_it():

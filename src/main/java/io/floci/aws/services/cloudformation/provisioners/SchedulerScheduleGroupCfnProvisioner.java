@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
@@ -11,12 +10,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
-import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -79,18 +74,10 @@ public class SchedulerScheduleGroupCfnProvisioner implements CfnResourceProvisio
         ScheduleGroup group;
         if (ctx.isUpdate() && !change.replaces() && !priorIsStub) {
             group = schedulerService.getScheduleGroup(name, ctx.region());
-            Map<String, String> current = group.getTags();
-            ObjectNode snapshot = JsonNodeFactory.instance.objectNode().put("region", ctx.region());
-            Set<String> managedKeys = new HashSet<>();
-            if (tagsAreResolvable && !tags.equals(current)) {
-                managedKeys.addAll(current.keySet());
-                managedKeys.addAll(tags.keySet());
-            }
-            // An empty snapshot also records that an in-place update had nothing to undo.
-            CfnRollback.putTagSnapshot(snapshot, managedKeys, current);
-            r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
-            if (!managedKeys.isEmpty()) {
-                reconcileTags(name, ctx.region(), managedKeys, tags);
+            // Tells a rollback that there was an update, also where that had nothing to undo.
+            r.getAttributes().put(SNAPSHOT_ATTR, "{}");
+            if (tagsAreResolvable) {
+                MovedTags.move(r, tags, ctx, name, this::tagCalls);
             }
         } else {
             ctx.requireCreate(r, props);
@@ -137,12 +124,10 @@ public class SchedulerScheduleGroupCfnProvisioner implements CfnResourceProvisio
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (snapshot == null) {
+        if (!resource.getAttributes().containsKey(SNAPSHOT_ATTR)) {
             return false;
         }
-        reconcileTags(resource.getPhysicalId(), JsonNodes.asText(snapshot.path("region")),
-                CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }
@@ -152,8 +137,8 @@ public class SchedulerScheduleGroupCfnProvisioner implements CfnResourceProvisio
         return resource.getAttributes().containsKey(SNAPSHOT_ATTR);
     }
 
-    private void reconcileTags(String name, String region, Collection<String> keys, Map<String, String> tags) {
-        CfnRollback.reconcileTags(keys, tags,
+    private MovedTags.Calls tagCalls(String name, String region) {
+        return new MovedTags.Calls(() -> schedulerService.getScheduleGroup(name, region).getTags(),
                 stale -> schedulerService.untagScheduleGroup(name, region, stale),
                 desired -> schedulerService.tagScheduleGroup(name, region, desired));
     }

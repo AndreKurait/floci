@@ -1,5 +1,7 @@
 package io.floci.aws.services.emrserverless;
 
+import io.floci.aws.testing.RunnableFile;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,7 +22,7 @@ public final class FakeAwsCli {
 
     /** Writes the {@code aws} of {@code version} to {@code folder}, runnable. */
     public static Path write(Path folder, String version) throws IOException {
-        Path aws = Files.writeString(folder.resolve("aws"), String.join("\n",
+        return RunnableFile.write(folder.resolve("aws"), String.join("\n",
                 "#!/bin/sh",
                 "if [ \"$1\" = --version ]; then",
                 "  echo asked >> \"$0.asked\"",
@@ -29,10 +31,6 @@ public final class FakeAwsCli {
                 "fi",
                 "printf '%s|' \"$@\"",
                 ""));
-        if (!aws.toFile().setExecutable(true)) {
-            throw new IOException("Could not make " + aws + " runnable");
-        }
-        return aws;
     }
 
     /** How many times the {@code aws} in {@code folder} was asked its version. */
@@ -43,11 +41,7 @@ public final class FakeAwsCli {
 
     /** The wrapper, {@link EmrServerlessSparkRunner#AWS}, written to {@code folder}, runnable. */
     public static Path wrapper(Path folder) throws IOException {
-        Path aws = Files.writeString(folder.resolve("aws"), forHost(EmrServerlessSparkRunner.AWS + "\n", folder));
-        if (!aws.toFile().setExecutable(true)) {
-            throw new IOException("Could not make " + aws + " runnable");
-        }
-        return aws;
+        return RunnableFile.write(folder.resolve("aws"), forHost(EmrServerlessSparkRunner.AWS + "\n", folder));
     }
 
     /** Selects host interpreters for generated container scripts and supplies their Linux stat command. */

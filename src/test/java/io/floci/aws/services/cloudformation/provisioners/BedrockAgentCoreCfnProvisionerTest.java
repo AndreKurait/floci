@@ -34,10 +34,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -160,6 +162,9 @@ class BedrockAgentCoreCfnProvisionerTest {
         when(runtimes.getAgentRuntime(RUNTIME_ID, REGION)).thenReturn(runtime);
         when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
         when(runtimes.getEndpointTagsByArn(REGION, ENDPOINT_ARN)).thenAnswer(invocation -> new HashMap<>(tags));
+        doAnswer(TagFixtures.takenFrom(tags)).when(runtimes)
+                .untagEndpointByArn(eq(REGION), eq(ENDPOINT_ARN), anyList());
+        doAnswer(TagFixtures.addedTo(tags)).when(runtimes).tagEndpointByArn(eq(REGION), eq(ENDPOINT_ARN), anyMap());
         StackResource r = resource("AWS::BedrockAgentCore::RuntimeEndpoint");
         r.setPhysicalId(ENDPOINT_ARN);
         return r;
@@ -267,7 +272,9 @@ class BedrockAgentCoreCfnProvisionerTest {
         AgentRuntime prior = runtime("one", Map.of("K", "v"));
         when(runtimes.getAgentRuntime(RUNTIME_ID, REGION)).thenReturn(prior);
         when(runtimes.arn(any(), eq(REGION))).thenReturn(RUNTIME_ARN);
-        when(runtimes.getTagsByArn(REGION, RUNTIME_ARN)).thenReturn(new HashMap<>(Map.of("team", "agents")));
+        Map<String, String> live = new HashMap<>(Map.of("team", "agents"));
+        when(runtimes.getTagsByArn(REGION, RUNTIME_ARN)).thenAnswer(invocation -> new HashMap<>(live));
+        doAnswer(TagFixtures.addedTo(live)).when(runtimes).tagByArn(eq(REGION), eq(RUNTIME_ARN), anyMap());
         when(runtimes.updateAgentRuntime(eq(RUNTIME_ID), any(), any(), any(), any(), any(), any(), any(), any(),
                 eq(REGION)))
                 .thenReturn(prior);
@@ -503,13 +510,14 @@ class BedrockAgentCoreCfnProvisionerTest {
         StackResource r = resource("AWS::BedrockAgentCore::Memory");
         r.setPhysicalId(MEMORY_ARN);
 
+        TagFixtures.gave(r, "team");
         assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx(MEMORY_ARN)));
 
         // The template dropped the description and the role, so the update cleared them; the
         // restore puts both back with the prior expiry, before the engine discards this attempt.
         verify(memories).update(MEMORY_ID, null, 45, null, MemorySettings.NONE, true, REGION);
         verify(memories).update(MEMORY_ID, "one", 30, ROLE_ARN, MemorySettings.NONE, true, REGION);
-        verify(memories).tagByArn(REGION, MEMORY_ARN, Map.of("team", "agents"));
+        verify(memories, never()).tagByArn(any(), any(), anyMap());
         assertFalse(r.getAttributes().containsKey(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
@@ -609,6 +617,7 @@ class BedrockAgentCoreCfnProvisionerTest {
         StackResource r = resource("AWS::BedrockAgentCore::Memory");
         r.setPhysicalId(MEMORY_ARN);
 
+        TagFixtures.gave(r, "team");
         assertThrows(AwsException.class, () -> provisioner.provision(r,
                 memoryPropsWithSettings("[{\"Key\":\"region\",\"Type\":\"NUMBER\"}]", null, false),
                 ctx(MEMORY_ARN)));
@@ -657,20 +666,23 @@ class BedrockAgentCoreCfnProvisionerTest {
 
     @Test
     void aTagOnlyEndpointChangeIsReconciledWithoutUpdatingTheEndpoint() {
-        StackResource r = existingEndpoint(endpoint("same"), Map.of("team", "agents", "stage", "beta"));
+        StackResource r = existingEndpoint(endpoint("same"),
+                new HashMap<>(Map.of("team", "agents", "stage", "beta")));
 
+        TagFixtures.gave(r, "stage");
         provisioner.provision(r, endpointProps("same", Map.of("team", "ml")), ctx(ENDPOINT_ARN));
 
         verify(runtimes, never()).updateEndpoint(any(), any(), any(), any(), anyBoolean(), any());
         verify(runtimes).untagEndpointByArn(REGION, ENDPOINT_ARN, List.of("stage"));
         verify(runtimes).tagEndpointByArn(REGION, ENDPOINT_ARN, Map.of("team", "ml"));
-        assertTrue(r.getAttributes().containsKey(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
+        assertFalse(r.getAttributes().containsKey(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
     }
 
     @Test
     void omittingEndpointTagsRemovesTheStoredOnes() {
-        StackResource r = existingEndpoint(endpoint("same"), Map.of("team", "agents"));
+        StackResource r = existingEndpoint(endpoint("same"), new HashMap<>(Map.of("team", "agents")));
 
+        TagFixtures.gave(r, "team");
         provisioner.provision(r, endpointProps("same", null), ctx(ENDPOINT_ARN));
 
         verify(runtimes).untagEndpointByArn(REGION, ENDPOINT_ARN, List.of("team"));
@@ -679,7 +691,7 @@ class BedrockAgentCoreCfnProvisionerTest {
 
     @Test
     void anEndpointWithUnchangedTagsIsNeitherRetaggedNorSnapshotted() {
-        StackResource r = existingEndpoint(endpoint("same"), Map.of("team", "agents"));
+        StackResource r = existingEndpoint(endpoint("same"), new HashMap<>(Map.of("team", "agents")));
 
         provisioner.provision(r, endpointProps("same", Map.of("team", "agents")), ctx(ENDPOINT_ARN));
 
@@ -693,9 +705,9 @@ class BedrockAgentCoreCfnProvisionerTest {
         AgentRuntimeEndpoint existing = endpoint("same");
         Map<String, String> stored = new HashMap<>(Map.of("team", "agents"));
         StackResource r = existingEndpoint(existing, stored);
+        TagFixtures.gave(r, "team");
         provisioner.provision(r, endpointProps("same", Map.of("owner", "ml")), ctx(ENDPOINT_ARN));
-        stored.clear();
-        stored.put("owner", "ml");
+        assertEquals(Map.of("owner", "ml"), stored);
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -715,6 +727,7 @@ class BedrockAgentCoreCfnProvisionerTest {
         doThrow(new AwsException("ThrottlingException", "slow down", 429))
                 .when(runtimes).tagEndpointByArn(REGION, ENDPOINT_ARN, Map.of("owner", "ml"));
 
+        TagFixtures.gave(r, "team");
         assertThrows(AwsException.class,
                 () -> provisioner.provision(r, endpointProps("new", Map.of("owner", "ml")), ctx(ENDPOINT_ARN)));
 
@@ -727,30 +740,27 @@ class BedrockAgentCoreCfnProvisionerTest {
     }
 
     @Test
-    void aTagRestoreThatFailedIsRetriedFromTheSnapshotCarriedOntoThePreviousResource() {
+    void aTagRestoreThatFailedIsRetriedFromTheSnapshot() {
         Map<String, String> stored = new HashMap<>(Map.of("team", "agents"));
         StackResource attempt = existingEndpoint(endpoint("same"), stored);
-        StackResource committed = resource("AWS::BedrockAgentCore::RuntimeEndpoint");
-        committed.setPhysicalId(ENDPOINT_ARN);
         doThrow(new AwsException("ThrottlingException", "slow down", 429))
                 .when(runtimes).tagEndpointByArn(eq(REGION), eq(ENDPOINT_ARN), anyMap());
 
+        TagFixtures.gave(attempt, "team");
         assertThrows(AwsException.class,
                 () -> provisioner.provision(attempt, endpointProps("same", Map.of("owner", "ml")), ctx(ENDPOINT_ARN)));
         assertTrue(attempt.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
-        stored.clear();
 
-        provisioner.mergeFailedUpdateResourceTracking(committed, attempt);
         doNothing().when(runtimes).tagEndpointByArn(eq(REGION), eq(ENDPOINT_ARN), anyMap());
-        assertTrue(provisioner.rollbackUpdate(committed));
+        assertTrue(provisioner.rollbackUpdate(attempt));
 
         verify(runtimes, times(2)).tagEndpointByArn(REGION, ENDPOINT_ARN, Map.of("team", "agents"));
-        assertNull(committed.getAttributes().get(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
+        assertNull(attempt.getAttributes().get(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR));
     }
 
     @Test
     void anEndpointUndoThatCompletedLeavesThePreviousResourceAlone() {
-        StackResource attempt = existingEndpoint(endpoint("same"), Map.of("team", "agents"));
+        StackResource attempt = existingEndpoint(endpoint("same"), new HashMap<>(Map.of("team", "agents")));
         StackResource committed = resource("AWS::BedrockAgentCore::RuntimeEndpoint");
         provisioner.provision(attempt, endpointProps("same", Map.of("team", "ml")), ctx(ENDPOINT_ARN));
 

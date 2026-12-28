@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.KinesisCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContexts;
+import io.floci.aws.services.cloudformation.provisioners.TagFixtures;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
@@ -40,16 +41,16 @@ class KinesisCfnServiceTest {
         KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"), clock, 0, 60_000);
         KinesisStream stream = service.createStream("s", 1, REGION);
-        service.addTagsToStream("s", Map.of("stale", "1"), REGION);
+        service.addTagsToStream("s", Map.of("stale", "1", "outside", "3"), REGION);
 
         provision(service, """
                 {"Name": "s", "RetentionPeriodHours": "48",
                  "StreamModeDetails": {"StreamMode": "ON_DEMAND"},
                  "Tags": [{"Key": "fresh", "Value": "2"}]}
-                """, "s");
+                """, "s", "stale");
 
         assertEquals(48, stream.getRetentionPeriodHours());
-        assertEquals(Map.of("fresh", "2"), stream.getTags());
+        assertEquals(Map.of("fresh", "2", "outside", "3"), stream.getTags());
         assertEquals("ON_DEMAND", stream.getStreamMode());
         assertEquals("UPDATING", stream.getStreamStatus(clock.instant()));
     }
@@ -211,12 +212,14 @@ class KinesisCfnServiceTest {
         assertEquals("PROVISIONED", stream.getStreamMode());
     }
 
-    private static void provision(KinesisService service, String json, String priorPhysicalId) throws Exception {
+    private static void provision(KinesisService service, String json, String priorPhysicalId, String... given)
+            throws Exception {
         StackResource resource = new StackResource();
         resource.setLogicalId("Stream");
         resource.setResourceType("AWS::Kinesis::Stream");
         resource.setPhysicalId(priorPhysicalId);
         resource.setAttributes(new HashMap<>());
+        TagFixtures.gave(resource, given);
         new KinesisCfnProvisioner(service).provision(resource, MAPPER.readTree(json),
                 new ProvisionContext(ProvisionContexts.passthroughEngine(), REGION, "000000000000",
                         "my-stack", priorPhysicalId));

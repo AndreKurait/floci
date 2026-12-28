@@ -28,6 +28,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
@@ -318,11 +319,15 @@ class RdsContainerManagerTest {
                 lifecycleManager, logStreamer, detector, config,
                 new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
 
-        manager.start("db1", "vol1", DatabaseEngine.SQLSERVER,
-                "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", "sa", "Password123!", null);
+        manager.tryStart("arn:aws:rds:us-east-1:000000000000:db:db1", "db1", "vol1", "floci-rds-db1",
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", "sa",
+                "Password123!", null, Map.of(), new RdsServerOptions(
+                        List.of("MSSQL_COLLATION=Latin1_General_BIN2", "TZ=Europe/Berlin"), false));
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(spec.capture());
+        assertTrue(spec.getValue().env().containsAll(List.of("MSSQL_COLLATION=Latin1_General_BIN2",
+                "TZ=Europe/Berlin")));
         assertEquals("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", spec.getValue().image());
         assertTrue(spec.getValue().env().contains("ACCEPT_EULA=Y"));
         assertTrue(spec.getValue().env().contains("MSSQL_SA_PASSWORD=Password123!"));
@@ -402,6 +407,52 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.postgresMasterInitSql("admin", "pw", "rdsadmin")
                 .endsWith("ALTER DATABASE \"rdsadmin\" OWNER TO \"admin\";\n"),
                 "A database requested as rdsadmin must be the master's, which the role setup closes to others");
+    }
+
+    @Test
+    void theFirstStartMakesOnlyAnIamMasterAMemberOfRdsIam() {
+        String ordinary = RdsContainerManager.postgresMasterInitSql("ad\"min", "it's", "appdb");
+        String login = RdsContainerManager.postgresMasterLoginSql("ad\"min", true);
+
+        assertEquals(ordinary, RdsContainerManager.postgresFirstStartSql("ad\"min", "it's", "appdb", false));
+        assertEquals(ordinary + login, RdsContainerManager.postgresFirstStartSql("ad\"min", "it's", "appdb", true));
+        assertEquals("", RdsContainerManager.postgresFirstStartSql("rdsadmin", "pw", null, false));
+        String superuser = RdsContainerManager.postgresFirstStartSql("rdsadmin", "pw", null, true);
+        assertTrue(superuser.contains("CREATE ROLE rds_iam"), superuser);
+        assertTrue(superuser.endsWith(RdsContainerManager.postgresMasterLoginSql("rdsadmin", true)), superuser);
+    }
+
+    @Test
+    void theMasterLoginSqlGrantsRdsIamAndTakesEveryGrantOfItBack() {
+        String grant = RdsContainerManager.postgresMasterLoginSql("o'brien\\", true);
+        assertTrue(grant.startsWith("SET search_path = pg_catalog;\n"), grant);
+        assertTrue(grant.contains("format('GRANT rds_iam TO %I'"), grant);
+        assertTrue(grant.contains("' WITH INHERIT TRUE, SET TRUE'"), grant);
+        assertTrue(grant.contains(", E'o''brien\\\\')"), grant);
+        assertTrue(grant.endsWith("\n\\gexec\n"), grant);
+
+        String revoke = RdsContainerManager.postgresMasterLoginSql("admin", false);
+        assertTrue(revoke.contains("format('REVOKE rds_iam FROM %I'"), revoke);
+        assertTrue(revoke.contains("' GRANTED BY %I'"), revoke);
+        assertTrue(revoke.contains("m.rolname = E'admin'"), revoke);
+        assertFalse(revoke.contains("format('GRANT "), revoke);
+    }
+
+    @Test
+    void aChangeOfTheMasterLoginRunsAsTheBootstrapSuperuser() {
+        for (boolean iam : List.of(true, false)) {
+            ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+
+            RdsContainerManager manager = managerOn(recordingDockerClient(execs, "rdsadmin\n"), 5432);
+            manager.start("db1", "vol1", DatabaseEngine.POSTGRES, "postgres:16-alpine", "admin", "password", "db");
+
+            manager.changeMasterLogin("db1", "container-id", "admin", iam);
+
+            assertTrue(execCommandLines(execs).getLast().contains("-U rdsadmin -d postgres"),
+                    execCommandLines(execs).getLast());
+            assertEquals(ExecInput.environment(RdsContainerManager.postgresMasterLoginSql("admin", iam)),
+                    execEnvironments(execs).getLast());
+        }
     }
 
     @Test
@@ -532,8 +583,7 @@ class RdsContainerManagerTest {
         Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
         Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
         writeStubPsql("printf '160004\\n'\n");
-        Files.writeString(tempDir.resolve("pg_config"), "#!/bin/sh\nexit 1\n");
-        assertTrue(tempDir.resolve("pg_config").toFile().setExecutable(true));
+        RunnableFile.write(tempDir.resolve("pg_config"), "#!/bin/sh\nexit 1\n");
 
         assertNotEquals(0, runControlsScript());
         assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
@@ -647,8 +697,7 @@ class RdsContainerManagerTest {
 
     private void writeStubPgConfig() throws IOException {
         Path pgConfig = tempDir.resolve("pg_config");
-        Files.writeString(pgConfig, "#!/bin/sh\nprintf '%s\\n' \"" + tempDir + "/share\"\n");
-        assertTrue(pgConfig.toFile().setExecutable(true));
+        RunnableFile.write(pgConfig, "#!/bin/sh\nprintf '%s\\n' \"" + tempDir + "/share\"\n");
     }
 
     private int runControlsScript() throws Exception {
@@ -663,8 +712,7 @@ class RdsContainerManagerTest {
 
     private void writeStubPsql(String body) throws IOException {
         Path psql = tempDir.resolve("psql");
-        Files.writeString(psql, "#!/bin/sh\n" + body + "exit 0\n");
-        assertTrue(psql.toFile().setExecutable(true));
+        RunnableFile.write(psql, "#!/bin/sh\n" + body + "exit 0\n");
     }
 
     /** Runs {@code script} as the superuser admin, its files under the temp directory and psql stubbed. */

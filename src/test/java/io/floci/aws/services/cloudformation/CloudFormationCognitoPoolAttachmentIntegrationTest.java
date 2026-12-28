@@ -68,17 +68,17 @@ class CloudFormationCognitoPoolAttachmentIntegrationTest {
         Stack moved = stack.update(template(client, after, BLUE, ""), "UPDATE_COMPLETE");
         assertEquals("UserPoolRiskConfigurationAttachment-" + pool + "-" + client, output(moved, "Risk"));
         assertEquals("BLOCK", action(risk(client)));
-        assertEquals(1, risk(null).size(), "the replacement's update takes the pool's away");
+        assertTrue(risk(null).isMissingNode(), "the replacement's update takes the pool's away");
 
         stack.update("{\"Resources\": {" + pool() + "}}", "UPDATE_COMPLETE");
-        assertEquals(2, risk(client).size());
+        assertTrue(risk(client).isMissingNode());
         assertEquals(0, branding(client).size());
     }
 
     private void assertBefore() throws Exception {
         assertEquals("NO_ACTION", action(risk(null)));
         assertEquals("192.0.2.0/24", risk(null).at("/RiskExceptionConfiguration/BlockedIPRangeList/0").asString());
-        assertEquals(2, risk(client).size());
+        assertTrue(risk(client).isMissingNode());
         assertEquals(RED, branding(client).path("CSS").asString());
     }
 

@@ -61,7 +61,9 @@ public class CognitoIdentityPoolCfnProvisioner implements CfnResourceProvisioner
         String region = ctx.region();
         IdentityPool current = update ? pools.describeIdentityPool(ctx.priorPhysicalId(), region) : null;
         Map<String, String> tags = ctx.resolveTags(props, "IdentityPoolTags");
-        ObjectNode request = request(r, props, current, ctx);
+        // The request takes the pool whole. One that only gets other tags may have been changed outside the stack since.
+        ObjectNode request = current != null && ctx.changesTagsAlone(r)
+                ? CognitoIdentityJsonHandler.identityPoolNode(current) : request(r, props, current, ctx);
         ObjectNode requestTags = request.putObject("IdentityPoolTags");
 
         IdentityPool pool;

@@ -226,13 +226,23 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName,
             Map<String, String> engineParameters) {
+        return tryStart(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName, engine, image,
+                masterUsername, masterPassword, dbName, engineParameters, RdsServerOptions.NONE);
+    }
+
+    /** As the other {@code tryStart}, with the {@code options} of this server. */
+    public RdsContainerHandle tryStart(
+            String runtimeId, String instanceId, String containerStorageResourceId,
+            String dockerVolumeName, DatabaseEngine engine, String image,
+            String masterUsername, String masterPassword, String dbName,
+            Map<String, String> engineParameters, RdsServerOptions options) {
         String effectiveRuntimeId = runtimeId == null || runtimeId.isBlank() ? instanceId : runtimeId;
         parameterGroupRefusals.remove(effectiveRuntimeId);
         try {
             retryRetainedCleanup(effectiveRuntimeId);
             RdsContainerHandle handle = start(runtimeId, instanceId, containerStorageResourceId,
                     dockerVolumeName, engine, image, masterUsername, masterPassword, dbName,
-                    engineParameters);
+                    engineParameters, options, false);
             dockerUnavailableLogged = false;
             return handle;
         } catch (ParameterGroupRefusedException e) {
@@ -306,7 +316,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName) {
         return start(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName,
-                engine, image, masterUsername, masterPassword, dbName, Map.of(), false);
+                engine, image, masterUsername, masterPassword, dbName, Map.of(), RdsServerOptions.NONE, false);
     }
 
     public RdsContainerHandle start(
@@ -315,7 +325,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String masterUsername, String masterPassword, String dbName,
             Map<String, String> engineParameters) {
         return start(runtimeId, instanceId, containerStorageResourceId, dockerVolumeName,
-                engine, image, masterUsername, masterPassword, dbName, engineParameters, false);
+                engine, image, masterUsername, masterPassword, dbName, engineParameters, RdsServerOptions.NONE,
+                false);
     }
 
     /**
@@ -328,7 +339,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     public RdsContainerHandle startForExport(String runtimeArn, String exportTaskIdentifier, String volumeId,
                                              String image, String masterUsername, String masterPassword) {
         return start(runtimeArn, exportTaskIdentifier, volumeId, exportVolumeName(volumeId),
-                DatabaseEngine.POSTGRES, image, masterUsername, masterPassword, null, Map.of(), true);
+                DatabaseEngine.POSTGRES, image, masterUsername, masterPassword, null, Map.of(),
+                RdsServerOptions.NONE, true);
     }
 
     /**
@@ -352,7 +364,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             String runtimeId, String instanceId, String containerStorageResourceId,
             String dockerVolumeName, DatabaseEngine engine, String image,
             String masterUsername, String masterPassword, String dbName,
-            Map<String, String> engineParameters, boolean ephemeral) {
+            Map<String, String> engineParameters, RdsServerOptions options, boolean ephemeral) {
         LOG.infov("Starting RDS backend container for instance: {0} engine={1}", instanceId, engine);
 
         String effectiveRuntimeId = runtimeId == null || runtimeId.isBlank()
@@ -404,6 +416,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
 
             // Build environment variables
             List<String> envVars = buildEnvVars(engine, masterUsername, masterPassword, dbName);
+            envVars.addAll(options.environment());
 
             RuntimeIdentity runtimeIdentity = resolveRuntimeIdentity(effectiveRuntimeId);
 
@@ -457,8 +470,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             if (needsMasterGrant(engine, masterUsername)) {
                 installMasterGrantInitScript(createdContainerId, masterUsername);
             }
-            if (engine == DatabaseEngine.POSTGRES && bootstrapsAsAdminRole(masterUsername)) {
-                installPostgresMasterInitScript(createdContainerId, masterUsername, masterPassword, dbName);
+            if (engine == DatabaseEngine.POSTGRES) {
+                installPostgresMasterInitScript(createdContainerId, postgresFirstStartSql(masterUsername,
+                        masterPassword, dbName, options.iamMasterLogin()));
             }
             ContainerInfo info = lifecycleManager.startCreated(createdContainerId, spec);
             EndpointInfo endpoint = info.getEndpoint(enginePort);
@@ -1045,6 +1059,41 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     }
 
     /**
+     * What a new PostgreSQL backend runs once, while its data directory is initialized: {@link #postgresMasterInitSql}
+     * unless the master user is the bootstrap superuser, and what makes the master user sign in with IAM where it
+     * does. The auth proxy starts after it, so there is no time in which the user could sign in with a password.
+     */
+    static String postgresFirstStartSql(String masterUsername, String masterPassword, String dbName,
+                                        boolean iamMasterLogin) {
+        String sql = bootstrapsAsAdminRole(masterUsername)
+                ? postgresMasterInitSql(masterUsername, masterPassword, dbName) : "";
+        if (!iamMasterLogin) {
+            return sql;
+        }
+        return (sql.isEmpty() ? postgresIamRoleInitSql() : sql) + postgresMasterLoginSql(masterUsername, true);
+    }
+
+    /**
+     * What makes the master user a member of {@code rds_iam}, or takes away what makes it one, as a psql script.
+     * PostgreSQL 16 and later tell a membership's options and its grantors apart: a grant of ADMIN OPTION alone
+     * makes no member, so both others are named, and each grantor's grant is taken back. The master user owns the
+     * database this runs in and can give it a search path of its own, so the script sets the one it uses.
+     */
+    static String postgresMasterLoginSql(String masterUsername, boolean iam) {
+        String master = postgresLiteral(effectivePostgresMaster(masterUsername));
+        String manyGrants = "current_setting('server_version_num')::int >= 160000";
+        String statements = iam
+                ? "SELECT format('GRANT rds_iam TO %I' || CASE WHEN " + manyGrants
+                        + " THEN ' WITH INHERIT TRUE, SET TRUE' ELSE '' END, " + master + ")\n"
+                : "SELECT format('REVOKE rds_iam FROM %I' || CASE WHEN " + manyGrants
+                        + " THEN ' GRANTED BY %I' ELSE '' END, m.rolname, g.rolname)\n"
+                        + "FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid AND r.rolname = 'rds_iam'\n"
+                        + "JOIN pg_roles m ON m.oid = a.member AND m.rolname = " + master + "\n"
+                        + "LEFT JOIN pg_roles g ON g.oid = a.grantor\n";
+        return "SET search_path = pg_catalog;\n" + statements + "\\gexec\n";
+    }
+
+    /**
      * What a new PostgreSQL backend runs once, as {@link #POSTGRES_ADMIN_ROLE}, while its data directory is
      * initialized: the master user, created as RDS creates it, then {@link #postgresRdsRolesSql}, then the
      * requested database handed to the master. The image creates that database, so an image's own init scripts
@@ -1136,11 +1185,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * it runs only against an empty data directory: a volume the backend has used before keeps the roles it
      * has, including one whose master user is still the bootstrap superuser.
      */
-    private void installPostgresMasterInitScript(String containerId, String masterUsername, String masterPassword,
-                                                 String dbName) {
-        byte[] sql = postgresMasterInitSql(masterUsername, masterPassword, dbName).getBytes(StandardCharsets.UTF_8);
+    private void installPostgresMasterInitScript(String containerId, String sql) {
+        if (sql.isEmpty()) {
+            return;
+        }
         RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId,
-                "/docker-entrypoint-initdb.d", "floci-rds-master.sql", sql, 0644,
+                "/docker-entrypoint-initdb.d", "floci-rds-master.sql", sql.getBytes(StandardCharsets.UTF_8), 0644,
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, uploadBackoffMillis);
     }
 
@@ -1741,6 +1791,19 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             execUntilSuccess(containerName, containerId,
                     passwordRotationCommand(engine, masterUsername, oldPassword, newPassword),
                     "master-password rotation");
+        }
+    }
+
+    /**
+     * Has a running PostgreSQL backend sign its master user in with an IAM token only, or with the password again, by
+     * the user's membership in {@code rds_iam}, which the auth proxy asks for at each sign-in. Open sessions stay.
+     */
+    public void changeMasterLogin(String containerName, String containerId, String masterUsername, boolean iam) {
+        try (Lease _ = holdContainer(containerId)) {
+            execUntilSuccess(containerName, containerId,
+                    postgresScript(postgresSuperuser(containerId, masterUsername),
+                            postgresMasterLoginSql(masterUsername, iam)),
+                    "master-user authentication change");
         }
     }
 

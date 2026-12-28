@@ -1585,6 +1585,60 @@ class AutoScalingGroupCfnProvisionerTest {
         verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
     }
 
+    // Catches: a source that the group lost outside the stack attached again against a statement that names it.
+    @Test
+    void aTrafficSourceTheGroupLostIsAskedForByItsIdentifier() {
+        ObjectNode before = groupProps("EC2");
+        addTrafficSource(before, "lost");
+        addTrafficSource(before, "dropped");
+        ObjectNode after = groupProps("EC2");
+        addTrafficSource(after, "lost");
+        String policy = """
+                {"Statement": [{"Effect": "Allow", "%s": "%s", "Resource": "*"},
+                 {"Effect": "%s", "Action": "autoscaling:AttachTrafficSources", "Resource": "*", "Condition":
+                   {"ForAnyValue:StringEquals": {"autoscaling:TrafficSourceIdentifiers": "lost"}}}]}""";
+
+        StackResource refused = dispatchGroup(CfnResourceAccesses.enforcing(policy.formatted("Action", "*", "Deny")),
+                "my-asg", before, after);
+
+        assertEquals("AccessDenied", refused.getErrorCode(), refused.getStatusReason());
+        verify(autoScaling, never()).attachTrafficSources(anyString(), anyString(), anyList());
+
+        StackResource allowed = dispatchGroup(CfnResourceAccesses.enforcing(
+                policy.formatted("NotAction", "autoscaling:AttachTrafficSources", "Allow")), "my-asg", before, after);
+
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        verify(autoScaling).attachTrafficSources(eq(REGION), eq("my-asg"), anyList());
+    }
+
+    // Catches: a hook changed outside the stack written back without a question, and one asked for of which only
+    // something was changed that the template does not name and the update leaves.
+    @ParameterizedTest
+    @ValueSource(strings = {"heartbeat", "result", "metadata", "unnamed", ""})
+    void aHookIsAskedForWhereTheGroupHasAnotherOneThanTheTemplateNames(String changed) {
+        ObjectNode before = groupProps("EC2");
+        ObjectNode kept = addHook(before, "keep", "autoscaling:EC2_INSTANCE_LAUNCHING").put("HeartbeatTimeout", 300)
+                .put("DefaultResult", "CONTINUE").put("NotificationMetadata", "ours");
+        addHook(before, "gone", "autoscaling:EC2_INSTANCE_LAUNCHING");
+        ObjectNode after = groupProps("EC2");
+        after.putArray("LifecycleHookSpecificationList").add(kept.deepCopy());
+        LifecycleHook held = new LifecycleHook();
+        held.setLifecycleHookName("keep");
+        held.setLifecycleTransition("autoscaling:EC2_INSTANCE_LAUNCHING");
+        held.setHeartbeatTimeout("heartbeat".equals(changed) ? 600 : 300);
+        held.setDefaultResult("result".equals(changed) ? "ABANDON" : "CONTINUE");
+        held.setNotificationMetadata("metadata".equals(changed) ? "theirs" : "ours");
+        held.setRoleArn("unnamed".equals(changed) ? "arn:aws:iam::000000000000:role/theirs" : null);
+        when(autoScaling.describeLifecycleHooks(REGION, "my-asg", List.of())).thenReturn(List.of(held));
+
+        StackResource updated = dispatchGroup(
+                CfnResourceAccesses.enforcing(policyDenying("autoscaling:PutLifecycleHook")), "my-asg", before, after);
+
+        boolean asked = !changed.isEmpty() && !"unnamed".equals(changed);
+        assertEquals(asked ? "AccessDenied" : null, updated.getErrorCode(), updated.getStatusReason());
+        assertEquals(asked ? "CREATE_FAILED" : "CREATE_COMPLETE", updated.getStatus());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void launchConfigurationCreateCarriesInstanceMonitoring(boolean monitored) {

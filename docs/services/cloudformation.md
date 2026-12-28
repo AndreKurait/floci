@@ -731,6 +731,8 @@ A role the template gives to a resource of another service needs
 
 | Type | Roles | `iam:PassedToService`, before `.amazonaws.com` |
 |---|---|---|
+| `AWS::Amplify::App`, `AWS::Amplify::Branch`, `AWS::Amplify::Domain` | `IAMServiceRole`, `ComputeRoleArn`; `ComputeRoleArn`; `AutoSubDomainIAMRole` | `amplify` |
+| `AWS::AmplifyGen3::App`, `AWS::AmplifyGen3::Environment` | `EnvironmentRoleArn` of its `ProductionEnvironment` and `PreviewEnvironment`; `EnvironmentRoleArn` | `amplifygen3` |
 | `AWS::ApiGateway::Account` | `CloudWatchRoleArn` | `apigateway` |
 | `AWS::ApiGateway::Authorizer`, `AWS::ApiGatewayV2::Authorizer` | `AuthorizerCredentials`, `AuthorizerCredentialsArn` | `apigateway` |
 | `AWS::ApiGateway::Method`, `AWS::ApiGatewayV2::Integration` | `Credentials` of the `Integration`, `CredentialsArn` | `apigateway` |
@@ -777,7 +779,9 @@ A role the template gives to a resource of another service needs
 | `AWS::Redshift::Cluster`, `AWS::RedshiftServerless::Namespace` | `IamRoles`; also `DefaultIamRoleArn` | `redshift`; `redshift-serverless` |
 | `AWS::S3::Bucket` | `Role` of its `ReplicationConfiguration` | `s3` |
 | `AWS::S3::Bucket` | `Role` of the `AnnotationTableConfiguration` in its `MetadataConfiguration` | `metadata.s3` |
+| `AWS::S3Tables::TableBucket` | `Role` of its `ReplicationConfiguration` | `replication.s3tables` |
 | `AWS::Scheduler::Schedule` | `RoleArn` of its `Target` | `scheduler` |
+| `AWS::SecretsManager::RotationSchedule` | `ExternalSecretRotationRoleArn` | `secretsmanager` |
 | `AWS::SES::ConfigurationSetEventDestination`, `AWS::SES::ReceiptRule` | `IAMRoleARN` of its Firehose destination; the role of its S3 and Connect actions | `ses` |
 | `AWS::SNS::Subscription`, `AWS::SNS::Topic` | `SubscriptionRoleArn`; those of its `DeliveryStatusLogging` | `sns` |
 | `AWS::SSM::Association`, `AWS::SSM::Document` | `AssociationDispatchAssumeRole`; `assumeRole` of an Automation runbook | `ssm` |
@@ -831,6 +835,15 @@ are all it may need, more than one request takes, so Floci asks for less:
 - An action that only takes something away gives nothing: `events:RemoveTargets` does not allow a new target. An entry of
   a list with the name or ID of a former one, or its ARN where it has neither, is given again and not dropped. Where the
   entries have none of these, a changed one needs only the action that gives it.
+- An update that changes a list also moves an entry its templates do not tell of: one that both have and the resource
+  lost outside the stack is given again, and for some types one it was given there is taken. It needs the action that
+  does. An update that drops a target of an `AWS::ElasticLoadBalancingV2::TargetGroup`, whose other target was
+  deregistered outside the stack, needs `elasticloadbalancing:RegisterTargets` as well. The same holds for the
+  `Targets` of an EventBridge rule, `SshPublicKeys` of a Transfer Family user, `SubnetMappings` and
+  `AvailabilityZoneMappings` of a firewall, `ExternalConnections` of a CodeArtifact repository, `IpAddresses` of a
+  Route 53 Resolver endpoint, `ReplicaRegions` of a secret, the targets of a DB proxy target group, `Instances`,
+  `AvailabilityZones` and `Listeners` of a Classic Load Balancer, and the load balancers, target groups, traffic sources
+  and lifecycle hooks of an Auto Scaling group.
 - The handlers AWS published [take some properties away](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-logs/blob/5cc1716174e6080698648523b8c5754175592b47/aws-logs-loggroup/src/main/java/software/amazon/logs/loggroup/UpdateHandler.java#L49-L62)
   by a request of their own, so the action that writes one does not allow an update that removes it, nor the rollback of
   an update that added it. These are `RetentionInDays` and `KmsKeyId` of a log group, `EnableKeyRotation` of a KMS key,
@@ -839,6 +852,15 @@ are all it may need, more than one request takes, so Floci asks for less:
   DB instance, `LoggingProperties` and `DestinationRegion` of a Redshift cluster, `InlinePolicy` of a permission set and
   `ModelPackageGroupPolicy` of a SageMaker model package group. A log group's `RetentionInDays` needs
   `logs:DeleteRetentionPolicy`, for one.
+- An update that changes the tags of a resource leaves those given outside the stack. Eleven types take away every tag
+  the template does not have, as their published handlers do ([that of the log
+  group](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-logs/blob/5cc1716174e6080698648523b8c5754175592b47/aws-logs-loggroup/src/main/java/software/amazon/logs/loggroup/UpdateHandler.java#L169-L206)
+  is one): `AWS::ACMPCA::CertificateAuthority`, `AWS::Amplify::App`, `AWS::Amplify::Branch`, the three
+  `AWS::AmplifyUIBuilder` types, `AWS::ECR::Repository`, `AWS::EMRContainers::VirtualCluster`,
+  `AWS::EMRServerless::Application`, `AWS::Logs::LogGroup` and `AWS::Redshift::ClusterSubnetGroup`. Taking a tag that
+  the stack did not give needs the action that takes tags away, and a rollback gives it back. An
+  `AWS::CodeBuild::Project` and an `AWS::CloudFormation::StackSet` get their whole list of tags with the update, so a
+  tag given outside the stack goes there, too.
 - AWS has not published the handlers of other types. Where each request that writes a property has to have a value for
   it, as [`PutBucketWebsite`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketWebsite.html) has, and Floci
   takes the property away, the same holds: `WebsiteConfiguration` of a bucket needs `s3:DeleteBucketWebsite`. So do
@@ -1335,10 +1357,11 @@ cross-resource references.
 | API Gateway v2 | `Api`, `Authorizer`, `Route`, `Integration`, `Stage`, `Deployment`, `DomainName`, `ApiMapping`, `IntegrationResponse` (`Ref` returns the ID; an update leaves a setting that the template drops), `RouteResponse` (`Ref` returns the ID; an update leaves a setting that the template drops), `VpcLink` |
 | AppSync | `GraphQLApi`, `GraphQLSchema`, `DataSource`, `FunctionConfiguration`, `Resolver`, `ApiKey`, `DomainName`, `DomainNameApiAssociation`. `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS. |
 | Amplify Hosting | `App`, `Branch`, `Domain`, `Webhook`. `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates. |
+| Amplify Gen 3 | `App`, `Environment`. `Ref` returns the ARN of each. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates. |
 | Amplify UI Builder | `Component`, `Form`, `Theme`. `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation). |
 | Step Functions | `Activity` (`Ref` and `Arn` return the activity ARN; workers poll it with GetActivityTask as one made by CreateActivity; a change to `Name` or `EncryptionConfiguration` replaces the activity and deletes the old one once the update commits; `Tags` update in place, keeping tags added outside the stack), `StateMachine`, `StateMachineAlias` (`DeploymentPreference` points the alias at its version with all traffic at once, the end state of a deployment: exact for `ALL_AT_ONCE` without `Alarms`; `LINEAR` and `CANARY` take no increments and `Alarms` are not evaluated, which a stack event says), `StateMachineVersion` |
 | CodePipeline | `Pipeline`, `CustomActionType`, `Webhook` |
-| CodeBuild | `Project`, `ReportGroup` (`Ref` returns the ARN; `DeleteReports` is ignored, as builds make no reports), `SourceCredential` (`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is ignored) |
+| CodeBuild | `Project`, `ReportGroup` (`Ref` returns the ARN; `DeleteReports` is ignored, as builds make no reports), `SourceCredential` (`Ref` returns the ARN; it fails when the account has a credential for the provider and the kind of sign-in; the token is not kept, as builds sign in to no provider, and `Username` is not stored) |
 | CodeGuru Reviewer | `RepositoryAssociation` (`Ref` returns the ARN; every change makes another association) |
 | CodeArtifact | `Domain` (`Ref` returns the ARN; a dropped policy is removed), `PackageGroup` (`Ref` returns the ARN; the pattern `/*` takes over the domain's root group, which still needs `codeartifact:CreatePackageGroup`, the action AWS lists for the type's create, and stays when the stack is deleted; a `DomainOwner` other than the stack's account fails), `Repository` (`Ref` returns the ARN; an update takes away the upstreams, external connection and policy that the template drops and leaves a dropped `Description`; a `DomainOwner` other than the stack's account fails) |
 | CodeDeploy | `Application`, `DeploymentConfig`, `DeploymentGroup` |
@@ -2384,6 +2407,9 @@ account's root, as for [dynamic references](#stack-output-references-fngetstacko
   `DatabaseInsightsMode`, `EnableCloudwatchLogsExports`
 - `MultiAZ`, `AvailabilityZone`, `PromotionTier`, `Port`, `NetworkType`
 - `OptionGroupName`, `LicenseModel`, `EngineLifecycleSupport`, `AutoMinorVersionUpgrade`
+- `DedicatedLogVolume`, and for SQL Server `CharacterSetName`, `Timezone`, `ProcessorFeatures` and
+  `AdditionalStorageVolumes`, with [what the engine takes of them](rds.md#settings-of-some-engines)
+- `MasterUserAuthenticationType`, for [PostgreSQL](rds.md#authentication), which `AWS::RDS::DBCluster` sends too
 
 An update sends the ones the template changed, as AWS's handler does, and applies them at once. One the template drops
 keeps its value, with two exceptions: dropping `MaxAllocatedStorage` sets the limit to the storage the instance has,
@@ -2393,6 +2419,12 @@ failed template to the previous one, as [below](#rds-db-instance-security-groups
 - A changed `AvailabilityZone` replaces the instance. An update that drops it and declares `MultiAZ: true` keeps it,
   and so does one from a zone taken from a parameter to the zone the instance is in. `RollbackStack` keeps the
   instance too when the failed update dropped its zone or the source it was made from.
+- A changed or dropped `CharacterSetName` or `Timezone` replaces the instance, which was installed with them.
+- `MasterUserAuthenticationType` of an instance or a cluster is sent only when the template changes it, so one changed
+  outside the stack stays. With the data of another instance or cluster it is set once the copy is made.
+- A volume that leaves the `AdditionalStorageVolumes` list is deleted. A rollback brings one back empty and makes none
+  smaller. A template that drops the whole property leaves the volumes.
+- `ProcessorFeatures` and `UseDefaultProcessorFeatures` are sent together when one of them changes.
 - With [IAM enforcement](iam.md) on, `MonitoringRoleArn` needs
   [`iam:PassRole`](#permissions-for-a-stacks-resources) on the role.
 - `DeleteAutomatedBackups: false` keeps the automated backups when the stack deletes the instance, and when an update
@@ -2424,20 +2456,21 @@ A new `AWS::RDS::DBInstance` gets its data from what its template names, looked 
 
 1. A point in time: `RestoreTime` or `UseLatestRestorableTime: true`, of the `SourceDBInstanceIdentifier`,
    `SourceDbiResourceId` or `SourceDBInstanceAutomatedBackupsArn`.
-2. The source of a read replica: `SourceDBInstanceIdentifier` alone.
+2. The source of a read replica: `SourceDBInstanceIdentifier`, or `SourceDBClusterIdentifier` for a Multi-AZ DB
+   cluster. Both together fail the resource.
 3. A snapshot of the same account and Region: `DBSnapshotIdentifier`, or `DBClusterSnapshotIdentifier` for that of a
    Multi-AZ DB cluster. Both together, and the snapshot of an Aurora cluster, fail the resource.
 
-It needs the right to that one, whatever else the template names. A `SourceDBClusterIdentifier` has no effect. A
-template that also changes the new instance, as with a `MasterUserPassword`, a `DBParameterGroupName` or a
-`BackupRetentionPeriod`, needs `rds:ModifyDBInstance` too, for the request that AWS's handler makes then.
+It needs the right to that one, whatever else the template names. A template that also changes the new instance, as
+with a `MasterUserPassword`, a `DBParameterGroupName` or a `BackupRetentionPeriod`, needs `rds:ModifyDBInstance` too,
+for the request that AWS's handler makes then.
 
 The checks and limits are those of the [direct requests](rds.md#read-replicas). Engine, credentials, database and
 encryption come from the source, and the other settings the template declares are then changed on the new instance. When
 one is refused, the new instance is deleted and the resource fails. A source that does not exist fails the resource.
 
 - An update that names another source replaces the instance. One that drops the source keeps it, and promotes a read
-  replica. A failed update does not undo the promotion.
+  replica, which needs `rds:PromoteReadReplica`. A failed update does not undo the promotion.
 - `ManageMasterUserPassword: true` is refused together with a source.
 - `ReplicaMode` is refused, as it is for the engines Floci runs.
 
@@ -2468,7 +2501,10 @@ resource fails. A source or snapshot that does not exist fails the resource.
 
 - With [IAM enforcement](iam.md) on, each role needs [`iam:PassRole`](#permissions-for-a-stacks-resources), checked
   before anything is created or changed. So does a role that an update takes off, and again when a rollback gives it
-  back, as the requests that do so need it.
+  back or takes an added one off, as the requests that do so need it.
+- An update that changes the list also gives a role back that both templates have and the database lost since. Each role
+  it gives or takes off is checked first, with `rds:AddRoleToDBCluster`, `rds:RemoveRoleFromDBCluster` or the same
+  action of an instance.
 - `Fn::If` may select the whole list or a single entry, and `AWS::NoValue` leaves it out. A value that is not a list of roles is a `ValidationError`.
 - On create, the roles are associated with the new cluster or instance. A list RDS refuses (a missing `RoleArn`, an instance role without `FeatureName`, or a cluster role named twice) fails the resource, and the new database is deleted again. As in AWS, an instance role or feature the list repeats is skipped, not refused. A renamed instance keeps its predecessor until the new one has its roles.
 - On `UpdateStack` (no interruption, as in AWS), a cluster's list is checked first, then the roles the template gained are added, and the roles the previous template declared and the new one drops are removed. A role associated outside the stack is kept while the template leaves it out; declaring it fails the update with `DBClusterRoleAlreadyExists`, as in AWS. If any step of an update is refused, the roles it already added are removed and the ones it removed are put back, so the database matches what the stack still records and a retry starts from there. A rolled-back cluster replacement restores the record of which roles the stack declared.
@@ -2535,8 +2571,8 @@ create-only.
   update added are removed and roles it removed are associated again. A role that cannot be put back
   leaves the stack in `UPDATE_ROLLBACK_FAILED`. The stack otherwise reaches `UPDATE_ROLLBACK_COMPLETE`. A property the
   previous template did not declare keeps the update's value, and so does scaling the cluster did not have, as AWS
-  sends nothing for them. The retention period, the log exports and the management of the master password are the
-  exceptions that the [RDS](rds.md) page describes.
+  sends nothing for them. The retention period, the log exports, the local forwarding of writes and the management of
+  the master password are the exceptions that the [RDS](rds.md) page describes.
   The rollback record, which is saved with the stack, holds no password: Floci holds the previous
   one in memory for the update, and the record keeps only the previous template's dynamic reference
   to it, when it gave one. Both go when the update commits or rolls back. After a restart during the
@@ -2692,8 +2728,16 @@ endpoint, the `AccessPolicies` of an EKS access entry or the `StreamEncryption` 
 Dropping a property from the template is a change of it. An update that replaces the resource, and one that finishes a
 create that failed, write every property.
 
-A few types write more than the update changes: a stack set is given its template, its roles and its instances again
-when only its tags change, and a launch template gets a new version when only its tags change.
+What decides access is left in the same way. A rule that was revoked from an `AWS::EC2::SecurityGroup`, a target that an
+`AWS::Organizations::Policy` was detached from, a principal that was taken off an `AWS::RAM::ResourceShare`, a client that
+was removed from an `AWS::IAM::OIDCProvider`, the metadata an `AWS::IAM::SAMLProvider` was given and an
+`AWS::RolesAnywhere::TrustAnchor` that was disabled stay so until the template changes `SecurityGroupIngress` or
+`SecurityGroupEgress`, `TargetIds`, `Principals`, `ClientIdList`, `SamlMetadataDocument` or `Enabled`.
+
+A few types write more than the update changes. A stack set is given its template, its roles and its instances again
+when only its tags change. The one request that updates an `AWS::SSO::PermissionSet`, an `AWS::Amplify::App`, an
+`AWS::Amplify::Branch` or one of the three `AWS::AmplifyUIBuilder` types has all settings of the template. So has the
+one that changes a setting of an `AWS::Cognito::IdentityPool`, `AllowUnauthenticatedIdentities` among them.
 
 ## S3 properties an update leaves
 

@@ -18,6 +18,7 @@ import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SweepWorker;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
@@ -33,6 +34,7 @@ import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.core.common.docker.TransientDockerFailure;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.ClosedDevices;
 import io.floci.aws.services.ec2.net.NamespaceDevices;
@@ -240,6 +242,19 @@ public class SecurityGroupFirewallManager
             return Optional.empty();
         }
         return Optional.ofNullable(dnsOrigins.get(clientAddress)).map(DnsOrigin::vpc);
+    }
+
+    @Override
+    public Optional<String> availabilityZoneForClient(String clientAddress) {
+        DnsOrigin origin = clientAddress == null ? null : dnsOrigins.get(clientAddress);
+        if (origin == null || ec2 == null || ec2.isUnsatisfied()) {
+            return Optional.empty();
+        }
+        ClientVpc vpc = origin.vpc();
+        return RequestScopes.callAs(vpc.accountId(), vpc.region(), () -> ec2.get()
+                .describeNetworkInterfaces(vpc.accountId(), vpc.region(), List.of(origin.eniId()), Map.of())
+                .networkInterfaces().stream().map(NetworkInterface::getAvailabilityZone).filter(Objects::nonNull)
+                .findFirst());
     }
 
     @Override

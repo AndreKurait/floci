@@ -173,14 +173,16 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         String baseImageVersion = text(request, "baseImageVersion");
         String kmsKeyIdentifier = text(request, "kmsKeyIdentifier");
         RuntimeSettings settings = RuntimeSettings.of(request);
-        LambdaMicrovmsService.MicrovmImage image = reused
-                ? microvmsService.updateImage(ctx.region(), name, baseImageArn, buildRoleArn, codeArtifactUri,
-                        description, baseImageVersion, settings, kmsKeyIdentifier)
-                : microvmsService.createImage(ctx.region(), ctx.accountId(), name, baseImageArn, buildRoleArn,
-                        codeArtifactUri, description, baseImageVersion, settings, ctx.resolveTags(props, "Tags"),
-                        kmsKeyIdentifier);
-        if (reused) {
-            // UpdateMicrovmImage takes no tags.
+        LambdaMicrovmsService.MicrovmImage image;
+        if (!reused) {
+            image = microvmsService.createImage(ctx.region(), ctx.accountId(), name, baseImageArn, buildRoleArn,
+                    codeArtifactUri, description, baseImageVersion, settings, ctx.resolveTags(props, "Tags"),
+                    kmsKeyIdentifier);
+        } else {
+            // UpdateMicrovmImage takes no tags. The image may have been changed outside the stack since.
+            image = ctx.changesTagsAlone(r) ? microvmsService.getImage(ctx.region(), name)
+                    : microvmsService.updateImage(ctx.region(), name, baseImageArn, buildRoleArn, codeArtifactUri,
+                            description, baseImageVersion, settings, kmsKeyIdentifier);
             MovedTags.move(r, props, ctx, image.imageArn, this::tagCalls);
         }
         settle(r, ctx, attributesBefore, reused, image.imageArn);
@@ -247,9 +249,14 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         LambdaMicrovmsService.NetworkConnector connector;
         if (reused) {
-            snapshotConnector(r, ctx);
-            connector = microvmsService.updateConnector(ctx.region(), ctx.priorPhysicalId(), subnetIds,
-                    securityGroupIds, operatorRole, networkProtocol, computeResourceTypes);
+            // UpdateNetworkConnector takes no tags. The connector may have been changed outside the stack since.
+            if (ctx.changesTagsAlone(r)) {
+                connector = microvmsService.getConnector(ctx.region(), ctx.priorPhysicalId());
+            } else {
+                snapshotConnector(r, ctx);
+                connector = microvmsService.updateConnector(ctx.region(), ctx.priorPhysicalId(), subnetIds,
+                        securityGroupIds, operatorRole, networkProtocol, computeResourceTypes);
+            }
             MovedTags.move(r, props, ctx, connector.arn, this::tagCalls);
         } else {
             ctx.requireCreate(r, props);

@@ -5552,13 +5552,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     /**
      * Refuses a request that names the account it expects to own the bucket ({@code x-amz-expected-bucket-owner},
      * or {@code x-amz-source-expected-bucket-owner} for the source of a copy) with {@code 403 AccessDenied} when
-     * another account owns it, and one whose expected owner is no 12-digit account ID with
-     * {@code 400 InvalidBucketOwnerAWSAccountID}. No expected owner, or a bucket that does not exist, is left to the
-     * request itself, which answers {@code NoSuchBucket} for the second. The refusal names {@code key} (null for a
-     * bucket request) as its resource, as every other S3 refusal of an object does.
+     * another account owns it, and one whose expected owner is no 12-digit account ID, an empty value included, with
+     * {@code 400 InvalidBucketOwnerAWSAccountID}. No expected owner (null), or a bucket that does not exist, is left
+     * to the request itself, which answers {@code NoSuchBucket} for the second. The refusal names {@code key} (null
+     * for a bucket request) as its resource, as every other S3 refusal of an object does.
      */
     public void requireExpectedBucketOwner(String bucketName, String key, String expectedOwner) {
-        if (expectedOwner == null || expectedOwner.isBlank()) {
+        if (expectedOwner == null) {
             return;
         }
         if (!AccountResolver.isAccountId(expectedOwner)) {
@@ -9687,7 +9687,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     private static void rejectUnexpectedBucketOwner(String bucketOwnerAccount, PutObjectOptions options,
                                                     String bucketName, String key) {
         String expected = options.getExpectedBucketOwner();
-        if (expected != null && !expected.isBlank() && !expected.equals(bucketOwnerAccount)) {
+        if (expected != null && !expected.equals(bucketOwnerAccount)) {
             throw accessDeniedException(bucketName, key);
         }
     }

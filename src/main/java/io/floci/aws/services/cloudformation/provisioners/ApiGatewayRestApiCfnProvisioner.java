@@ -111,8 +111,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     private static final String VPC_ENDPOINT_IDS_PATH = "/endpointConfiguration/vpcEndpointIds";
     /** Set on a REST API update's snapshot once a rollback patched the API back, so a retry leaves it alone. */
     private static final String PATCH_RESTORED_KEY = "patchRestored";
-    /** Set on a REST API update's snapshot once a rollback put the API's tags back. */
-    private static final String TAGS_RESTORED_KEY = "tagsRestored";
 
     private final ApiGatewayService apiGatewayService;
     private final CfnS3Documents documents;
@@ -644,7 +642,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
         boolean tagsAlone = existing != null && ctx.changesTagsAlone(r);
         RestApi api;
-        Map<String, String> currentTags = existing == null ? Map.of() : new HashMap<>(existing.getTags());
         if (existing != null) {
             snapshotBeforeUpdate(r, existing, region);
             List<Map<String, String>> operations = new ArrayList<>(nameAndDescription);
@@ -723,8 +720,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     // Not the first of getResources, which is the root only on a freshly created API.
                     r.getAttributes().put("RootResourceId",
                             apiGatewayService.findRootResourceId(region, api.getId()).orElseThrow());
-                    if (!created && !ctx.leavesTags(r)) {
-                        reconcileTags(region, api.getId(), currentTags, tags);
+                    if (!created) {
+                        MovedTags.move(r, tags, ctx, api.getId(), this::apiTagCalls);
                     }
                     if (dropsPolicy) {
                         // Before the document, so a policy the document carries is the one that stays.
@@ -943,7 +940,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Keeps what an in-place update is about to patch, the name, description, endpoint
-     * configuration, {@link Settings}, other top-level settings, tags and resource policy the API has now,
+     * configuration, {@link Settings}, other top-level settings and resource policy the API has now,
      * so {@link #rollbackUpdate} can put them back. Its {@code body} flag starts false and is set by
      * {@link #markDocumentApplied} once the update's OpenAPI document has replaced the API's definition; its
      * {@code policyApplied} flag is set by {@link #markPolicyApplied} once the update has written its declared policy.
@@ -968,8 +965,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("disableExecuteApiEndpoint", existing.isDisableExecuteApiEndpoint());
         snapshot.put("securityPolicy", existing.getSecurityPolicy());
         snapshot.put("endpointAccessMode", existing.getEndpointAccessMode());
-        ObjectNode tags = snapshot.putObject("tags");
-        existing.getTags().forEach(tags::put);
         snapshot.put("policyApplied", false);
         snapshot.put("body", false);
         r.getAttributes().put(CfnRollback.REST_API_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
@@ -1021,13 +1016,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      */
     private void restore(StackResource r, String apiId, JsonNode snapshot) {
         boolean patchPending = !JsonNodes.asBoolean(snapshot.path(PATCH_RESTORED_KEY), false);
-        boolean tagsPending = snapshot.has("tags") && !JsonNodes.asBoolean(snapshot.path(TAGS_RESTORED_KEY), false);
-        if (!patchPending && !tagsPending) {
-            return;
-        }
         String region = JsonNodes.asText(snapshot.path("region"));
         RestApi current = apiGatewayService.getRestApi(region, apiId);
-        Map<String, String> currentTags = new HashMap<>(current.getTags());
         if (patchPending) {
             List<String> vpcEndpointIds = new ArrayList<>();
             snapshot.path("vpcEndpointIds").forEach(id -> vpcEndpointIds.add(JsonNodes.asText(id)));
@@ -1055,12 +1045,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             apiGatewayService.updateRestApi(region, apiId, operations);
             markRestored(r, PATCH_RESTORED_KEY);
         }
-        if (tagsPending) {
-            Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-            reconcileTags(region, apiId, currentTags, tags);
-            markRestored(r, TAGS_RESTORED_KEY);
-        }
+        MovedTags.restore(r, this::apiTagCalls);
     }
 
     /** Records on the update's snapshot that a rollback put back the part it names, which a retry skips. */
@@ -1104,26 +1089,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return operations;
     }
 
-    /**
-     * Drives the API's tags to {@code desired}: a tag the template no longer declares is removed, one
-     * that is new or changed is written. {@code current} is a copy taken before the update began,
-     * because the service hands back the live tag map.
-     */
-    private void reconcileTags(String region, String apiId, Map<String, String> current,
-                               Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            apiGatewayService.untagResource(region, apiId, stale);
-        }
-        Map<String, String> changed = new LinkedHashMap<>();
-        desired.forEach((key, value) -> {
-            if (!Objects.equals(current.get(key), value)) {
-                changed.put(key, value);
-            }
-        });
-        if (!changed.isEmpty()) {
-            apiGatewayService.tagResource(region, apiId, changed);
-        }
+    private MovedTags.Calls apiTagCalls(String apiId, String region) {
+        return new MovedTags.Calls(() -> apiGatewayService.getRestApi(region, apiId).getTags(),
+                keys -> apiGatewayService.untagResource(region, apiId, keys),
+                tags -> apiGatewayService.tagResource(region, apiId, tags));
     }
 
     /**
@@ -1914,15 +1883,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             changes.put("/canarySettings", objectMapper.valueToTree(canary).toString());
         }
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        // The service hands back the live tag map, so what the stage held is copied before anything changes it.
-        Map<String, String> currentTags = new LinkedHashMap<>(live.getTags());
         String stageName = live.getStageName();
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
         ObjectNode snapshot = objectMapper.createObjectNode().put("region", ctx.region())
                 .put("apiId", apiId).put("stageName", stageName);
-        ObjectNode priorTags = snapshot.putObject("tags");
-        currentTags.forEach(priorTags::put);
         ObjectNode undo = snapshot.putObject("stagePatch");
         Map<String, ObjectNode> methods = new HashMap<>();
         methodSettingEntries(props, ctx.engine()).forEach((key, entry) ->
@@ -1936,9 +1901,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             apiGatewayService.updateStageForStack(ctx.region(), apiId, stageName, changes, methods).forEach(undo::put);
         }
         r.getAttributes().put(STAGE_SNAPSHOT_ATTR, snapshot.toString());
-        if (!ctx.leavesTags(r)) {
-            reconcileStageTags(ctx.region(), apiId, stageName, currentTags, tags);
-        }
+        MovedTags.move(r, tags, ctx, apiId, (api, region) -> stageTagCalls(api, stageName, region));
     }
 
     private static <V> void putIfPresent(Map<String, ? super V> target, String key, V value) {
@@ -2035,25 +1998,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         return canary.isEmpty() ? null : canary;
     }
 
-    /**
-     * Drives the stage's tags to {@code desired}: a tag the template no longer declares is removed, one that
-     * is new or changed is written. {@code current} is a copy taken before the update began.
-     */
-    private void reconcileStageTags(String region, String apiId, String stageName, Map<String, String> current,
-                                    Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            apiGatewayService.untagStage(region, apiId, stageName, stale);
-        }
-        Map<String, String> changed = new LinkedHashMap<>();
-        desired.forEach((key, value) -> {
-            if (!Objects.equals(current.get(key), value)) {
-                changed.put(key, value);
-            }
-        });
-        if (!changed.isEmpty()) {
-            apiGatewayService.tagStage(region, apiId, stageName, changed);
-        }
+    private MovedTags.Calls stageTagCalls(String apiId, String stageName, String region) {
+        return new MovedTags.Calls(() -> apiGatewayService.getStageTags(region, apiId, stageName),
+                keys -> apiGatewayService.untagStage(region, apiId, stageName, keys),
+                tags -> apiGatewayService.tagStage(region, apiId, stageName, tags));
     }
 
     private static Map<String, JsonNode> methodSettingEntries(JsonNode props, CloudFormationTemplateEngine engine) {
@@ -2154,12 +2102,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             fields.put("/description", CfnRollback.snapshotText(snapshot, "description"));
         }
         apiGatewayService.restoreStage(region, apiId, stageName, fields);
-        if (snapshot.has("tags")) {
-            Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-            reconcileStageTags(region, apiId, stageName,
-                    new LinkedHashMap<>(apiGatewayService.getStageTags(region, apiId, stageName)), tags);
-        }
+        MovedTags.restore(resource, (api, home) -> stageTagCalls(api, stageName, home));
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_CLEANUP_ATTR);
         return true;

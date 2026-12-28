@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.codebuild.CodeBuildRequests;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
@@ -12,7 +13,9 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -49,9 +53,11 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A stack without a role creates, changes and deletes only what the caller of the operation may. */
@@ -563,7 +569,7 @@ class CloudFormationHandlerAccessIntegrationTest {
     @CsvSource(delimiter = '|', textBlock = """
             AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:Export | ENABLED | DISABLED | "DomainName": "%s.example.com", "CertificateExport": "VALUE"
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.privilegedMode | true | false | "Name": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox", "PrivilegedMode": "VALUE"}
-            AWS::CodeBuild::Project | codebuild:CreateWebhook | codebuild:scopeConfiguration.scope | GITHUB_GLOBAL | GITHUB_ORGANIZATION | "Name": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox"}, "Triggers": {"Webhook": true, "ScopeConfiguration": {"Name": "a", "Scope": "VALUE"}}
+            AWS::CodeBuild::Project | codebuild:CreateWebhook | codebuild:scopeConfiguration.scope | GITHUB_GLOBAL | GITHUB_ORGANIZATION | "Name": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "GITHUB", "Location": "https://github.com/acme/app", "Auth": {"Type": "CODECONNECTIONS", "Resource": "arn:aws:codeconnections:us-east-1:000000000000:connection/build"}, "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox"}, "Triggers": {"Webhook": true, "ScopeConfiguration": {"Name": "a", "Scope": "VALUE"}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | true | false | "Name": "%s", "Type": "TEST", "ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "reports", "EncryptionDisabled": "VALUE"}}
             AWS::ECS::Cluster | ecs:CreateCluster | ecs:capacity-provider | FARGATE_SPOT | FARGATE | "ClusterName": "%s", "CapacityProviders": ["FARGATE", "FARGATE_SPOT"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "VALUE"}]
             AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | true | false | "Family": "%s", "ContainerDefinitions": [{"Name": "a", "Image": "busybox", "Memory": 64}, {"Name": "b", "Image": "busybox", "Memory": 64, "Privileged": "VALUE"}]
@@ -617,11 +623,277 @@ class CloudFormationHandlerAccessIntegrationTest {
         }
     }
 
+    /** What the template leaves is not written again, so the update needs no right for it and others' changes stay. */
+    @Test
+    void aProjectKeepsAVisibilityAndAWebhookThatItsCallerMayNotWrite() {
+        String more = triggers(true, "GITHUB_ORGANIZATION") + """
+                , "Visibility": "PUBLIC_READ", "Description": "%s\"""";
+        CfnStackWaits.createStack(root, stack, project(more.formatted("one")), "CREATE_COMPLETE");
+        CodeBuildRequests codeBuild = CodeBuildRequests.of(ACCOUNT);
+        codeBuild.call("UpdateProjectVisibility", """
+                {"projectArn": "arn:aws:codebuild:us-east-1:%s:project/%s", "projectVisibility": "PRIVATE"}"""
+                .formatted(ACCOUNT, stack)).statusCode(200);
+        codeBuild.call("DeleteWebhook", "{\"projectName\": \"" + stack + "\"}").statusCode(200);
+        grant("codebuild:UpdateProject", "iam:PassRole");
+
+        CfnStackWaits.updateStack(deployer, stack, project(more.formatted("two")), "UPDATE_COMPLETE");
+
+        JsonPath project = codeBuild.call("BatchGetProjects", "{\"names\": [\"" + stack + "\"]}").statusCode(200)
+                .extract().jsonPath();
+        assertEquals("two", project.getString("projects[0].description"));
+        assertEquals("PRIVATE", project.getString("projects[0].projectVisibility"));
+        assertNull(project.get("projects[0].webhook"));
+        CfnStackWaits.updateStack(deployer, stack, project(more.formatted("two").replace("_ORGANIZATION", "_GLOBAL")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "Webhook");
+    }
+
+    /** Which of its three requests an update sends hangs on the webhook the project has, and that one is asked for. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            codebuild:DeleteWebhook | false | none
+            codebuild:DeleteWebhook | false | off
+            codebuild:CreateWebhook | true  | GITHUB_GLOBAL
+            """)
+    void aWebhookIsMadeOrTakenOffOnlyByWhoMay(String denied, boolean lost, String after) {
+        CfnStackWaits.createStack(root, stack, project(triggers(true, "GITHUB_ORGANIZATION")), "CREATE_COMPLETE");
+        CodeBuildRequests codeBuild = CodeBuildRequests.of(ACCOUNT);
+        if (lost) {
+            codeBuild.call("DeleteWebhook", "{\"projectName\": \"" + stack + "\"}").statusCode(200);
+        }
+        grantStatements(statement("Allow", "*", "*") + "," + statement("Deny", denied, "*"));
+
+        CfnStackWaits.updateStack(deployer, stack, project(switch (after) {
+            case "none" -> "";
+            case "off" -> triggers(false, "GITHUB_ORGANIZATION");
+            default -> triggers(true, after);
+        }), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertReason("UPDATE_FAILED", denied);
+        assertEquals(lost, codeBuild.call("BatchGetProjects", "{\"names\": [\"" + stack + "\"]}").statusCode(200)
+                .extract().jsonPath().get("projects[0].webhook") == null);
+    }
+
+    /** The rollback takes the webhook off again that the update made. */
+    @Test
+    void aWebhookThatAnUpdateMadeStaysWhereItsCallerMayNotDeleteIt() {
+        CfnStackWaits.createStack(root, stack, project(""), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "*", "*") + "," + statement("Deny", "codebuild:DeleteWebhook", "*"));
+
+        String with = project(triggers(true, "GITHUB_ORGANIZATION"));
+        CfnStackWaits.updateStack(deployer, stack, with.substring(0, with.length() - 2)
+                + CfnStackWaits.failingResourceAfter("Set") + "}}", "UPDATE_ROLLBACK_FAILED");
+
+        assertReason("UPDATE_FAILED", "codebuild:DeleteWebhook");
+    }
+
+    /** The settings of an environment and its variables are written by an action each. */
+    @Test
+    void anEnvironmentIsChangedWithTheRightOfWhatTheTemplateChangesAlone() {
+        String template = """
+                {"Resources": {"App": {"Type": "AWS::AmplifyGen3::App", "Properties": {"AppName": "%1$s",
+                  "ProductionEnvironment": {"EnvironmentRoleArn": "arn:aws:iam::000000000000:role/site"},
+                  "PreviewEnvironment": {"EnvironmentRoleArn": "arn:aws:iam::000000000000:role/site"}}},
+                 "Set": {"Type": "AWS::AmplifyGen3::Environment", "DependsOn": "App", "Properties": {
+                  "AppName": "%1$s", "EnvironmentName": "qa",
+                  "EnvironmentRoleArn": "arn:aws:iam::000000000000:role/site",
+                  "GradualRolloutConfig": {"PresetConfig": {"Preset": "%2$s"}},
+                  "EnvironmentVariables": [{"Key": "A", "Value": "%3$s", "Type": "PLAINTEXT"}]}}}}""";
+        CfnStackWaits.createStack(root, stack, template.formatted(stack, "ALL_AT_ONCE", "1"), "CREATE_COMPLETE");
+        String qa = "/apps/" + stack + "/environments/qa";
+        gen3().body("""
+                {"EnvironmentVariables": [{"Key": "A", "Value": "outside", "Type": "PLAINTEXT"},
+                  {"Key": "B", "Value": "outside", "Type": "PLAINTEXT"}]}""")
+                .put(qa + "/environment-variables").then().statusCode(200);
+
+        grant("amplifygen3:UpdateEnvironment", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "CANARY_10_PERCENT_5_MINUTES", "1"),
+                "UPDATE_COMPLETE");
+
+        gen3().get(qa + "/environment-variables").then().statusCode(200)
+                .body("EnvironmentVariables.Value", equalTo(List.of("outside", "outside")));
+        gen3().get(qa).then().body("GradualRolloutConfig.PresetConfig.Preset", equalTo("CANARY_10_PERCENT_5_MINUTES"));
+
+        gen3().body("{\"EnvironmentRolePermissionMode\": \"FULL\"}").patch(qa).then().statusCode(200);
+        grant("amplifygen3:PutEnvironmentVariables", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "CANARY_10_PERCENT_5_MINUTES", "2"),
+                "UPDATE_COMPLETE");
+
+        gen3().get(qa + "/environment-variables").then().statusCode(200)
+                .body("EnvironmentVariables.Value", equalTo(List.of("2", "outside")));
+        gen3().get(qa).then().body("EnvironmentRolePermissionMode", equalTo("FULL"));
+        CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "ALL_AT_ONCE", "2"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:UpdateEnvironment");
+
+        String without = template.formatted(stack, "CANARY_10_PERCENT_5_MINUTES", "2")
+                .replaceFirst(",\\s*\"EnvironmentVariables\": \\[.*?]", "");
+        CfnStackWaits.updateStack(deployer, stack, without, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+    }
+
+    /** CreateApp takes no more of an app's environments than role, network and backend: the rest needs its own right. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            amplifygen3:PutEnvironmentVariables | "EnvironmentVariables": [{"Key": "A", "Value": "1", "Type": "PLAINTEXT"}]
+            amplifygen3:UpdateEnvironment | "GradualRolloutConfig": {"PresetConfig": {"Preset": "ALL_AT_ONCE"}}
+            """)
+    void anAppIsMadeWithSettingsOfItsEnvironmentsOnlyByWhoMayWriteThem(String action, String settings) {
+        grantStatements(statement("Allow", "*", "*") + "," + statement("Deny", action, "*"));
+
+        CfnStackWaits.createStack(deployer, stack, app(settings, ""), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", action);
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, app("", ""), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, app("", settings), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", action);
+    }
+
+    /** Each of an app's two environments is a resource of its own, which the right to change the app is not for. */
+    @Test
+    void anAppsEnvironmentIsChangedOnlyByWhoMayChangeThatOne() {
+        String variable = """
+                "EnvironmentVariables": [{"Key": "A", "Value": "%s", "Type": "PLAINTEXT"}]""";
+        CfnStackWaits.createStack(root, stack, app(variable.formatted("1"), variable.formatted("1")),
+                "CREATE_COMPLETE");
+        grant("amplifygen3:UpdateApp", "amplifygen3:UpdateEnvironment", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, app(variable.formatted("2"), variable.formatted("1")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:PutEnvironmentVariables");
+
+        grantStatements(statement("Allow", List.of("cloudformation:*", "iam:PassRole"), "*") + ","
+                + statement("Allow", "amplifygen3:PutEnvironmentVariables", "arn:aws:amplifygen3:us-east-1:" + ACCOUNT
+                        + ":app/" + stack + "/environment/production"));
+        CfnStackWaits.updateStack(deployer, stack, app(variable.formatted("2"), variable.formatted("1")),
+                "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, app(variable.formatted("2"), variable.formatted("2")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "/environment/preview");
+        CfnStackWaits.updateStack(deployer, stack, app("", variable.formatted("1")), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+    }
+
+    /** Of an environment's variables an update deletes those it drops and puts those it changes, by a right each. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aVariableIsChangedOrDroppedOnlyByWhoMay(boolean ofTheApp) {
+        UnaryOperator<String> template = variables -> ofTheApp ? app(variables, "") : environment(variables);
+        CfnStackWaits.createStack(root, stack, template.apply(variables("A", "1", "B", "1")), "CREATE_COMPLETE");
+        String held = "/apps/" + stack + "/environments/" + (ofTheApp ? "production" : "qa")
+                + "/environment-variables";
+        gen3().body("{" + variables("A", "outside", "C", "outside") + "}").put(held).then().statusCode(200);
+
+        grant("amplifygen3:PutEnvironmentVariables", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, template.apply(variables("A", "1")), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+        gen3().get(held).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "B", "C")));
+
+        grant("amplifygen3:DeleteEnvironmentVariables", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, template.apply(variables("A", "1")), "UPDATE_COMPLETE");
+        gen3().get(held).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "C")))
+                .body("EnvironmentVariables.Value", equalTo(List.of("outside", "outside")));
+        CfnStackWaits.updateStack(deployer, stack, template.apply(variables("A", "2")), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:PutEnvironmentVariables");
+    }
+
+    /** The rollback deletes the variables that the update added. One that was skipped leaves them to the stack. */
+    @Test
+    void aVariableThatAFailedUpdateAddedGoesOnlyByWhoMayDeleteIt() {
+        String variables = "/apps/" + stack + "/environments/production/environment-variables";
+        CfnStackWaits.createStack(root, stack, app(variables("A", "1"), ""), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "*", "*") + ","
+                + statement("Deny", "amplifygen3:DeleteEnvironmentVariables", "*"));
+        String added = app(variables("A", "1", "B", "1"), "");
+        CfnStackWaits.updateStack(deployer, stack, added.substring(0, added.length() - 2)
+                + CfnStackWaits.failingResourceAfter("App") + "}}", "UPDATE_ROLLBACK_FAILED");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "B")));
+
+        deployer.continueUpdateRollback(request -> request.stackName(stack).resourcesToSkip("App"));
+        CfnStackWaits.awaitStatus(root, stack, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, app(variables("A", "2"), ""), "UPDATE_COMPLETE");
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Key", equalTo(List.of("A", "B")))
+                .body("EnvironmentVariables.Value", equalTo(List.of("2", "1")));
+    }
+
+    /** An update that finishes a failed one takes every variable away that the template lacks. */
+    @Test
+    void theUpdateAfterAFailedOneTakesVariablesAwayOnlyByWhoMayDeleteThem() {
+        String variables = "/apps/" + stack + "/environments/qa/environment-variables";
+        CfnStackWaits.createStack(root, stack, environment(variables("A", "1")), "CREATE_COMPLETE");
+        grantStatements(statement("Allow", "*", "*") + ","
+                + statement("Deny", "amplifygen3:DeleteEnvironmentVariables", "*"));
+        updateKeepingFailures(environment(variables("A", "1", "B", "1")
+                + ", \"SourceConfig\": {\"GitSource\": {\"BranchMatchPatterns\": [\"main\"]}}"), "UPDATE_FAILED");
+        assertReason("UPDATE_FAILED", "Connect the app to a repository");
+        gen3().body("{" + variables("C", "outside") + "}").put(variables).then().statusCode(200);
+
+        updateKeepingFailures(environment(variables("A", "2")), "UPDATE_FAILED");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Value",
+                equalTo(List.of("1", "outside")));
+
+        grant("amplifygen3:*", "iam:PassRole");
+        updateKeepingFailures(environment(variables("A", "2")), "UPDATE_COMPLETE");
+        gen3().get(variables).then().statusCode(200).body("EnvironmentVariables.Value", equalTo(List.of("2")));
+    }
+
+    private void updateKeepingFailures(String template, String status) {
+        deployer.updateStack(request -> request.stackName(stack).templateBody(template).disableRollback(true));
+        CfnStackWaits.awaitStatus(root, stack, status);
+    }
+
+    private static String variables(String... keysAndValues) {
+        return IntStream.range(0, keysAndValues.length / 2).mapToObj(at -> """
+                {"Key": "%s", "Value": "%s", "Type": "PLAINTEXT"}"""
+                .formatted(keysAndValues[2 * at], keysAndValues[2 * at + 1]))
+                .collect(Collectors.joining(", ", "\"EnvironmentVariables\": [", "]"));
+    }
+
+    private String environment(String settings) {
+        String app = app("", "");
+        return app.substring(0, app.length() - 2) + """
+                , "Set": {"Type": "AWS::AmplifyGen3::Environment", "DependsOn": "App", "Properties": {
+                  "AppName": "%s", "EnvironmentName": "qa",
+                  "EnvironmentRoleArn": "arn:aws:iam::000000000000:role/site", %s}}}}""".formatted(stack, settings);
+    }
+
+    private String app(String production, String preview) {
+        String environment = "{\"EnvironmentRoleArn\": \"arn:aws:iam::000000000000:role/site\"%s}";
+        return """
+                {"Resources": {"App": {"Type": "AWS::AmplifyGen3::App", "Properties": {"AppName": "%s",
+                  "ProductionEnvironment": %s, "PreviewEnvironment": %s}}}}""".formatted(stack,
+                environment.formatted(production.isEmpty() ? "" : ", " + production),
+                environment.formatted(preview.isEmpty() ? "" : ", " + preview));
+    }
+
+    /** No other request than the one for its visibility gives a project the role that reads for its viewers. */
+    @Test
+    void aProjectGetsARoleForItsViewersOnlyFromWhoMayChangeItsVisibility() {
+        String role = ", \"ResourceAccessRole\": \"arn:aws:iam::000000000000:role/viewers\"";
+        grantStatements(statement("Allow", "*", "*") + ","
+                + statement("Deny", "codebuild:UpdateProjectVisibility", "*"));
+
+        CfnStackWaits.createStack(deployer, stack, project(role), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "codebuild:UpdateProjectVisibility");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, project(", \"Visibility\": \"PRIVATE\""), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, project(role), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "codebuild:UpdateProjectVisibility");
+    }
+
+    private static RequestSpecification gen3() {
+        return given().config(RestAssured.config().encoderConfig(RestAssuredJsonUtils.awsEncoderConfig()))
+                .contentType(ContentType.JSON).header("Authorization", auth(ACCOUNT, "amplifygen3"));
+    }
+
     private String project(String triggers) {
         return """
                 {"Resources": {"Set": {"Type": "AWS::CodeBuild::Project", "Properties": {"Name": "%s",
                  "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"},
-                 "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"},
+                 "Source": {"Type": "GITHUB", "Location": "https://github.com/acme/app", "BuildSpec": "version: 0.2",
+                  "Auth": {"Type": "CODECONNECTIONS",
+                   "Resource": "arn:aws:codeconnections:us-east-1:000000000000:connection/build"}},
                  "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL",
                   "Image": "busybox"}%s}}}}""".formatted(stack, triggers);
     }

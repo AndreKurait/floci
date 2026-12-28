@@ -118,9 +118,7 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
             if (!ctx.changesTagsAlone(r)) {
                 ecsService.updateCapacityProvider(name, asgProvider, managedInstancesProvider, ctx.region());
             }
-            if (!ctx.leavesTags(r)) {
-                applyTags(existing, tags);
-            }
+            MovedTags.move(r, tags, ctx, existing.getCapacityProviderArn(), this::tagCalls);
         }
         // Ref returns the capacity provider name; AWS exposes no Fn::GetAtt attributes here.
         r.setPhysicalId(name);
@@ -142,21 +140,10 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         return out;
     }
 
-    /**
-     * Tags are updatable in place. updateCapacityProvider carries only the Auto Scaling settings,
-     * so a tag the template dropped would otherwise survive the update.
-     */
-    private void applyTags(CapacityProvider existing, Map<String, String> tags) {
-        Map<String, String> current = existing.getTags() == null ? Map.of() : existing.getTags();
-        List<String> dropped = current.keySet().stream()
-                .filter(key -> !tags.containsKey(key))
-                .toList();
-        if (!dropped.isEmpty()) {
-            ecsService.untagResource(existing.getCapacityProviderArn(), dropped);
-        }
-        if (!tags.isEmpty()) {
-            ecsService.tagResource(existing.getCapacityProviderArn(), tags);
-        }
+    /** Tags are updatable in place. updateCapacityProvider carries only the Auto Scaling settings. */
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> ecsService.storedTags(arn), keys -> ecsService.untagResource(arn, keys),
+                tags -> ecsService.tagResource(arn, tags));
     }
 
     private void provisionAssociations(StackResource r, JsonNode props, ProvisionContext ctx) {

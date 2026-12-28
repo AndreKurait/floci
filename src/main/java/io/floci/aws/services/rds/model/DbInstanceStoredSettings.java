@@ -35,7 +35,8 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
                                        String caCertificateIdentifier,
                                        String optionGroupName,
                                        String parameterGroupName,
-                                       Integer requestedPort) {
+                                       Integer requestedPort,
+                                       DbInstanceEngineState engineState) {
 
     public static DbInstanceStoredSettings of(DbInstance instance) {
         List<String> exports = instance.getEnabledCloudwatchLogsExports();
@@ -49,7 +50,7 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
                 exports == null ? List.of() : List.copyOf(exports), instance.getStorageType(), instance.getIops(),
                 instance.getStorageThroughput(), instance.getMaxAllocatedStorage(), instance.getLicenseModel(),
                 instance.getCaCertificateIdentifier(), instance.getOptionGroupName(),
-                instance.getParameterGroupName(), instance.getRequestedPort());
+                instance.getParameterGroupName(), instance.getRequestedPort(), instance.getEngineState());
     }
 
     public void restoreTo(DbInstance instance) {
@@ -80,5 +81,9 @@ public record DbInstanceStoredSettings(int backupRetentionPeriod,
         instance.setOptionGroupName(optionGroupName);
         instance.setParameterGroupName(parameterGroupName);
         instance.setRequestedPort(requestedPort);
+        // Absent from what was written before the instance had one.
+        if (engineState != null) {
+            instance.setEngineState(engineState);
+        }
     }
 }

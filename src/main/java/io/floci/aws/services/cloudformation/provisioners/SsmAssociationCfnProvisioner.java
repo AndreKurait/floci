@@ -70,12 +70,13 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
                     MAPPER.valueToTree(current.getTargets())));
             snapshot(resource, current, before, ctx.region());
             try {
-                association = update(id, resolved, current.getAssociationVersion(), ctx.region());
+                association = write(id, resolved, current.getAssociationVersion(), ctx.region());
             } catch (AwsException error) {
                 // Service validation and the version guard run before mutation.
                 resource.getAttributes().remove(UPDATE_SNAPSHOT);
                 throw error;
             }
+            stateManager.onAssociationUpdated(association, ctx.region());
         } else {
             ctx.requireCreate(resource, props, existing);
             ctx.requireUpdateCall(resource, "ssm:CreateAssociation", resolved);
@@ -98,13 +99,11 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         return request;
     }
 
-    private SsmAssociation update(String id, JsonNode props, String expectedVersion, String region) {
-        SsmAssociation updated = ssm.updateAssociation(id, text(props, "Name"), text(props, "AssociationName"),
+    private SsmAssociation write(String id, JsonNode props, String expectedVersion, String region) {
+        return ssm.updateAssociation(id, text(props, "Name"), text(props, "AssociationName"),
                 documentVersion(props), targets(props), parameters(props), text(props, "ScheduleExpression"),
                 text(props, "MaxErrors"), text(props, "MaxConcurrency"), text(props, "ComplianceSeverity"),
                 null, expectedVersion, region);
-        stateManager.onAssociationUpdated(updated, region);
-        return updated;
     }
 
     private static String documentVersion(JsonNode props) {
@@ -292,7 +291,9 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         } catch (JacksonException error) {
             throw new IllegalStateException("Cannot read the SSM association update snapshot.", error);
         }
-        update(snapshot.path("id").asString(), snapshot.path("configuration"), null, snapshot.path("region").asString());
+        String region = snapshot.path("region").asString();
+        stateManager.onAssociationUpdated(
+                write(snapshot.path("id").asString(), snapshot.path("configuration"), null, region), region);
         resource.getAttributes().keySet().removeIf(SsmAssociationCfnProvisioner::restorable);
         snapshot.path("attributes").properties().forEach(
                 entry -> resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));

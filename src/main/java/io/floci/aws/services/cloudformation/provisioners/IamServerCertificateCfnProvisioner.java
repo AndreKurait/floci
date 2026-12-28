@@ -79,7 +79,7 @@ public class IamServerCertificateCfnProvisioner implements CfnResourceProvisione
         }
 
         if (update && !name.replaces()) {
-            settleUpdate(r, path, tags, ctx);
+            settleUpdate(r, ctx.leaves(TYPE, props, "Path") ? null : path, tags, ctx);
         } else {
             r.setPhysicalId(iam.uploadServerCertificate(name.name(), path,
                     ctx.resolveOptional(props, "CertificateBody"), ctx.resolveOptional(props, "PrivateKey"),
@@ -120,11 +120,12 @@ public class IamServerCertificateCfnProvisioner implements CfnResourceProvisione
         publish(r);
     }
 
+    /** Gives the certificate these tags, and the path unless that is null. */
     private void settle(String name, String path, Collection<String> managedTags, Map<String, String> tags) {
         ServerCertificate held = iam.getServerCertificate(name);
         CfnRollback.reconcileTags(held.getTags(), managedTags, tags, keys -> iam.untagServerCertificate(name, keys),
                 changed -> iam.tagServerCertificate(name, changed));
-        if (!path.equals(held.getPath())) {
+        if (path != null && !path.equals(held.getPath())) {
             iam.moveServerCertificate(name, path);
         }
     }

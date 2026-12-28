@@ -13,6 +13,7 @@ import io.floci.aws.services.codebuild.model.Project;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -29,7 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /** The CodeBuild CFN provisioner in isolation, with the handler mocked but for what an update leaves to roll back. */
@@ -146,6 +149,154 @@ class CodeBuildCfnProvisionerTest {
 
         assertEquals("arn:aws:codebuild:us-east-1:000000000000:project/from-handler",
                 r.getAttributes().get("Arn"));
+    }
+
+    @Test
+    void aProjectWithoutTriggersOrVisibilityMakesNoFurtherCall() throws Exception {
+        when(handler.handle(eq("CreateProject"), any(), any(), any()))
+                .thenReturn(Response.ok(mapper.createObjectNode()).build());
+
+        provisioner.provision(resource(), mapper.createObjectNode().put("Name", "installer"), ctx());
+
+        verify(handler).handle(eq("CreateProject"), any(), any(), any());
+        verifyNoMoreInteractions(handler);
+    }
+
+    @Test
+    void triggersAndVisibilityAreAppliedToTheCreatedProject() throws Exception {
+        when(handler.handle(any(), any(), any(), any()))
+                .thenAnswer(inv -> Response.ok(mapper.createObjectNode()).build());
+        ObjectNode props = mapper.createObjectNode().put("Name", "installer").put("Visibility", "PUBLIC_READ")
+                .put("ResourceAccessRole", "arn:aws:iam::000000000000:role/public");
+        ObjectNode triggers = props.putObject("Triggers").put("Webhook", "true").put("BuildType", "BUILD");
+        triggers.putArray("FilterGroups").addArray().addObject().put("Type", "EVENT").put("Pattern", "PUSH")
+                .put("ExcludeMatchedPattern", false);
+        triggers.putObject("ScopeConfiguration").put("Name", "acme").put("Scope", "GITHUB_ORGANIZATION");
+        triggers.putObject("PullRequestBuildPolicy").put("RequiresCommentApproval", "DISABLED");
+
+        provisioner.provision(resource(), props, ctx());
+
+        verify(handler).handle("CreateWebhook", mapper.readTree("""
+                {"projectName":"installer","buildType":"BUILD",
+                 "filterGroups":[[{"type":"EVENT","pattern":"PUSH","excludeMatchedPattern":false}]],
+                 "scopeConfiguration":{"name":"acme","scope":"GITHUB_ORGANIZATION"},
+                 "pullRequestBuildPolicy":{"requiresCommentApproval":"DISABLED"}}"""), "us-east-1", "000000000000");
+        verify(handler).handle("UpdateProjectVisibility", mapper.readTree("""
+                {"projectArn":"arn:aws:codebuild:us-east-1:000000000000:project/installer",
+                 "projectVisibility":"PUBLIC_READ","resourceAccessRole":"arn:aws:iam::000000000000:role/public"}"""),
+                "us-east-1", "000000000000");
+    }
+
+    @Test
+    void aWebhookThatIsAsTheTemplateAsksIsLeftAlone() throws Exception {
+        existingWebhook("""
+                {"payloadUrl":"http://localhost/hook","manualCreation":true,"status":"ACTIVE",
+                 "filterGroups":[[{"type":"EVENT","pattern":"PUSH"}]]}""");
+        ObjectNode props = mapper.createObjectNode().put("Name", "installer");
+        props.putObject("Triggers").put("Webhook", true).putArray("FilterGroups").addArray().addObject()
+                .put("Type", "EVENT").put("Pattern", "PUSH");
+
+        updateInstaller(props);
+
+        verify(handler).handle(eq("UpdateProject"), any(), any(), any());
+        verifyNoMoreInteractions(handler);
+    }
+
+    @Test
+    void webhookSettingsTheTemplateDroppedGoBackToTheirDefaults() throws Exception {
+        existingWebhook("""
+                {"payloadUrl":"http://localhost/hook","branchFilter":"main","buildType":"BUILD_BATCH",
+                 "filterGroups":[[{"type":"EVENT","pattern":"PUSH"}]],
+                 "pullRequestBuildPolicy":{"requiresCommentApproval":"DISABLED"}}""");
+        ObjectNode props = mapper.createObjectNode().put("Name", "installer");
+        props.putObject("Triggers").put("Webhook", true);
+
+        updateInstaller(props);
+
+        verify(handler).handle("UpdateWebhook", mapper.readTree("""
+                {"projectName":"installer","branchFilter":"","buildType":"BUILD","filterGroups":[],
+                 "pullRequestBuildPolicy":{"requiresCommentApproval":"ALL_PULL_REQUESTS"}}"""),
+                "us-east-1", "000000000000");
+    }
+
+    /** They are not what the template says any more: others changed them, and the update was not asked to. */
+    @Test
+    void anUpdateOfAnotherPropertyLeavesTheVisibilityAndTheWebhook() throws Exception {
+        existingWebhook("{\"payloadUrl\":\"http://localhost/hook\",\"branchFilter\":\"outside\"}");
+
+        updateInstaller(visible("one", "PUSH", true), visible("two", "PUSH", true));
+
+        verify(handler).handle(eq("UpdateProject"), any(), any(), any());
+        verifyNoMoreInteractions(handler);
+    }
+
+    /** One request writes both, so the other is named as it is, or not at all: it may be changed outside the stack. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            PUBLIC_READ, one, PUBLIC_READ, two, PRIVATE, two
+            PUBLIC_READ, one, PRIVATE, one, PRIVATE,
+            '', one, '', two, PUBLIC_READ, two
+            '', one, PUBLIC_READ, one, PUBLIC_READ,
+            """)
+    void anUpdateOfTheVisibilityOrTheRoleLeavesTheOther(String before, String roleBefore, String now, String roleNow,
+                                                       String written, String roleWritten) throws Exception {
+        String held = "PUBLIC_READ".equals(before) ? "PRIVATE" : "PUBLIC_READ";
+        ObjectNode answer = mapper.createObjectNode();
+        answer.putObject("project").put("projectVisibility", held);
+        when(handler.handle(any(), any(), any(), any())).thenAnswer(inv -> Response.ok(answer).build());
+
+        updateInstaller(viewed(before, roleBefore), viewed(now, roleNow));
+
+        ObjectNode request = mapper.createObjectNode()
+                .put("projectArn", "arn:aws:codebuild:us-east-1:000000000000:project/installer")
+                .put("projectVisibility", written);
+        if (roleWritten != null) {
+            request.put("resourceAccessRole", roleWritten);
+        }
+        verify(handler).handle("UpdateProjectVisibility", request, "us-east-1", "000000000000");
+    }
+
+    private ObjectNode viewed(String visibility, String role) {
+        ObjectNode props = properties("installer", "one").put("ResourceAccessRole", role);
+        return visibility.isEmpty() ? props : props.put("Visibility", visibility);
+    }
+
+    /** A webhook goes with the one that the template before asked for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anUpdateTakesAwayTheWebhookOfItsStackAlone(boolean ofTheStack) throws Exception {
+        existingWebhook("{\"payloadUrl\":\"http://localhost/hook\"}");
+
+        updateInstaller(visible("one", "PUSH", ofTheStack), visible("one", "RELEASED", false));
+
+        verify(handler).handle(eq("UpdateProject"), any(), any(), any());
+        verify(handler, times(ofTheStack ? 1 : 0)).handle("DeleteWebhook",
+                mapper.createObjectNode().put("projectName", "installer"), "us-east-1", "000000000000");
+        verifyNoMoreInteractions(handler);
+    }
+
+    private ObjectNode visible(String description, String event, boolean webhook) {
+        ObjectNode props = properties("installer", description).put("Visibility", "PUBLIC_READ");
+        props.putObject("Triggers").put("Webhook", webhook).putArray("FilterGroups").addArray().addObject()
+                .put("Type", "EVENT").put("Pattern", event);
+        return props;
+    }
+
+    private void existingWebhook(String webhook) throws Exception {
+        ObjectNode answer = mapper.createObjectNode();
+        answer.putObject("project").set("webhook", mapper.readTree(webhook));
+        when(handler.handle(any(), any(), any(), any())).thenAnswer(inv -> Response.ok(answer).build());
+    }
+
+    private void updateInstaller(ObjectNode props) {
+        updateInstaller(properties("installer", "one"), props);
+    }
+
+    private void updateInstaller(ObjectNode before, ObjectNode props) {
+        stored.provision(resource(), properties("installer", "one"), ctx());
+        StackResource installed = resource();
+        installed.setPhysicalId("installer");
+        provisioner.provision(installed, props, update("installer", before));
     }
 
     /** The one an update changed is gone when its rollback comes, or another has its name. */

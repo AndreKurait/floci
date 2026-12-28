@@ -1975,11 +1975,11 @@ public class AppConfigService implements Resettable {
         return regions.buildArn("appconfig", region, resource);
     }
 
-    Map<String, String> getResourceTags(String type, String applicationId, String id) {
+    public Map<String, String> getResourceTags(String type, String applicationId, String id) {
         return Map.copyOf(tagTarget(type, applicationId, id).tags());
     }
 
-    synchronized void tagResource(String type, String applicationId, String id, Map<String, String> tags) {
+    public synchronized void tagResource(String type, String applicationId, String id, Map<String, String> tags) {
         TagTarget target = tagTarget(type, applicationId, id);
         Map<String, String> merged = new HashMap<>(target.tags());
         merged.putAll(validatedTags(tags));
@@ -1989,7 +1989,7 @@ public class AppConfigService implements Resettable {
         target.write().accept(merged);
     }
 
-    synchronized void untagResource(String type, String applicationId, String id, List<String> keys) {
+    public synchronized void untagResource(String type, String applicationId, String id, List<String> keys) {
         TagTarget target = tagTarget(type, applicationId, id);
         if (keys == null || keys.size() > 50) {
             throw invalidTags();
@@ -1998,12 +1998,6 @@ public class AppConfigService implements Resettable {
         Map<String, String> remaining = new HashMap<>(target.tags());
         keys.forEach(remaining::remove);
         target.write().accept(remaining);
-    }
-
-    /** Replaces the resource's complete tag set, including removal of omitted keys. */
-    public synchronized void setResourceTags(String type, String applicationId, String id, Map<String, String> tags) {
-        TagTarget target = tagTarget(type, applicationId, id);
-        target.write().accept(validatedTags(tags));
     }
 
     private TagTarget tagTarget(String type, String applicationId, String id) {

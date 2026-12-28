@@ -293,12 +293,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                                     false,
                                     null));
                 }
-                StateMachine restored = stepFunctionsService.describeStateMachine(previousArn);
-                restoredRevisionId = restored.getRevisionId();
-                if (!Objects.equals(restored.getTags(), previous.getTags())) {
-                    stepFunctionsService.replaceStateMachineTags(
-                            previousArn, previous.getTags());
-                }
+                restoredRevisionId = stepFunctionsService.describeStateMachine(previousArn).getRevisionId();
+                MovedTags.restore(resource, this::tagCalls);
             }
 
             String revisionId = restoredRevisionId;
@@ -379,7 +375,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                         loggingConfiguration,
                         tracingConfiguration,
                         encryptionConfiguration);
-        boolean tagsChanged = existing != null && !ctx.leavesTags(r) && !Objects.equals(existing.getTags(), tags);
+        boolean tagsChanged = existing != null && !ctx.leavesTags(r);
 
         if (existing == null || replacement) {
             ctx.requireCreate(r, props, replacement);
@@ -424,7 +420,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                                     null)).stateMachine();
                 }
                 if (tagsChanged) {
-                    stepFunctionsService.replaceStateMachineTags(sm.getStateMachineArn(), tags);
+                    MovedTags.move(r, tags, ctx, sm.getStateMachineArn(), this::tagCalls);
                     sm = stepFunctionsService.describeStateMachine(sm.getStateMachineArn());
                 }
             }
@@ -437,6 +433,12 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(SFN_NAME_MODE_ATTR, desiredNameMode);
     }
 
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> stepFunctionsService.listTags(arn),
+                keys -> stepFunctionsService.untagResource(arn, keys),
+                tags -> stepFunctionsService.tagResource(arn, tags));
+    }
 
     /**
      * Looks up a state machine by ARN, treating {@code StateMachineDoesNotExist} as "not found".

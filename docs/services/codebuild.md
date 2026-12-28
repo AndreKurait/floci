@@ -12,7 +12,7 @@ Floci implements the CodeBuild API — stored-state management plus real build e
 - `arn:aws:codebuild:<region>:<account>:token/<type>-<uuid>`
 - `arn:aws:codebuild:<region>:<account>:build/<project>:<uuid>`
 
-## Supported Operations (20 total)
+## Supported Operations (29 total)
 
 ### Projects
 
@@ -23,6 +23,24 @@ Floci implements the CodeBuild API — stored-state management plus real build e
 | `DeleteProject` | Removes project by name |
 | `BatchGetProjects` | Returns found projects and a `projectsNotFound` list |
 | `ListProjects` | Returns project names in the region, with optional name, creation-time, or last-modified-time sorting |
+| `UpdateProjectVisibility` | Stores `PUBLIC_READ` or `PRIVATE` and the `resourceAccessRole`; a public project gets a `publicProjectAlias` |
+| `InvalidateProjectCache` | Answers for a stored project; builds keep no cache between runs, so there is none to reset |
+
+### Webhooks
+
+| Operation | Notes |
+|---|---|
+| `CreateWebhook` | Returns the payload URL and, except for Bitbucket, the secret; see [Webhook deliveries](#webhook-deliveries) |
+| `UpdateWebhook` | Changes the members it is given; `rotateSecret` makes a new secret and returns it |
+| `DeleteWebhook` | Removes the project's webhook; succeeds when it has none |
+
+### Resource Policies
+
+| Operation | Notes |
+|---|---|
+| `PutResourcePolicy` | Stores the policy of a project or report group; see [Sharing](#sharing) |
+| `GetResourcePolicy` | Returns the stored policy |
+| `DeleteResourcePolicy` | Removes the policy; succeeds when there is none |
 
 ### Build Execution
 
@@ -34,6 +52,7 @@ Floci implements the CodeBuild API — stored-state management plus real build e
 | `ListBuildsForProject` | Returns build IDs for a specific project |
 | `StopBuild` | Signals a running build to stop; build transitions to `STOPPED` |
 | `RetryBuild` | Starts a new build using the same config as a completed build; returns a new build record |
+| `BatchDeleteBuilds` | Deletes ended builds and answers their ARNs; a running one is in `buildsNotDeleted` with `BUILD_IN_PROGRESS` |
 
 ### Report Groups
 
@@ -57,8 +76,13 @@ Floci implements the CodeBuild API — stored-state management plus real build e
 
 A stack makes [`AWS::CodeBuild::ReportGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-reportgroup.html) and
 [`AWS::CodeBuild::SourceCredential`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-sourcecredential.html).
-A credential fails when the account has one for its `ServerType` and `AuthType`, so a stack never takes the place of one
-it did not make; another `AuthType` makes another credential. `DeleteReports` and `Username` are ignored.
+`Ref` returns the ARN of either. A credential fails when the account has one for its `ServerType` and `AuthType`, so a
+stack never takes the place of one it did not make. A new `Token` updates it in place, and a new `ServerType` or
+`AuthType` replaces it. `DeleteReports` is ignored, and `Username` is not stored.
+
+`AWS::CodeBuild::Project` applies `Triggers` as the project's webhook, and `Visibility` with `ResourceAccessRole`; a
+template that drops them removes the webhook and makes the project private. As on AWS, a stack whose GitHub project asks
+for a webhook fails without a credential, so make the project depend on it.
 
 Another `Name` [replaces](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-codebuild-project.html)
 an `AWS::CodeBuild::Project`: the new project is made first, and the former one is deleted once the update is done. The
@@ -67,8 +91,7 @@ made.
 
 The rollback of a stack update gives the project back as the update found it, with its tags. A project that was deleted
 in the meantime is not made again, and one that was made under its name since is left as it is: the stack then ends in
-`UPDATE_ROLLBACK_FAILED`. Floci has no webhooks and no public builds, so it stores nothing of the `Triggers` and the
-`Visibility`. With IAM enforcement on, it checks that the stack may set them.
+`UPDATE_ROLLBACK_FAILED`. A webhook that the update removed comes back with a new secret.
 
 ### Images
 
@@ -104,6 +127,30 @@ of its project's `logsConfig` says, or of the `logsConfigOverride` its `StartBui
 ### VPC (`vpcConfig`)
 
 CodeBuild runs a build of a project with a `vpcConfig` with a network interface in one of the project's subnets. Floci puts the build container on that VPC's Docker network, at an address leased from the first subnet, before the first phase runs, the way it places EC2 instances, VPC-configured Lambda functions and MWAA environments, so a build reaches a database or anything else in the VPC by its private IP. The container keeps the network it was created on as well. A subnet EC2 does not know, or `FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED=false`, leaves it there alone. Security groups are not enforced, as for EC2. While a build runs, `DeleteSubnet` refuses its subnet and `DeleteVpc` its VPC (`DependencyViolation`), as the build's network interface does on AWS; a project's `vpcConfig` alone holds none. `BatchGetBuilds` returns the project's `vpcConfig` on each build.
+
+## Webhook Deliveries
+
+`CreateWebhook` stores the webhook and returns a `payloadUrl` on Floci's own address, under `/_floci/codebuild/webhooks`, with the secret that signs its deliveries. Floci never calls the source provider, so it registers nothing there and returns no `url`: add the payload URL and the secret to the repository's webhook settings yourself, with the content type `application/json`, or send a delivery from a test. As on AWS, a `GITHUB` project needs a source credential (`ImportSourceCredentials`, or the project's own `source.auth`) unless `manualCreation` is true.
+
+GitHub and GitHub Enterprise Server deliveries are received. One whose `X-Hub-Signature-256` header does not match the secret is refused with 403, and a URL that is no longer a webhook's answers 404. Any other delivery is answered with what it did:
+
+```bash
+PAYLOAD='{"ref":"refs/heads/main","after":"0123abcd","commits":[]}'
+SIGNATURE=$(printf %s "$PAYLOAD" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/.* //')
+curl -X POST "$PAYLOAD_URL" -H 'Content-Type: application/json' -H 'X-GitHub-Event: push' \
+  -H "X-Hub-Signature-256: sha256=$SIGNATURE" -d "$PAYLOAD"
+# {"message":"Build started","buildId":"my-project:..."}
+```
+
+- **Filter groups**: a build starts when every filter of any one group passes. Patterns are RE2 expressions, and `excludeMatchedPattern` passes what does not match. A filter whose value the delivery does not hold does not pass, such as `FILE_PATH` on a pull request, for which AWS asks GitHub. Without filter groups, pushes and opened, reopened or updated pull requests start a build, limited by `branchFilter`.
+- **Pull requests**: `pullRequestBuildPolicy` applies as on AWS, where the default asks for a comment approval on every pull request. A delivery names the role of the repository's owner only, so another contributor's pull request starts no build until the policy's `requiresCommentApproval` is `DISABLED`, or `FORK_PULL_REQUESTS` for a branch of the repository itself. Approving by comment is not supported.
+- **The build** has the commit as its `sourceVersion`, or `pr/<number>` for a pull request, and gets the `CODEBUILD_WEBHOOK_*` variables. Its source is not cloned from GitHub, so give the project an inline buildspec.
+
+Deliveries of GitLab, Bitbucket and Buildkite, batch builds and GitHub Actions runners start nothing. Their webhooks are stored and returned.
+
+## Sharing
+
+`PutResourcePolicy` accepts the policy of a project or a report group of the caller's account and refuses, as CodeBuild does, any action that the user guide does not list for [sharing](https://docs.aws.amazon.com/codebuild/latest/userguide/project-sharing.html) that type. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the stored policy is part of the decision on a request for that resource. An operation reads projects and report groups of the caller's own account only, so a shared one is not returned to the account it is shared with. The policy goes with its project or report group.
 
 ## The Build's Credentials
 

@@ -128,7 +128,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Updates the bucket's encryption, tags, storage class, metrics and unreferenced file removal, having
+     * Updates the bucket's encryption, storage class, metrics, unreferenced file removal and tags, having
      * snapshotted them so that a failure here or in a later resource puts them back. A bucket removed
      * outside the stack fails the update. A property that the update leaves as it was, or that neither
      * template declares, is not written.
@@ -155,7 +155,8 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             requireEncryption(r, bucket, encryption, ctx);
         }
         if (retags) {
-            requireTags(r, bucket.getArn(), tagsOf(bucket), tags, ctx);
+            requireTags(r, bucket.getArn(), MovedTags.touched(tagsOf(bucket), MovedTags.owned(r, ctx), tags), tags,
+                    ctx);
         }
         if (reclasses) {
             String operation = "s3tables:PutTableBucketStorageClass";
@@ -183,9 +184,6 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             if (encrypts) {
                 reconcileEncryption(bucket.getArn(), encryption, ctx.region());
             }
-            if (retags) {
-                reconcileTags(bucket.getArn(), tags, ctx.region());
-            }
             if (reclasses) {
                 service.putTableBucketStorageClass(bucket.getArn(), storageClass, ctx.region());
             }
@@ -194,6 +192,9 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             }
             if (cleans) {
                 reconcileRemoval(bucket.getArn(), removal, ctx.region());
+            }
+            if (retags) {
+                MovedTags.move(r, tags, ctx, bucket.getArn(), this::tagCalls);
             }
         });
     }
@@ -415,13 +416,8 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /**
-     * Drives the bucket's tags to {@code desired}. TagResource only adds, so a key that is to go has to
-     * be untagged explicitly.
-     */
-    private void reconcileTags(String arn, Map<String, String> desired, String region) {
-        Map<String, String> current = tagsOf(service.getTableBucket(arn, region));
-        CfnRollback.reconcileTags(current, current.keySet(), desired,
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> tagsOf(service.getTableBucket(arn, region)),
                 dropped -> service.untagResource(arn, dropped, region),
                 changed -> service.tagResource(arn, changed, region));
     }
@@ -438,7 +434,6 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("arn", bucket.getArn());
         snapshot.put("region", region);
-        snapshot.set("tags", MAPPER.valueToTree(tagsOf(bucket)));
         snapshot.set("encryption", MAPPER.valueToTree(bucket.getEncryptionConfiguration()));
         snapshot.set("storageClass", MAPPER.valueToTree(service.getTableBucketStorageClass(bucket.getArn(), region)));
         snapshot.put("metrics", bucket.isMetricsConfigurationEnabled());
@@ -453,8 +448,6 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         String arn = JsonNodes.asText(snapshot.path("arn"));
         String region = JsonNodes.asText(snapshot.path("region"));
         reconcileEncryption(arn, stringMap(snapshot.path("encryption")), region);
-        Map<String, String> tags = stringMap(snapshot.path("tags"));
-        reconcileTags(arn, tags == null ? Map.of() : tags, region);
         reconcileStorageClass(arn, stringMap(snapshot.path("storageClass")), region);
         if (snapshot.has("metrics")) {
             reconcileMetrics(arn, snapshot.path("metrics").asBoolean(false), region);
@@ -506,6 +499,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         restore(snapshot);
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }

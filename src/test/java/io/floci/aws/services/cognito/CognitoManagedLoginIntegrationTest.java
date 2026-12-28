@@ -236,6 +236,30 @@ class CognitoManagedLoginIntegrationTest {
         assertEquals("Alice", userAttribute(poolId, email, "name"));
     }
 
+    /** "Devices with IP addresses in an Always block IP range can't sign up or sign in", and a sign-up ends here. */
+    @Test
+    void confirmingFromABlockedAddressIsRefusedAndSignsNobodyIn() throws Exception {
+        String poolId = emailPool(Map.of("UserPoolTier", "PLUS",
+                "UserPoolAddOns", Map.of("AdvancedSecurityMode", "ENFORCED"),
+                "Policies", Map.of("SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of("EMAIL_OTP")))));
+        String email = "blocked-" + System.nanoTime() + "@example.com";
+        Response login = loginPage(null, "/cognito-idp/oauth2/authorize",
+                authorizeRequest(choiceBasedClient(poolId)));
+        Response signup = follow(null, pageLink(login, "Create account"));
+        Response confirm = redirectPage(null, post(null, signup, Map.of("username", email, "password", PASSWORD)));
+        cognitoJson("SetRiskConfiguration", """
+                {"UserPoolId":"%s","RiskExceptionConfiguration":{"BlockedIPRangeList":["127.0.0.0/8","::1/128"]}}
+                """.formatted(poolId));
+
+        Response refused = post(null, confirm, Map.of("confirmation", confirmationCode(email, 0)));
+        refused.then().statusCode(400);
+        assertNull(refused.getCookie("cognito"));
+        String user = "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + email + "\"}";
+        assertEquals("UNCONFIRMED", cognitoJson("AdminGetUser", user).path("UserStatus").asString());
+        assertEquals("Block", cognitoJson("AdminListUserAuthEvents", user).path("AuthEvents").path(0)
+                .path("EventRisk").path("RiskDecision").asString());
+    }
+
     @Test
     void passwordResetPreservesTheGrantAndStillRequiresMfa() throws Exception {
         String message = "arn:aws:lambda:::reset-message";
@@ -1238,7 +1262,7 @@ class CognitoManagedLoginIntegrationTest {
         assertTrue(location.startsWith("/cognito-idp/login?"), location);
         Response page = loginPage(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()));
         Response refused = submit(null, page, pool.username(), PASSWORD);
-        refused.then().statusCode(400).body(containsString("blocks the IP address"));
+        refused.then().statusCode(400).body(containsString("Request not allowed due to security reasons."));
         assertNull(setCookie(refused, "cognito"));
 
         cognitoJson("SetRiskConfiguration", "{\"UserPoolId\": \"" + pool.poolId() + "\"}");

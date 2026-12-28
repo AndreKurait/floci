@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -277,9 +278,10 @@ final class DynamoDbCfnTableShape {
                         .equals(Set.copyOf(Objects.requireNonNullElse(other.getNonKeyAttributes(), List.of())));
     }
 
+    /** The HASH keys, then the RANGE keys: an index made before Floci checked their order may have them mixed. */
     private static List<String> keys(List<KeySchemaElement> keySchema) {
-        return keySchema.stream().map(key -> key.getKeyType() + " " + key.getAttributeName())
-                .collect(Collectors.toList());
+        return keySchema.stream().sorted(Comparator.comparing(key -> !"HASH".equals(key.getKeyType())))
+                .map(key -> key.getKeyType() + " " + key.getAttributeName()).collect(Collectors.toList());
     }
 
     private static String projectionType(GlobalSecondaryIndex index) {

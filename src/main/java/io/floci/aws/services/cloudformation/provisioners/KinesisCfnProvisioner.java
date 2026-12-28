@@ -133,7 +133,7 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
         if (stream != null) {
             Settings desired = new Settings(streamMode, blankToNull(shards) == null ? null : shardCount, retention,
                     maxRecordSize, onDemand, metrics, tags, encryptionType, encryptionKeyId);
-            change(r, ctx, () -> update(name, prior, desired, props, ctx));
+            change(r, ctx, () -> update(r, name, prior, desired, props, ctx));
             stream = kinesisService.describeStream(name, ctx.region());
         } else {
             ctx.requireCreate(r, props);
@@ -169,7 +169,7 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
                             String encryptionType, String encryptionKeyId) {
     }
 
-    private void update(String name, KinesisStream stream, Settings desired, JsonNode props,
+    private void update(StackResource r, String name, KinesisStream stream, Settings desired, JsonNode props,
                         ProvisionContext ctx) {
         // Each setting has an action of its own, so one the update does not change stays as it is on the stream.
         Predicate<String> left = property -> ctx.leaves(RESOURCE_TYPE, props, property);
@@ -178,15 +178,10 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
         KinesisService.validateStreamMode(desiredMode);
         desired.onDemand().requireValidFor(desiredMode);
         Map<String, String> tags = desired.tags();
-        Map<String, String> existingTags = kinesisService.listTagsForStream(name, ctx.region());
-        boolean retags = !left.test("Tags");
-        List<String> tagsToRemove = !retags ? List.of() : existingTags.keySet().stream()
-                .filter(key -> !tags.containsKey(key))
-                .toList();
-        if (retags) {
-            Map<String, String> remainingTags = new LinkedHashMap<>(existingTags);
-            tagsToRemove.forEach(remainingTags::remove);
-            KinesisService.validateTagCapacity(remainingTags, tags);
+        if (!left.test("Tags")) {
+            Map<String, String> others = new LinkedHashMap<>(kinesisService.listTagsForStream(name, ctx.region()));
+            others.keySet().removeAll(MovedTags.owned(r, ctx));
+            KinesisService.validateTagCapacity(others, tags);
         }
         Integer retention = desired.retention();
         if (retention == null && ctx.previouslyDeclared("RetentionPeriodHours")) {
@@ -199,12 +194,8 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
                 kinesisService.decreaseStreamRetentionPeriod(name, retention, ctx.region());
             }
         }
-        if (!tagsToRemove.isEmpty()) {
-            kinesisService.removeTagsFromStream(name, tagsToRemove, ctx.region());
-        }
-        if (retags && !tags.isEmpty() && !existingTags.equals(tags)) {
-            kinesisService.addTagsToStream(name, tags, ctx.region());
-        }
+        // Before what has the stream UPDATING, in which state it takes no tags.
+        MovedTags.move(r, tags, ctx, name, this::tagCalls);
         String encryptionType = desired.encryptionType();
         String encryptionKeyId = desired.encryptionKeyId();
         // Removing StreamEncryption from the template turns encryption off, as on AWS.
@@ -246,6 +237,12 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
         }
     }
 
+    private MovedTags.Calls tagCalls(String name, String region) {
+        return new MovedTags.Calls(() -> kinesisService.listTagsForStream(name, region),
+                keys -> kinesisService.removeTagsFromStream(name, keys, region),
+                tags -> kinesisService.addTagsToStream(name, tags, region));
+    }
+
     @Override
     Object held(String resourceType, String physicalId, String region) {
         return kinesisService.describeStreamSettings(physicalId, region);
@@ -254,6 +251,13 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         kinesisService.restoreStreamSettings(MAPPER.convertValue(held, KinesisService.StreamSettings.class), region);
+    }
+
+    /** The settings have the tags, so that only the record of those the stack gave is left to put back. */
+    @Override
+    void undo(StackResource r) {
+        super.undo(r);
+        MovedTags.restore(r, this::tagCalls);
     }
 
     @Override

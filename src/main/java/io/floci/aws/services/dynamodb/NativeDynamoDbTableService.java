@@ -24,6 +24,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -299,9 +300,13 @@ public class NativeDynamoDbTableService {
         gsis.forEach(g -> g.getKeySchema().forEach(k -> usedAttributes.add(k.getAttributeName())));
         lsis.forEach(l -> l.getKeySchema().forEach(k -> usedAttributes.add(k.getAttributeName())));
         vectorIndexes.forEach(v -> usedAttributes.addAll(v.index().getSearchSchemaAttributeNames()));
+        // The table may be from before CreateTable checked the order of the keys and refused a second definition of an
+        // attribute, and its data has to stay restorable.
         List<AttributeDefinition> attributeDefinitions = source.getAttributeDefinitions().stream()
-                .filter(a -> usedAttributes.contains(a.getAttributeName()))
+                .filter(a -> usedAttributes.remove(a.getAttributeName()))
                 .toList();
+        gsis.forEach(g -> g.setKeySchema(hashKeysFirst(g.getKeySchema())));
+        lsis.forEach(l -> l.setKeySchema(hashKeysFirst(l.getKeySchema())));
 
         Boolean sseEnabled = overrides.sseEnabled() != null ? overrides.sseEnabled() : source.isSseEnabled();
         String sseType = overrides.sseEnabled() != null ? overrides.sseType() : source.getSseType();
@@ -310,7 +315,7 @@ public class NativeDynamoDbTableService {
                 source.getOnDemandMaxReadRequestUnits(), source.getOnDemandMaxWriteRequestUnits());
         TableSettings settings = new TableSettings(billingMode, false, null, onDemand, null, null,
                 sseEnabled, sseType, kmsMasterKeyId);
-        CreateTableRequest request = new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
+        CreateTableRequest request = new CreateTableRequest(targetTableName, hashKeysFirst(source.getKeySchema()),
                 new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
                 null);
         String backupArn = restore.sourceBackupArn();
@@ -323,6 +328,12 @@ public class NativeDynamoDbTableService {
             dynamoDbService.requireRestorableBackup(backupArn);
             return dynamoDbService.startRestore(createTable(request, "CREATING", region), restore, region);
         }
+    }
+
+    private static List<KeySchemaElement> hashKeysFirst(List<KeySchemaElement> keySchema) {
+        List<KeySchemaElement> ordered = new ArrayList<>(keySchema);
+        ordered.sort(Comparator.comparing(key -> !"HASH".equals(key.getKeyType())));
+        return ordered;
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,

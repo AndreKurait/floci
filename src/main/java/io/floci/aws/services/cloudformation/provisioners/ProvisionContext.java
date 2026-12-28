@@ -18,6 +18,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -373,6 +374,28 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
+    /**
+     * Requires the request {@code operation} that gives the resource entries of a list or takes some, and has the
+     * rollback ask for {@code undo}. The templates do not tell of an entry that both have and the resource lost, or of
+     * one it got, outside the stack or in an update whose rollback was skipped, so the provisioner says what it is
+     * about to move.
+     */
+    void requireMove(StackResource resource, String operation, String undo, JsonNode body) {
+        requireUpdateCall(resource, operation, body);
+        undoneBy(resource, undo, body);
+    }
+
+    /** Requires what bringing the entries of a list from {@code held} to {@code wanted} takes, each way as above. */
+    void requireMoves(StackResource resource, Collection<?> held, Collection<?> wanted, String gives, String takes,
+                      JsonNode body) {
+        if (!held.containsAll(wanted)) {
+            requireMove(resource, gives, takes, body);
+        }
+        if (!wanted.containsAll(held)) {
+            requireMove(resource, takes, gives, body);
+        }
+    }
+
     /** The same of a request made in {@code region}, which need not be the stack's. */
     void undoneByIn(String region, StackResource resource, String operation, JsonNode body) {
         if (handlerWork != null) {
@@ -427,6 +450,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
             undo.run();
         } else {
             handlerWork.finishUndo(resource, region, undo);
+        }
+    }
+
+    /** Requires what taking away tags given outside the stack needs, for an update that does. */
+    void requireUntag(StackResource resource) {
+        if (handlerWork != null && isUpdate()) {
+            handlerWork.requireUntag(resource, this);
         }
     }
 

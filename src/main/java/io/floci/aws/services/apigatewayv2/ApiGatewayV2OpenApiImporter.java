@@ -58,7 +58,7 @@ public class ApiGatewayV2OpenApiImporter implements PassedRoleLookup, ImportCond
 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2OpenApiImporter.class);
     private static final ObjectMapper MAP_VALUE_WRITER = JacksonConfig.jsonMapper();
-    /** Reads the document a definition is sent in, within the limits the routes' mapper has. */
+    /** Reads the envelope of a definition within the limits the routes' mapper has. */
     private static final ObjectMapper ENVELOPE_READER = JacksonConfig.largePayloadMapperBuilder().build();
 
     private static final String EXT_INTEGRATION = "x-amazon-apigateway-integration";

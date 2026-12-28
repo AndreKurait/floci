@@ -28,6 +28,8 @@ import static org.mockito.Mockito.*;
 class S3VectorsWriteLockTest {
 
     private static final String REGION = "us-east-1";
+    private static final String BUCKET_ARN = "arn:aws:s3vectors:us-east-1:000000000000:bucket/bucket";
+    private static final String INDEX_ARN = BUCKET_ARN + "/index/index";
     private ParkingStorage storage;
     private S3VectorsService service;
 
@@ -101,8 +103,8 @@ class S3VectorsWriteLockTest {
     void bucketAndIndexTagUpdatesPreserveEachOther(boolean copyOnAccess) throws Exception {
         setUp(copyOnAccess);
         createIndex();
-        overlap(() -> service.replaceBucketTags("bucket", Map.of("bucket", "tag"), REGION),
-                () -> service.replaceIndexTags("bucket", "index", Map.of("index", "tag"), REGION));
+        overlap(() -> service.tagResource(BUCKET_ARN, Map.of("bucket", "tag"), REGION),
+                () -> service.tagResource(INDEX_ARN, Map.of("index", "tag"), REGION));
         assertEquals(Map.of("bucket", "tag"), service.getVectorBucket("bucket", REGION).getTags());
         assertEquals(Map.of("index", "tag"), service.getIndex("bucket", "index", REGION).getTags());
     }
@@ -113,7 +115,7 @@ class S3VectorsWriteLockTest {
     @ValueSource(booleans = {false, true})
     void bucketTagsDoNotOverwriteConcurrentIndexCreation(boolean copyOnAccess) throws Exception {
         setUp(copyOnAccess);
-        overlap(() -> service.replaceBucketTags("bucket", Map.of("bucket", "tag"), REGION), this::createIndex);
+        overlap(() -> service.tagResource(BUCKET_ARN, Map.of("bucket", "tag"), REGION), this::createIndex);
         assertEquals(Map.of("bucket", "tag"), service.getVectorBucket("bucket", REGION).getTags());
         assertEquals("index", service.getIndex("bucket", "index", REGION).getIndexName());
     }
@@ -123,7 +125,7 @@ class S3VectorsWriteLockTest {
     void indexTagsPreserveVectorWritesAndDoNotReviveDeletedData(boolean copyOnAccess) throws Exception {
         setUp(copyOnAccess);
         createIndex();
-        Runnable tagUpdate = () -> service.replaceIndexTags("bucket", "index", Map.of("index", "tag"), REGION);
+        Runnable tagUpdate = () -> service.tagResource(INDEX_ARN, Map.of("index", "tag"), REGION);
         overlap(tagUpdate, () -> service.putVectors("bucket", "index",
                 List.of(new VectorData("key", List.of(1.0f), Map.of())), REGION));
         assertEquals(Map.of("index", "tag"), service.getIndex("bucket", "index", REGION).getTags());
@@ -141,12 +143,12 @@ class S3VectorsWriteLockTest {
     @ValueSource(booleans = {false, true})
     void tagUpdateCannotResurrectADeletedOrRecreatedBucket(boolean copyOnAccess) throws Exception {
         setUp(copyOnAccess);
-        overlap(() -> service.replaceBucketTags("bucket", Map.of("old", "tag"), REGION),
+        overlap(() -> service.tagResource(BUCKET_ARN, Map.of("old", "tag"), REGION),
                 () -> service.deleteVectorBucket("bucket", REGION));
         assertThrows(AwsException.class, () -> service.getVectorBucket("bucket", REGION));
 
         service.createVectorBucket("bucket", null, REGION);
-        overlap(() -> service.replaceBucketTags("bucket", Map.of("old", "tag"), REGION), () -> {
+        overlap(() -> service.tagResource(BUCKET_ARN, Map.of("old", "tag"), REGION), () -> {
             service.deleteVectorBucket("bucket", REGION);
             service.createVectorBucket("bucket", null, Map.of("new", "tag"), REGION);
         });

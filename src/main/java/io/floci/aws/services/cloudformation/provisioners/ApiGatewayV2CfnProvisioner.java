@@ -443,13 +443,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             rememberApi(r, region, apiId);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackApiUpdate(r), () -> {
                 // What the update leaves as it was is not written: it may have been changed outside the stack since.
-                if (ctx.changesTagsAlone(r)) {
-                    req.keySet().retainAll(Set.of("tags"));
-                }
-                if (ctx.leavesTags(r)) {
-                    req.remove("tags");
-                }
-                setApiAttributes(r, apiGatewayV2Service.updateApi(region, apiId, req), ctx);
+                req.remove("tags");
+                setApiAttributes(r, ctx.changesTagsAlone(r) ? apiGatewayV2Service.getApi(region, apiId)
+                        : apiGatewayV2Service.updateApi(region, apiId, req), ctx);
+                MovedTags.move(r, tags, ctx, tagArn(ApiGatewayResourceType.API.resource(apiId), region),
+                        this::tagCalls);
                 // The object of a BodyS3Location can be another one at the same place.
                 if (body != null && anotherDocument || !ctx.leaves(API, props, DOCUMENT_PROPERTIES)) {
                     rememberBody(r, reconcileBodyRoutes(r, region, apiId, body, routePrefix));
@@ -577,6 +575,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         String region = JsonNodes.asText(snapshot.required("region"));
         String apiId = JsonNodes.asText(snapshot.required("apiId"));
         apiGatewayV2Service.restoreApi(region, objectMapper.convertValue(snapshot.required("api"), Api.class));
+        MovedTags.restore(resource, this::tagCalls);
 
         ApiChildren quickCreate = objectMapper.convertValue(snapshot.required("quickCreate"), ApiChildren.class);
         ApiChildren body = snapshot.has("body")
@@ -1734,13 +1733,10 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(stageName);
         } else {
             String stage = r.getPhysicalId();
-            boolean reconcilesTags = !tags.isEmpty() || ctx.changes(STAGE, props).dropped().contains("Tags");
             rememberStage(r, region, apiId, stage);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackStageUpdate(r), () -> {
-                if (reconcilesTags && !ctx.leavesTags(r)) {
-                    reconcileTags(ApiGatewayResourceType.API.resource(apiId)
-                            + ApiGatewayResourceType.STAGE.resource(stage), region, tags);
-                }
+                MovedTags.move(r, tags, ctx, tagArn(ApiGatewayResourceType.API.resource(apiId)
+                        + ApiGatewayResourceType.STAGE.resource(stage), region), this::tagCalls);
                 if (!ctx.changesTagsAlone(r)) {
                     apiGatewayV2Service.updateStage(region, apiId, stage, req);
                 }
@@ -1822,6 +1818,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         apiGatewayV2Service.restoreStage(JsonNodes.asText(snapshot.required("region")),
                 JsonNodes.asText(snapshot.required("apiId")),
                 objectMapper.convertValue(snapshot.required("stage"), Stage.class));
+        MovedTags.restore(resource, this::tagCalls);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(STAGE_SNAPSHOT);
         return true;
@@ -1938,9 +1935,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             // Tags go first: the service refuses a reserved tag key, and refusing it before the
             // rename leaves the name as the stack last committed it.
             try {
-                if (!ctx.leavesTags(r)) {
-                    reconcileTags(ApiGatewayResourceType.VPC_LINK.resource(vpcLinkId), region, tags);
-                }
+                MovedTags.move(r, tags, ctx, tagArn(ApiGatewayResourceType.VPC_LINK.resource(vpcLinkId), region),
+                        this::tagCalls);
                 if (!ctx.changesTagsAlone(r)) {
                     apiGatewayV2Service.updateVpcLink(region, vpcLinkId, Map.of("name", name));
                 }
@@ -1989,39 +1985,25 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileTags(String arnResource, String region, Map<String, String> desired) {
-        String arn = AwsArnUtils.Arn.of("apigateway", region, "", arnResource).toString();
-        Map<String, String> current = apiGatewayV2Service.getTags(arn);
-        // Only new or changed tags are sent: TagResource refuses a reserved key, even one the resource
-        // already carries from its creation.
-        Map<String, String> changed = new LinkedHashMap<>();
-        desired.forEach((key, value) -> {
-            if (!value.equals(current.get(key))) {
-                changed.put(key, value);
-            }
-        });
-        if (!changed.isEmpty()) {
-            apiGatewayV2Service.tagResource(arn, changed);
-        }
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            apiGatewayV2Service.untagResource(arn, stale);
-        }
+    private static String tagArn(String resource, String region) {
+        return AwsArnUtils.Arn.of("apigateway", region, "", resource).toString();
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> apiGatewayV2Service.getTags(arn),
+                keys -> apiGatewayV2Service.untagResource(arn, keys),
+                tags -> apiGatewayV2Service.tagResource(arn, tags));
     }
 
     private String vpcLinkSnapshot(VpcLink link, String region) {
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("region", region);
         snapshot.put("name", link.getName());
-        ObjectNode tags = snapshot.putObject("tags");
-        if (link.getTags() != null) {
-            link.getTags().forEach(tags::put);
-        }
         return snapshot.toString();
     }
 
     /**
-     * Puts the name and tags back from the snapshot taken before an in-place update. With no
+     * Puts the name back from the snapshot taken before an in-place update, and the tags the update moved. With no
      * snapshot, this update did not change the link.
      */
     private boolean rollbackVpcLinkUpdate(StackResource resource) {
@@ -2038,13 +2020,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         String region = JsonNodes.asText(snapshot.path("region"));
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
         if (snapshot.path("name").isString()) {
             apiGatewayV2Service.updateVpcLink(region, resource.getPhysicalId(),
                     Map.of("name", JsonNodes.asText(snapshot.path("name"))));
         }
-        reconcileTags(ApiGatewayResourceType.VPC_LINK.resource(resource.getPhysicalId()), region, tags);
+        MovedTags.restore(resource, this::tagCalls);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
         return true;

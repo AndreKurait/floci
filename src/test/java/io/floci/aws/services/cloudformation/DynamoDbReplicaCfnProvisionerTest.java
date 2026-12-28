@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -134,6 +135,7 @@ class DynamoDbReplicaCfnProvisionerTest {
 
         TableDefinition table = new TableDefinition();
         table.setTableName("orders");
+        table.setTableArn("arn:aws:dynamodb:us-east-1:000000000000:table/orders");
         when(dynamoDbService.describeTable("orders", "us-east-1")).thenReturn(table);
         assertReplicaRefused(provisioner.provision("Orders", "AWS::DynamoDB::GlobalTable", mapper.readTree(added),
                 engine(), "us-east-1", "000000000000", "my-stack", "orders", Map.of(), event -> { },
@@ -148,6 +150,36 @@ class DynamoDbReplicaCfnProvisionerTest {
         assertReplicaRefused(create(added));
         verify(dynamoDbService).deleteTable("orders", "us-east-1");
         verify(dynamoDbService, never()).applyReplicaUpdates(anyString(), anyList(), anyList(), anyString());
+    }
+
+    /** The record says which tags the stack gave the table, for an update that has to leave the others. */
+    @Test
+    void aGlobalTableMadeAgainRecordsTheTagsItIsGiven() throws Exception {
+        TableDefinition table = new TableDefinition();
+        table.setTableName("orders");
+        table.setTableArn("arn:aws:dynamodb:us-east-1:000000000000:table/orders");
+        AtomicBoolean made = new AtomicBoolean();
+        when(dynamoDbService.describeTable("orders", "us-east-1")).thenAnswer(call -> {
+            if (!made.get()) {
+                throw new AwsException("ResourceNotFoundException", "Requested resource not found", 400);
+            }
+            return table;
+        });
+        when(dynamoDbService.createTable(eq("orders"), anyList(), anyList(), any(), any(), anyList(), anyList(),
+                eq("us-east-1"))).thenAnswer(call -> {
+                    made.set(true);
+                    return table;
+                });
+        String template = "{\"TableName\":\"orders\",\"Replicas\":[{\"Region\":\"us-east-1\","
+                + "\"Tags\":[{\"Key\":\"%s\",\"Value\":\"red\"}]}]}";
+
+        StackResource again = provisioner.provision("Orders", "AWS::DynamoDB::GlobalTable",
+                mapper.readTree(template.formatted("team")), engine(), "us-east-1", "000000000000", "my-stack",
+                "orders", Map.of("__FlociMovedTagKeys", "[\"former\"]"), event -> { },
+                mapper.readTree(template.formatted("former")));
+
+        assertEquals("CREATE_COMPLETE", again.getStatus(), again.getStatusReason());
+        assertEquals("[\"team\"]", again.getAttributes().get("__FlociMovedTagKeys"));
     }
 
     private StackResource create(String template) throws Exception {

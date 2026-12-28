@@ -486,8 +486,9 @@ class CfnHandlerAccessTest {
     @CsvSource(delimiter = ';', textBlock = """
             RDS::DBInstance; DBSnapshotIdentifier; one; RestoreDBInstanceFromDBSnapshot
             RDS::DBInstance; DBSnapshotIdentifier,SourceDBInstanceIdentifier; one; CreateDBInstanceReadReplica
-            RDS::DBInstance; DBSnapshotIdentifier,SourceDBClusterIdentifier; one; RestoreDBInstanceFromDBSnapshot
-            RDS::DBInstance; SourceDBClusterIdentifier; one; CreateDBInstance
+            RDS::DBInstance; DBSnapshotIdentifier,SourceDBClusterIdentifier; one; CreateDBInstanceReadReplica
+            RDS::DBInstance; SourceDBClusterIdentifier; one; CreateDBInstanceReadReplica
+            RDS::DBInstance; SourceDBClusterIdentifier,RestoreTime; one; RestoreDBInstanceToPointInTime
             RDS::DBInstance; DBSnapshotIdentifier,RestoreTime; one; RestoreDBInstanceToPointInTime
             RDS::DBInstance; SourceDBInstanceIdentifier,SourceDbiResourceId; one; RestoreDBInstanceToPointInTime
             RDS::DBInstance; DBSnapshotIdentifier,SourceDBInstanceAutomatedBackupsArn; one; \

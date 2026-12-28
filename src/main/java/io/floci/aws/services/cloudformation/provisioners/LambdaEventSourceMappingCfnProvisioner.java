@@ -175,9 +175,7 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
                 EventSourceMapping updated = existing != null && ctx.changesTagsAlone(r) ? existing
                         : lambdaService.updateEventSourceMapping(uuid, req, operationCaller.caller(ctx.region()));
                 String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
-                if (!ctx.leavesTags(r)) {
-                    reconcileTags(esmArn, tags);
-                }
+                MovedTags.move(r, props, ctx, esmArn, this::tagCalls);
                 r.getAttributes().put("Id", uuid);
                 r.getAttributes().put("EventSourceMappingArn", esmArn);
             });
@@ -254,18 +252,9 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
                 requested == null || requested.isBlank() ? null : requested);
     }
 
-    /**
-     * Drives the mapping's tags to {@code desired}, as CloudFormation does on update: a key the template
-     * drops is untagged, and a template with no {@code Tags} leaves the mapping untagged.
-     */
-    private void reconcileTags(String esmArn, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(lambdaService.listTags(esmArn), desired);
-        if (!stale.isEmpty()) {
-            lambdaService.untagResource(esmArn, stale);
-        }
-        if (!desired.isEmpty()) {
-            lambdaService.tagResource(esmArn, desired);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> lambdaService.listTags(arn),
+                keys -> lambdaService.untagResource(arn, keys), tags -> lambdaService.tagResource(arn, tags));
     }
 
     /**
@@ -304,7 +293,9 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return undoUpdate(resource);
+        undoUpdate(resource);
+        MovedTags.restore(resource, this::tagCalls);
+        return true;
     }
 
     private static void putInteger(Map<String, Object> req, JsonNode props, ProvisionContext ctx, String name) {

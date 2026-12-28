@@ -18,6 +18,7 @@ import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.ResourceServer;
 import io.floci.aws.services.cognito.model.ResourceServerScope;
 import io.floci.aws.services.cognito.model.RevokedTokenInfo;
+import io.floci.aws.services.cognito.model.RiskConfiguration;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
@@ -529,6 +530,23 @@ class CognitoServiceTest {
         assertEquals(jwksKey, service.getSigningPublicKey(described), "the JWKS is stable across fetches");
         assertTrue(signatureVerifies(token, jwksKey), "the JWKS fetched before sign-in verifies the token");
         assertEquals(lastModified, described.getLastModifiedDate(), "making the key pair is not a pool update");
+    }
+
+    /** Floci used to store the members of the request under {@code settings}; their address ranges go on blocking. */
+    @Test
+    void aRiskConfigurationStoredAsItsRequestNamedItIsReadWithItsRanges() {
+        RiskConfiguration stored = MAPPER.readValue("""
+                {"settings": {"AccountTakeoverRiskConfiguration": {"Actions": {"HighAction": {"Notify": false,
+                  "EventAction": "BLOCK"}}}, "RiskExceptionConfiguration": {"BlockedIPRangeList": ["192.0.2.0/24"]}},
+                 "lastModifiedDate": 1800000000}
+                """, RiskConfiguration.class);
+
+        assertEquals(List.of("192.0.2.0/24"), stored.exceptions().blockedIpRanges());
+        assertNull(stored.exceptions().skippedIpRanges());
+        assertNull(stored.compromisedCredentials());
+        assertEquals(Set.of("Actions"), stored.accountTakeover().keySet());
+        assertEquals(1800000000L, stored.lastModifiedDate());
+        assertEquals(stored, MAPPER.readValue(MAPPER.writeValueAsBytes(stored), RiskConfiguration.class));
     }
 
     @Test
@@ -1822,7 +1840,7 @@ class CognitoServiceTest {
                 Map.of("AccessToken", "minutes", "IdToken", "minutes", "RefreshToken", "days"),
                 List.of("family_name"), Map.of("Feature", "ENABLED"), false, 10, true);
         String secret = client.getClientSecret();
-        assertTrue(client.isEnablePropagateAdditionalUserContextData());
+        assertTrue(client.getEnablePropagateAdditionalUserContextData());
 
         UserPoolClient updated = service.updateUserPoolClient(pool.getId(), client.getClientId(), null, null,
                 null, null, null, null, null, null, 2, null, null, null, null, null, null, null, null, null, null);
@@ -1840,7 +1858,7 @@ class CognitoServiceTest {
         assertEquals(List.of(), updated.getExplicitAuthFlows());
         assertNull(updated.getIdTokenValidity());
         assertEquals(3, updated.getAuthSessionValidity());
-        assertFalse(updated.isEnablePropagateAdditionalUserContextData());
+        assertFalse(updated.getEnablePropagateAdditionalUserContextData());
         assertEquals(List.of(), updated.getLogoutURLs());
         assertNull(updated.getPreventUserExistenceErrors());
         assertEquals(List.of(), updated.getReadAttributes());
@@ -1873,13 +1891,13 @@ class CognitoServiceTest {
                 null, null, null, null, null, null, null, null, null, null, true));
         assertEquals("InvalidParameterException", onUpdate.getErrorCode());
         assertFalse(service.describeUserPoolClient(pool.getId(), withoutSecret.getClientId())
-                .isEnablePropagateAdditionalUserContextData());
+                .getEnablePropagateAdditionalUserContextData());
 
         UserPoolClient withSecret = service.createUserPoolClient(pool.getId(), "secret", true, false, null,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 true);
         assertTrue(service.describeUserPoolClient(pool.getId(), withSecret.getClientId())
-                .isEnablePropagateAdditionalUserContextData());
+                .getEnablePropagateAdditionalUserContextData());
     }
 
     /**

@@ -6,9 +6,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The CreateDBInstanceReadReplica request as the service consumes it. Every field but the two
- * identifiers is optional; a null means "inherit from the source", which is what AWS does for the
- * instance class, storage, port, parameter and option groups, subnet group and minor version upgrades.
+ * The CreateDBInstanceReadReplica request as the service consumes it. Every field but the replica's
+ * identifier and one of the two sources, an instance or a Multi-AZ DB cluster, is optional; a null
+ * means "inherit from the source", which is what AWS does for the instance class, storage, port,
+ * parameter and option groups, subnet group and minor version upgrades.
  */
 @RegisterForReflection
 public record ReadReplicaRequest(String dbInstanceIdentifier,
@@ -31,11 +32,13 @@ public record ReadReplicaRequest(String dbInstanceIdentifier,
                                  String caCertificateIdentifier,
                                  Integer port,
                                  Integer iops,
-                                 Integer storageThroughput) {
+                                 Integer storageThroughput,
+                                 Boolean dedicatedLogVolume,
+                                 String sourceDbClusterIdentifier) {
 
     /** The storage the request asks for. */
     public RequestedStorage storage() {
-        return new RequestedStorage(allocatedStorage, storageType, iops, storageThroughput);
+        return new RequestedStorage(allocatedStorage, storageType, iops, storageThroughput, dedicatedLogVolume);
     }
 
     public ReadReplicaRequest(String dbInstanceIdentifier,
@@ -60,7 +63,7 @@ public record ReadReplicaRequest(String dbInstanceIdentifier,
         this(dbInstanceIdentifier, sourceDbInstanceIdentifier, dbInstanceClass, availabilityZone, multiAz,
                 autoMinorVersionUpgrade, optionGroupName, dbParameterGroupName, publiclyAccessible,
                 dbSubnetGroupName, vpcSecurityGroupIds, copyTagsToSnapshot, iamDatabaseAuthenticationEnabled,
-                allocatedStorage, replicaMode, tags, storageType, caCertificateIdentifier, port, null, null);
+                allocatedStorage, replicaMode, tags, storageType, caCertificateIdentifier, port, null, null, null, null);
     }
 
     public ReadReplicaRequest(String dbInstanceIdentifier,

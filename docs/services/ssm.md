@@ -749,7 +749,9 @@ privileges: unprivileged unless the operator allows privileged instances
 ([EC2: Instance Execution Model](ec2.md#instance-execution-model)). This mode bypasses the
 SSM agent and cannot establish that agent startup or network transport works.
 It writes a private executable script, preserves the requested working directory,
-and records output, exit status and timing. Unsupported targets use agent delivery.
+and records output, exit status and timing. Unsupported targets use agent delivery, as does an
+instance of another Region than the request's: its command waits for an agent in the Region of the
+request and is never run in its container.
 If Docker's completion notification is delayed, a finished command keeps its recorded
 exit status and output. Running or indeterminate commands still time out, and guest
 execution deadlines remain enforced.

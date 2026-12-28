@@ -457,9 +457,11 @@ class PipesCfnProvisionerTest {
                 [{"Key": "Env", "Value": "dev"}, {"Key": "Owner", "Value": "example-team"}]
                 """), null);
 
-        provision(taggedPipeTemplate("""
+        StackResource pipe = stackResource("MyPipe");
+        TagFixtures.gave(pipe, "Env", "Owner");
+        provisioner.provision(pipe, props(taggedPipeTemplate("""
                 [{"Key": "Env", "Value": "dev"}]
-                """), "MyPipe");
+                """)), new ProvisionContext(engine, REGION, ACCOUNT_ID, "TestStack", "MyPipe"));
 
         verify(pipes).untagResource(REGION, "arn:aws:pipes:us-east-1:000000000000:pipe/MyPipe",
                 List.of("Owner"));

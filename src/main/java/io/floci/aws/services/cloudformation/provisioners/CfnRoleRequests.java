@@ -52,6 +52,13 @@ final class CfnRoleRequests {
 
     private static final Map<String, Roles> BY_TYPE = Map.ofEntries(
             entry("AWS::APS::Scraper", lower("aps:CreateScraper", "RoleConfiguration")),
+            entry("AWS::Amplify::App",
+                    new Roles(List.of("IAMServiceRole", "ComputeRoleArn"), CfnRoleRequests::amplifyApp)),
+            entry("AWS::Amplify::Branch", lower("amplify:CreateBranch", "ComputeRoleArn")),
+            entry("AWS::Amplify::Domain", lower("amplify:CreateDomainAssociation", "AutoSubDomainIAMRole")),
+            entry("AWS::AmplifyGen3::App",
+                    new Roles(List.of("ProductionEnvironment", "PreviewEnvironment"), CfnRoleRequests::amplifyGen3App)),
+            entry("AWS::AmplifyGen3::Environment", same("amplifygen3:CreateEnvironment", "EnvironmentRoleArn")),
             entry("AWS::ApiGateway::Account", new Roles(List.of("CloudWatchRoleArn"), CfnRoleRequests::account)),
             entry("AWS::ApiGateway::Authorizer", lower("apigateway:CreateAuthorizer", "AuthorizerCredentials")),
             entry("AWS::ApiGateway::Method", lowerIn("Integration", "apigateway:PutIntegration")),
@@ -195,6 +202,8 @@ final class CfnRoleRequests {
             entry("AWS::RolesAnywhere::Profile", lower("rolesanywhere:CreateProfile", "RoleArns")),
             entry("AWS::S3::Bucket",
                     new Roles(List.of("ReplicationConfiguration", "MetadataConfiguration"), CfnRoleRequests::bucket)),
+            entry("AWS::S3Tables::TableBucket",
+                    new Roles(List.of("ReplicationConfiguration"), CfnRoleRequests::tableBucket)),
             entry("AWS::SES::ConfigurationSetEventDestination",
                     same("ses:CreateConfigurationSetEventDestination", "EventDestination")),
             entry("AWS::SES::ReceiptRule", same("ses:CreateReceiptRule", "Rule")),
@@ -211,6 +220,8 @@ final class CfnRoleRequests {
             entry("AWS::SageMaker::NotebookInstance", same("sagemaker:CreateNotebookInstance", "RoleArn")),
             entry("AWS::SageMaker::UserProfile", same("sagemaker:CreateUserProfile", "UserSettings")),
             entry("AWS::Scheduler::Schedule", same("scheduler:CreateSchedule", "Target")),
+            entry("AWS::SecretsManager::RotationSchedule",
+                    same("secretsmanager:RotateSecret", "ExternalSecretRotationRoleArn")),
             entry("AWS::ServiceCatalog::LaunchRoleConstraint", new Roles(List.of("RoleArn", "LocalRoleName"),
                     CfnRoleRequests::launchRole)),
             entry("AWS::ServiceCatalog::ServiceAction",
@@ -334,6 +345,29 @@ final class CfnRoleRequests {
 
     private static JsonNode lowerCamel(JsonNode node) {
         return ApiShapeConverter.convert(node, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+    }
+
+    /** The API writes the name of the service role's member another way. */
+    private static List<RoleRequest> amplifyApp(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("iamServiceRoleArn", props.path("IAMServiceRole"));
+        body.set("computeRoleArn", props.path("ComputeRoleArn"));
+        return List.of(new RoleRequest("amplify:CreateApp", body));
+    }
+
+    /** The app is created with the role of each environment it always has. */
+    private static List<RoleRequest> amplifyGen3App(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        ArrayNode environments = body.putArray("DefaultEnvironmentsConfiguration");
+        props.forEach(environment -> environments.addObject().putObject("EnvironmentPermissionsConfig")
+                .set("ExecutionRoleArn", environment.path("EnvironmentRoleArn")));
+        return List.of(new RoleRequest("amplifygen3:CreateApp", body));
+    }
+
+    private static List<RoleRequest> tableBucket(ObjectNode props) {
+        ObjectNode body = JsonNodeFactory.instance.objectNode();
+        body.set("configuration", lowerCamel(props.path("ReplicationConfiguration")));
+        return List.of(new RoleRequest("s3tables:PutTableBucketReplication", body));
     }
 
     private static List<RoleRequest> tableOptimizer(ObjectNode props) {

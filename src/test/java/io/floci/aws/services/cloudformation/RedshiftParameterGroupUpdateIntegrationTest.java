@@ -8,7 +8,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshift.model.Parameter;
+import software.amazon.awssdk.services.redshift.model.Tag;
 
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -27,9 +29,11 @@ class RedshiftParameterGroupUpdateIntegrationTest {
     private static final String DECLARED = """
             , "Parameters": [
               {"ParameterName": "enable_user_activity_logging", "ParameterValue": {"Ref": "Logging"}},
-              {"ParameterName": "statement_timeout", "ParameterValue": "5000"}]""";
+              {"ParameterName": "statement_timeout", "ParameterValue": "5000"}],
+            "Tags": [{"Key": "team", "Value": "blue"}]""";
     private static final String FEWER = """
-            , "Parameters": [{"ParameterName": "statement_timeout", "ParameterValue": "9000"}]""";
+            , "Parameters": [{"ParameterName": "statement_timeout", "ParameterValue": "9000"}],
+            "Tags": [{"Key": "team", "Value": "red"}]""";
 
     @Test
     void anUpdateResetsWhatTheTemplateDropsAndItsRollbackSetsItAgain() {
@@ -43,9 +47,11 @@ class RedshiftParameterGroupUpdateIntegrationTest {
             CfnStackWaits.updateStack(stacks, STACK, template(FEWER, CfnStackWaits.failingResourceAfter("Group")),
                     "UPDATE_ROLLBACK_COMPLETE");
             assertEquals(declared, set(redshift));
+            assertEquals(List.of("blue"), teams(redshift));
 
             CfnStackWaits.updateStack(stacks, STACK, template(FEWER, ""), "UPDATE_COMPLETE");
             assertEquals(Map.of("statement_timeout", "9000"), set(redshift));
+            assertEquals(List.of("red"), teams(redshift));
 
             CfnStackWaits.updateStack(stacks, STACK, template("", ""), "UPDATE_COMPLETE");
             assertEquals(Map.of(), set(redshift));
@@ -55,6 +61,11 @@ class RedshiftParameterGroupUpdateIntegrationTest {
 
     private static String template(String parameters, String later) {
         return TEMPLATE.formatted(STACK, parameters, later);
+    }
+
+    private static List<String> teams(RedshiftClient redshift) {
+        return redshift.describeClusterParameterGroups(request -> request.parameterGroupName(STACK)).parameterGroups()
+                .getFirst().tags().stream().filter(tag -> tag.key().equals("team")).map(Tag::value).toList();
     }
 
     /** The parameters that the group has a value of its own for. */

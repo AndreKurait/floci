@@ -15,6 +15,8 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `CreateHostedZone` | `POST /2013-04-01/hostedzone`. A `<VPC>` element in the request creates a private zone and records the first VPC association. |
 | `GetHostedZone` | `GET /2013-04-01/hostedzone/{Id}`. Private zones include their `<VPCs>` list. |
 | `UpdateHostedZoneComment` | `POST /2013-04-01/hostedzone/{Id}` |
+| `UpdateHostedZoneFeatures` | `POST /2013-04-01/hostedzone/{Id}/features`. Turns [features](#tiers-features-and-change-guardrails) on or off, all or none of a request. |
+| `UpdateHostedZoneTier` | `POST /2013-04-01/hostedzone/{Id}/tier`. Moves the zone to another tier. |
 | `DeleteHostedZone` | `DELETE /2013-04-01/hostedzone/{Id}` |
 | `ListHostedZones` | `GET /2013-04-01/hostedzone` |
 | `ListHostedZonesByName` | `GET /2013-04-01/hostedzonesbyname` |
@@ -63,7 +65,7 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 
 - All changes return status `INSYNC` immediately (no async propagation simulation).
 - Every new hosted zone automatically gets SOA and NS records at the zone apex. These records cannot be deleted.
-- `DeleteHostedZone` fails with `HostedZoneNotEmpty` if the zone contains records other than the apex SOA and NS, or has DNSSEC signing enabled.
+- `DeleteHostedZone` fails with `HostedZoneNotEmpty` if the zone contains records other than the apex SOA and NS, or has DNSSEC signing enabled, and with `InvalidInput` while accelerated recovery is enabled.
 - `ChangeResourceRecordSets` validates all changes atomically before applying any.
 - Supported change actions: `CREATE`, `UPSERT`, `DELETE`.
 - Alias deletion treats target DNS names without regard to ASCII letter case and accepts an optional trailing dot. The target hosted-zone ID, health-evaluation setting, and other record values must still match; a rejected change batch does not apply its other changes.
@@ -83,6 +85,38 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 - Private hosted zones support up to 300 VPC associations and up to 1000 outstanding cross-account VPC association authorizations, matching the documented Route 53 default quotas.
 - Set `FLOCI_SERVICES_ROUTE53_VPC_ASSOCIATION_CONTROL_PLANE_DELAY_MS` above `0` to emulate a short in-flight control-plane window for retry testing. During that window, a subsequent `AssociateVPCWithHostedZone` for the same hosted zone returns `PriorRequestNotComplete`; overlapping create/delete authorization requests return `ConcurrentModification`. These are the retryable overlap errors documented by Route 53 for those operations.
 
+## Tiers, features and Change Guardrails
+
+`CreateHostedZone`, `UpdateHostedZoneTier`, `UpdateHostedZoneFeatures` and an `AWS::Route53::HostedZone` set
+the tier of a hosted zone and the features that are off by default. `GetHostedZone` and the lists show them.
+Both updates take `DryRun`. They are complete at once: accelerated recovery goes from `DISABLED` to `ENABLED`
+without the states between, and Floci runs in one place, so it changes nothing about an answer.
+
+A private hosted zone with public DNS fallback answers the names it has records for. A query for any other name
+in its domain, from a VPC it is associated with, goes to public DNS instead of getting `NXDOMAIN`. A name that
+exists without a record of the requested type still gets no data, and a name the zone delegates is not looked
+up elsewhere.
+
+A Change Guardrail refuses the whole request of `ChangeResourceRecordSets`, also one of a stack, with
+`InvalidChangeBatch` and the name of the guardrail. A stack's rollback, which writes back what was there, is held
+against none; AWS doesn't say so. A guardrail judges the zone as it would be after the request:
+
+| Guardrail | Refuses |
+|---|---|
+| `ALIAS_TARGET_CHECK` | The delete of a record that an alias in the zone points to. |
+| `NS_FORMAT_CHECK` | An NS value that contains `awsdns` and doesn't have the form of a Route 53 name server. |
+| `NS_DELEGATION_AUTHORITY_CHECK` | A delegation to Route 53 name servers that serve no public hosted zone of that name in Floci, in any account. |
+| `NS_OCCLUSION_CHECK` | A record at or under a delegated name, and a delegation that would hide records. |
+| `ACTIVE_RECORD_CHECK` | The delete of a record that answered a query, when no other record would answer its clients. |
+| `ACTIVE_DELEGATION_CHECK` | The delete of a delegation that is in use. |
+
+A record or delegation is in use for 15 minutes and its TTL after the last query, one hour at most. Floci counts
+what its own DNS server answers, keeps that in memory alone, and forgets it when it restarts.
+
+A stack asks for `route53:UpdateHostedZoneTier` and `route53:UpdateHostedZoneFeatures` when it changes them, and
+puts a tier or a feature its template no longer names back to the default. It turns accelerated recovery off
+before it deletes the zone, which needs `route53:UpdateHostedZoneFeatures` too.
+
 ## Testing public DNS answers
 
 `TestDNSAnswer` evaluates records in the caller's selected public hosted zone.
@@ -96,8 +130,8 @@ delegations are referrals and are not returned as answer data; DS records at a d
 answers.
 
 The operation validates IPv4/IPv6 resolver and EDNS client subnet options.
-Geolocation, latency, failover, health-evaluated, and other unsupported routing
-policies return `REFUSED`; resolver and subnet options do not alter simple or
+Geolocation, latency, failover, [AZ-affinity](#az-affinity-routing), health-evaluated, and other
+unsupported routing policies return `REFUSED`; resolver and subnet options do not alter simple or
 weighted selection. For IP-based records the client is the EDNS client subnet,
 24 bits of an IPv4 and 64 bits of an IPv6 address when no mask is given, or the
 resolver without one. A request with neither gets the default record. External
@@ -124,7 +158,7 @@ unset for automatic container DNS only.
 - **Workload Origins**: EC2 uses its runtime metadata address registrations, including address reconciliation and removal. ECS `awsvpc` tasks register their actual container or shared-namespace addresses and revoke them on failed launch, stop, and cleanup. Bridge and host tasks use the VPC of their registered, running EC2 container instance when that instance resolves in the task account and region. DNS lookup does not inspect Docker. A workload without a known VPC does not borrow a default VPC. Conflicting runtime origins return DNS REFUSED before record lookup or forwarding.
 - **Record Types**: Resolves IPv4 `A` records (including `CNAME` and `ALIAS` target chasing across private zones, EC2 internal names, and external hostnames). A target that is one of Floci's own names, under `localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME` or a `FLOCI_DNS_EXTRA_SUFFIXES` suffix, resolves to Floci's container IP, the address the embedded DNS server answers that name with. When a private CNAME targets a public hostname, Floci resolves the target addresses off the event loop so container stub resolvers succeed. Multiple values are returned as separate answers. Simple private `SRV` record sets also resolve, preserving each value's priority, weight (including zero), port, target, and the record set TTL. The target `.` encodes an unavailable service. Malformed SRV values and SRV sets requiring routing policies or health evaluation return REFUSED; SRV CNAME chasing is not implemented. Simple private `PTR` record sets resolve the same way, so a private zone for a range, such as `0.10.in-addr.arpa`, names its addresses in place of [their private DNS names](route53resolver.md#resolver-rules-and-dns-resolution).
 - **TTL and Negative Answers**: Answers carry the record set's `TTL`. A chased `CNAME` chain is flattened to `A` records, so it answers with the shortest TTL in the chain; an alias answers with its target's TTL, and an alias or `CNAME` to a name outside the private zones answers with at most 60 seconds, since Floci cannot see that target's TTL. A name absent from the zone receives NXDOMAIN; a name that exists without the requested record type (only `TXT`, for example, or only records beneath it) receives NOERROR with no answers. A private `CNAME` chain preserves that distinction from its target, including after the target is created or deleted. A wildcard record such as `*.example.internal` answers only when neither the name nor an ancestor closer than the wildcard exists, so a record at `api.team.example.internal` keeps the wildcard from answering for `team.example.internal` or anything beneath it.
-- **Zone Visibility and Fallthrough**: The querying managed workload identifies the caller account, region and VPC. Private answers, including aliases and CNAMEs, use only zones associated with that VPC. Association filtering happens before choosing the most specific zone. An unknown or unassociated caller uses public DNS; an associated private zone with no matching record answers negatively without falling back to public records. Association and disassociation changes apply to subsequent queries. Cloud Map uses the same backing-zone visibility rules.
+- **Zone Visibility and Fallthrough**: The querying managed workload identifies the caller account, region and VPC. Private answers, including aliases and CNAMEs, use only zones associated with that VPC. Association filtering happens before choosing the most specific zone. An unknown or unassociated caller uses public DNS; an associated private zone with no matching record answers negatively without falling back to public records, unless [public DNS fallback](#tiers-features-and-change-guardrails) is enabled for it. Association and disassociation changes apply to subsequent queries. Cloud Map uses the same backing-zone visibility rules.
 - **Resolver Rule Precedence**: A Route 53 Resolver rule associated with the querying container's VPC takes precedence over a private hosted zone that matches the same name, as it does in AWS: the query is forwarded to the rule's targets instead of answered from the zone. See [Route 53 Resolver](route53resolver.md#resolver-rules-and-dns-resolution).
 - **Zero-Restart Propagation**: Record changes via `ChangeResourceRecordSets` take effect immediately without restarts. A deleted name can still answer for its TTL, see [A deleted name in the resolver's cache](#a-deleted-name-in-the-resolvers-cache).
 - **Kubernetes and external-dns Compatibility**: In-cluster controllers like `external-dns` provisioning Route 53 private records for Services or Ingresses are immediately resolvable.
@@ -215,6 +249,26 @@ client, or else the record of the default location `*`. Without a default record
 `Fn::GetAtt` `Id` give its ID. An update of `Locations` changes the collection, a new `Name` makes another one. With IAM
 enforcement on, `Locations` need `route53:ChangeCidrCollection` beside `route53:CreateCidrCollection`, and the deletion
 of a collection that has blocks needs it beside `route53:DeleteCidrCollection`.
+
+## AZ-affinity routing
+
+Records with an `AZAffinity` answer each for one location: an Availability Zone by its ID (`use1-az1`), a Zone Group
+(`us-east-1-zg-1`), a Region, a partition or `global`
+([AZ-affinity routing](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy-azaffinity.html)). A
+query to the embedded DNS server gets the record of the nearest location that has one, in public and in private hosted
+zones. When none has, the answer is NOERROR without data.
+
+- A client in a VPC is in the zone of its instance, network interface or ECS task. Where Floci does not know the zone,
+  as for the node of an EKS cluster, it is somewhere in its Region: the search starts there. A client in no VPC gets the
+  `Global` record.
+- Every record counts as healthy, with a health check or `EvaluateTargetHealth` too, so a query does not fall back to a
+  larger location because of a target's health.
+- `ChangeResourceRecordSets` refuses with `InvalidInput` a location that is none, one without a `SetIdentifier`, and one
+  beside another routing policy in the same record. AZ-affinity records and others of the same name and type are refused
+  with `InvalidChangeBatch`.
+- `TestDNSAnswer` does not support these records, as on AWS, and answers `REFUSED`.
+
+`AWS::Route53::RecordSet` and the records of an `AWS::Route53::RecordSetGroup` take `AZAffinity` too.
 
 ## Default Nameservers
 
@@ -394,5 +448,5 @@ the record. DELETE still requires matching record values and routing properties.
 - Traffic policies and traffic policy instances
 - Delivery of DNS query logs
 - Signed DNS answers: DNSSEC signing has its state and its records, but no `RRSIG` or `DNSKEY` is served
-- Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted and IP-based selection above; delegation referrals
+- Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted, IP-based and AZ-affinity selection above; delegation referrals
 

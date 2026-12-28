@@ -76,18 +76,23 @@ public class SesTenantCfnProvisioner extends InPlaceCfnLifecycle {
         } else {
             Tenant tenant = tenant(r, region);
             String name = tenant.tenantName();
+            // What the update leaves is not written again: it may have been changed outside the stack since.
             // A scope that is not given is the account's, which is what a tenant without the pair has.
-            boolean suppresses = changes.kindOf("SuppressionAttributes") != null && (reasons == null
+            boolean suppresses = changes.kindOf("SuppressionAttributes") != null
+                    && !ctx.leaves(TENANT, props, "SuppressionAttributes") && (reasons == null
                     ? tenant.suppressionAttributes() != null
                     : !new TenantSuppressionAttributes(reasons, scope).equals(tenant.suppressionAttributes()));
-            boolean setsPolicy = policy != null && !policy.equals(tenant.reputationPolicy());
+            boolean setsPolicy = policy != null && !policy.equals(tenant.reputationPolicy())
+                    && !ctx.leaves(TENANT, props, "ReputationEntity");
+            boolean leavesResources = ctx.leaves(TENANT, props, "ResourceAssociations");
             // Only what this property named goes: other resources were associated outside the stack.
             List<String> before = resources(CfnPropertyTypes.readValidated(TENANT, ctx.priorProperties(),
                     ctx.priorEngine()));
             List<String> held = associated(tenant, region);
             List<String> dropped = held.stream().filter(arn -> before.contains(arn) && !resources.contains(arn))
                     .toList();
-            List<String> added = resources.stream().filter(arn -> !held.contains(arn)).toList();
+            List<String> added = leavesResources ? List.of()
+                    : resources.stream().filter(arn -> !held.contains(arn)).toList();
             if (suppresses) {
                 ObjectNode request = take(suppression, "SuppressedReasons", "SuppressionScope");
                 ctx.requireCall(r, "ses:PutTenantSuppressionAttributes", request.put("TenantName", name));

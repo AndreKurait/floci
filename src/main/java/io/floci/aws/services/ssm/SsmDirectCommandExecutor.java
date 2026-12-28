@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
@@ -27,18 +28,21 @@ import java.util.concurrent.TimeUnit;
 public class SsmDirectCommandExecutor {
 
     private static final Logger LOG = Logger.getLogger(SsmDirectCommandExecutor.class);
+    private static final String RUN_SHELL_SCRIPT = "AWS-RunShellScript";
 
     private final DockerClient dockerClient;
     /** Carries a command's output, a stream that stays open for as long as the command runs. */
     private final DockerClient streamingDockerClient;
     private final Ec2Service ec2Service;
+    private final RegionResolver regionResolver;
 
     @Inject
     public SsmDirectCommandExecutor(DockerClient dockerClient, @StreamingDocker DockerClient streamingDockerClient,
-                                    Ec2Service ec2Service) {
+                                    Ec2Service ec2Service, RegionResolver regionResolver) {
         this.dockerClient = dockerClient;
         this.streamingDockerClient = streamingDockerClient;
         this.ec2Service = ec2Service;
+        this.regionResolver = regionResolver;
     }
 
     public Optional<ExecutionResult> executeIfSupported(
@@ -55,13 +59,14 @@ public class SsmDirectCommandExecutor {
             String documentName,
             Map<String, List<String>> parameters,
             int timeoutSeconds) {
-        if (!supports(accountId, instanceId, documentName)) {
+        if (!RUN_SHELL_SCRIPT.equals(documentName)) {
+            return Optional.empty();
+        }
+        Instance instance = containerInstance(accountId, instanceId).orElse(null);
+        if (instance == null) {
             return Optional.empty();
         }
 
-        Instance instance = accountId != null
-                ? ec2Service.findInstanceById(accountId, instanceId)
-                : ec2Service.findInstanceById(instanceId);
         String script = String.join("\n", parameters.getOrDefault("commands", List.of()));
         if (script.isBlank()) {
             return Optional.of(ExecutionResult.success("", "", 0));
@@ -87,10 +92,7 @@ public class SsmDirectCommandExecutor {
     }
 
     public boolean supports(String accountId, String instanceId, String documentName) {
-        if (!"AWS-RunShellScript".equals(documentName)) {
-            return false;
-        }
-        return isContainerBacked(accountId, instanceId);
+        return RUN_SHELL_SCRIPT.equals(documentName) && isContainerBacked(accountId, instanceId);
     }
 
     /**
@@ -105,16 +107,23 @@ public class SsmDirectCommandExecutor {
     }
 
     public boolean isContainerBacked(String accountId, String instanceId) {
-        Instance instance = accountId != null
-                ? ec2Service.findInstanceById(accountId, instanceId)
-                : ec2Service.findInstanceById(instanceId);
-        if (instance == null || instance.getDockerContainerId() == null || instance.getDockerContainerId().isBlank()) {
-            return false;
-        }
-        boolean running = accountId != null
-                ? ec2Service.isInstanceContainerRunning(accountId, instanceId)
-                : ec2Service.isInstanceContainerRunning(instanceId);
-        return running && !ec2Service.isGuestVmInstance(instance);
+        return containerInstance(accountId, instanceId).isPresent();
+    }
+
+    /**
+     * The instance a command runs on, looked up in the Region of the request, which the background execution keeps.
+     * The caller's permission is checked on the instance's ARN in that Region, so an instance of another Region is
+     * left to the agent flow, as an ID that EC2 does not know is.
+     */
+    private Optional<Instance> containerInstance(String accountId, String instanceId) {
+        return ec2Service.findInstanceForAccount(accountId != null ? accountId : regionResolver.getAccountId(),
+                        regionResolver.getRegion(), instanceId)
+                .filter(instance -> instance.getDockerContainerId() != null
+                        && !instance.getDockerContainerId().isBlank())
+                .filter(instance -> accountId != null
+                        ? ec2Service.isInstanceContainerRunning(accountId, instanceId)
+                        : ec2Service.isInstanceContainerRunning(instanceId))
+                .filter(instance -> !ec2Service.isGuestVmInstance(instance));
     }
 
     private ExecutionResult executeInContainer(String containerId, String script, String workingDirectory, int timeoutSeconds)

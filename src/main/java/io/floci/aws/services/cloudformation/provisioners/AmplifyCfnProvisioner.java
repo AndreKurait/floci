@@ -133,15 +133,24 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(arn);
         r.getAttributes().put(SNAPSHOT, before.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> found(type, arn, () -> {
-            update(type, prior, body);
-            if (!DOMAIN.equals(type) && !ctx.leavesTags(r)) {
-                CfnRollback.reconcileTags(amplify.listTags(prior.region(), arn).keySet(), tags,
-                        dropped -> amplify.untagResource(prior.region(), arn, dropped),
-                        kept -> amplify.tagResource(prior.region(), arn, kept));
+            // UpdateWebhook takes no tags. The settings may have been changed outside the stack since.
+            if (!WEBHOOK.equals(type) || !ctx.changesTagsAlone(r)) {
+                update(type, prior, body);
+            }
+            if (WEBHOOK.equals(type)) {
+                MovedTags.move(r, tags, ctx, arn, this::tagCalls);
+            } else if (!DOMAIN.equals(type)) {
+                MovedTags.moveAll(r, tags, ctx, arn, this::tagCalls);
             }
             describe(r);
             return arn;
         }));
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> amplify.listTags(region, arn),
+                keys -> amplify.untagResource(region, arn, keys),
+                tags -> amplify.tagResource(region, arn, tags));
     }
 
     // -------------------------------------------------------------- requests
@@ -374,6 +383,7 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the Amplify update snapshot for "
                     + resource.getLogicalId(), e);
         }
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(SNAPSHOT);
     }
 

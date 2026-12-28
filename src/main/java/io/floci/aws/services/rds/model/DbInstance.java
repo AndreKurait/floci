@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -29,6 +30,7 @@ public class DbInstance {
     // Null until a request names them; Describe then reports the gp3 baseline for gp3 and omits them otherwise.
     private Integer iops;
     private Integer storageThroughput;
+    private DbInstanceEngineState engineState = DbInstanceEngineState.NONE;
     /** The RDS certificate authority for the instance; null on one stored before it was recorded. */
     private String caCertificateIdentifier;
     /** The license model the request named; null means the engine's default. */
@@ -103,6 +105,9 @@ public class DbInstance {
     // gone.
     private String readReplicaSourceDbInstanceIdentifier;
     private List<String> readReplicaDbInstanceIdentifiers = new ArrayList<>();
+    /** The Multi-AZ DB cluster this instance is a read replica of, instead of an instance. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String readReplicaSourceDbClusterIdentifier;
     /** The ARNs of this instance's automated backups replicated to other Regions. */
     private List<String> automatedBackupReplicationArns = new ArrayList<>();
     private String readReplicationStatus;
@@ -180,6 +185,12 @@ public class DbInstance {
 
     public Integer getStorageThroughput() { return storageThroughput; }
     public void setStorageThroughput(Integer storageThroughput) { this.storageThroughput = storageThroughput; }
+
+    /** What it has of the members only some engines take, never null. */
+    public DbInstanceEngineState getEngineState() { return engineState; }
+    public void setEngineState(DbInstanceEngineState engineState) {
+        this.engineState = engineState == null ? DbInstanceEngineState.NONE : engineState;
+    }
 
     public String getLicenseModel() { return licenseModel; }
     public void setLicenseModel(String licenseModel) { this.licenseModel = licenseModel; }
@@ -290,6 +301,11 @@ public class DbInstance {
         this.readReplicaSourceDbInstanceIdentifier = readReplicaSourceDbInstanceIdentifier;
     }
 
+    public String getReadReplicaSourceDbClusterIdentifier() { return readReplicaSourceDbClusterIdentifier; }
+    public void setReadReplicaSourceDbClusterIdentifier(String readReplicaSourceDbClusterIdentifier) {
+        this.readReplicaSourceDbClusterIdentifier = readReplicaSourceDbClusterIdentifier;
+    }
+
     public List<String> getAutomatedBackupReplicationArns() { return automatedBackupReplicationArns; }
     public void setAutomatedBackupReplicationArns(List<String> automatedBackupReplicationArns) {
         this.automatedBackupReplicationArns = automatedBackupReplicationArns != null
@@ -307,8 +323,8 @@ public class DbInstance {
 
     // Not a bean getter on purpose: the persisted form must carry only settable properties.
     public boolean hasReadReplicaSource() {
-        return readReplicaSourceDbInstanceIdentifier != null
-                && !readReplicaSourceDbInstanceIdentifier.isBlank();
+        return readReplicaSourceDbInstanceIdentifier != null && !readReplicaSourceDbInstanceIdentifier.isBlank()
+                || readReplicaSourceDbClusterIdentifier != null;
     }
 
     public List<DbRoleAssociation> getAssociatedRoles() { return associatedRoles; }

@@ -188,7 +188,9 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode();
         held.getSubnetIds().forEach(snapshot.putArray("subnets")::add);
         snapshot.set("options", MAPPER.valueToTree(held.getOptions()));
-        TransitGatewayVpcAttachmentOptions options = attachmentOptions(props, ctx);
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        TransitGatewayVpcAttachmentOptions options =
+                attachmentOptions(ctx.written(r.getResourceType(), props), ctx);
         requireSettle(r, ctx, ctx.priorPhysicalId(), added, removed, options);
         changeInPlace(r, props, ctx, snapshot,
                 () -> settleAttachment(ctx.region(), ctx.priorPhysicalId(), added, removed, options));

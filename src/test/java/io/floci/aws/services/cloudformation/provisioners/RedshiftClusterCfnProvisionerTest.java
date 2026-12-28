@@ -345,6 +345,7 @@ class RedshiftClusterCfnProvisionerTest {
         ClusterSubnetGroup stored = new ClusterSubnetGroup("sg1", "d", "vpc-1", List.of("subnet-a"));
         stored.setTags(new LinkedHashMap<>(Map.of("env", "dev", "team", "data")));
         when(service.modifyClusterSubnetGroup("sg1", "d", List.of("subnet-a"))).thenReturn(stored);
+        when(service.storedTags(ARN_PREFIX + "subnetgroup:sg1")).thenReturn(stored.getTags());
         RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterSubnetGroup");
@@ -355,6 +356,7 @@ class RedshiftClusterCfnProvisionerTest {
              "Tags":[{"Key":"env","Value":"dev"}]}"""), ctx(null));
         verify(service).createClusterSubnetGroup("sg1", "d", null, List.of("subnet-a"), Map.of("env", "dev"));
 
+        TagFixtures.gave(r, "team");
         p.provision(r, json("""
             {"ClusterSubnetGroupName":"sg1","Description":"d","SubnetIds":["subnet-a"],
              "Tags":[{"Key":"env","Value":"prod"}]}"""), ctx("sg1"));
@@ -368,11 +370,13 @@ class RedshiftClusterCfnProvisionerTest {
         ClusterParameterGroup stored = new ClusterParameterGroup("pg1", "redshift-1.0", "d");
         stored.setTags(new LinkedHashMap<>(Map.of("env", "dev")));
         when(service.getClusterParameterGroup("pg1")).thenReturn(Optional.of(stored));
+        when(service.storedTags(ARN_PREFIX + "parametergroup:pg1")).thenReturn(stored.getTags());
         RedshiftClusterCfnProvisioner p = provisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::ClusterParameterGroup");
         r.setLogicalId("Params");
 
+        TagFixtures.gave(r, "env");
         p.provision(r, json("""
             {"ParameterGroupName":"pg1","ParameterGroupFamily":"redshift-1.0","Description":"d"}"""), ctx("pg1"));
 
@@ -387,6 +391,7 @@ class RedshiftClusterCfnProvisionerTest {
         stored.setMasterUsername("admin");
         stored.setTags(new LinkedHashMap<>(Map.of("env", "dev", "team", "data")));
         when(service.describeClusters("warehouse")).thenReturn(List.of(stored));
+        when(service.storedTags(ARN_PREFIX + "cluster:warehouse")).thenReturn(stored.getTags());
         when(service.modifyCluster(eq("warehouse"), eq("ra3.large"), isNull(), any(), isNull(), anyList(),
                 isNull(), isNull(), isNull(), isNull()))
                 .thenReturn(stored);
@@ -395,6 +400,7 @@ class RedshiftClusterCfnProvisionerTest {
         r.setResourceType("AWS::Redshift::Cluster");
         r.setLogicalId("Warehouse");
 
+        TagFixtures.gave(r, "team");
         p.provision(r, json("""
             {"ClusterIdentifier":"warehouse","NodeType":"ra3.large","MasterUsername":"admin",
              "MasterUserPassword":"Passw0rd!","Tags":[{"Key":"env","Value":"prod"}]}"""), ctx("warehouse"));

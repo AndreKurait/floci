@@ -164,7 +164,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final Map<String, List<String>> ROLLBACK_MEMBERS = Map.of(
             GRAPHQL_API, List.of("name", "authenticationType", "apiType", "visibility", "xrayEnabled",
-                    "logConfig", "additionalAuthenticationProviders", "tags", "owner", "ownerContact",
+                    "logConfig", "additionalAuthenticationProviders", "owner", "ownerContact",
                     "introspectionConfig", "queryDepthLimit", "resolverCountLimit",
                     "enhancedMetricsConfig", "lambdaAuthorizerConfig", "openIDConnectConfig",
                     "userPoolConfig", "dns", "wafWebAclArn", "mergedApiExecutionRoleArn"),
@@ -238,11 +238,9 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         req.remove("tags");
         Object environmentVariables = req.remove("environmentVariables");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        // Sent on every update, empty map included: CloudFormation drives a resource to the
-        // template's desired state, so a tag the template no longer declares has to go. Omitting
-        // the member left the old tags in place. On a create an empty map is left out, so a
-        // resource with no tags keeps a null tag map rather than an empty one.
-        if (!tags.isEmpty() || ctx.isUpdate()) {
+        // UpdateGraphqlApi takes no tags, an update moves them with calls of their own. On a create an empty map is
+        // left out, so a resource with no tags keeps a null tag map rather than an empty one.
+        if (!tags.isEmpty() && !ctx.isUpdate()) {
             req.put("tags", tags);
         }
         if (blank(str(req.get("name")))) {
@@ -261,21 +259,18 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
         GraphqlApi api;
         if (ctx.isUpdate()) {
             // The variables and the tags have actions of their own, so each is written only where it changes.
-            if (ctx.leavesAllBut(GRAPHQL_API, props, "EnvironmentVariables", "Tags")) {
-                req.keySet().retainAll(Set.of("tags"));
-            }
-            if (ctx.leaves(GRAPHQL_API, props, "Tags")) {
-                req.remove("tags");
-            }
+            boolean leavesSettings = ctx.leavesAllBut(GRAPHQL_API, props, "EnvironmentVariables", "Tags");
             boolean leavesEnvironment = ctx.leaves(GRAPHQL_API, props, "EnvironmentVariables");
             String priorApiId = trailingId(ctx.priorPhysicalId());
             snapshotBeforeUpdate(r, ctx, appSyncService.getGraphqlApi(priorApiId),
                     Map.of("apiId", priorApiId), req, appSyncService.getEnvironmentVariables(priorApiId));
             api = updateInPlace(r, ctx, () -> {
-                GraphqlApi updated = appSyncService.updateGraphqlApi(priorApiId, req, ctx.region());
+                GraphqlApi updated = leavesSettings ? appSyncService.getGraphqlApi(priorApiId)
+                        : appSyncService.updateGraphqlApi(priorApiId, req, ctx.region());
                 if (resolvedEnvironment != null && !leavesEnvironment) {
                     appSyncService.putEnvironmentVariables(updated.getApiId(), resolvedEnvironment);
                 }
+                MovedTags.move(r, tags, ctx, updated.getArn(), this::tagCalls);
                 return updated;
             });
         } else {
@@ -305,6 +300,13 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("RealtimeUrl", realtimeUrl);
             r.getAttributes().put("RealtimeDns", host(realtimeUrl));
         }
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> {
+            Map<String, String> tags = appSyncService.getGraphqlApi(trailingId(arn)).getTags();
+            return tags == null ? Map.of() : tags;
+        }, keys -> appSyncService.untagResource(arn, keys), tags -> appSyncService.tagResource(arn, tags));
     }
 
     // ── GraphQLSchema ────────────────────────────────────────────────────────
@@ -605,8 +607,8 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Replays the snapshot through the update call that changed the entity, if the resource carries
-     * one, and spends it. A GraphQL API's {@code xrayEnabled}, {@code additionalAuthenticationProviders}
-     * and tags are not cleared by a null, but by {@code false}, an empty list and an empty map.
+     * one, and spends it. A GraphQL API's {@code xrayEnabled} and {@code additionalAuthenticationProviders}
+     * are not cleared by a null, but by {@code false} and an empty list.
      */
     @SuppressWarnings("unchecked")
     private void restoreSnapshot(StackResource r) {
@@ -621,9 +623,9 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
             case GRAPHQL_API -> {
                 members.computeIfAbsent("xrayEnabled", name -> false);
                 members.computeIfAbsent("additionalAuthenticationProviders", name -> List.of());
-                members.computeIfAbsent("tags", name -> Map.of());
                 appSyncService.updateGraphqlApi(apiId, members, str(snapshot.get("region")));
                 appSyncService.putEnvironmentVariables(apiId, stringMap(snapshot.get("environmentVariables")));
+                MovedTags.restore(r, this::tagCalls);
             }
             case DATA_SOURCE -> appSyncService.updateDataSource(apiId, str(snapshot.get("name")), members);
             case FUNCTION_CONFIGURATION -> {

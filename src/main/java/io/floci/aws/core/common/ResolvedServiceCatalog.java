@@ -51,6 +51,7 @@ import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.codeartifact.CodeArtifactController;
 import io.floci.aws.services.codeartifact.CodeArtifactMavenController;
 import io.floci.aws.services.codeartifact.CodeArtifactPypiController;
+import io.floci.aws.services.codebuild.CodeBuildWebhookController;
 import io.floci.aws.services.codegurureviewer.CodeGuruReviewerController;
 import io.floci.aws.services.cognito.CognitoOAuthController;
 import io.floci.aws.services.cognito.CognitoWellKnownController;
@@ -162,6 +163,7 @@ import io.floci.aws.services.ssooidc.SsoOidcController;
 import io.floci.aws.services.ssoportal.SsoPortalController;
 import io.floci.aws.services.swf.model.SwfConstants;
 import io.floci.aws.services.xray.XrayController;
+import io.floci.aws.services.xray.XraySettingsController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -597,7 +599,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "codebuild", storageMode(config.storage().services().codebuild().mode(), config.storage().mode()),
                         config.storage().services().codebuild().flushIntervalMs(), null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
-                        Set.of("CodeBuild_20161006."), Set.of("codebuild"), Set.of(), Set.of()),
+                        Set.of("CodeBuild_20161006."), Set.of("codebuild"), Set.of(),
+                        Set.of(CodeBuildWebhookController.class)),
                 descriptor("batch", "batch", config.services().batch().enabled(), true,
                         "batch", storageMode(config.storage().services().batch().mode(), config.storage().mode()),
                         config.storage().services().batch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
@@ -935,7 +938,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("xray", "xray", config.services().xray().enabled(), true,
                         "xray", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("xray"), Set.of(), Set.of(XrayController.class)),
+                        Set.of(), Set.of("xray"), Set.of(), Set.of(XrayController.class, XraySettingsController.class)),
                 descriptor("dlm", "dlm", config.services().dlm().enabled(), true,
                         "dlm", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),

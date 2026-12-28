@@ -5,6 +5,7 @@ import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -197,7 +198,9 @@ class EmrSparkStepsTest {
     void aScriptRunnerScriptNamedWithoutAPathRunsFromTheWorkingDirectory(@TempDir Path workingDirectory)
             throws Exception {
         // Not executable yet: script-runner makes it so, as it does a script it fetched from S3.
-        Files.writeString(workingDirectory.resolve("my-script.sh"), "#!/bin/sh\nprintf 'ran:%s|' \"$@\"\n");
+        Path script = RunnableFile.write(workingDirectory.resolve("my-script.sh"),
+                "#!/bin/sh\nprintf 'ran:%s|' \"$@\"\n");
+        assertTrue(script.toFile().setExecutable(false, false));
         List<String> command = EmrSparkSteps.command(step("script-runner.jar", null, "my-script.sh", "--day", "1 2"),
                 false);
 
@@ -215,8 +218,7 @@ class EmrSparkStepsTest {
                 "--dest=hdfs:///output", "--srcPattern=.*[a-zA-Z,]+"), false);
         // A spark-submit that shows what it was given and keeps the program, in place of the image's.
         Path sparkSubmit = folder.resolve("spark-submit");
-        Files.writeString(sparkSubmit, "#!/bin/sh\nprintf '%s|' \"$@\"\ncp \"$3\" " + folder.resolve("kept.py") + "\n");
-        assertTrue(sparkSubmit.toFile().setExecutable(true));
+        RunnableFile.write(sparkSubmit, "#!/bin/sh\nprintf '%s|' \"$@\"\ncp \"$3\" " + folder.resolve("kept.py") + "\n");
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.environment().put("PATH", folder + ":" + System.getenv("PATH"));
         builder.environment().put("TMPDIR", folder.toString());

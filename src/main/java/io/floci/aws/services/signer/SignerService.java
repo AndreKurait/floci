@@ -687,21 +687,6 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
 
     // ------------------------------------------------------------------- tags
 
-    /**
-     * Sets a profile's tags to exactly the given set, which is what CloudFormation does with the
-     * {@code Tags} property on an update that changed nothing else. Unlike {@link #tagResource}, it
-     * removes the tags the caller left out.
-     */
-    public synchronized void replaceTags(String profileName, Map<String, String> tags, String region) {
-        validateProfileName(profileName);
-        SigningProfile profile = requireProfile(profileName, region);
-        Map<String, String> resolved = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags);
-        validateTags(resolved);
-        Map<String, String> previous = profile.getTags();
-        profile.setTags(resolved);
-        TagCommits.put(profiles, storageKey(region, profileName), profile, previous, profile::setTags);
-    }
-
     @Override
     public String serviceKey() {
         return SERVICE;

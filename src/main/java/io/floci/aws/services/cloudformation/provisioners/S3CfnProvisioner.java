@@ -274,7 +274,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
                     () -> applyPublicAccessBlockConfiguration(bucketName, props, ctx));
             settle.accept("BucketEncryption", () -> applyBucketEncryption(bucketName, props, ctx));
             settle.accept("LifecycleConfiguration", () -> applyLifecycleConfiguration(bucketName, props, ctx));
-            settle.accept("Tags", () -> applyBucketTags(bucketName, props, ctx));
+            settle.accept("Tags", () -> applyBucketTags(r, bucketName, props, ctx));
             // An ownership that brings the stored ACL back into effect does so with the private one of the template.
             boolean leavesAcl = left.test("AccessControl")
                     && (left.test("OwnershipControls") || !"private".equals(cannedAcl));
@@ -924,10 +924,19 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private void putCannedAcl(String bucketName, String cannedAcl) {
         s3Service.putBucketAcl(bucketName, "", cannedAcl, null, null, null, null, null);
     }
-    private void applyBucketTags(String bucketName, JsonNode props, ProvisionContext ctx) {
-        if (declared(props, "Tags") != null || ctx.reusesPriorEntity(bucketName) && ctx.previouslyDeclared("Tags")) {
-            s3Service.putBucketTagging(bucketName, ctx.resolveTags(props, "Tags"));
+    private void applyBucketTags(StackResource r, String bucketName, JsonNode props, ProvisionContext ctx) {
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        if (ctx.reusesPriorEntity(bucketName)) {
+            MovedTags.move(r, tags, ctx, bucketName, this::tagCalls);
+        } else if (declared(props, "Tags") != null) {
+            s3Service.putBucketTagging(bucketName, tags);
         }
+    }
+
+    private MovedTags.Calls tagCalls(String bucketName, String region) {
+        return new MovedTags.Calls(() -> s3Service.getBucketTagging(bucketName),
+                keys -> s3Service.removeBucketTagsForAccount(null, bucketName, keys),
+                tags -> s3Service.mergeBucketTaggingForAccount(null, bucketName, tags));
     }
 
     /** Restores an in-place bucket update or removes a newly created bucket after a failed provision. */
@@ -1001,6 +1010,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         String snapshot = resource.getAttributes().get(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
         if (snapshot != null) {
             s3Service.restoreBucketConfiguration(resource.getPhysicalId(), snapshot);
+            MovedTags.restore(resource, this::tagCalls);
             resource.getAttributes().remove(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
             return true;
         }

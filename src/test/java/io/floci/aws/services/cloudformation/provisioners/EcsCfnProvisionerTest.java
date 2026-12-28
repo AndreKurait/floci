@@ -2621,7 +2621,8 @@ class EcsCfnProvisionerTest {
         when(ecs.storedTags(CLUSTER_ARN)).thenReturn(existing.getTags());
         ObjectNode props = withTag(withTag(withTag(clusterProps(), "keep", "1"), "change", "new"), "added", "y");
 
-        ProvisionContexts.provisionUpdate(provisioner, existingCluster(), props, ctx("web", clusterProps()));
+        ProvisionContexts.provisionUpdate(provisioner, existingCluster(), props,
+                ctx("web", withTag(withTag(clusterProps(), "change", "old"), "gone", "x")));
 
         verify(ecs).untagResource(CLUSTER_ARN, List.of("gone"));
         verify(ecs).tagResource(CLUSTER_ARN, Map.of("change", "new", "added", "y"));

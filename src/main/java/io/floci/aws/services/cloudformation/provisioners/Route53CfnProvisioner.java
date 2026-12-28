@@ -7,13 +7,16 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.route53.Route53ResourceType;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.Route53ZoneFeatures;
 import io.floci.aws.services.route53.model.AliasTarget;
+import io.floci.aws.services.route53.model.AzAffinity;
 import io.floci.aws.services.route53.model.ChangeInfo;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.HostedZoneFeatures;
 import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
@@ -67,6 +70,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
     private static final String ASSOCIATE_VPC = "route53:AssociateVPCWithHostedZone";
     private static final String DISASSOCIATE_VPC = "route53:DisassociateVPCFromHostedZone";
+    private static final String UPDATE_FEATURES = "route53:UpdateHostedZoneFeatures";
+    private static final String UPDATE_TIER = "route53:UpdateHostedZoneTier";
 
     private static final Set<String> ZONE_RECORD_TYPES = Set.of("NS", "SOA");
     /** Where the CNAME that validates a certificate points: {@code _<token>.<label>.acm-validations.aws.}. */
@@ -324,6 +329,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         rrs.setFailover(ctx.resolveOrDefault(props, "Failover", null));
         rrs.setHealthCheckId(ctx.resolveOrDefault(props, "HealthCheckId", null));
         rrs.setGeoLocation(parseGeoLocation(props, ctx));
+        rrs.setAzAffinity(parseAzAffinity(props, ctx));
         String weight = ctx.resolveOrDefault(props, "Weight", null);
         if (weight != null) {
             try {
@@ -896,12 +902,19 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         return location;
     }
 
+    private AzAffinity parseAzAffinity(JsonNode props, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolveNode(props != null ? props.get("AZAffinity") : null);
+        return node == null || !node.isObject() ? null
+                : new AzAffinity(JsonNodes.asText(node.path("LocationType"), null),
+                        JsonNodes.asText(node.path("LocationId"), null));
+    }
+
     /**
      * Creates the health check, or updates it in place on a stack update. {@code Type},
      * {@code RequestInterval} and {@code MeasureLatency} are create-only, so an update that changes
      * one creates a new check; the displaced check is deleted once the update commits, or kept
      * under {@code UpdateReplacePolicy: Retain}, through {@link ReplacementCleanup}. An in-place
-     * update first snapshots the check's configuration and tags, so a failed stack update can put
+     * update first snapshots the check's configuration and the tags it moves, so a failed stack update can put
      * them back. {@code Ref} and {@code Fn::GetAtt HealthCheckId} are the health check id.
      */
     private void provisionHealthCheck(StackResource resource, JsonNode props, ProvisionContext ctx) {
@@ -931,7 +944,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             snapshotBeforeUpdate(resource, prior);
             try {
                 route53Service.updateHealthCheck(id, config);
-                reconcileHealthCheckTags(id, tags);
+                MovedTags.move(resource, tags, ctx, id, this::healthCheckTagCalls);
             } catch (RuntimeException failure) {
                 if (ctx.mayUndo(resource)) {
                     unwindHealthCheckUpdate(resource, id, failure);
@@ -943,7 +956,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             String callerReference = ctx.stackName() + "/" + resource.getLogicalId() + "/" + UUID.randomUUID();
             id = route53Service.createHealthCheck(callerReference, config, configNode.toString()).getId();
             try {
-                reconcileHealthCheckTags(id, tags);
+                healthCheckTagCalls(id, ctx.region()).tag().accept(tags);
             } catch (RuntimeException failure) {
                 // The check this provision created is not yet the resource's, so nothing else removes it.
                 CfnRollback.removeCreated(resource, ctx, id, failure, () -> route53Service.deleteHealthCheck(id));
@@ -968,14 +981,17 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileHealthCheckTags(String id, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(
-                route53Service.listTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), id), desired);
-        List<Map<String, String>> add = new ArrayList<>();
-        desired.forEach((key, value) -> add.add(Map.of("Key", key, "Value", value)));
-        if (!add.isEmpty() || !stale.isEmpty()) {
-            route53Service.changeTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), id, add, stale);
-        }
+    private MovedTags.Calls healthCheckTagCalls(String id, String region) {
+        String type = Route53ResourceType.HEALTH_CHECK.stem();
+        return new MovedTags.Calls(() -> route53Service.listTagsForResource(type, id),
+                keys -> route53Service.changeTagsForResource(type, id, List.of(), keys),
+                tags -> {
+                    List<Map<String, String>> add = new ArrayList<>();
+                    tags.forEach((key, value) -> add.add(Map.of("Key", key, "Value", value)));
+                    if (!add.isEmpty()) {
+                        route53Service.changeTagsForResource(type, id, add, List.of());
+                    }
+                });
     }
 
     /** The template's create-only members, as text, so a change to any of them is a replacement. */
@@ -1013,7 +1029,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         return values.toString();
     }
 
-    /** Keeps the check's configuration and tags before an in-place update changes them. */
+    /** Keeps the check's configuration before an in-place update changes it. */
     private void snapshotBeforeUpdate(StackResource resource, HealthCheck prior) {
         HealthCheckConfig config = prior.getConfig();
         ObjectNode snapshot = MAPPER.createObjectNode();
@@ -1026,8 +1042,6 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         saved.put("FullyQualifiedDomainName", config.getFullyQualifiedDomainName());
         saved.put("RequestInterval", config.getRequestInterval());
         saved.put("FailureThreshold", config.getFailureThreshold());
-        ObjectNode savedTags = snapshot.putObject("tags");
-        route53Service.listTagsForResource(Route53ResourceType.HEALTH_CHECK.stem(), prior.getId()).forEach(savedTags::put);
         resource.getAttributes().put(CfnRollback.HEALTH_CHECK_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -1118,6 +1132,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
         JsonNode resolved = ctx.engine().resolveNode(props);
         String comment = JsonNodes.asText(resolved.path("HostedZoneConfig").path("Comment"), null);
+        String tier = tierOf(resolved);
+        Route53ZoneFeatures.Change features = featuresOf(resolved);
         String queryLogGroupArn = JsonNodes.asText(resolved.path("QueryLoggingConfig").path("CloudWatchLogsLogGroupArn"), null);
         List<VpcAssociation> vpcs = parseVpcs(resolved.path("VPCs"));
         String declaredDelegationSet = ctx.resolveOptional(props, "DelegationSetId");
@@ -1154,7 +1170,9 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             VpcAssociation firstVpc = vpcs.isEmpty() ? null : vpcs.get(0);
             Route53Service.CreateZoneResult created;
             try {
-                created = delegationSetId == null
+                created = tier != null ? route53Service.createHostedZone(name, callerReference, comment, firstVpc,
+                                delegationSetId, tier, Route53ZoneFeatures.Change.NONE)
+                        : delegationSetId == null
                         ? route53Service.createHostedZone(name, callerReference, comment, firstVpc)
                         : route53Service.createHostedZone(name, callerReference, comment, firstVpc,
                                 delegationSetId);
@@ -1178,8 +1196,12 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode prior = createdHere || ctx.priorProperties() == null ? MAPPER.createObjectNode()
                 : ctx.priorEngine().resolveNode(ctx.priorProperties());
+        // Networks the update leaves are not given again: one may have been taken away outside the stack since.
+        boolean leavesNetworks = !createdHere && ctx.leaves(HOSTED_ZONE, props, "VPCs");
         if (!createdHere) {
-            requireNetworks(resource, id, vpcs, prior, ctx);
+            if (!leavesNetworks) {
+                requireNetworks(resource, id, vpcs, prior, ctx);
+            }
             if (ctx.isUpdate()) {
                 snapshotZone(resource, id);
             }
@@ -1189,7 +1211,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             // The generic update-rollback restores the previous resource and never learns the
             // new zone's ID, so the zone created here is deleted here. Delete first: if it
             // fails, the physical id stays on the new zone for the orphan record.
-            route53Service.deleteHostedZone(id);
+            removeZone(id);
             resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
             if (replacing) {
                 resource.setPhysicalId(priorZoneId);
@@ -1197,7 +1219,11 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             }
         }, () -> restoreZone(resource), () -> {
             if (!createdHere) {
-                updateZone(id, comment, vpcs, prior);
+                updateZone(id, comment, leavesNetworks ? null : vpcs, prior);
+                updateTierAndFeatures(resource, id, tier, features, prior, ctx);
+            } else if (!features.equals(Route53ZoneFeatures.Change.NONE)) {
+                ctx.requireUpdateCall(resource, UPDATE_FEATURES, MAPPER.createObjectNode().put("HostedZoneId", id));
+                route53Service.updateHostedZoneFeatures(id, features, false);
             }
             for (int i = 1; createdHere && i < vpcs.size(); i++) {
                 ctx.requireUpdateCall(resource, ASSOCIATE_VPC, zoneAndVpc(id, vpcs.get(i)));
@@ -1269,11 +1295,15 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Gives a zone that stays the template's comment and networks. A comment or a network that no template of the stack
-     * declared is left alone. The new networks come first, since a private zone must keep one.
+     * declared is left alone, as are all networks where {@code vpcs} is null. The new networks come first, since a
+     * private zone must keep one.
      */
     private void updateZone(String id, String comment, List<VpcAssociation> vpcs, JsonNode prior) {
         if (!Objects.equals(comment, JsonNodes.asText(prior.path("HostedZoneConfig").path("Comment"), null))) {
             route53Service.updateHostedZoneComment(id, comment);
+        }
+        if (vpcs == null) {
+            return;
         }
         for (VpcAssociation vpc : vpcs) {
             route53Service.associateVpcWithHostedZone(id, vpc, comment);
@@ -1284,6 +1314,62 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
                         () -> route53Service.disassociateVpcFromHostedZone(id, vpc, comment), "VPCAssociationNotFound");
             }
         }
+    }
+
+    /**
+     * Gives a zone that stays the template's tier and features. A tier is there before a feature it offers is turned
+     * on, and "before you move a hosted zone to a tier that doesn't offer an optional feature that you turned on, turn
+     * off that feature" (https://docs.aws.amazon.com/Route53/latest/APIReference/API_UpdateHostedZoneTier.html). What
+     * the template says no more goes back to what it is by default. A zone that lacks the {@code ADVANCED} tier its
+     * template has named all along gets it with other features, and an update that changes neither leaves its tier.
+     */
+    private void updateTierAndFeatures(StackResource resource, String id, String tier,
+                                       Route53ZoneFeatures.Change features, JsonNode prior, ProvisionContext ctx) {
+        String wanted = tier == null ? HostedZoneFeatures.STANDARD : tier;
+        String held = Objects.requireNonNullElse(tierOf(prior), HostedZoneFeatures.STANDARD);
+        Route53ZoneFeatures.Change before = featuresOf(prior);
+        if (wanted.equals(held) && features.equals(before)) {
+            return;
+        }
+        if (HostedZoneFeatures.ADVANCED.equals(wanted) && !hasAdvancedTier(id)) {
+            if (wanted.equals(held)) {
+                ctx.requireUpdateCall(resource, UPDATE_TIER, MAPPER.createObjectNode().put("HostedZoneId", id)
+                        .put("HostedZoneTier", wanted));
+            }
+            route53Service.updateHostedZoneTier(id, wanted, false);
+        }
+        if (!features.equals(before)) {
+            route53Service.updateHostedZoneFeatures(id, features.insteadOf(before), false);
+        }
+        if (!wanted.equals(held) && !HostedZoneFeatures.ADVANCED.equals(wanted)) {
+            route53Service.updateHostedZoneTier(id, wanted, false);
+        }
+    }
+
+    private boolean hasAdvancedTier(String id) {
+        return Optional.ofNullable(route53Service.getHostedZone(id))
+                .map(zone -> Route53Service.featuresOf(zone).hasAdvancedTier()).orElse(false);
+    }
+
+    private static String tierOf(JsonNode properties) {
+        return JsonNodes.asText(properties.path("HostedZoneConfig").path("HostedZoneTier"), null);
+    }
+
+    /** What {@code HostedZoneFeatures} asks for. Its {@code ChangeHistory} "is read-only". */
+    private static Route53ZoneFeatures.Change featuresOf(JsonNode properties) {
+        JsonNode declared = properties.path("HostedZoneFeatures");
+        Map<String, String> guardrails = new LinkedHashMap<>();
+        for (JsonNode guardrail : declared.path("ChangeGuardrails")) {
+            guardrails.put(JsonNodes.asText(guardrail.path("Name"), ""),
+                    JsonNodes.asText(guardrail.path("Status"), null));
+        }
+        return new Route53ZoneFeatures.Change(feature(declared, "EnableAcceleratedRecovery"),
+                feature(declared, "EnablePublicDNSFallback"), guardrails);
+    }
+
+    private static Boolean feature(JsonNode declared, String name) {
+        String value = JsonNodes.asText(declared.path(name), null);
+        return value == null ? null : Boolean.valueOf(value);
     }
 
     private void snapshotZone(StackResource resource, String id) {
@@ -1305,6 +1391,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         HostedZone before = MAPPER.convertValue(snapshot.get("zone"), HostedZone.class);
         String id = before.getId();
         route53Service.updateHostedZoneComment(id, before.getComment());
+        route53Service.restoreHostedZoneFeatures(id, before.getFeatures());
         List<VpcAssociation> held = List.copyOf(route53Service.getHostedZone(id).getVpcAssociations());
         for (VpcAssociation vpc : before.getVpcAssociations()) {
             if (!holds(held, vpc)) {
@@ -1384,7 +1471,31 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
             route53Service.changeResourceRecordSets(id, records.stream()
                     .map(record -> Map.<String, Object>of("action", "DELETE", "rrs", record)).toList(), null);
         }
+        removeZone(id);
+    }
+
+    /** Deletes the zone, whose accelerated recovery has to be off for that. It stays on in a zone that stays. */
+    private void removeZone(String id) {
+        if (recoversFaster(id)) {
+            route53Service.requireEmptyZone(id);
+            route53Service.updateHostedZoneFeatures(id,
+                    new Route53ZoneFeatures.Change(false, null, Map.of()), false);
+        }
         route53Service.deleteHostedZone(id);
+    }
+
+    private boolean recoversFaster(String id) {
+        return Optional.ofNullable(route53Service.getHostedZone(id))
+                .map(zone -> Route53Service.featuresOf(zone).acceleratedRecovery()).orElse(false);
+    }
+
+    @Override
+    public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        String id = resource.getPhysicalId();
+        return HOSTED_ZONE.equals(resource.getResourceType()) && id != null && zoneExists(id) && recoversFaster(id)
+                ? Map.of(UPDATE_FEATURES,
+                        MAPPER.createObjectNode().put("HostedZoneId", id).put("EnableAcceleratedRecovery", false))
+                : Map.of();
     }
 
     private static boolean validatesCertificate(ResourceRecordSet record) {
@@ -1504,9 +1615,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }
         String id = JsonNodes.asText(snapshot.path("id"));
         route53Service.updateHealthCheck(id, configFromSnapshot(snapshot.path("config")));
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileHealthCheckTags(id, tags);
+        MovedTags.restore(resource, this::healthCheckTagCalls);
         resource.getAttributes().remove(CfnRollback.HEALTH_CHECK_UPDATE_SNAPSHOT_ATTR);
         return true;
     }

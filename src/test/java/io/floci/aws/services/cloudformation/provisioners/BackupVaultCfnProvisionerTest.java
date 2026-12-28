@@ -180,8 +180,10 @@ class BackupVaultCfnProvisionerTest {
     void updateKeepsTheVaultAndDrivesTagsToTheTemplate() {
         when(backup.describeBackupVault("my-vault", REGION))
                 .thenReturn(vault("my-vault", KMS, Map.of("env", "prod", "stale", "x")));
+        when(backup.listTags(ARN)).thenReturn(Map.of("env", "prod", "stale", "x"));
         StackResource r = resource("my-vault");
 
+        TagFixtures.gave(r, "stale");
         provisioner.provision(r, props("my-vault", KMS, Map.of("env", "dev", "team", "core")), ctx("my-vault"));
 
         verify(backup, never()).createBackupVault(any(), any(), any(), anyMap(), any());
@@ -206,6 +208,7 @@ class BackupVaultCfnProvisionerTest {
     @Test
     void anUnchangedUpdateTouchesNothing() {
         when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", KMS, Map.of("env", "prod")));
+        when(backup.listTags(ARN)).thenReturn(Map.of("env", "prod"));
 
         provisioner.provision(resource("my-vault"), props("my-vault", KMS, Map.of("env", "prod")), ctx("my-vault"));
 
@@ -524,6 +527,7 @@ class BackupVaultCfnProvisionerTest {
 
     private void vaultHolding(Map<String, String> tags, String policy, BackupVaultNotifications notifications) {
         when(backup.describeBackupVault("my-vault", REGION)).thenReturn(vault("my-vault", null, tags));
+        when(backup.listTags(ARN)).thenReturn(tags);
         if (policy == null) {
             when(backup.getBackupVaultAccessPolicy("my-vault", REGION)).thenThrow(NOT_FOUND);
         } else {
@@ -541,10 +545,12 @@ class BackupVaultCfnProvisionerTest {
         vaultHolding(Map.of("env", "prod", "stale", "x"), OLD_POLICY,
                 new BackupVaultNotifications(OLD_TOPIC, List.of("BACKUP_JOB_COMPLETED")));
         StackResource r = resource("my-vault");
+        TagFixtures.gave(r, "stale");
         provisioner.provision(r, withSettings(props("my-vault", null, Map.of("env", "dev", "team", "core"))),
                 ctx("my-vault"));
         assertTrue(provisioner.retainsFailedUpdateState(r));
         clearInvocations(backup);
+        when(backup.listTags(ARN)).thenReturn(Map.of("env", "dev", "team", "core"));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -579,6 +585,7 @@ class BackupVaultCfnProvisionerTest {
         StackResource r = resource("my-vault");
         provisioner.provision(r, props("my-vault", null, Map.of("env", "dev")), ctx("my-vault"));
         clearInvocations(backup);
+        when(backup.listTags(ARN)).thenReturn(Map.of("env", "dev"));
 
         assertTrue(provisioner.rollbackUpdate(r));
 

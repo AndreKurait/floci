@@ -111,6 +111,9 @@ class CloudWatchDashboardCfnProvisionerTest {
     private StackResource provisionWithContext(String json, ProvisionContext context) {
         StackResource r = resource();
         r.setPhysicalId(context.priorPhysicalId());
+        if (context.priorPhysicalId() != null) {
+            TagFixtures.gave(r, "team", "stale");
+        }
         provisioner.provision(r, props(json), context);
         return r;
     }
@@ -242,7 +245,7 @@ class CloudWatchDashboardCfnProvisionerTest {
                 """, "ops");
 
         verify(dashboards, never()).untagResource(anyString(), anyList(), anyString());
-        verify(dashboards).tagResource(arn("ops"), Map.of("team", "platform"), REGION);
+        verify(dashboards, never()).tagResource(anyString(), anyMap(), anyString());
     }
 
     /** DashboardName is create-only: a new name creates a second dashboard and leaves the first to the cleanup. */
@@ -559,6 +562,7 @@ class CloudWatchDashboardCfnProvisionerTest {
 
         StackResource r = resource();
         r.setPhysicalId("ops");
+        TagFixtures.gave(r, "team");
         assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
                 {"DashboardName": "ops", "DashboardBody": "{}", "Tags": [{"Key": "env", "Value": "dev"}]}
                 """), namedContext("ops")));
@@ -605,6 +609,7 @@ class CloudWatchDashboardCfnProvisionerTest {
         doThrow(new AwsException("InternalServiceError", "boom", 500))
                 .when(dashboards).untagResource(arn("ops"), List.of("team"), REGION);
 
+        TagFixtures.gave(r, "team");
         assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
                 {"DashboardName": "ops", "DashboardBody": "{}", "Tags": [{"Key": "env", "Value": "dev"}]}
                 """), namedContext("ops")));
@@ -632,6 +637,7 @@ class CloudWatchDashboardCfnProvisionerTest {
 
         StackResource r = resource();
         r.setPhysicalId("ops");
+        TagFixtures.gave(r, "team");
         AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
                 {"DashboardName": "ops", "DashboardBody": "{}", "Tags": [{"Key": "env", "Value": "dev"}]}
                 """), namedContext("ops")));
@@ -657,9 +663,11 @@ class CloudWatchDashboardCfnProvisionerTest {
         when(dashboards.putDashboard(eq("ops"), anyString(), anyMap(), eq(REGION))).thenReturn(before);
         AwsException persistent = new AwsException("InternalServiceError", "tags down", 500);
         doThrow(persistent).when(dashboards).tagResource(eq(arn("ops")), anyMap(), eq(REGION));
+        doThrow(persistent).when(dashboards).putDashboard(eq("ops"), eq(OLD_BODY), anyMap(), eq(REGION));
 
         StackResource r = resource();
         r.setPhysicalId("ops");
+        TagFixtures.gave(r, "team");
         AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
                 {"DashboardName": "ops", "DashboardBody": "{}", "Tags": [{"Key": "team", "Value": "data"}]}
                 """), namedContext("ops")));

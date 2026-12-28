@@ -2,6 +2,7 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -155,10 +155,9 @@ class EmrHbaseTest {
         Files.writeString(home.resolve("conf/hbase-site.xml"), "<configuration/>\n");
         Files.writeString(home.resolve("conf/log4j2.properties"), "rootLogger = INFO,console\n");
         Path launcher = home.resolve("bin/hbase");
-        Files.writeString(launcher, "#!/bin/bash\ncat \"$HBASE_CONF_DIR/hbase-site.xml\" \"$HBASE_CONF_DIR"
+        RunnableFile.write(launcher, "#!/bin/bash\ncat \"$HBASE_CONF_DIR/hbase-site.xml\" \"$HBASE_CONF_DIR"
                 + "/log4j2.properties\"\necho \"lookup=$HBASE_DISABLE_HADOOP_CLASSPATH_LOOKUP\"\n"
                 + "echo \"classpath=$HBASE_CLASSPATH\"\necho \"args=$*\"\n");
-        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwxr-xr-x"));
         // HBase on its own Hadoop jars leaves the image's off its class path; on the release's, the launcher finds it,
         // and S3A's AWS SDK goes on it from where the image has it, here nowhere.
         for (boolean releaseHadoop : List.of(false, true)) {
@@ -195,8 +194,7 @@ class EmrHbaseTest {
         Files.createDirectories(home.resolve("bin"));
         Files.writeString(home.resolve("conf/hbase-site.xml"), "<configuration/>\n");
         Path launcher = home.resolve("bin/hbase");
-        Files.writeString(launcher, "#!/bin/bash\necho \"classpath=$HBASE_CLASSPATH\"\n");
-        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwxr-xr-x"));
+        RunnableFile.write(launcher, "#!/bin/bash\necho \"classpath=$HBASE_CLASSPATH\"\n");
         Path phoenix = Files.createDirectories(folder.resolve("phoenix"));
         Path jar = Files.writeString(phoenix.resolve("phoenix-server-hbase-2.6-5.3.0.jar"), "classes");
         Files.createSymbolicLink(phoenix.resolve("phoenix-server-hbase-2.6.jar"), jar.getFileName());

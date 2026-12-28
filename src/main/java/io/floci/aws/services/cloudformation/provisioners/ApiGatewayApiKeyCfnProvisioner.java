@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -127,22 +128,34 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
             patches.clear();
         }
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
-        boolean tagsChanged = !ctx.leavesTags(r) && !desiredTags.equals(existing.getTags());
-        if (!patches.isEmpty() || tagsChanged) {
+        if (!ctx.leavesTags(r)) {
+            // Refused before anything changes. A reserved tag that the key has from its creation may stay.
+            Map<String, String> changedTags = new HashMap<>(desiredTags);
+            changedTags.entrySet().removeAll(existing.getTags().entrySet());
+            ReservedTags.rejectApiGatewayReservedTagsOnUpdate(changedTags);
+        }
+        if (!patches.isEmpty()) {
             snapshotBeforeUpdate(r, existing, ctx.region());
         }
 
-        // Tags go first: the service refuses a tag change that adds a reserved tag key, and refusing
-        // it before the patch leaves the key exactly as the stack last committed it.
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackUpdate(r), () -> {
-            if (tagsChanged) {
-                apiGatewayService.replaceApiKeyTags(ctx.region(), existing.getId(), desiredTags);
-            }
+            MovedTags.move(r, desiredTags, ctx, existing.getId(), this::tagCalls);
             if (!patches.isEmpty()) {
                 apiGatewayService.updateApiKey(ctx.region(), existing.getId(), patches);
             }
         });
         record(r, existing);
+    }
+
+    /** Gives tags as they are, reserved ones too: a rollback may put back one the key was created with. */
+    private MovedTags.Calls tagCalls(String id, String region) {
+        return new MovedTags.Calls(() -> apiGatewayService.getApiKey(region, id).getTags(),
+                keys -> apiGatewayService.untagApiKey(region, id, keys),
+                tags -> {
+                    Map<String, String> all = new HashMap<>(apiGatewayService.getApiKey(region, id).getTags());
+                    all.putAll(tags);
+                    apiGatewayService.restoreApiKeyTags(region, id, all);
+                });
     }
 
     /**
@@ -233,7 +246,7 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps the customer id, description, enabled flag, stages and tags the key has before an in-place
+     * Keeps the customer id, description, enabled flag and stages the key has before an in-place
      * update changes them, so {@link #rollbackUpdate} can put them back. Written as text before the
      * first mutating call, because the service updates the stored key object in place.
      */
@@ -246,8 +259,6 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("enabled", existing.isEnabled());
         ArrayNode stages = snapshot.putArray("stageKeys");
         existing.getStageKeys().forEach(stages::add);
-        ObjectNode tags = snapshot.putObject("tags");
-        existing.getTags().forEach(tags::put);
         r.getAttributes().put(CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -297,6 +308,7 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
         }
         // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
         // place for the next attempt instead of reporting a rollback that never happened.
+        MovedTags.restore(resource, this::tagCalls);
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.API_KEY_UPDATE_SNAPSHOT_ATTR);
         if (snapshot == null) {
             return true;
@@ -304,11 +316,6 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
         String region = JsonNodes.asText(snapshot.path("region"));
         String id = JsonNodes.asText(snapshot.path("id"));
         ApiKey live = apiGatewayService.getApiKey(region, id);
-        Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        if (!tags.equals(live.getTags())) {
-            apiGatewayService.restoreApiKeyTags(region, id, tags);
-        }
         List<Map<String, String>> patches = patchesTo(live, CfnRollback.snapshotText(snapshot, "customerId"),
                 CfnRollback.snapshotText(snapshot, "description"), JsonNodes.asBoolean(snapshot.path("enabled"), false));
         if (snapshot.has("stageKeys")) {

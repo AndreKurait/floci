@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -80,8 +81,7 @@ class EksNodeAddressEntrypointTest {
         Path capture = directory.resolve("arguments");
         Path stderr = directory.resolve("stderr");
         Path executable = directory.resolve("k3s");
-        Files.writeString(executable, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_FILE\"\n");
-        assertTrue(executable.toFile().setExecutable(true));
+        RunnableFile.write(executable, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_FILE\"\n");
         String helpers = "mount() { :; }\n"
                 + "hostname() { printf '%s' \"$NODE_ADDRESSES\"; return \"$HOSTNAME_EXIT_CODE\"; }\n"
                 + "ip() { if [ \"$HAS_DEFAULT_ROUTE\" = true ]; then printf 'default via 192.0.2.1'; fi; }\n";

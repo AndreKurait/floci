@@ -1522,21 +1522,19 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                               Boolean ipv6Enabled,
                                                               String viewerFallbackDistributionId) {
         return updateConnectionGroup(id, ifMatch, anycastIpListId, enabled, ipv6Enabled,
-                viewerFallbackDistributionId, null, null);
+                viewerFallbackDistributionId, null);
     }
 
     /**
      * The extended form the CloudFormation provisioner drives, where a template's presence of
-     * {@code ViewerFallback} and of {@code Tags} is known. {@code clearViewerFallback} removes the
-     * fallback distribution instead of keeping the stored one, and a non-null {@code tags} replaces
-     * the group's tags wholesale (an empty map removes them all); null leaves each as it is.
+     * {@code ViewerFallback} is known. {@code clearViewerFallback} removes the fallback distribution
+     * instead of keeping the stored one; null leaves it as it is.
      */
     public synchronized ConnectionGroup updateConnectionGroup(String id, String ifMatch,
                                                               String anycastIpListId, Boolean enabled,
                                                               Boolean ipv6Enabled,
                                                               String viewerFallbackDistributionId,
-                                                              Boolean clearViewerFallback,
-                                                              Map<String, String> tags) {
+                                                              Boolean clearViewerFallback) {
         requireIfMatch(ifMatch);
         ConnectionGroup group = requireConnectionGroup(id);
         requireCurrentEtag(group, ifMatch);
@@ -1555,38 +1553,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         } else if (viewerFallbackDistributionId != null) {
             group.setViewerFallbackDistributionId(viewerFallbackDistributionId);
         }
-        if (tags != null) {
-            replaceConnectionGroupTags(group, tags);
-        }
         group.setLastModifiedTime(Instant.now());
         group.setEtag("E" + randomIdSuffix(12));
         connectionGroupStore.put(id, group);
         return group;
     }
 
-    /** Puts back the settings and tags {@code before} holds, none included, under a new entity tag. */
+    /** Puts back the settings {@code before} holds, none included, under a new entity tag. */
     public synchronized ConnectionGroup restoreConnectionGroup(ConnectionGroup before) {
         ConnectionGroup group = requireConnectionGroup(before.getId());
         group.setAnycastIpListId(before.getAnycastIpListId());
         group.setEnabled(before.getEnabled());
         group.setIpv6Enabled(before.getIpv6Enabled());
         group.setViewerFallbackDistributionId(before.getViewerFallbackDistributionId());
-        replaceConnectionGroupTags(group, before.getTags() == null ? Map.of() : before.getTags());
         group.setLastModifiedTime(Instant.now());
         group.setEtag("E" + randomIdSuffix(12));
         connectionGroupStore.put(group.getId(), group);
         return group;
-    }
-
-    /** Drives the group's tags to the desired set, the model field echoing what the store keeps. */
-    private void replaceConnectionGroupTags(ConnectionGroup group, Map<String, String> tags) {
-        if (tags.isEmpty()) {
-            tagStore.delete(group.getArn());
-            group.setTags(null);
-            return;
-        }
-        tagStore.put(group.getArn(), new LinkedHashMap<>(tags));
-        group.setTags(new LinkedHashMap<>(tags));
     }
 
     /** One copy of the stale-If-Match refusal the group writes share. */
@@ -3948,13 +3931,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized void tagResource(String arn, Map<String, String> tags) {
         Map<String, String> existing = new LinkedHashMap<>(tagStore.get(arn).orElse(new LinkedHashMap<>()));
         existing.putAll(tags);
-        tagStore.put(arn, existing);
+        storeTags(arn, existing);
     }
 
     public synchronized void untagResource(String arn, List<String> tagKeys) {
         Map<String, String> existing = new LinkedHashMap<>(tagStore.get(arn).orElse(new LinkedHashMap<>()));
         tagKeys.forEach(existing::remove);
-        tagStore.put(arn, existing);
+        storeTags(arn, existing);
+    }
+
+    /** GetConnectionGroup answers the group's tags as well, so the group holds the same ones. */
+    private void storeTags(String arn, Map<String, String> tags) {
+        tagStore.put(arn, tags);
+        connectionGroupStore.scan(key -> true).stream().filter(group -> arn.equals(group.getArn())).findFirst()
+                .ifPresent(group -> {
+                    group.setTags(tags.isEmpty() ? null : new LinkedHashMap<>(tags));
+                    connectionGroupStore.put(group.getId(), group);
+                });
     }
 
     // ── Continuous Deployment Policies ───────────────────────────────────────

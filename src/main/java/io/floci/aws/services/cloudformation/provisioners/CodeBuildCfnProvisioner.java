@@ -17,6 +17,8 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -42,6 +44,14 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String MADE_ATTR = "__FlociCodeBuildProject";
     private static final ApiShapeConverter.Rules API_SHAPE =
             new ApiShapeConverter.Rules(Map.of("BuildSpec", "buildspec"), Set.of(), Set.of(), false);
+
+    /** What UpdateWebhook is sent for a setting the template dropped, since it keeps what a request leaves out. */
+    private static final Map<String, JsonNode> WEBHOOK_DEFAULTS = Map.of(
+            "filterGroups", JsonNodeFactory.instance.arrayNode(),
+            "branchFilter", JsonNodeFactory.instance.stringNode(""),
+            "buildType", JsonNodeFactory.instance.stringNode("BUILD"),
+            "pullRequestBuildPolicy", JsonNodeFactory.instance.objectNode()
+                    .put("requiresCommentApproval", "ALL_PULL_REQUESTS"));
 
     private final CodeBuildJsonHandler codeBuildJsonHandler;
     private final CodeBuildService codeBuild;
@@ -77,17 +87,32 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
         request.put("name", name);
 
         if (ctx.isUpdate() && !stub && !change.replaces()) {
-            if (ctx.leaves(PROJECT, props, "Tags")) {
-                request.remove("tags");
-            } else if (!request.has("tags") && ctx.previouslyDeclared("Tags")) {
-                // UpdateProject leaves the tags of a project that the request says nothing of.
-                request.putArray("tags");
+            // UpdateProject leaves what the request says nothing of, which may have been changed outside the stack.
+            ObjectNode written = (ObjectNode) ApiShapeConverter.convert(
+                    ctx.engine().resolveNode(ctx.written(PROJECT, props)), API_SHAPE);
+            written.put("name", name);
+            if (!written.has("tags") && !ctx.leaves(PROJECT, props, "Tags") && ctx.previouslyDeclared("Tags")) {
+                written.putArray("tags");
             }
-            change(r, null, Map.of(), ctx, () -> identify(r, name, handle("UpdateProject", request, ctx.region(),
-                    ctx.accountId()), ctx));
+            boolean leavesTriggers = ctx.leaves(PROJECT, props, "Triggers");
+            if (!leavesTriggers) {
+                requireWebhookCall(r, name, request, ctx);
+            }
+            change(r, null, Map.of(), ctx, () -> {
+                JsonNode response = handle("UpdateProject", written, ctx.region(), ctx.accountId());
+                identify(r, name, response, ctx);
+                // Both take requests of their own, whose rights an update that leaves these properties is not asked for.
+                applyVisibility(r, props, request, response, ctx);
+                if (!leavesTriggers) {
+                    applyWebhook(r, request, response, ctx);
+                }
+            });
         } else {
-            identify(r, name, handle("CreateProject", request, ctx.region(), ctx.accountId()), ctx);
+            JsonNode response = handle("CreateProject", request, ctx.region(), ctx.accountId());
+            identify(r, name, response, ctx);
             project(name, ctx.region()).ifPresent(project -> r.getAttributes().put(MADE_ATTR, identity(project)));
+            applyVisibility(r, props, request, response, ctx);
+            applyWebhook(r, request, response, ctx);
         }
     }
 
@@ -149,6 +174,96 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     void untag(String arn, List<String> keys, String region) {
         throw new UnsupportedOperationException("A project is changed with its tags");
+    }
+
+    /**
+     * Gives the project the visibility and the role for its viewers that the template changes. The request for either
+     * has to name a visibility: for a change of the role alone the one the project has, as {@code response} says it.
+     */
+    private void applyVisibility(StackResource r, JsonNode props, JsonNode properties, JsonNode response,
+                                 ProvisionContext ctx) {
+        String arn = r.getAttributes().get("Arn");
+        boolean changesVisibility = !ctx.leaves(PROJECT, props, "Visibility")
+                && (properties.hasNonNull("visibility") || ctx.previouslyDeclared("Visibility"));
+        boolean changesRole = !ctx.leaves(PROJECT, props, "ResourceAccessRole");
+        boolean givesRole = changesRole && properties.hasNonNull("resourceAccessRole");
+        if (changesRole && !givesRole && ctx.previouslyDeclared("ResourceAccessRole")) {
+            codeBuild.removeResourceAccessRole(ctx.region(), arn);
+        }
+        if (!changesVisibility && !givesRole) {
+            return;
+        }
+        JsonNode visibility = changesVisibility ? properties.path("visibility")
+                : response.path("project").path("projectVisibility");
+        ObjectNode request = mapper.createObjectNode().put("projectArn", arn)
+                .put("projectVisibility", JsonNodes.asText(visibility, "PRIVATE"));
+        if (givesRole) {
+            request.set("resourceAccessRole", properties.get("resourceAccessRole"));
+        }
+        handle("UpdateProjectVisibility", request, ctx.region(), ctx.accountId());
+    }
+
+    private record WebhookCall(String operation, ObjectNode body) {
+    }
+
+    /** Gives the project the webhook its triggers ask for, and removes the one a template before this asked for. */
+    private void applyWebhook(StackResource r, JsonNode properties, JsonNode response, ProvisionContext ctx) {
+        webhookCall(r.getPhysicalId(), properties, response.path("project").path("webhook"), ctx)
+                .ifPresent(call -> handle(call.operation(), call.body(), ctx.region(), ctx.accountId()));
+    }
+
+    /**
+     * Requires the request that {@link #applyWebhook} is about to make. The templates do not tell whether the project
+     * still has its webhook, and with that whether one is made, changed or deleted.
+     */
+    private void requireWebhookCall(StackResource r, String name, JsonNode properties, ProvisionContext ctx) {
+        JsonNode existing = project(name, ctx.region()).map(Project::getWebhook)
+                .<JsonNode>map(mapper::valueToTree).orElseGet(MissingNode::getInstance);
+        webhookCall(name, properties, existing, ctx).ifPresent(call -> {
+            ctx.requireUpdateCall(r, "codebuild:" + call.operation(), call.body());
+            if ("CreateWebhook".equals(call.operation())) {
+                ctx.undoneBy(r, "codebuild:DeleteWebhook", named(name));
+            }
+        });
+    }
+
+    private ObjectNode named(String project) {
+        return mapper.createObjectNode().put("projectName", project);
+    }
+
+    /** The request that brings the webhook a project has to what its triggers ask for; empty where none is needed. */
+    private Optional<WebhookCall> webhookCall(String name, JsonNode properties, JsonNode existing,
+                                              ProvisionContext ctx) {
+        JsonNode triggers = properties.path("triggers");
+        boolean exists = existing.isObject();
+        if (!wantsWebhook(triggers.path("webhook"))) {
+            boolean ofTheStack = exists && ctx.previouslyDeclared("Triggers") && (ctx.writesAll() || wantsWebhook(
+                    ctx.priorEngine().resolveNode(ctx.priorProperties().get("Triggers")).path("Webhook")));
+            return ofTheStack ? Optional.of(new WebhookCall("DeleteWebhook", named(name))) : Optional.empty();
+        }
+        ObjectNode request = exists ? webhookChanges(triggers, existing) : ((ObjectNode) triggers).deepCopy();
+        request.remove("webhook");
+        if (exists && request.isEmpty()) {
+            return Optional.empty();
+        }
+        request.put("projectName", name);
+        return Optional.of(new WebhookCall(exists ? "UpdateWebhook" : "CreateWebhook", request));
+    }
+
+    private static boolean wantsWebhook(JsonNode webhook) {
+        return Boolean.parseBoolean(JsonNodes.asText(webhook, "false"));
+    }
+
+    /** The settings in which the webhook is not yet what the triggers ask for. */
+    private ObjectNode webhookChanges(JsonNode triggers, JsonNode existing) {
+        ObjectNode changes = mapper.createObjectNode();
+        WEBHOOK_DEFAULTS.forEach((setting, byDefault) -> {
+            JsonNode wanted = triggers.hasNonNull(setting) ? triggers.get(setting) : byDefault;
+            if (!wanted.equals(existing.hasNonNull(setting) ? existing.get(setting) : byDefault)) {
+                changes.set(setting, wanted);
+            }
+        });
+        return changes;
     }
 
     @Override

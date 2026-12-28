@@ -1,10 +1,18 @@
 package io.floci.aws.services.cognito.model;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
-/** The classic hosted UI's branding of a user pool or an app client; {@code css} is null when only a logo was given. */
+/**
+ * Classic hosted UI branding, stored on the user pool or app client it was set for. {@code css} and
+ * {@code image} (the logo, base64) are null when the last SetUICustomization left them out.
+ */
 @RegisterForReflection
-@JsonInclude(JsonInclude.Include.NON_NULL)
-public record UiCustomization(String css, String cssVersion, long creationDate, long lastModifiedDate) {
+@JsonIgnoreProperties(ignoreUnknown = true)
+public record UiCustomization(String css, String image, String cssVersion, long creationDate, long lastModifiedDate) {
+
+    /** Whether there is branding to apply: a customization set to nothing has none. */
+    public boolean brands() {
+        return css != null || image != null;
+    }
 }

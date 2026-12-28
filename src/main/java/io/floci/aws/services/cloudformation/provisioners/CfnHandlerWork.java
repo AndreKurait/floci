@@ -239,7 +239,7 @@ public final class CfnHandlerWork {
         written.removeIf(name -> grants.containsKey(name)
                 && !CfnHandlerRequests.writtenBeside(resourceType, name));
         Map<String, List<Grant>> writes = writes(resourceType, changes, written, required, grants, from, to, again);
-        boolean requiredByOwner = writes.keySet().removeAll(required);
+        boolean requiredByOwner = writes.keySet().removeAll(required) | grants.keySet().removeAll(required);
         if (again && writes.isEmpty()) {
             works.add(Work.UPDATE);
         }
@@ -615,6 +615,23 @@ public final class CfnHandlerWork {
         }
         resource.getAttributes().put(DEFINITION_ATTR, digest);
         return another;
+    }
+
+    /**
+     * Requires what taking tags away needs that were given outside the stack, for a type whose update does: the
+     * templates say nothing of them, so {@link #require} has not asked. The rollback gives them back.
+     */
+    void requireUntag(StackResource resource, ProvisionContext ctx) {
+        if (asks(resource.getResourceType())) {
+            handlers.requireChange(resource.getResourceType(), List.of(Work.UNTAG), null, UnaryOperator.identity(),
+                    ctx.priorPhysicalId(), resource.getAttributes(), ctx.region());
+            Set<String> undone = new LinkedHashSet<>(List.of(Work.TAG.name()));
+            String works = resource.getAttributes().get(WORK_ATTR);
+            if (works != null) {
+                undone.addAll(List.of(works.split(",")));
+            }
+            remember(resource, WORK_ATTR, undone);
+        }
     }
 
     /** {@code properties} without those that have no effect on the resource: they don't say what it is made from. */

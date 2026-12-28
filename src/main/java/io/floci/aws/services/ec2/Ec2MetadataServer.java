@@ -510,6 +510,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         return Optional.of(origin);
     }
 
+    @Override
+    public Optional<String> availabilityZoneForClient(String clientAddress) {
+        return vpcForClient(clientAddress).map(origin -> containerIpToInstance.get(clientAddress))
+                .map(Instance::getPlacement).map(Placement::getAvailabilityZone);
+    }
+
     Optional<Instance> registeredContainer(String containerIp) {
         return Optional.ofNullable(containerIpToInstance.get(containerIp));
     }

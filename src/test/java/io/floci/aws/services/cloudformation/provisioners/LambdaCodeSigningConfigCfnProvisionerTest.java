@@ -206,6 +206,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
         StackResource r = config();
         r.setPhysicalId(CSC_ARN);
 
+        TagFixtures.gave(r, "old");
         provisioner.provision(r, withTags(props(), "keep", "2"), ctx(CSC_ARN));
 
         verify(configs).untagResource(ACCOUNT, CSC_ARN, List.of("old"));
@@ -220,6 +221,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
         StackResource r = config();
         r.setPhysicalId(CSC_ARN);
 
+        TagFixtures.gave(r, "old");
         provisioner.provision(r, props(), ctx(CSC_ARN));
 
         verify(configs).untagResource(ACCOUNT, CSC_ARN, List.of("old"));
@@ -242,6 +244,7 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
         }).when(configs).untagResource(eq(ACCOUNT), eq(CSC_ARN), any());
         StackResource r = config();
         r.setPhysicalId(CSC_ARN);
+        TagFixtures.gave(r, "a", "b");
         provisioner.provision(r, withTags(props(), "c", "3"), ctx(CSC_ARN));
         assertEquals(Map.of("c", "3"), live);
 

@@ -58,7 +58,7 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         switch (r.getResourceType()) {
-            case SHARE -> share(r, values, tags, creates, ctx);
+            case SHARE -> share(r, props, values, tags, creates, ctx);
             case RESOURCE -> association(r, values, text(values, "ResourceArn"), creates, ctx);
             case PRINCIPAL -> association(r, values, text(values, "Principal"), creates, ctx);
             default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
@@ -66,7 +66,7 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
         settle(r, tags, digest);
     }
 
-    private void share(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
+    private void share(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags, boolean creates,
                        ProvisionContext ctx) {
         List<String> permissions = listed(values, "PermissionArns");
         requireManaged(permissions);
@@ -90,15 +90,25 @@ public class RamCfnProvisioner extends InPlaceCfnLifecycle {
         } else {
             // Associations of their own may have added others to the share: those stay.
             JsonNode before = MAPPER.readTree(former);
-            List<String> formerPrincipals = without(listed(before, "principals"), principals);
-            List<String> formerResources = without(listed(before, "resourceArns"), resources);
             ResourceShare now = find(r.getPhysicalId(), region);
-            requireUpdate(r, now, name, external, ctx);
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            String newName = ctx.leaves(SHARE, props, "Name") ? now.getName() : name;
+            Boolean newExternal = ctx.leaves(SHARE, props, "AllowExternalPrincipals") ? null : external;
+            boolean leavesPrincipals = ctx.leaves(SHARE, props, "Principals");
+            boolean leavesResources = ctx.leaves(SHARE, props, "ResourceArns");
+            List<String> formerPrincipals = leavesPrincipals ? List.of()
+                    : without(listed(before, "principals"), principals);
+            List<String> formerResources = leavesResources ? List.of()
+                    : without(listed(before, "resourceArns"), resources);
+            List<String> newPrincipals = leavesPrincipals ? List.of() : without(principals, now.getPrincipals());
+            List<String> newResources = leavesResources ? List.of() : without(resources, now.getResourceArns());
+            requireUpdate(r, now, newName, newExternal, ctx);
             requireEach(r, DISASSOCIATE, ASSOCIATE, formerPrincipals, formerResources, ctx);
-            requireEach(r, ASSOCIATE, DISASSOCIATE, without(principals, now.getPrincipals()),
-                    without(resources, now.getResourceArns()), ctx);
-            change(r, r.getPhysicalId(), tags, ctx, () -> become(r.getPhysicalId(), name, external,
-                    formerPrincipals, principals, formerResources, resources, region));
+            requireEach(r, ASSOCIATE, DISASSOCIATE, newPrincipals, newResources, ctx);
+            change(r, r.getPhysicalId(), tags, ctx, () -> become(r.getPhysicalId(), newName, newExternal,
+                    formerPrincipals, newPrincipals, formerResources, newResources, region));
+            principals = leavesPrincipals ? listed(before, "principals") : principals;
+            resources = leavesResources ? listed(before, "resourceArns") : resources;
         }
         if (former != null) {
             r.getAttributes().put(FORMER_ATTR, former);

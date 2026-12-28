@@ -273,9 +273,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 if (!restoreAttrs.isEmpty()) {
                     sqsService.setQueueAttributes(queueUrl, restoreAttrs, region);
                 }
-                Map<String, String> restoreTags = new HashMap<>();
-                snapshot.path("tags").properties().iterator().forEachRemaining(e -> restoreTags.put(e.getKey(), JsonNodes.asText(e.getValue())));
-                reconcileTags(queueUrl, restoreTags, region);
+                MovedTags.restore(resource, this::tagCalls);
                 return true;
             } catch (JacksonException e) {
                 LOG.errorv("Could not parse SQS update snapshot for {0}: {1}", resource.getLogicalId(), e.getMessage());
@@ -353,16 +351,13 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         // the queue URL SetQueueAttributes addresses. A replacing update derives a different name
         // and still creates.
         String queueUrl;
-        boolean leavesTags = false;
         boolean created = !ctx.isUpdate() || !queueName.equals(priorName);
         if (!created) {
-            leavesTags = ctx.leaves("AWS::SQS::Queue", props, "Tags");
             attrs.remove("FifoQueue");
             resetDroppedAttributes(attrs, fifo);
             // Each property is the attribute of its name. One the update does not change stays as the queue has it.
             attrs.keySet().removeIf(attribute -> ctx.leaves("AWS::SQS::Queue", props, attribute));
             Map<String, String> currentAttrs = sqsService.getQueueAttributes(ctx.priorPhysicalId(), List.of("All"), ctx.region());
-            Map<String, String> currentTags = sqsService.listQueueTags(ctx.priorPhysicalId(), ctx.region());
             ObjectNode snapshot = MAPPER.createObjectNode();
             snapshot.put("queueUrl", ctx.priorPhysicalId());
             snapshot.put("region", ctx.region());
@@ -370,8 +365,6 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             for (String attrKey : attrs.keySet()) {
                 attrsNode.put(attrKey, currentAttrs.getOrDefault(attrKey, ""));
             }
-            ObjectNode tagsNode = snapshot.putObject("tags");
-            currentTags.forEach(tagsNode::put);
             r.getAttributes().put(CfnRollback.SQS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
 
             if (!attrs.isEmpty()) {
@@ -393,9 +386,14 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(queueUrl);
         if (created) {
             CfnRollback.guarded(r, ctx, true, () -> sqsService.deleteQueue(queueUrl, ctx.region()), () -> { },
-                    () -> reconcileTags(queueUrl, ctx.resolveTags(props, "Tags"), ctx.region()));
-        } else if (!leavesTags) {
-            reconcileTags(queueUrl, ctx.resolveTags(props, "Tags"), ctx.region());
+                    () -> {
+                        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+                        if (!tags.isEmpty()) {
+                            sqsService.tagQueue(queueUrl, tags, ctx.region());
+                        }
+                    });
+        } else {
+            MovedTags.move(r, props, ctx, queueUrl, this::tagCalls);
         }
         r.getAttributes().put("Arn", queueArn);
         r.getAttributes().put("QueueName", queueName);
@@ -431,24 +429,10 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /**
-     * Drives the queue's tags to the template's desired set, which is what CloudFormation does on
-     * update: a key the template drops is untagged, and a template with no {@code Tags} leaves the
-     * queue untagged. SQS has no replace-tags call, so the removal has to be computed, the same
-     * shape {@code AcmCfnProvisioner} uses.
-     *
-     * <p>Serves the create path too, where {@code listQueueTags} is empty and this is a plain tag.
-     * One path for both keeps a newly created queue and an updated one in the same state for the
-     * same template.
-     */
-    private void reconcileTags(String queueUrl, Map<String, String> desired, String region) {
-        List<String> stale = ProvisionContext.staleTagKeys(sqsService.listQueueTags(queueUrl, region), desired);
-        if (!stale.isEmpty()) {
-            sqsService.untagQueue(queueUrl, stale, region);
-        }
-        if (!desired.isEmpty()) {
-            sqsService.tagQueue(queueUrl, desired, region);
-        }
+    private MovedTags.Calls tagCalls(String queueUrl, String region) {
+        return new MovedTags.Calls(() -> sqsService.listQueueTags(queueUrl, region),
+                keys -> sqsService.untagQueue(queueUrl, keys, region),
+                tags -> sqsService.tagQueue(queueUrl, tags, region));
     }
 
     private void provisionQueuePolicy(StackResource r, JsonNode props, ProvisionContext ctx) {

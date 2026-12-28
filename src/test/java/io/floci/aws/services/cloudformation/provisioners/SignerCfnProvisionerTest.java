@@ -28,10 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -147,7 +149,7 @@ class SignerCfnProvisionerTest {
         provisioner.provision(r, tagged, ctx(physicalId));
 
         assertEquals(physicalId, r.getPhysicalId());
-        assertEquals(created, r.getAttributes());
+        created.forEach((name, value) -> assertEquals(value, r.getAttributes().get(name), name));
     }
 
     @Test
@@ -343,7 +345,7 @@ class SignerCfnProvisionerTest {
     }
 
     @Test
-    void tagsOnlyUpdateReplacesTheTagsInsteadOfMintingAVersion() {
+    void tagsOnlyUpdateGivesTheTagsInsteadOfMintingAVersion() {
         StackResource r = profile();
         provisioner.provision(r, props("my_profile"), ctx(null));
 
@@ -351,7 +353,7 @@ class SignerCfnProvisionerTest {
         tagged.putArray("Tags").addObject().put("Key", "team").put("Value", "a");
         provisioner.provision(r, tagged, ctx(r.getPhysicalId()));
 
-        verify(signerService).replaceTags("my_profile", Map.of("team", "a"), "eu-west-1");
+        verify(signerService).tagResource("eu-west-1", PROFILE_ARN_PREFIX + "my_profile", Map.of("team", "a"));
         verify(signerService, times(1)).putSigningProfile(anyString(), anyString(),
                 any(), any(), anyMap(), anyString());
     }
@@ -407,7 +409,7 @@ class SignerCfnProvisionerTest {
 
         verify(signerService).adoptSigningProfile("legacy", "AWSLambda-SHA384-ECDSA", "abcdefghij",
                 "DAYS", Integer.valueOf(30), "eu-west-1");
-        verify(signerService).replaceTags(eq("legacy"), eq(Map.of("team", "a")), eq("eu-west-1"));
+        verify(signerService).tagResource("eu-west-1", PROFILE_ARN_PREFIX + "legacy", Map.of("team", "a"));
     }
 
     @Test
@@ -415,16 +417,22 @@ class SignerCfnProvisionerTest {
         StackResource r = profile();
         provisioner.provision(r, props("my_profile"), ctx(null));
 
+        String arn = PROFILE_ARN_PREFIX + "my_profile";
+        Map<String, String> live = new HashMap<>(Map.of("env", "old", "by-hand", "y"));
         when(signerService.findSigningProfile("my_profile", "eu-west-1"))
-                .thenReturn(Optional.of(profileWithTags(Map.of("env", "old"))));
+                .thenReturn(Optional.of(profileWithTags(live)));
+        when(signerService.listTags("eu-west-1", arn)).thenAnswer(invocation -> new HashMap<>(live));
+        doAnswer(TagFixtures.takenFrom(live)).when(signerService).untagResource(eq("eu-west-1"), eq(arn), anyList());
+        doAnswer(TagFixtures.addedTo(live)).when(signerService).tagResource(eq("eu-west-1"), eq(arn), anyMap());
+        TagFixtures.gave(r, "env");
         ObjectNode tagged = props("my_profile");
         tagged.putArray("Tags").addObject().put("Key", "team").put("Value", "a");
         provisioner.provision(r, tagged, ctx(r.getPhysicalId()));
 
+        assertEquals(Map.of("team", "a", "by-hand", "y"), live);
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(signerService).replaceTags("my_profile", Map.of("env", "old"), "eu-west-1");
-        assertFalse(r.getAttributes().containsKey("FlociSigningProfilePriorTags"));
+        assertEquals(Map.of("env", "old", "by-hand", "y"), live);
     }
 
     @Test
@@ -434,13 +442,13 @@ class SignerCfnProvisionerTest {
 
         when(signerService.findSigningProfile("my_profile", "eu-west-1"))
                 .thenReturn(Optional.of(profileWithTags(Map.of("env", "same"))));
+        when(signerService.listTags("eu-west-1", PROFILE_ARN_PREFIX + "my_profile")).thenReturn(Map.of("env", "same"));
         ObjectNode tagged = props("my_profile");
         tagged.putArray("Tags").addObject().put("Key", "env").put("Value", "same");
         provisioner.provision(r, tagged, ctx(r.getPhysicalId()));
 
-        assertFalse(r.getAttributes().containsKey("FlociSigningProfilePriorTags"));
-        verify(signerService, never())
-                .replaceTags(anyString(), anyMap(), anyString());
+        verify(signerService, never()).tagResource(anyString(), anyString(), anyMap());
+        verify(signerService, never()).untagResource(anyString(), anyString(), anyList());
     }
 
     @Test

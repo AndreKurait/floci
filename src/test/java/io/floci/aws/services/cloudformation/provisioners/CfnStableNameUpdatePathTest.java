@@ -102,6 +102,7 @@ class CfnStableNameUpdatePathTest {
         existing.setVersionId("1");
         existing.getTags().add(new DeliveryStreamDescription.Tag("env", "dev"));
         existing.getTags().add(new DeliveryStreamDescription.Tag("team", "a"));
+        existing.getTags().add(new DeliveryStreamDescription.Tag("outside", "b"));
         when(firehose.describeDeliveryStream(generatedName)).thenReturn(existing);
 
         ObjectNode updateProps = mapper.createObjectNode();
@@ -111,6 +112,7 @@ class CfnStableNameUpdatePathTest {
 
         StackResource updated = resource("AWS::KinesisFirehose::DeliveryStream", "Stream");
         updated.setPhysicalId(generatedName);
+        TagFixtures.gave(updated, "env", "team");
         provisioner.provision(updated, updateProps, ctx(generatedName));
 
         assertEquals(generatedName, updated.getPhysicalId(), "the generated name must stay stable");
@@ -158,9 +160,10 @@ class CfnStableNameUpdatePathTest {
         existing.setSource("arn:aws:sqs:us-east-1:000000000000:src");
         when(pipes.describePipe(generatedName, "us-east-1")).thenReturn(existing);
         when(pipes.listTags("us-east-1", "arn:aws:pipes:us-east-1:000000000000:pipe/existing"))
-                .thenReturn(Map.of("env", "dev", "team", "a"));
+                .thenReturn(Map.of("env", "dev", "team", "a", "outside", "b"));
 
         StackResource updated = resource("AWS::Pipes::Pipe", "Pipe");
+        TagFixtures.gave(updated, "env", "team");
         provisioner.provision(updated, props, ctx(generatedName));
 
         assertEquals(generatedName, updated.getPhysicalId(), "the generated name must stay stable");

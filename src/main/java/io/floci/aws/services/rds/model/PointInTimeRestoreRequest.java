@@ -40,11 +40,12 @@ public record PointInTimeRestoreRequest(String targetDbInstanceIdentifier,
                                         String caCertificateIdentifier,
                                         Integer allocatedStorage,
                                         Integer iops,
-                                        Integer storageThroughput) {
+                                        Integer storageThroughput,
+                                        Boolean dedicatedLogVolume) {
 
     /** The storage the request asks for. */
     public RequestedStorage storage() {
-        return new RequestedStorage(allocatedStorage, storageType, iops, storageThroughput);
+        return new RequestedStorage(allocatedStorage, storageType, iops, storageThroughput, dedicatedLogVolume);
     }
 
     public PointInTimeRestoreRequest(String targetDbInstanceIdentifier,
@@ -78,7 +79,7 @@ public record PointInTimeRestoreRequest(String targetDbInstanceIdentifier,
                 dbParameterGroupName, publiclyAccessible, dbSubnetGroupName, vpcSecurityGroupIds,
                 copyTagsToSnapshot, iamDatabaseAuthenticationEnabled, backupRetentionPeriod,
                 preferredBackupWindow, deletionProtection, tags, storageType, caCertificateIdentifier,
-                null, null, null);
+                null, null, null, null);
     }
 
     public PointInTimeRestoreRequest(String targetDbInstanceIdentifier,

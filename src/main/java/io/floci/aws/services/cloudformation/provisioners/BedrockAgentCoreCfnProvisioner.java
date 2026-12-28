@@ -101,9 +101,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * What an in-place update changed on a reused entity, recorded before the change so a stack
-     * rollback can put it back: the runtime's configuration and tags, the endpoint's target version,
-     * description and tags, the memory's mutable properties and tags. Internal, like the other
-     * {@code __Floci} attributes.
+     * rollback can put it back: the runtime's configuration, the endpoint's target version and
+     * description, the memory's mutable properties. Internal, like the other {@code __Floci}
+     * attributes.
      */
     static final String IN_PLACE_PRIOR_ATTR = "__FlociBedrockAgentCorePrior";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -187,25 +187,21 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                             prior.getCapacityProviderConfiguration())
                     && environment.equals(prior.getEnvironmentVariables()));
             String arn = runtimeService.arn(prior, region);
-            Map<String, String> priorTags = runtimeService.getTagsByArn(region, arn);
-            if (configurationChanged || !ctx.leavesTags(r) && !priorTags.equals(tags)) {
+            if (configurationChanged) {
                 ObjectNode snapshot = inPlacePrior(prior.getAgentRuntimeId(), region);
-                if (configurationChanged) {
-                    ObjectNode configuration = snapshot.putObject("runtime");
-                    configuration.put("roleArn", prior.getRoleArn());
-                    configuration.put("description", prior.getDescription());
-                    configuration.set("artifact", prior.getAgentRuntimeArtifact());
-                    configuration.set("network", prior.getNetworkConfiguration());
-                    configuration.set("authorizer", prior.getAuthorizerConfiguration());
-                    configuration.set("protocol", prior.getProtocolConfiguration());
-                    configuration.set("lifecycle", prior.getLifecycleConfiguration());
-                    configuration.set("requestHeaders", prior.getRequestHeaderConfiguration());
-                    configuration.set("filesystems", prior.getFilesystemConfigurations());
-                    configuration.put("platformVersion", prior.getPlatformVersion());
-                    configuration.set("capacityProvider", prior.getCapacityProviderConfiguration());
-                    configuration.set("environment", MAPPER.valueToTree(prior.getEnvironmentVariables()));
-                }
-                snapshot.set("tags", MAPPER.valueToTree(priorTags));
+                ObjectNode configuration = snapshot.putObject("runtime");
+                configuration.put("roleArn", prior.getRoleArn());
+                configuration.put("description", prior.getDescription());
+                configuration.set("artifact", prior.getAgentRuntimeArtifact());
+                configuration.set("network", prior.getNetworkConfiguration());
+                configuration.set("authorizer", prior.getAuthorizerConfiguration());
+                configuration.set("protocol", prior.getProtocolConfiguration());
+                configuration.set("lifecycle", prior.getLifecycleConfiguration());
+                configuration.set("requestHeaders", prior.getRequestHeaderConfiguration());
+                configuration.set("filesystems", prior.getFilesystemConfigurations());
+                configuration.put("platformVersion", prior.getPlatformVersion());
+                configuration.set("capacityProvider", prior.getCapacityProviderConfiguration());
+                configuration.set("environment", MAPPER.valueToTree(prior.getEnvironmentVariables()));
                 writeInPlacePrior(r, snapshot);
             }
             JsonNode finalNetwork = network;
@@ -214,9 +210,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                         ? runtimeService.updateAgentRuntime(prior.getAgentRuntimeId(), artifact, finalNetwork, roleArn,
                                 description, environment, authorizer, protocolConfiguration, settings, region)
                         : prior;
-                if (!ctx.leavesTags(r)) {
-                    reconcileRuntimeTags(arn, tags, region);
-                }
+                MovedTags.move(r, tags, ctx, arn, this::runtimeTagCalls);
                 publishRuntime(r, runtime, region);
             });
         } else {
@@ -234,8 +228,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileRuntimeTags(String arn, Map<String, String> desired, String region) {
-        CfnRollback.reconcileTags(runtimeService.getTagsByArn(region, arn).keySet(), desired,
+    private MovedTags.Calls runtimeTagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> runtimeService.getTagsByArn(region, arn),
                 stale -> runtimeService.untagByArn(region, arn, stale),
                 tags -> runtimeService.tagByArn(region, arn, tags));
     }
@@ -287,27 +281,19 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     && !((version == null || version.equals(existing.getTargetVersion()))
                     && Objects.equals(description, existing.getDescription()));
             String arn = runtimeService.endpointArn(runtimeId, existing, region);
-            Map<String, String> priorTags = runtimeService.getEndpointTagsByArn(region, arn);
-            if (!configurationChanged && (ctx.leavesTags(r) || priorTags.equals(tags))) {
-                publishRuntimeEndpoint(r, prior.runtime(), existing, region);
-                return;
-            }
-            ObjectNode snapshot = inPlacePrior(runtimeId, region);
-            ObjectNode endpointPrior = snapshot.putObject("endpoint");
-            endpointPrior.put("name", name);
             if (configurationChanged) {
+                ObjectNode snapshot = inPlacePrior(runtimeId, region);
+                ObjectNode endpointPrior = snapshot.putObject("endpoint");
+                endpointPrior.put("name", name);
                 endpointPrior.put("targetVersion", existing.getTargetVersion());
                 endpointPrior.put("description", existing.getDescription());
+                writeInPlacePrior(r, snapshot);
             }
-            snapshot.set("tags", MAPPER.valueToTree(priorTags));
-            writeInPlacePrior(r, snapshot);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 AgentRuntimeEndpoint endpoint = configurationChanged
                         ? runtimeService.updateEndpoint(runtimeId, name, version, description, true, region)
                         : existing;
-                if (!ctx.leavesTags(r)) {
-                    reconcileEndpointTags(arn, tags, region);
-                }
+                MovedTags.move(r, tags, ctx, arn, this::endpointTagCalls);
                 publishRuntimeEndpoint(r, prior.runtime(), endpoint, region);
             });
         } else {
@@ -321,8 +307,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileEndpointTags(String arn, Map<String, String> desired, String region) {
-        CfnRollback.reconcileTags(runtimeService.getEndpointTagsByArn(region, arn).keySet(), desired,
+    private MovedTags.Calls endpointTagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> runtimeService.getEndpointTagsByArn(region, arn),
                 stale -> runtimeService.untagEndpointByArn(region, arn, stale),
                 tags -> runtimeService.tagEndpointByArn(region, arn, tags));
     }
@@ -374,19 +360,15 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                     && Objects.equals(settings.namespaceKeys(), prior.getNamespaceKeys())
                     && Objects.equals(settings.streamDeliveryResources(), prior.getStreamDeliveryResources()));
             String arn = memoryService.arn(prior, region);
-            Map<String, String> priorTags = memoryService.getTagsByArn(region, arn);
-            if (configurationChanged || !ctx.leavesTags(r) && !priorTags.equals(tags)) {
+            if (configurationChanged) {
                 ObjectNode snapshot = inPlacePrior(prior.getMemoryId(), region);
-                if (configurationChanged) {
-                    ObjectNode configuration = snapshot.putObject("memory");
-                    configuration.put("description", prior.getDescription());
-                    configuration.put("eventExpiryDuration", prior.getEventExpiryDuration());
-                    configuration.put("memoryExecutionRoleArn", prior.getMemoryExecutionRoleArn());
-                    configuration.set("indexedKeys", prior.getIndexedKeys());
-                    configuration.set("namespaceKeys", prior.getNamespaceKeys());
-                    configuration.set("streamDeliveryResources", prior.getStreamDeliveryResources());
-                }
-                snapshot.set("tags", MAPPER.valueToTree(priorTags));
+                ObjectNode configuration = snapshot.putObject("memory");
+                configuration.put("description", prior.getDescription());
+                configuration.put("eventExpiryDuration", prior.getEventExpiryDuration());
+                configuration.put("memoryExecutionRoleArn", prior.getMemoryExecutionRoleArn());
+                configuration.set("indexedKeys", prior.getIndexedKeys());
+                configuration.set("namespaceKeys", prior.getNamespaceKeys());
+                configuration.set("streamDeliveryResources", prior.getStreamDeliveryResources());
                 writeInPlacePrior(r, snapshot);
             }
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
@@ -394,9 +376,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                         ? memoryService.update(prior.getMemoryId(), description, eventExpiryDuration,
                                 executionRoleArn, settings, true, region)
                         : prior;
-                if (!ctx.leavesTags(r)) {
-                    reconcileMemoryTags(arn, tags, region);
-                }
+                MovedTags.move(r, tags, ctx, arn, this::memoryTagCalls);
                 publishMemory(r, memory, region);
             });
         } else {
@@ -407,8 +387,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileMemoryTags(String arn, Map<String, String> desired, String region) {
-        CfnRollback.reconcileTags(memoryService.getTagsByArn(region, arn).keySet(), desired,
+    private MovedTags.Calls memoryTagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> memoryService.getTagsByArn(region, arn),
                 stale -> memoryService.untagByArn(region, arn, stale),
                 tags -> memoryService.tagByArn(region, arn, tags));
     }
@@ -537,6 +517,11 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             restoreInPlace(resource, snapshot);
             resource.getAttributes().remove(IN_PLACE_PRIOR_ATTR);
         }
+        MovedTags.restore(resource, switch (resource.getResourceType()) {
+            case RUNTIME -> this::runtimeTagCalls;
+            case RUNTIME_ENDPOINT -> this::endpointTagCalls;
+            default -> this::memoryTagCalls;
+        });
         return true;
     }
 
@@ -551,54 +536,31 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         String entityId = JsonNodes.asText(prior.path("entityId"));
         switch (resource.getResourceType()) {
             case RUNTIME -> {
-                AgentRuntime runtime = runtimeService.getAgentRuntime(entityId, region);
-                if (prior.has("runtime")) {
-                    ObjectNode configuration = (ObjectNode) prior.get("runtime");
-                    runtime = runtimeService.updateAgentRuntime(entityId, configuration.get("artifact"),
-                            configuration.get("network"), text(configuration, "roleArn"),
-                            text(configuration, "description"), stringMap(configuration.get("environment")),
-                            node(configuration, "authorizer"), node(configuration, "protocol"),
-                            new AgentRuntimeSettings(node(configuration, "lifecycle"),
-                                    node(configuration, "requestHeaders"), node(configuration, "filesystems"),
-                                    text(configuration, "platformVersion"), node(configuration, "capacityProvider")),
-                            region);
-                }
-                if (prior.has("tags")) {
-                    reconcileRuntimeTags(runtimeService.arn(runtime, region),
-                            stringMap(prior.get("tags")), region);
-                }
-                publishRuntime(resource, runtime, region);
+                ObjectNode configuration = (ObjectNode) prior.get("runtime");
+                publishRuntime(resource, runtimeService.updateAgentRuntime(entityId, configuration.get("artifact"),
+                        configuration.get("network"), text(configuration, "roleArn"),
+                        text(configuration, "description"), stringMap(configuration.get("environment")),
+                        node(configuration, "authorizer"), node(configuration, "protocol"),
+                        new AgentRuntimeSettings(node(configuration, "lifecycle"),
+                                node(configuration, "requestHeaders"), node(configuration, "filesystems"),
+                                text(configuration, "platformVersion"), node(configuration, "capacityProvider")),
+                        region), region);
             }
             case RUNTIME_ENDPOINT -> {
                 ObjectNode endpointPrior = (ObjectNode) prior.get("endpoint");
-                String endpointName = text(endpointPrior, "name");
-                // A tag-only change snapshots no configuration, and restoring none leaves LastUpdatedAt alone.
-                AgentRuntimeEndpoint endpoint = endpointPrior.has("targetVersion")
-                        ? runtimeService.updateEndpoint(entityId, endpointName, text(endpointPrior, "targetVersion"),
-                                text(endpointPrior, "description"), true, region)
-                        : runtimeService.getEndpoint(entityId, endpointName, region);
-                if (prior.has("tags")) {
-                    reconcileEndpointTags(runtimeService.endpointArn(entityId, endpoint, region),
-                            stringMap(prior.get("tags")), region);
-                }
+                AgentRuntimeEndpoint endpoint = runtimeService.updateEndpoint(entityId, text(endpointPrior, "name"),
+                        text(endpointPrior, "targetVersion"), text(endpointPrior, "description"), true, region);
                 publishRuntimeEndpoint(resource, runtimeService.getAgentRuntime(entityId, region), endpoint, region);
             }
             case MEMORY -> {
-                Memory memory = memoryService.get(entityId, region);
-                if (prior.has("memory")) {
-                    ObjectNode configuration = (ObjectNode) prior.get("memory");
-                    memory = memoryService.update(entityId, text(configuration, "description"),
-                            JsonNodes.asInt(configuration.get("eventExpiryDuration"), 0),
-                            text(configuration, "memoryExecutionRoleArn"),
-                            new MemorySettings(node(configuration, "indexedKeys"),
-                                    node(configuration, "namespaceKeys"),
-                                    node(configuration, "streamDeliveryResources")),
-                            true, region);
-                }
-                if (prior.has("tags")) {
-                    reconcileMemoryTags(memoryService.arn(memory, region), stringMap(prior.get("tags")), region);
-                }
-                publishMemory(resource, memory, region);
+                ObjectNode configuration = (ObjectNode) prior.get("memory");
+                publishMemory(resource, memoryService.update(entityId, text(configuration, "description"),
+                        JsonNodes.asInt(configuration.get("eventExpiryDuration"), 0),
+                        text(configuration, "memoryExecutionRoleArn"),
+                        new MemorySettings(node(configuration, "indexedKeys"),
+                                node(configuration, "namespaceKeys"),
+                                node(configuration, "streamDeliveryResources")),
+                        true, region), region);
             }
             default -> throw new IllegalStateException("No in-place restore for " + resource.getResourceType());
         }

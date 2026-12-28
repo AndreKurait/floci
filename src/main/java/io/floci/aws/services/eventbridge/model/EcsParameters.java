@@ -34,6 +34,13 @@ public class EcsParameters {
     public EcsParameters() {
     }
 
+    /** Gives what a request left out the value EventBridge stores for it. */
+    public void applyDefaults() {
+        taskCount = taskCount == null ? Integer.valueOf(1) : taskCount;
+        enableECSManagedTags = Boolean.TRUE.equals(enableECSManagedTags);
+        enableExecuteCommand = Boolean.TRUE.equals(enableExecuteCommand);
+    }
+
     @JsonProperty("TaskDefinitionArn")
     public String getTaskDefinitionArn() {
         return taskDefinitionArn;

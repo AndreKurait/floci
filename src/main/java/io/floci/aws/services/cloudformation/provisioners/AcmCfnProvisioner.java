@@ -123,10 +123,11 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
             if (!ctx.leaves(r.getResourceType(), props, "DomainValidationOptions")) {
                 publishValidationRecords(r, arn, zoned, ctx);
             }
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(arn, tags, ctx.region());
+            MovedTags.move(r, props, ctx, arn, this::tagCalls);
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            if (!ctx.leaves(r.getResourceType(), props, "CertificateTransparencyLoggingPreference")) {
+                reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
             }
-            reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
         } else {
             ctx.requireCreate(r, props, existing != null);
             Certificate requested = acmService.requestCertificate(domainName, sans, validationMethod, null,
@@ -327,16 +328,10 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileTags(String arn, Map<String, String> desired, String region) {
-        List<Map<String, String>> stale = ProvisionContext
-                .staleTagKeys(acmService.listTagsForCertificate(arn, region), desired).stream()
-                .map(key -> Map.of("Key", key))
-                .toList();
-        if (!stale.isEmpty()) {
-            acmService.removeTagsFromCertificate(arn, stale, region);
-        }
-        if (!desired.isEmpty()) {
-            acmService.addTagsToCertificate(arn, desired, region);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> acmService.listTagsForCertificate(arn, region),
+                keys -> acmService.removeTagsFromCertificate(arn,
+                        keys.stream().map(key -> Map.of("Key", key)).toList(), region),
+                tags -> acmService.addTagsToCertificate(arn, tags, region));
     }
 }

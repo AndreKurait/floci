@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -93,6 +95,19 @@ class DbClusterEngineSettingsTest {
                 () -> backtrackWindow(3600).validate("aurora-postgresql")).getErrorCode());
         assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
                 () -> backtrackWindow(3600).validate("postgres")).getErrorCode());
+    }
+
+    @Test
+    void onlyAnAuroraClusterForwardsWrites() {
+        DbClusterEngineSettings local = DbClusterEngineSettings.NONE.withLocalWriteForwarding(true);
+        DbClusterEngineSettings global = new DbClusterEngineSettings(null, null, null, null, null, null, null, null,
+                null, true);
+        for (DbClusterEngineSettings forwarding : List.of(local, global)) {
+            assertDoesNotThrow(() -> forwarding.validate("aurora-postgresql"));
+            assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                    () -> forwarding.validate("postgres")).getErrorCode());
+        }
+        assertDoesNotThrow(() -> local.withLocalWriteForwarding(false).validate("postgres"));
     }
 
     @Test

@@ -30,6 +30,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,11 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
 
     /** How long a stopped environment's process gets to exit before it is killed, and then to die. */
     private static final long STOP_GRACE_SECONDS = 2;
+
+    /** In the JDK's message when Linux refuses to run a file that is open for writing (ETXTBSY). */
+    private static final String TEXT_FILE_BUSY = "error: 26 (";
+    private static final Duration BUSY_LIMIT = Duration.ofSeconds(2);
+    private static final Duration BUSY_RETRY = Duration.ofMillis(10);
 
     /** Output longer than a CloudWatch Logs event is split into several events. */
     private static final int MAX_LOG_EVENT_CHARS = 256 * 1024;
@@ -154,7 +160,7 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
                 environment.put(entry.substring(0, separator), entry.substring(separator + 1));
             }
 
-            process = builder.start();
+            process = start(builder);
             process.getOutputStream().close();
             runtimeApiServer.markContainerStarted();
             process.onExit().thenAccept(exited -> runtimeApiServer.handleRuntimeProcessExited(exited.exitValue()));
@@ -181,6 +187,29 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
             }
             throw new RuntimeException("Could not start the bootstrap of function '" + fn.getFunctionName()
                     + "': " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Starts the bootstrap, again for a moment while Linux refuses it as open for writing: a process that another
+     * launch starts while this one copies its code holds the open copy until it runs its own program.
+     */
+    private static Process start(ProcessBuilder builder) throws IOException {
+        long giveUp = System.nanoTime() + BUSY_LIMIT.toNanos();
+        while (true) {
+            try {
+                return builder.start();
+            } catch (IOException e) {
+                if (!e.getMessage().contains(TEXT_FILE_BUSY) || System.nanoTime() - giveUp >= 0) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(BUSY_RETRY);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
         }
     }
 

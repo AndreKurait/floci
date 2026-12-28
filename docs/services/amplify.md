@@ -227,7 +227,9 @@ ARN of each.
 - `Fn::GetAtt` has `AppId`, `AppName`, `Arn` and `DefaultDomain` for an app, `Arn` for a branch, `Arn`, `WebhookId` and
   `WebhookUrl` for a webhook, and `Arn`, `Certificate`, `CertificateRecord`, `DomainStatus`, `StatusReason` and
   `UpdateStatus` for a domain. `UpdateStatus` is there once the domain has been updated.
-- An update leaves a property that the template drops as it was, as AWS's resource handlers do. Tags follow the template.
+- An update leaves a property that the template drops as it was, as AWS's resource handlers do. An
+  update that changes the tags of an app or a branch takes away every tag the template does not have, also one given
+  outside the stack.
 - A new `AppId`, `BranchName` or `DomainName` replaces the resource.
 - A stack does not wait for a domain to become `AVAILABLE`. On AWS an update of a domain waits for that.
 

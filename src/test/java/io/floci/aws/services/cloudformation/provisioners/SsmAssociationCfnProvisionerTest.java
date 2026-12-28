@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -83,6 +84,29 @@ class SsmAssociationCfnProvisionerTest {
         verify(ssm, times(1)).updateAssociation(eq(ID), eq("Inventory"), isNull(), eq("$DEFAULT"), any(),
                 isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), eq("1"), eq(REGION));
         verifyNoInteractions(stateManager);
+    }
+
+    /** The association is updated by then, so the rollback has to put it back. */
+    @Test
+    void anUpdateWhoseRunFailsKeepsWhatItsRollbackPutsBack() throws Exception {
+        document();
+        when(ssm.describeAssociation(ID, null, null, REGION)).thenReturn(association());
+        when(ssm.updateAssociation(eq(ID), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), eq(REGION))).thenReturn(association());
+        when(stateManager.onAssociationUpdated(any(), eq(REGION)))
+                .thenThrow(new AwsException("InternalServerError", "The run failed.", 500))
+                .thenReturn(association());
+        StackResource resource = resource();
+        resource.setPhysicalId(ID);
+        resource.getAttributes().put("AssociationId", ID);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, properties(), context(ID)));
+
+        assertTrue(provisioner.retainsFailedUpdateState(resource));
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(ssm, times(2)).updateAssociation(eq(ID), eq("Inventory"), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), eq(REGION));
+        assertFalse(provisioner.retainsFailedUpdateState(resource));
     }
 
     @Test

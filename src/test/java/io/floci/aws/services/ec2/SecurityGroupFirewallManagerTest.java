@@ -23,10 +23,13 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.core.docker.DockerHostResolver;
+import jakarta.enterprise.inject.Instance;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
@@ -541,6 +544,24 @@ class SecurityGroupFirewallManagerTest {
                 replacement.vpcId(), "eni-replacement", "10.0.1.10", "172.18.0.2", Set.of(), List.of()),
                 "helper-replacement", Map.of());
         assertEquals(Optional.of(replacement), origins.vpcForClient("172.18.0.2"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theZoneOfAClientIsThatOfItsNetworkInterface() {
+        SecurityGroupFirewallManager manager = dnsManager(mock(DockerClient.class));
+        registerOrigin(manager, "eni-0", "helper-eni-0", "172.18.0.2", "vpc-a");
+        assertTrue(manager.availabilityZoneForClient("172.18.0.2").isEmpty(), "no EC2 to ask");
+        DnsClientVpcSource.ClientVpc origin = manager.vpcForClient("172.18.0.2").orElseThrow();
+        NetworkInterface held = new NetworkInterface();
+        held.setAvailabilityZone("us-east-1c");
+        Ec2Service service = mock(Ec2Service.class);
+        when(service.describeNetworkInterfaces(origin.accountId(), origin.region(), List.of("eni-0"), Map.of()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(held), null));
+        manager.ec2 = mock(Instance.class);
+        when(manager.ec2.get()).thenReturn(service);
+        assertEquals(Optional.of("us-east-1c"), manager.availabilityZoneForClient("172.18.0.2"));
+        assertTrue(manager.availabilityZoneForClient("172.18.0.99").isEmpty());
     }
 
     @Test

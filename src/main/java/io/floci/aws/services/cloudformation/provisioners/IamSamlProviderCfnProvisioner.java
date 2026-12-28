@@ -72,7 +72,8 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         String metadata = ctx.resolveOptional(props, "SamlMetadataDocument");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (update) {
-            update(r, metadata, tags, ctx);
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            update(r, ctx.leaves(TYPE, props, "SamlMetadataDocument") ? null : metadata, tags, ctx);
         } else {
             String name = ctx.resolveOptional(props, "Name");
             create(r, name == null ? ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false) : name, metadata,

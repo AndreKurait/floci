@@ -860,8 +860,16 @@ class OrganizationsCfnProvisionerTest {
         StackResource r = resource("AWS::Organizations::Policy", "Scp");
         updateTargets(r, List.of(), List.of(), List.of(ROOT_ID));
         clearInvocations(organizations);
+        when(organizations.describePolicy(ACCOUNT, "p-abcd1234")).thenReturn(policy(ROOT_ID));
+        JsonNode props = mapper.readTree("""
+                {"Name": "DenyEc2", "Type": "SERVICE_CONTROL_POLICY", "Content": "{}",
+                 "TargetIds": ["ou-ab12-newone11"]}""");
+        // The engine keeps what the template looked up, and says that it moved.
+        PropertyChanges moved = PropertyChanges.between("AWS::Organizations::Policy", true, props, props)
+                .withMoved(change -> change.name().equals("TargetIds"));
 
-        updateTargets(r, List.of(ROOT_ID), List.of("ou-ab12-newone11"), List.of("ou-ab12-newone11"));
+        provisioner.provision(r, props, new ProvisionContext(engine(), "us-east-1", ACCOUNT, "my-stack",
+                "p-abcd1234", event -> { }, props, moved));
 
         verify(organizations).attachPolicy(ACCOUNT, "p-abcd1234", "ou-ab12-newone11");
         verify(organizations).detachPolicy(ACCOUNT, "p-abcd1234", ROOT_ID);

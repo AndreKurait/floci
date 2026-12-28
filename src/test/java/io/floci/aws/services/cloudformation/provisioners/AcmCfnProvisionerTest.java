@@ -229,6 +229,7 @@ class AcmCfnProvisionerTest {
         props.putArray("SubjectAlternativeNames").add("www.example.com");
         props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
 
+        TagFixtures.gave(r, "stale");
         provisioner.provision(r, props, ctx(ARN));
 
         verify(acm, never()).requestCertificate(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
@@ -238,7 +239,7 @@ class AcmCfnProvisionerTest {
         verify(acm).removeTagsFromCertificate(ARN, List.of(Map.of("Key", "stale")), REGION);
         verify(acm).addTagsToCertificate(ARN, Map.of("env", "test"), REGION);
         assertEquals(ARN, r.getPhysicalId());
-        assertEquals(Map.of("CertificateArn", ARN), r.getAttributes());
+        assertEquals(ARN, r.getAttributes().get("CertificateArn"));
     }
 
     @Test
@@ -272,7 +273,7 @@ class AcmCfnProvisionerTest {
                 any());
         verify(acm, never()).deleteCertificate(any(), any());
         assertEquals(ARN, r.getPhysicalId());
-        assertEquals(Map.of("CertificateArn", ARN), r.getAttributes());
+        assertEquals(ARN, r.getAttributes().get("CertificateArn"));
     }
 
     @Test

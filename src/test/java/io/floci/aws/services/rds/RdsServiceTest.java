@@ -31,6 +31,7 @@ import io.floci.aws.services.rds.container.AutoPauseListener;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
+import io.floci.aws.services.rds.container.RdsServerOptions;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.export.SnapshotExportSource;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
@@ -140,6 +141,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.logging.LogRecord;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.Ec2ServiceFixtures.securityGroup;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
@@ -17012,5 +17014,322 @@ class RdsServiceTest {
         assertThrows(AwsException.class, () -> rdsService.getDbInstance("starting"));
         verify(containerManager).removeVolume(any(), any(), any());
         rdsService.purgeAccount("123456789012");
+    }
+
+    // ── How the master user signs in ──────────────────────────────────────────
+
+    private static final RdsServerOptions IAM_MASTER = new RdsServerOptions(List.of(), true);
+    private static final DbInstanceSettings IAM_LOGIN =
+            DbInstanceSettings.defaults().withMasterUserAuthenticationType("iam-db-auth");
+    private static final DbInstanceSettings PASSWORD_LOGIN =
+            DbInstanceSettings.defaults().withMasterUserAuthenticationType("password");
+
+    private void startIamMasters() {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(IAM_MASTER))).thenReturn(new RdsContainerHandle("cont-id", "id", "localhost", 5432));
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+    }
+
+    /** The databases whose server made its master user sign in with IAM on its first start. */
+    private List<String> startedWithAnIamMaster() {
+        ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
+        verify(containerManager, atLeastOnce()).tryStart(any(), ids.capture(), any(), any(), any(), any(), any(),
+                any(), any(), any(), eq(IAM_MASTER));
+        return ids.getAllValues();
+    }
+
+    private DbInstance createWithLogin(String id, String engine, String password, String clusterId,
+                                       DbInstanceSettings settings) {
+        return rdsService.createDbInstance(id, engine, "16.3", clusterId == null ? "admin" : null, password, "appdb",
+                "db.r6g.large", 20, false, null, null, clusterId, null, false, false, null, Map.of(), List.of(), null,
+                "us-east-1", true, settings);
+    }
+
+    private DbCluster createClusterWithLogin(String id, String engine, String password, String type) {
+        return rdsService.createDbCluster(id, engine, null, "admin", password, "appdb", false, null, null, null,
+                false, "us-east-1", null, null, null, false, null, null, false, null, false, Map.of(), null, type);
+    }
+
+    private DbInstance modifyLogin(String id, String password, DbInstanceSettings settings) {
+        return rdsService.modifyDbInstance(id, password, null, null, null, null, "us-east-1", false, settings, null,
+                new DbInstanceScalingChanges(null, null, null, null));
+    }
+
+    @Test
+    void anIamMasterNeedsNoPasswordAndSignsInWithATokenFromTheFirstStart() {
+        startIamMasters();
+
+        DbInstance instance = createWithLogin("iam-master", "postgres", null, null, IAM_LOGIN);
+        DbCluster cluster = createClusterWithLogin("iam-cluster", "aurora-postgresql", null, "iam-db-auth");
+
+        assertEquals("iam-db-auth", instance.getEngineState().masterUserAuthenticationType());
+        assertEquals("iam-db-auth", cluster.getMasterUserAuthenticationType());
+        assertFalse(instance.getMasterPassword().isBlank());
+        assertNotEquals(instance.getMasterPassword(), cluster.getMasterPassword());
+        assertEquals(List.of("iam-master", "iam-cluster"), startedWithAnIamMaster());
+        verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void aMasterLoginTheEngineDoesNotHaveCreatesNothing() {
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> createWithLogin("no", "mysql", "password", null, IAM_LOGIN)).getErrorCode());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> createClusterWithLogin("no", "aurora-mysql", "password", "iam-db-auth")).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> createClusterWithLogin("no", "aurora-postgresql", "password", "kerberos")).getErrorCode());
+
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("no")).getErrorCode());
+        assertEquals("DBClusterNotFoundFault", assertThrows(AwsException.class,
+                () -> rdsService.getDbCluster("no")).getErrorCode());
+        verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    /** No password is to work for a moment: neither the new one that is not to be used, nor the former one. */
+    @Test
+    void aNewPasswordIsSetWhileTheMasterUserCannotSignInWithAny() {
+        DbInstance instance = createPostgresSource("mydb");
+        instance.setContainerId("container-1");
+        instance.setDockerVolumeName("volume-1");
+
+        assertEquals("iam-db-auth", modifyLogin("mydb", "rotated-password", IAM_LOGIN).getEngineState()
+                .masterUserAuthenticationType());
+        InOrder order = inOrder(containerManager);
+        order.verify(containerManager).changeMasterLogin("volume-1", "container-1", "admin", true);
+        order.verify(containerManager).rotateMasterPassword("volume-1", "container-1", DatabaseEngine.POSTGRES,
+                "admin", "password", "rotated-password");
+
+        assertEquals("iam-db-auth", modifyLogin("mydb", null, DbInstanceSettings.defaults()).getEngineState()
+                .masterUserAuthenticationType());
+        assertEquals("password", modifyLogin("mydb", "another-password", PASSWORD_LOGIN).getEngineState()
+                .masterUserAuthenticationType());
+        order.verify(containerManager).rotateMasterPassword("volume-1", "container-1", DatabaseEngine.POSTGRES,
+                "admin", "rotated-password", "another-password");
+        order.verify(containerManager).changeMasterLogin("volume-1", "container-1", "admin", false);
+        verify(containerManager, times(2)).changeMasterLogin(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void theMasterLoginOfADatabaseThatDoesNotRunIsNotChanged() {
+        DbInstance instance = createPostgresSource("mydb");
+        instance.setContainerId(null);
+        DbCluster cluster = createClusterWithLogin("aurora", "aurora-postgresql", "password", null);
+        cluster.setContainerId(null);
+        int retention = instance.getBackupRetentionPeriod();
+
+        assertEquals("InvalidDBInstanceState", assertThrows(AwsException.class, () -> modifyLogin("mydb",
+                "rotated-password", new DbInstanceSettings(null, null, 9, null, null, null)
+                        .withMasterUserAuthenticationType("iam-db-auth"))).getErrorCode());
+        assertEquals("InvalidDBClusterStateFault", assertThrows(AwsException.class, () -> rdsService
+                .setClusterMasterAuthentication("us-east-1", "aurora", "iam-db-auth")).getErrorCode());
+
+        DbInstance stored = rdsService.getDbInstance("mydb");
+        assertNull(stored.getEngineState().masterUserAuthenticationType());
+        assertEquals(retention, stored.getBackupRetentionPeriod());
+        assertEquals("password", stored.getMasterPassword());
+        assertNull(rdsService.getDbCluster("aurora").getMasterUserAuthenticationType());
+    }
+
+    @Test
+    void aDatabaseThatIsYetToStartDoesSoWithTheMasterLoginItWasGivenLast() {
+        DbInstance instance = createPostgresSource("mydb");
+        instance.setContainerId(null);
+        instance.setBackendNeverStarted(true);
+
+        modifyLogin("mydb", null, IAM_LOGIN);
+
+        assertEquals(IAM_MASTER, RdsEngineOptions.serverOptions(rdsService.getDbInstance("mydb")));
+        verify(containerManager, never()).changeMasterLogin(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void withoutDatabasesTheMasterLoginIsOnlyRecorded() {
+        when(rdsConfig.mock()).thenReturn(true);
+        createPostgresSource("mydb");
+        createClusterWithLogin("aurora", "aurora-postgresql", "password", null);
+
+        assertEquals("iam-db-auth", modifyLogin("mydb", null, IAM_LOGIN).getEngineState()
+                .masterUserAuthenticationType());
+        assertEquals("iam-db-auth", rdsService.setClusterMasterAuthentication("us-east-1", "aurora", "iam-db-auth")
+                .getMasterUserAuthenticationType());
+        verify(containerManager, never()).changeMasterLogin(any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void theMasterLoginOfAClusterIsItsOwnWhateverARequestForAMemberSays() {
+        DbCluster cluster = createClusterWithLogin("aurora", "aurora-postgresql", "password", null);
+        cluster.setContainerId("container-1");
+        cluster.setDockerVolumeName("volume-1");
+        DbInstance member = createWithLogin("member", "aurora-postgresql", null, "aurora", IAM_LOGIN);
+        assertNull(member.getEngineState().masterUserAuthenticationType());
+        assertNull(modifyLogin("member", null, IAM_LOGIN).getEngineState().masterUserAuthenticationType());
+        verify(containerManager, never()).changeMasterLogin(any(), any(), any(), anyBoolean());
+
+        rdsService.setClusterMasterAuthentication("us-east-1", "aurora", "iam-db-auth");
+        assertEquals("iam-db-auth", rdsService.getDbCluster("aurora").getMasterUserAuthenticationType());
+        verify(containerManager).changeMasterLogin("volume-1", "container-1", "admin", true);
+        rdsService.setClusterMasterAuthentication("us-east-1", "aurora", null);
+        assertEquals("iam-db-auth", rdsService.getDbCluster("aurora").getMasterUserAuthenticationType());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> rdsService
+                .setClusterMasterAuthentication("us-east-1", "aurora", "none")).getErrorCode());
+    }
+
+    /** A copy that took the password of its source until the dump is in would open the source's data to it. */
+    @Test
+    void everyCopyOfAnIamMastersDatabaseStartsWithAnIamMaster() {
+        startIamMasters();
+        DbInstance source = createWithLogin("source", "postgres", "password", null,
+                new DbInstanceSettings(null, null, 1, null, null, null)
+                        .withMasterUserAuthenticationType("iam-db-auth"));
+
+        rdsService.createDbSnapshot("snap", "source");
+        rdsService.copyDbSnapshot("snap", "snap-copy", false, Map.of(), null, null);
+        rdsService.restoreDbInstanceFromDbSnapshot("restored", "snap-copy", null, null, false, null, List.of(),
+                Map.of(), "us-east-1");
+        rdsService.restoreDbInstanceToPointInTime(restoreLatestBackup("earlier", source), "us-east-1");
+        rdsService.createDbInstanceReadReplica(replicaRequest("replica", "source"), null);
+        rdsService.createBlueGreenDeployment(new RdsService.BlueGreenDeploymentRequest("bg",
+                rdsService.getDbInstance("restored").getDbInstanceArn(), "17.4", null, null, null, null, null,
+                Map.of()), "us-east-1");
+
+        createClusterWithLogin("cluster", "aurora-postgresql", "password", "iam-db-auth");
+        rdsService.createDbClusterSnapshot("csnap", "cluster", Map.of());
+        DbCluster restored = rdsService.restoreDbClusterFromSnapshot("cluster-restored", "csnap",
+                "aurora-postgresql", null, null, null, null, null, null, null, null, false, null, "us-east-1");
+        assertEquals("iam-db-auth", restored.getMasterUserAuthenticationType());
+
+        List<String> started = startedWithAnIamMaster();
+        assertEquals(List.of("source", "restored", "earlier", "replica"), started.subList(0, 4));
+        assertTrue(started.get(4).startsWith("restored-green-"), started.toString());
+        assertEquals(List.of("cluster", "cluster-restored"), started.subList(5, started.size()));
+        verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void aSecondaryClusterHasTheMasterLoginOfItsPrimary() {
+        startIamMasters();
+        rdsService.createGlobalCluster("gdb-iam", null, "aurora-postgresql", null, null, false, false, Map.of(),
+                "us-east-1");
+        rdsService.createGlobalCluster("gdb-password", null, "aurora-postgresql", null, null, false, false, Map.of(),
+                "us-east-1");
+        createGlobalMemberWithLogin("gdb-iam", "iam-primary", "us-east-1", "admin", "iam-db-auth");
+        createGlobalMemberWithLogin("gdb-password", "password-primary", "us-east-1", "admin", null);
+
+        assertEquals("iam-db-auth", createGlobalMemberWithLogin("gdb-iam", "iam-secondary", "eu-west-1", null, null)
+                .getMasterUserAuthenticationType());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> createGlobalMemberWithLogin(
+                "gdb-password", "no", "eu-west-1", null, "iam-db-auth")).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> createGlobalMemberWithLogin(
+                "gdb-iam", "no", "eu-west-1", null, "kerberos")).getErrorCode());
+        assertEquals(List.of("iam-primary", "iam-secondary"), startedWithAnIamMaster());
+    }
+
+    private DbCluster createGlobalMemberWithLogin(String globalId, String id, String region, String master,
+                                                  String type) {
+        return rdsService.createDbClusterInGlobalCluster(globalId, id, "aurora-postgresql", null, master,
+                master == null ? null : "password", null, false, null, null, null, false, region, null, null, null,
+                false, null, null, false, null, false, Map.of(), null, type);
+    }
+
+    @Test
+    void theFormerSettingsOfAnInstanceBringItsMasterLoginBackIntoTheDatabase() {
+        startIamMasters();
+        DbInstance instance = createWithLogin("mydb", "postgres", "password", null, IAM_LOGIN);
+        instance.setContainerId("container-1");
+        instance.setDockerVolumeName("volume-1");
+        DbInstanceStoredSettings before = DbInstanceStoredSettings.of(instance);
+        modifyLogin("mydb", null, PASSWORD_LOGIN);
+        verify(containerManager, never()).changeMasterLogin(any(), any(), any(), eq(true));
+
+        rdsService.restoreDbInstanceSettings("us-east-1", "mydb", before);
+
+        verify(containerManager).changeMasterLogin("volume-1", "container-1", "admin", true);
+        assertEquals("iam-db-auth", rdsService.getDbInstance("mydb").getEngineState().masterUserAuthenticationType());
+    }
+
+    // ── Read replicas of a Multi-AZ DB cluster ────────────────────────────────
+
+    private DbCluster multiAzCluster(String id) {
+        DbCluster cluster = createClusterWithLogin(id, "postgres", "password", null);
+        cluster.setContainerId("cont-" + id);
+        cluster.setDbClusterInstanceClass("db.m5d.large");
+        cluster.setAllocatedStorage(100);
+        cluster.setStorageType("io1");
+        cluster.setIops(3000);
+        return cluster;
+    }
+
+    private DbInstance replicaOfCluster(String id, String cluster) {
+        return rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, Map.of(), null, null, null, null, null, null,
+                cluster), null);
+    }
+
+    @Test
+    void aReadReplicaOfAMultiAzClusterHasItsDataAndIsListedByIt() {
+        DbCluster cluster = multiAzCluster("pool");
+        when(containerManager.createPostgresSnapshot("cont-pool", "admin")).thenReturn("DUMP");
+
+        DbInstance replica = replicaOfCluster("replica", cluster.getDbClusterArn());
+
+        assertEquals("pool", replica.getReadReplicaSourceDbClusterIdentifier());
+        assertNull(replica.getReadReplicaSourceDbInstanceIdentifier());
+        assertNull(replica.getDbClusterIdentifier());
+        assertEquals(List.of("postgres", "admin", "password", "appdb", "db.m5d.large", "io1", 100, 3000, 0),
+                List.of(replica.getEngineIdentifier(), replica.getMasterUsername(), replica.getMasterPassword(),
+                        replica.getDbName(), replica.getDbInstanceClass(), replica.getStorageType(),
+                        replica.getAllocatedStorage(), replica.getIops(), replica.getBackupRetentionPeriod()));
+        assertEquals(cluster.getVpcSecurityGroupIds(), replica.getVpcSecurityGroupIds());
+        assertEquals(DbInstanceStatus.AVAILABLE, replica.getStatus());
+        assertEquals(List.of("replica"), rdsService.getDbCluster("pool").getReadReplicaIdentifiers());
+        verify(containerManager).restorePostgresSnapshot("cont-id", "admin", "DUMP");
+        assertEquals("InvalidDBInstanceState", assertThrows(AwsException.class,
+                () -> rdsService.stopDbInstance("replica", null, null)).getErrorCode());
+    }
+
+    /** An instance may have the name of a cluster, and the link follows either end to its new name. */
+    @Test
+    void theLinkOfAReplicaToItsClusterFollowsNewNamesAndEndsWithEither() {
+        multiAzCluster("pool");
+        when(containerManager.createPostgresSnapshot(any(), any())).thenReturn("DUMP");
+        replicaOfCluster("pool", "pool");
+        replicaOfCluster("second", "pool");
+        replicaOfCluster("third", "pool");
+
+        rdsService.renameDbInstance("pool", "first", "us-east-1");
+        rdsService.renameDbCluster("pool", "renamed", "us-east-1");
+        assertEquals(List.of("first", "second", "third"),
+                rdsService.getDbCluster("renamed").getReadReplicaIdentifiers());
+        assertEquals("renamed", rdsService.getDbInstance("first").getReadReplicaSourceDbClusterIdentifier());
+
+        assertFalse(rdsService.promoteReadReplica("first", 3, null, null).hasReadReplicaSource());
+        rdsService.deleteDbInstance("second", "us-east-1");
+        assertEquals(List.of("third"), rdsService.getDbCluster("renamed").getReadReplicaIdentifiers());
+
+        rdsService.deleteDbCluster("renamed", "us-east-1");
+        assertFalse(rdsService.getDbInstance("third").hasReadReplicaSource(), "it is promoted");
+    }
+
+    @Test
+    void aReadReplicaTakesOneSourceAndOfClustersAMultiAzOneWithBackups() {
+        createPostgresSource("primary");
+        createClusterWithLogin("aurora", "aurora-postgresql", "password", null);
+        multiAzCluster("no-backups").setBackupRetentionPeriod(0);
+        multiAzCluster("stopped").setStatus(DbInstanceStatus.STOPPED);
+
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class, () -> rdsService
+                .createDbInstanceReadReplica(new ReadReplicaRequest("no", "primary", null, null, null, null, null,
+                        null, null, null, null, null, null, null, null, Map.of(), null, null, null, null, null, null,
+                        "no-backups"), null)).getErrorCode());
+        assertEquals(List.of("InvalidParameterCombination", "InvalidParameterValue", "InvalidDBClusterStateFault",
+                "InvalidDBClusterStateFault", "DBClusterNotFoundFault"),
+                Stream.of(" ", "aurora", "no-backups", "stopped", "none").map(cluster -> assertThrows(
+                        AwsException.class, () -> replicaOfCluster("no", cluster)).getErrorCode()).toList());
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("no")).getErrorCode());
     }
 }

@@ -74,6 +74,8 @@ RESOURCE_TYPES = [
     'AWS::Amplify::Branch',
     'AWS::Amplify::Domain',
     'AWS::Amplify::Webhook',
+    'AWS::AmplifyGen3::App',
+    'AWS::AmplifyGen3::Environment',
     'AWS::AmplifyUIBuilder::Component',
     'AWS::AmplifyUIBuilder::Form',
     'AWS::AmplifyUIBuilder::Theme',

@@ -74,9 +74,7 @@ public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
                 IotDomainConfiguration updated = ctx.changesTagsAlone(r) ? prior
                         : domainConfigurationService.updateDomainConfiguration(prior.getDomainConfigurationName(),
                                 updateBody(request, status, prior), region);
-                if (!ctx.leavesTags(r)) {
-                    reconcileTags(updated.getDomainConfigurationArn(), prior.getTags(), tags);
-                }
+                MovedTags.move(r, props, ctx, prior.getDomainConfigurationName(), this::tagCalls);
                 record(r, prior.getDomainConfigurationName(), updated);
             });
             return;
@@ -143,7 +141,9 @@ public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return undoUpdate(resource);
+        boolean undone = undoUpdate(resource);
+        MovedTags.restore(resource, this::tagCalls);
+        return undone;
     }
 
     private static void record(StackResource r, String name, IotDomainConfiguration configuration) {
@@ -222,14 +222,12 @@ public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
         return list;
     }
 
-    private void reconcileTags(String arn, Map<String, String> current, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            domainConfigurationService.untagResource(arn, stale);
-        }
-        if (!desired.isEmpty()) {
-            domainConfigurationService.tagResource(arn, desired);
-        }
+    private MovedTags.Calls tagCalls(String name, String region) {
+        IotDomainConfiguration configuration = domainConfigurationService.describeDomainConfiguration(name, region);
+        String arn = configuration.getDomainConfigurationArn();
+        return new MovedTags.Calls(configuration::getTags,
+                keys -> domainConfigurationService.untagResource(arn, keys),
+                tags -> domainConfigurationService.tagResource(arn, tags));
     }
 
     private static String serverCertificatesJson(IotDomainConfiguration configuration) {

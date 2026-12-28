@@ -431,10 +431,12 @@ class KinesisCfnProvisionerTest {
 
         provision("""
                 {"Name": "s", "Tags": [{"Key": "kept", "Value": "2"}]}
-                """, "s");
+                """, "s", """
+                {"Name": "s", "Tags": [{"Key": "stale", "Value": "1"}]}
+                """);
 
         verify(kinesis).removeTagsFromStream("s", List.of("stale"), REGION);
-        verify(kinesis).addTagsToStream("s", Map.of("kept", "2"), REGION);
+        verify(kinesis, never()).addTagsToStream(any(), any(), any());
     }
 
     @Test
@@ -455,10 +457,12 @@ class KinesisCfnProvisionerTest {
                 .toList();
         String body = MAPPER.writeValueAsString(Map.of("Name", "s", "Tags", desiredTagEntries));
 
-        provision(body, "s");
+        provision(body, "s", """
+                {"Name": "s", "Tags": [{"Key": "tag-49", "Value": "old"}]}
+                """);
 
         verify(kinesis).removeTagsFromStream("s", List.of("tag-49"), REGION);
-        verify(kinesis).addTagsToStream("s", desiredTags, REGION);
+        verify(kinesis).addTagsToStream("s", Map.of("tag-new", "new"), REGION);
     }
 
     /** A stream deleted out of band since the last update falls back to a fresh create. */

@@ -10,7 +10,9 @@ import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.route53.Route53Service.CreateZoneResult;
+import io.floci.aws.services.route53.Route53ZoneFeatures.Guardrail;
 import io.floci.aws.services.route53.model.AliasTarget;
+import io.floci.aws.services.route53.model.AzAffinity;
 import io.floci.aws.services.route53.model.ChangeInfo;
 import io.floci.aws.services.route53.model.CidrCollection;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
@@ -19,6 +21,7 @@ import io.floci.aws.services.route53.model.GeoLocation;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.HostedZoneFeatures;
 import io.floci.aws.services.route53.model.HostedZoneSigning;
 import io.floci.aws.services.route53.model.KeySigningKey;
 import io.floci.aws.services.route53.model.QueryLoggingConfig;
@@ -48,6 +51,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -77,6 +81,8 @@ public class Route53Controller {
     private static final Set<String> CIDR_ROUTING_TEXT = Set.of("CollectionId", "LocationName");
     /** Where ListTagsForResources names its resources, below the request's root. */
     private static final String RESOURCE_ID = "ResourceIds.ResourceId";
+    private static final String AZ_AFFINITY = RECORD_SET + "/AZAffinity";
+    private static final Set<String> AZ_AFFINITY_TEXT = Set.of("LocationType", "LocationId");
 
     @Inject
     Route53Service service;
@@ -179,9 +185,12 @@ public class Route53Controller {
     @Path("/hostedzone")
     public Response createHostedZone(String body) {
         try {
-            String name = XmlParser.extractFirst(body, "Name", null);
-            String callerRef = XmlParser.extractFirst(body, "CallerReference", null);
-            String comment = XmlParser.extractFirst(body, "Comment", null);
+            XmlParser.XmlElement request = requestOf(body);
+            String name = text(request, "Name");
+            String callerRef = text(request, "CallerReference");
+            XmlParser.XmlElement config = request.child("HostedZoneConfig");
+            String comment = config == null || config.child("Comment") == null ? null
+                    : config.child("Comment").rawText();
             VpcAssociation vpcAssociation = parseVpcAssociation(body);
             if (vpcAssociation != null) {
                 requireModelledVpcRegion(vpcAssociation.getVpcRegion());
@@ -191,11 +200,14 @@ public class Route53Controller {
                 throw new AwsException("InvalidInput", "Name and CallerReference are required.", 400);
             }
 
-            String delegationSetId = XmlParser.extractFirst(body, "DelegationSetId", null);
-            if (delegationSetId != null && Boolean.parseBoolean(XmlParser.extractFirst(body, "PrivateZone", "false"))) {
+            String delegationSetId = text(request, "DelegationSetId");
+            if (delegationSetId != null && config != null && Boolean.parseBoolean(text(config, "PrivateZone"))) {
                 throw new AwsException("InvalidInput", "A private hosted zone cannot use a reusable delegation set.", 400);
             }
-            CreateZoneResult result = service.createHostedZone(name, callerRef, comment, vpcAssociation, delegationSetId);
+            CreateZoneResult result = service.createHostedZone(name, callerRef, comment, vpcAssociation,
+                    delegationSetId, config == null ? null : text(config, "HostedZoneTier"),
+                    new Route53ZoneFeatures.Change(null, flag(request, "EnablePublicDNSFallback"),
+                            guardrails(request)));
             XmlBuilder xml = new XmlBuilder()
                     .start("CreateHostedZoneResponse", NS)
                     .raw(xmlHostedZone(result.zone()))
@@ -253,6 +265,70 @@ public class Route53Controller {
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    @POST
+    @Path("/hostedzone/{Id}/features")
+    public Response updateHostedZoneFeatures(@PathParam("Id") String id, String body) {
+        try {
+            XmlParser.XmlElement request = requestOf(body);
+            service.updateHostedZoneFeatures(id, new Route53ZoneFeatures.Change(
+                    flag(request, "EnableAcceleratedRecovery"), flag(request, "EnablePublicDNSFallback"),
+                    guardrails(request)), Boolean.TRUE.equals(flag(request, "DryRun")));
+            return Response.ok().build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/hostedzone/{Id}/tier")
+    public Response updateHostedZoneTier(@PathParam("Id") String id, String body) {
+        try {
+            XmlParser.XmlElement request = requestOf(body);
+            service.updateHostedZoneTier(id, text(request, "HostedZoneTier"),
+                    Boolean.TRUE.equals(flag(request, "DryRun")));
+            return Response.ok().build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    private static XmlParser.XmlElement requestOf(String body) {
+        XmlParser.XmlElement request = XmlParser.parseDocumentElementTree(body);
+        if (request == null) {
+            throw new AwsException("InvalidInput", "The request body must be an XML document.", 400);
+        }
+        return request;
+    }
+
+    private static String text(XmlParser.XmlElement parent, String name) {
+        XmlParser.XmlElement child = parent.child(name);
+        return child == null ? null : child.text();
+    }
+
+    /** The boolean member {@code name}, null when the request does not have it. */
+    private static Boolean flag(XmlParser.XmlElement request, String name) {
+        String value = text(request, name);
+        if (value == null) {
+            return null;
+        }
+        return switch (value) {
+            case "true", "1" -> true;
+            case "false", "0" -> false;
+            default -> throw new AwsException("InvalidInput", name + " must be true or false.", 400);
+        };
+    }
+
+    /** The status of each Change Guardrail the request names. */
+    private static Map<String, String> guardrails(XmlParser.XmlElement request) {
+        Map<String, String> statuses = new LinkedHashMap<>();
+        XmlParser.XmlElement guardrails = request.child("ChangeGuardrails");
+        if (guardrails != null) {
+            guardrails.children().forEach(guardrail ->
+                    statuses.put(String.valueOf(text(guardrail, "Name")), text(guardrail, "Status")));
+        }
+        return statuses;
     }
 
     @DELETE
@@ -1245,10 +1321,33 @@ public class Route53Controller {
                 .start("Config")
                 .elem("Comment", zone.getComment())
                 .elem("PrivateZone", String.valueOf(zone.isPrivateZone()))
+                .elem("HostedZoneTier", Route53Service.featuresOf(zone).tier())
                 .end("Config")
                 .elem("ResourceRecordSetCount", zone.getResourceRecordSetCount())
+                .raw(xmlFeatures(zone))
                 .end("HostedZone")
                 .build();
+    }
+
+    private static String xmlFeatures(HostedZone zone) {
+        HostedZoneFeatures features = Route53Service.featuresOf(zone);
+        XmlBuilder xml = new XmlBuilder()
+                .start("Features")
+                .elem("AcceleratedRecoveryStatus", Route53ZoneFeatures.status(features.acceleratedRecovery()))
+                .elem("PublicDNSFallbackStatus", Route53ZoneFeatures.status(features.publicDnsFallback()))
+                .start("ChangeHistory")
+                .elem("Status", Route53ZoneFeatures.status(features.hasAdvancedTier()));
+        if (features.historySince() != null) {
+            xml.elem("RetentionStartsAt", features.historySince());
+        }
+        xml.end("ChangeHistory").start("ChangeGuardrails");
+        for (Guardrail guardrail : Guardrail.values()) {
+            xml.start("ChangeGuardrail")
+                    .elem("Name", guardrail.name())
+                    .elem("Status", Route53ZoneFeatures.status(guardrail.isOnFor(features, zone.isPrivateZone())))
+                    .end("ChangeGuardrail");
+        }
+        return xml.end("ChangeGuardrails").end("Features").build();
     }
 
     private static String xmlKeySigningKey(String element, HostedZone zone, KeySigningKey key,
@@ -1375,6 +1474,12 @@ public class Route53Controller {
                .elem("CollectionId", rrs.getCidrRoutingConfig().collectionId())
                .elem("LocationName", rrs.getCidrRoutingConfig().locationName())
                .end("CidrRoutingConfig");
+        }
+        if (rrs.getAzAffinity() != null) {
+            xml.start("AZAffinity")
+               .elem("LocationType", rrs.getAzAffinity().getLocationType())
+               .elem("LocationId", rrs.getAzAffinity().getLocationId())
+               .end("AZAffinity");
         }
         xml.end("ResourceRecordSet");
         return xml.build();
@@ -1571,11 +1676,13 @@ public class Route53Controller {
             List<ResourceRecord> currentRecords = null;
             AliasTarget currentAlias = null;
             GeoLocation currentGeo = null;
+            AzAffinity currentAzAffinity = null;
             Set<String> changeRead = new HashSet<>();
             Set<String> recordSetRead = new HashSet<>();
             Set<String> aliasRead = new HashSet<>();
             Set<String> geoRead = new HashSet<>();
             Map<String, String> cidrRouting = new HashMap<>();
+            Set<String> azAffinityRead = new HashSet<>();
 
             while (r.hasNext()) {
                 int event = r.next();
@@ -1631,6 +1738,10 @@ public class Route53Controller {
                             } else if ("CidrRoutingConfig".equals(name)) {
                                 readOnce(recordSetRead, name);
                                 cidrRouting.clear();
+                            } else if ("AZAffinity".equals(name)) {
+                                readOnce(recordSetRead, name);
+                                currentAzAffinity = new AzAffinity();
+                                azAffinityRead.clear();
                             }
                         }
                         case GEO_LOCATION -> {
@@ -1641,6 +1752,18 @@ public class Route53Controller {
                                     case "ContinentCode" -> currentGeo.setContinentCode(text);
                                     case "CountryCode" -> currentGeo.setCountryCode(text);
                                     default -> currentGeo.setSubdivisionCode(text);
+                                }
+                                continue;
+                            }
+                        }
+                        case AZ_AFFINITY -> {
+                            if (AZ_AFFINITY_TEXT.contains(name)) {
+                                readOnce(azAffinityRead, name);
+                                String text = r.getElementText();
+                                if ("LocationType".equals(name)) {
+                                    currentAzAffinity.setLocationType(text);
+                                } else {
+                                    currentAzAffinity.setLocationId(text);
                                 }
                                 continue;
                             }
@@ -1693,6 +1816,9 @@ public class Route53Controller {
                                 }
                                 currentRrs.setCidrRoutingConfig(new CidrRoutingConfig(
                                         cidrRouting.get("CollectionId"), cidrRouting.get("LocationName")));
+                            } else if ("AZAffinity".equals(name)) {
+                                currentRrs.setAzAffinity(currentAzAffinity);
+                                currentAzAffinity = null;
                             }
                         }
                         case CHANGE -> {

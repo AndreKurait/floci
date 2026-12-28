@@ -224,27 +224,18 @@ public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
         }
         // The patch carries the validation, so it goes first: a rejected update leaves the tags as
         // they were instead of half-applying the template.
-        CustomDomain updated = operations.isEmpty() || ctx.changesTagsAlone(r)
-                ? existing
-                : apiGatewayService.updateDomainName(region, existing.getDomainName(), operations);
-        if (!ctx.leavesTags(r)) {
-            reconcileTags(updated, desired.tags(), region);
+        if (!operations.isEmpty() && !ctx.changesTagsAlone(r)) {
+            apiGatewayService.updateDomainName(region, existing.getDomainName(), operations);
         }
+        MovedTags.move(r, desired.tags(), ctx, existing.getDomainName(), this::tagCalls);
     }
 
-    /** Drives the domain's tags to the template's: a dropped key is untagged, an unchanged set is left alone. */
-    private void reconcileTags(CustomDomain existing, Map<String, String> desired, String region) {
-        Map<String, String> current = existing.getTags() == null ? Map.of() : existing.getTags();
-        if (desired.equals(current)) {
-            return;
-        }
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            apiGatewayService.untagDomainName(region, existing.getDomainName(), stale);
-        }
-        if (!desired.isEmpty()) {
-            apiGatewayService.tagDomainName(region, existing.getDomainName(), desired);
-        }
+    private MovedTags.Calls tagCalls(String domainName, String region) {
+        return new MovedTags.Calls(() -> {
+            Map<String, String> tags = apiGatewayService.getDomainName(region, domainName).getTags();
+            return tags == null ? Map.of() : tags;
+        }, keys -> apiGatewayService.untagDomainName(region, domainName, keys),
+                tags -> apiGatewayService.tagDomainName(region, domainName, tags));
     }
 
     private CustomDomain findDomain(String domainName, String region) {
@@ -352,7 +343,9 @@ public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return undoUpdate(resource);
+        undoUpdate(resource);
+        MovedTags.restore(resource, this::tagCalls);
+        return true;
     }
 
     /** A property the template leaves out keeps its stored value: the PATCH API cannot unset these. */

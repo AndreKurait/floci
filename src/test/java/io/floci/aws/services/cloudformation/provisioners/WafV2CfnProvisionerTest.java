@@ -205,6 +205,7 @@ class WafV2CfnProvisionerTest {
         props.set("Tags", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("Key", "Owner").put("Value", "Platform")));
 
+        TagFixtures.gave(resource, "Stale");
         provisioner.provision(resource, props, context());
 
         verify(wafV2).untagResource("arn:portal", List.of("Stale"));
@@ -315,6 +316,8 @@ class WafV2CfnProvisionerTest {
         verify(wafV2).tagResource("arn:office", Map.of("team", "red"));
         verify(wafV2, never()).updateWebAcl(any(), any(), any(), any(), any());
         verify(wafV2, never()).updateIpSet(any(), any(), any(), any(), any(), any());
+        when(wafV2.listTagsForResource("arn:portal")).thenReturn(Map.of("outside", "yes", "team", "red"));
+        when(wafV2.listTagsForResource("arn:office")).thenReturn(Map.of("outside", "yes", "team", "red"));
         clearInvocations(wafV2);
 
         provisioner.provision(acl, tagged(requiredProps("portal").put("Description", "d")),
@@ -579,6 +582,7 @@ class WafV2CfnProvisionerTest {
         props.set("Tags", mapper.createArrayNode()
                 .add(mapper.createObjectNode().put("Key", "Owner").put("Value", "Platform")));
 
+        TagFixtures.gave(resource, "Stale");
         provisioner.provision(resource, props, context());
 
         verify(wafV2).untagResource("arn:blocklist", List.of("Stale"));

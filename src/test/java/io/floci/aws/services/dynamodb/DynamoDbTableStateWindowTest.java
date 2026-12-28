@@ -820,6 +820,47 @@ class DynamoDbTableStateWindowTest {
         call("DeleteBackup", deleteBackupRequest(backupArn));
     }
 
+    /** CreateTable took keys in any order, and an attribute defined twice, before it checked them as DynamoDB does. */
+    @Test
+    void restoreTableFromBackup_ofATableWhoseKeysCreateTableNoLongerTakes_restoresItWithTheHashKeysFirst() {
+        call("CreateTable", """
+                {"TableName": "Old", "BillingMode": "PAY_PER_REQUEST",
+                 "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"},
+                   {"AttributeName": "sk", "AttributeType": "S"}, {"AttributeName": "g", "AttributeType": "S"}],
+                 "GlobalSecondaryIndexes": [{"IndexName": "byG", "Projection": {"ProjectionType": "ALL"}, "KeySchema":
+                   [{"AttributeName": "g", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}]}],
+                 "LocalSecondaryIndexes": [{"IndexName": "byLocalG", "Projection": {"ProjectionType": "ALL"},
+                   "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"},
+                     {"AttributeName": "g", "KeyType": "RANGE"}]}]}
+                """);
+        call("PutItem", """
+                {"TableName": "Old", "Item": {"pk": {"S": "a"}, "sk": {"S": "b"}, "g": {"S": "c"}}}""");
+        TableDefinition old = service.describeTable("Old", REGION);
+        old.setKeySchema(old.getKeySchema().reversed());
+        old.getGlobalSecondaryIndexes().forEach(index -> index.setKeySchema(index.getKeySchema().reversed()));
+        old.getLocalSecondaryIndexes().forEach(index -> index.setKeySchema(index.getKeySchema().reversed()));
+        List<AttributeDefinition> twice = new ArrayList<>(old.getAttributeDefinitions());
+        twice.add(old.getAttributeDefinitions().getFirst());
+        old.setAttributeDefinitions(twice);
+        service.persistTable("Old", old, REGION);
+
+        String backupArn = call("CreateBackup", "{\"TableName\": \"Old\", \"BackupName\": \"backup\"}")
+                .path("BackupDetails").path("BackupArn").asText();
+        JsonNode restored = call("RestoreTableFromBackup", restoreRequest("Restored", backupArn))
+                .path("TableDescription");
+
+        for (JsonNode keys : List.of(restored, restored.path("GlobalSecondaryIndexes").path(0),
+                restored.path("LocalSecondaryIndexes").path(0))) {
+            assertThat(keys.path("KeySchema").path(0).path("KeyType").asText(), is("HASH"));
+            assertThat(keys.path("KeySchema").path(1).path("KeyType").asText(), is("RANGE"));
+        }
+        assertThat(restored.path("AttributeDefinitions").size(), is(3));
+        assertThat(call("GetItem", """
+                {"TableName": "Restored", "Key": {"pk": {"S": "a"}, "sk": {"S": "b"}}}""")
+                .path("Item").path("g").path("S").asText(), is("c"));
+    }
+
     @Test
     void restoreTableFromBackup_creatingWindow_refusesTheBackupAndTheTableUntilItEnds() {
         useWindows(WINDOW_MS, 0, 0);

@@ -91,7 +91,7 @@ public class RolesAnywhereCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             create(r, kind, values, tags, ctx.region());
         } else {
-            update(r, kind, values, tags, ctx);
+            update(r, kind, props, values, tags, ctx);
         }
         publish(r, kind, ctx.region());
         settle(r, tags, digest);
@@ -116,7 +116,10 @@ public class RolesAnywhereCfnProvisioner extends InPlaceCfnLifecycle {
         }
     }
 
-    private void update(StackResource r, Kind kind, JsonNode values, Map<String, String> tags, ProvisionContext ctx) {
+    private void update(StackResource r, Kind kind, JsonNode props, JsonNode wanted, Map<String, String> tags,
+                        ProvisionContext ctx) {
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode values = ctx.written(r.getResourceType(), props, wanted);
         String region = ctx.region();
         String id = r.getPhysicalId();
         ObjectNode before = stored(r.getResourceType(), id, region);
@@ -131,7 +134,8 @@ public class RolesAnywhereCfnProvisioner extends InPlaceCfnLifecycle {
             after.set("enabled", values.get("Enabled"));
         }
         JsonNode prior = ctx.priorProperties() == null ? MAPPER.createObjectNode()
-                : CfnPropertyTypes.readValidated(r.getResourceType(), ctx.priorProperties(), ctx.priorEngine());
+                : ctx.written(r.getResourceType(), props, CfnPropertyTypes.readValidated(r.getResourceType(),
+                        ctx.priorProperties(), ctx.priorEngine()));
         if (kind.updated().contains("RoleArns")) {
             changeMappings(after, mappings(prior), mappings(values));
         }

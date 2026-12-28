@@ -185,7 +185,7 @@ class BatchCfnProvisionerTest {
     @Test
     void updatingAJobQueueReconcilesItsDeclaredTags() {
         // JobQueue tags are tag-updatable, so a kept queue is driven to the template's set: the
-        // dropped key is untagged, the rest tagged, through the same tag actions the API serves.
+        // dropped key is untagged, the new one tagged, through the same tag actions the API serves.
         when(batch.listTagsForResource(JQ_ARN)).thenReturn(Map.of("team", "a", "stale", "x"));
         StackResource r = resource("AWS::Batch::JobQueue", "Queue");
         r.getAttributes().put("JobQueueName", "queue");
@@ -194,10 +194,11 @@ class BatchCfnProvisionerTest {
         props.put("Priority", "9");
         props.putObject("Tags").put("team", "a").put("tier", "gold");
 
+        TagFixtures.gave(r, "stale");
         provisioner.provision(r, props, updateCtx(JQ_ARN));
 
         verify(batch).untagResource(JQ_ARN, List.of("stale"));
-        verify(batch).tagResource(JQ_ARN, Map.of("team", "a", "tier", "gold"));
+        verify(batch).tagResource(JQ_ARN, Map.of("tier", "gold"));
     }
 
     @Test
@@ -208,9 +209,9 @@ class BatchCfnProvisionerTest {
         props.put("JobQueueName", "queue");
         props.put("Priority", "9");
 
+        when(batch.listTagsForResource(JQ_ARN)).thenReturn(Map.of("by-hand", "x"));
         provisioner.provision(r, props, updateCtx(JQ_ARN));
 
-        verify(batch, never()).listTagsForResource(anyString());
         verify(batch, never()).untagResource(anyString(), any());
         verify(batch, never()).tagResource(anyString(), any());
     }

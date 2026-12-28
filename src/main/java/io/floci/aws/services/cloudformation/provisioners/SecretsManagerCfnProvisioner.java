@@ -18,6 +18,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -114,7 +115,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
      */
     @RegisterForReflection
     record PriorSecret(String description, String kmsKeyId, String type, String version, String madeVersion,
-                       Map<String, String> tags, Map<String, String> replicas, Map<String, String> attributes) {
+                       Map<String, String> replicas, Map<String, String> attributes) {
     }
 
     @Override
@@ -123,7 +124,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         Map<String, String> attributes = new LinkedHashMap<>(owner.getAttributes());
         attributes.keySet().retainAll(List.of(NAME_MODE_ATTR, GENERATE_IDENTITY_ATTR));
         return new PriorSecret(secret.getDescription(), secret.getKmsKeyId(), secret.getType(),
-                secret.getCurrentVersionId(), null, tagMap(secret), replicaKeys(secret), attributes);
+                secret.getCurrentVersionId(), null, replicaKeys(secret), attributes);
     }
 
     @Override
@@ -143,7 +144,6 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
             secretsManagerService.updateSecretVersionStage(arn, before.version(), before.madeVersion(),
                     CURRENT_STAGE, region);
         }
-        writeTags(arn, tagMap(secret), before.tags(), region);
         Map<String, String> replicas = replicaKeys(secret);
         List<String> added = replicas.keySet().stream().filter(key -> !before.replicas().containsKey(key)).toList();
         if (!added.isEmpty()) {
@@ -162,6 +162,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
     public boolean rollbackUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
         undoUpdate(resource);
+        MovedTags.restore(resource, this::tagCalls);
         if (snapshot != null) {
             JsonNode before = snapshot.path("held").path("attributes");
             for (String attribute : List.of(NAME_MODE_ATTR, GENERATE_IDENTITY_ATTR)) {
@@ -237,9 +238,13 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         if (prior != null && name.equals(prior.getName())) {
             secret = prior;
             r.setPhysicalId(prior.getArn());
+            boolean leavesReplicas = ctx.leaves(TYPE, props, "ReplicaRegions");
+            if (!leavesReplicas) {
+                requireReplicas(r, prior, missing(prior, replicas), ctx);
+            }
             change(r, ctx, () -> {
                 reconcileExisting(r, prior, props, description, kmsKeyId, tags, generate, generateIdentity, ctx);
-                if (!ctx.leaves(TYPE, props, "ReplicaRegions")) {
+                if (!leavesReplicas) {
                     reconcileReplicas(prior, replicas, ctx);
                 }
             });
@@ -273,6 +278,32 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         return replicas;
     }
 
+    /** The declared replicas that the secret does not have, or has with another key. */
+    private static List<ReplicaRegion> missing(Secret secret, List<ReplicaRegion> desired) {
+        List<Secret.ReplicaStatus> held = secret.getReplicationStatus() == null
+                ? List.of() : secret.getReplicationStatus();
+        return desired.stream().filter(replica -> held.stream().noneMatch(status ->
+                status.region().equals(replica.region())
+                        && Objects.equals(status.kmsKeyId(), replica.kmsKeyId()))).toList();
+    }
+
+    /** Requires the request that makes the {@code missing} replicas, one that both templates have among them. */
+    private static void requireReplicas(StackResource r, Secret secret, List<ReplicaRegion> missing,
+                                        ProvisionContext ctx) {
+        if (missing.isEmpty()) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", secret.getArn());
+        ArrayNode added = request.putArray("AddReplicaRegions");
+        ArrayNode removed = request.putArray("RemoveReplicaRegions");
+        for (ReplicaRegion replica : missing) {
+            added.addObject().put("Region", replica.region()).put("KmsKeyId", replica.kmsKeyId());
+            removed.add(replica.region());
+        }
+        ctx.requireMove(r, "secretsmanager:ReplicateSecretToRegions", "secretsmanager:RemoveRegionsFromReplication",
+                request);
+    }
+
     /**
      * Adds the declared replicas the secret does not have, or has with another key, and deletes those of the Regions
      * the previous template declared and this one drops: a replica added outside the stack stays.
@@ -285,10 +316,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
                 .filter(region -> desired.stream().noneMatch(replica -> replica.region().equals(region)))
                 .filter(region -> held.stream().anyMatch(status -> status.region().equals(region)))
                 .toList();
-        List<ReplicaRegion> missing = desired.stream()
-                .filter(replica -> held.stream().noneMatch(status -> status.region().equals(replica.region())
-                        && Objects.equals(status.kmsKeyId(), replica.kmsKeyId())))
-                .toList();
+        List<ReplicaRegion> missing = missing(secret, desired);
         if (!missing.isEmpty()) {
             replicate(secret.getArn(), missing, ctx.region());
         }
@@ -369,9 +397,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
                 && generateConfigChanged(generateIdentity, r.getAttributes().get(GENERATE_IDENTITY_ATTR))) {
             putValue(r, arn, generateSecretString(generate), region);
         }
-        if (!left.test("Tags")) {
-            writeTags(arn, tagMap(prior), tags, region);
-        }
+        MovedTags.move(r, tags, ctx, arn, this::tagCalls);
     }
 
     private void putValue(StackResource r, String arn, String value, String region) {
@@ -379,14 +405,10 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         rememberForUndo(r, "madeVersion", MAPPER.valueToTree(made.getVersionId()));
     }
 
-    private void writeTags(String arn, Map<String, String> current, Map<String, String> tags, String region) {
-        List<String> stale = ProvisionContext.staleTagKeys(current, tags);
-        if (!stale.isEmpty()) {
-            secretsManagerService.untagResource(arn, stale, region);
-        }
-        if (!tags.isEmpty() && !tags.equals(current)) {
-            secretsManagerService.tagResource(arn, tagList(tags), region);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> tagMap(secretsManagerService.describeSecret(arn, region)),
+                keys -> secretsManagerService.untagResource(arn, keys, region),
+                tags -> secretsManagerService.tagResource(arn, tagList(tags), region));
     }
 
     /**

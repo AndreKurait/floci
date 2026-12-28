@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -129,11 +130,14 @@ class CloudFormationAppConfigLifecycleTest {
         assertEquals("UPDATE_COMPLETE", stack(cfn, "retried").getStatus());
 
         doThrow(new AwsException("InternalServerException", "tag store down", 500))
-                .when(appConfig).setApplicationTags(anyString(), any());
+                .when(appConfig).tagResource(anyString(), any(), anyString(), any());
+        doThrow(new AwsException("InternalServerException", "application store down", 500))
+                .when(appConfig).updateApplication(anyString(), eq("second"), any());
         deploy(cfn, "retried", "UPDATE", template.formatted("third", "3"));
         assertEquals("UPDATE_ROLLBACK_FAILED", stack(cfn, "retried").getStatus());
 
-        doCallRealMethod().when(appConfig).setApplicationTags(anyString(), any());
+        doCallRealMethod().when(appConfig).tagResource(anyString(), any(), anyString(), any());
+        doCallRealMethod().when(appConfig).updateApplication(anyString(), eq("second"), any());
         cfn.continueUpdateRollback("retried", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
 
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(cfn, "retried").getStatus(),

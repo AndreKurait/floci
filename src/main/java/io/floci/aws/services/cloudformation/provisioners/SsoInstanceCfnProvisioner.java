@@ -14,7 +14,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -106,8 +105,8 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
                 update.put("Name", name);
                 ssoAdminService.updateInstance(update, ctx.accountId());
             }
-            if (tagsResolvable && !ctx.leavesTags(resource)) {
-                reconcileTags(instance.instanceArn(), tags);
+            if (tagsResolvable) {
+                MovedTags.move(resource, tags, ctx, instance.instanceArn(), this::tagCalls);
             }
         } else {
             ObjectNode create = MAPPER.createObjectNode();
@@ -166,19 +165,18 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         }, "ResourceNotFoundException");
     }
 
-    private void reconcileTags(String instanceArn, Map<String, String> desired) {
-        List<String> removed = ProvisionContext.staleTagKeys(ssoAdminService.storedTags(instanceArn), desired);
-        if (!removed.isEmpty()) {
-            ObjectNode untag = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
-            ArrayNode keys = untag.putArray("TagKeys");
-            removed.forEach(keys::add);
-            ssoAdminService.untagResource(untag);
-        }
-        if (!desired.isEmpty()) {
-            ObjectNode tag = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
-            tag.set("Tags", tagList(desired));
-            ssoAdminService.tagResource(tag);
-        }
+    private MovedTags.Calls tagCalls(String instanceArn, String region) {
+        return new MovedTags.Calls(() -> ssoAdminService.storedTags(instanceArn),
+                keys -> {
+                    ObjectNode untag = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
+                    keys.forEach(untag.putArray("TagKeys")::add);
+                    ssoAdminService.untagResource(untag);
+                },
+                tags -> {
+                    ObjectNode tag = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
+                    tag.set("Tags", tagList(tags));
+                    ssoAdminService.tagResource(tag);
+                });
     }
 
     private static ObjectNode instanceRequest(String instanceArn) {

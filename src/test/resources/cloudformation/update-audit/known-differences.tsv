@@ -38,6 +38,7 @@ CodeBuildProject	ba	codebuild-projects.<R>.concurrentBuildLimit	open: no AWS pag
 CodeBuildProject	ba	codebuild-projects.<R>.description	open: no AWS page says what dropping it does
 CodeBuildProject	ba	codebuild-projects.<R>.encryptionKey	open: no AWS page says what dropping it does
 CodeBuildProject	ba	codebuild-projects.<R>.logsConfig	open: no AWS page says what dropping it does
+CodeBuildProject	ba	codebuild-projects.<R>.publicProjectAlias	open: no AWS page says whether a project made private keeps it
 CodeBuildProject	ba	codebuild-projects.<R>.queuedTimeoutInMinutes	open: no AWS page says what dropping it does
 CodeBuildProject	ba	codebuild-projects.<R>.timeoutInMinutes	open: no AWS page says what dropping it does
 CodePipelinePipeline	ba	codepipeline-pipelines.transitions	a transition that is enabled again keeps when and by whom it was changed

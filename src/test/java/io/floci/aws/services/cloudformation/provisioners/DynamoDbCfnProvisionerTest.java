@@ -130,6 +130,10 @@ class DynamoDbCfnProvisionerTest {
         assertEquals(Map.of("LocalSecondaryIndexes", CfnReplacement.ALWAYS), preview("'ALL'", "'KEYS_ONLY'"));
 
         assertEquals(Map.of(), preview(partition + "," + sort, sort + "," + partition), "the same keys");
+        assertEquals(Map.of(), preview("{'AttributeName':'pk'},{'AttributeName':'by'}",
+                "{'AttributeName':'by'},{'AttributeName':'pk'}"), "the same keys of an index");
+        assertEquals(Map.of("LocalSecondaryIndexes", CfnReplacement.ALWAYS),
+                preview("{'AttributeName':'pk'},{'AttributeName':'by'}", "{'AttributeName':'pk'},{'AttributeName':'on'}"));
         assertEquals(Map.of(), preview(",{'AttributeName':'on','AttributeType':'S'}", ""), "the attribute of an index");
         assertEquals(Map.of(), preview("{'AttributeName':'pk','AttributeType'",
                 "{'AttributeName':'new','AttributeType':'S'},{'AttributeName':'pk','AttributeType'"), "one for a new index");
@@ -704,7 +708,7 @@ class DynamoDbCfnProvisionerTest {
         provisioner.provision(r, props("{\"BillingMode\":\"PAY_PER_REQUEST\"}"), updateCtx(priorName));
 
         assertEquals(priorName, r.getPhysicalId());
-        onDemandCreate(verify(dynamoDb), priorName, "us-east-1");
+        onDemandCreate(verify(dynamoDb, never()), priorName, "us-east-1");
         verify(dynamoDb, atLeastOnce()).describeTable(priorName, "us-east-1");
     }
 
@@ -1236,6 +1240,8 @@ class DynamoDbCfnProvisionerTest {
     @Test
     void updateThatRecreatesAMissingTableAndFailsDeletesItAndKeepsNoSnapshot() throws Exception {
         createdTableWhoseTimeToLiveCallFails();
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1"))
+                .thenThrow(new AwsException("ResourceNotFoundException", "gone", 400)).thenReturn(table(false));
         StackResource r = resource("AWS::DynamoDB::Table", "Orders");
         r.setPhysicalId(TABLE_NAME);
         JsonNode props = props(TTL_PROPS);

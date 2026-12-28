@@ -56,12 +56,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(61, len(calls))
+        self.assertEqual(63, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(61, len(calls))
+        self.assertEqual(63, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -551,6 +551,12 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn("kinesisanalytics-maintenance-windows-verify", calls, path)
 
+    def test_the_rds_sqlserver_options_check_covers_its_fetcher(self):
+        self.assert_covers("rds-sqlserver-options-verify",
+                           "src/main/resources/aws/rds-sqlserver-options.json",
+                           "tools/aws/fetch_rds_sqlserver_options.py",
+                           "tools/aws/test_fetch_rds_sqlserver_options.py")
+
     def test_the_iam_quotas_check_covers_its_fetcher(self):
         self.assert_covers("iam-quotas-verify",
                            "src/main/resources/aws/iam-quotas.json",
@@ -609,6 +615,12 @@ class IamDataVerifyTest(unittest.TestCase):
                            "tools/aws/test_fetch_role_trust_policies.py",
                            "tools/aws/regen_role_trust_policies.py",
                            "tools/aws/test_regen_role_trust_policies.py")
+
+    def test_the_codebuild_sharing_actions_check_covers_its_fetcher(self):
+        self.assert_covers("codebuild-sharing-actions-verify",
+                           "src/main/resources/aws/codebuild-sharing-actions.json",
+                           "tools/aws/fetch_codebuild_sharing_actions.py",
+                           "tools/aws/test_fetch_codebuild_sharing_actions.py")
 
     def test_the_s3_policy_refusals_check_covers_its_fetcher(self):
         self.assert_covers("s3-policy-refusals-verify",
@@ -793,7 +805,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         self.assertCountEqual(expected, blank_calls)
         self.assertEqual(0, default.returncode, default.stdout)
         self.assertEqual(0, empty.returncode, empty.stdout)
-        self.assertEqual(61, len(expected))
+        self.assertEqual(63, len(expected))
         self.assertIn("scheduler-templated-targets-verify", expected)
         self.assertIn("aps-quotas-verify", expected)
         self.assertIn("aps-prometheus-apis-verify", expected)
@@ -829,7 +841,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
     def test_failure_does_not_hide_later_verifier_results(self):
         result, calls = self.run_gate("", fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(61, len(calls))
+        self.assertEqual(63, len(calls))
         self.assertIn("aps-quotas-verify", calls)
         self.assertIn("aps-prometheus-apis-verify", calls)
         self.assertIn("slr-verify", calls)

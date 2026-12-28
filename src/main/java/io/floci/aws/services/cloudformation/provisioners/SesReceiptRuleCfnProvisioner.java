@@ -96,8 +96,10 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().put(UPDATE_ATTR, snapshot.toString());
             boolean unchangedAfter = resource.getAttributes().containsKey(AFTER_ATTR)
                     && Objects.equals(resource.getAttributes().get(AFTER_ATTR), after == null ? "" : after);
-            rules.updateReceiptRule(ruleSet, rule, ctx.region(),
-                    sender -> identities.isVerifiedSender(sender, ctx.region()));
+            if (!ctx.leaves(TYPE, properties, "Rule")) {
+                rules.updateReceiptRule(ruleSet, rule, ctx.region(),
+                        sender -> identities.isVerifiedSender(sender, ctx.region()));
+            }
             if (!unchangedAfter) {
                 rules.setReceiptRulePosition(ruleSet, name, after, ctx.region());
             }

@@ -33,8 +33,11 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -668,6 +671,17 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             if (ctx.writes(GROUP, props)) {
                 requireLaunches(props, ctx, subnetIds, availabilityZones);
             }
+            requireLost(r, name, "TargetGroupARNs", existing.getTargetGroupARNs(),
+                    priorList(priorProps, "TargetGroupARNs", ctx), ctx.resolveStringList(props, "TargetGroupARNs"),
+                    "LoadBalancerTargetGroups", left, ctx);
+            requireLost(r, name, "LoadBalancerNames", existing.getLoadBalancerNames(),
+                    priorList(priorProps, "LoadBalancerNames", ctx), ctx.resolveStringList(props, "LoadBalancerNames"),
+                    "LoadBalancers", left, ctx);
+            requireLost(r, name, "TrafficSources", existing.getTrafficSourceTypeByIdentifier().keySet(),
+                    identifiers(priorTrafficSources), identifiers(trafficSources), "TrafficSources", left, ctx);
+            if (!left.test("LifecycleHookSpecificationList")) {
+                requireLostHooks(r, name, priorHooks, lifecycleHooks, ctx);
+            }
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             } catch (JacksonException e) {
@@ -773,6 +787,63 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     private static Template launchTemplate(JsonNode named, String instanceType, CloudFormationTemplateEngine engine) {
         return new Template(engine.resolve(named.path("LaunchTemplateId")),
                 engine.resolve(named.path("LaunchTemplateName")), engine.resolve(named.path("Version")), instanceType);
+    }
+
+    /**
+     * Requires the request that attaches the entries of {@code property} which both templates have and the group lost,
+     * as the update attaches all of them. The right to attach a new one was asked for with the change of the property.
+     */
+    private static void requireLost(StackResource r, String group, String property, Collection<String> held,
+                                    List<String> prior, List<String> wanted, String entries, Predicate<String> left,
+                                    ProvisionContext ctx) {
+        List<String> lost = wanted.stream().filter(entry -> prior.contains(entry) && !held.contains(entry)).toList();
+        if (!lost.isEmpty() && !left.test(property)) {
+            ObjectNode request = MAPPER.createObjectNode().put("AutoScalingGroupName", group);
+            ArrayNode named = request.putArray(property);
+            if ("TrafficSources".equals(property)) {
+                lost.forEach(identifier -> named.addObject().put("Identifier", identifier));
+            } else {
+                lost.forEach(named::add);
+            }
+            ctx.requireMove(r, "autoscaling:Attach" + entries, "autoscaling:Detach" + entries, request);
+        }
+    }
+
+    /** The same of the lifecycle hooks, of which one that was changed is written again too. */
+    private void requireLostHooks(StackResource r, String group, List<LifecycleHookSpec> prior,
+                                  List<LifecycleHookSpec> wanted, ProvisionContext ctx) {
+        Map<String, LifecycleHook> held = autoScalingService.describeLifecycleHooks(ctx.region(), group, List.of())
+                .stream().collect(Collectors.toMap(LifecycleHook::getLifecycleHookName, hook -> hook));
+        for (LifecycleHookSpec spec : wanted) {
+            LifecycleHook hook = held.get(spec.name());
+            if (prior.contains(spec) && (hook == null || changes(spec, hook))) {
+                ObjectNode request = MAPPER.createObjectNode().put("AutoScalingGroupName", group)
+                        .put("LifecycleHookName", spec.name()).put("RoleARN", spec.roleArn())
+                        .put("NotificationTargetARN", spec.notificationTargetArn());
+                ctx.requireUpdateCall(r, "autoscaling:PutLifecycleHook", request);
+                if (hook == null) {
+                    ctx.undoneBy(r, "autoscaling:DeleteLifecycleHook", request);
+                }
+            }
+        }
+    }
+
+    /** Whether {@code hook} is another one once {@code spec} is put, which leaves what it does not name. */
+    private static boolean changes(LifecycleHookSpec spec, LifecycleHook hook) {
+        return differs(spec.transition(), hook.getLifecycleTransition())
+                || differs(spec.heartbeatTimeout(), hook.getHeartbeatTimeout())
+                || differs(spec.defaultResult(), hook.getDefaultResult())
+                || differs(spec.notificationMetadata(), hook.getNotificationMetadata())
+                || differs(spec.notificationTargetArn(), hook.getNotificationTargetArn())
+                || differs(spec.roleArn(), hook.getRoleArn());
+    }
+
+    private static boolean differs(Object named, Object held) {
+        return named != null && !named.equals(held);
+    }
+
+    private static List<String> identifiers(List<TrafficSourceIdentifier> sources) {
+        return sources.stream().map(TrafficSourceIdentifier::identifier).toList();
     }
 
     private static List<String> priorList(JsonNode priorProps, String name, ProvisionContext ctx) {

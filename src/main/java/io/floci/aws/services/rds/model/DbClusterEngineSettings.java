@@ -7,9 +7,9 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The storage, network, lifecycle and backtrack members of a CreateDBCluster or ModifyDBCluster
- * request that a cluster stores and returns as given. A null member is one the request left out: it
- * is stored as left out on create and unchanged on modify.
+ * The storage, network, lifecycle, backtrack and write forwarding members of a CreateDBCluster or
+ * ModifyDBCluster request that a cluster stores and returns as given. A null member is one the request
+ * left out: it is stored as left out on create and unchanged on modify.
  */
 @RegisterForReflection
 public record DbClusterEngineSettings(String storageType,
@@ -19,7 +19,9 @@ public record DbClusterEngineSettings(String storageType,
                                       Long backtrackWindow,
                                       Integer allocatedStorage,
                                       Integer iops,
-                                      String dbClusterInstanceClass) {
+                                      String dbClusterInstanceClass,
+                                      Boolean localWriteForwarding,
+                                      Boolean globalWriteForwarding) {
 
     public static final DbClusterEngineSettings NONE =
             new DbClusterEngineSettings(null, null, null, null, null, null, null, null);
@@ -32,6 +34,19 @@ public record DbClusterEngineSettings(String storageType,
     private static final Set<String> NETWORK_TYPES = Set.of("IPV4", "DUAL");
     private static final Set<String> BACKTRACK_ENGINES = Set.of("aurora", "aurora-mysql");
 
+    /** Settings that say nothing about write forwarding. */
+    public DbClusterEngineSettings(String storageType, String networkType, String engineLifecycleSupport,
+                                   Boolean autoMinorVersionUpgrade, Long backtrackWindow, Integer allocatedStorage,
+                                   Integer iops, String dbClusterInstanceClass) {
+        this(storageType, networkType, engineLifecycleSupport, autoMinorVersionUpgrade, backtrackWindow,
+                allocatedStorage, iops, dbClusterInstanceClass, null, null);
+    }
+
+    public DbClusterEngineSettings withLocalWriteForwarding(Boolean forwarding) {
+        return new DbClusterEngineSettings(storageType, networkType, engineLifecycleSupport, autoMinorVersionUpgrade,
+                backtrackWindow, allocatedStorage, iops, dbClusterInstanceClass, forwarding, globalWriteForwarding);
+    }
+
     public boolean isEmpty() {
         return this.equals(NONE);
     }
@@ -40,7 +55,8 @@ public record DbClusterEngineSettings(String storageType,
      * The checks the members get for a cluster of {@code engine}, before any is stored: the storage
      * type is one of the engine family's (Aurora's two, or a Multi-AZ DB cluster's three), the
      * network type and the engine lifecycle support are among their values, the backtrack window is
-     * within 0 to 72 hours in seconds and only Aurora MySQL takes one, and the sizes are positive.
+     * within 0 to 72 hours in seconds and only Aurora MySQL takes one, only Aurora forwards writes, and
+     * the sizes are positive.
      */
     public void validate(String engine) {
         if (storageType != null) {
@@ -67,6 +83,8 @@ public record DbClusterEngineSettings(String storageType,
                         "Backtrack is not supported for engine " + engine + ".", 400);
             }
         }
+        requireAurora("EnableLocalWriteForwarding", localWriteForwarding, engine);
+        requireAurora("EnableGlobalWriteForwarding", globalWriteForwarding, engine);
         requirePositive("AllocatedStorage", allocatedStorage);
         requirePositive("Iops", iops);
     }
@@ -97,10 +115,23 @@ public record DbClusterEngineSettings(String storageType,
         if (dbClusterInstanceClass != null) {
             cluster.setDbClusterInstanceClass(dbClusterInstanceClass);
         }
+        if (localWriteForwarding != null) {
+            cluster.setLocalWriteForwarding(localWriteForwarding);
+        }
+        if (globalWriteForwarding != null) {
+            cluster.setGlobalWriteForwarding(globalWriteForwarding);
+        }
     }
 
     private static boolean isAurora(String engine) {
         return engine != null && engine.startsWith("aurora");
+    }
+
+    private static void requireAurora(String name, Boolean value, String engine) {
+        if (Boolean.TRUE.equals(value) && engine != null && !isAurora(engine)) {
+            throw new AwsException("InvalidParameterCombination",
+                    name + " is not supported for engine " + engine + ".", 400);
+        }
     }
 
     private static void requirePositive(String name, Integer value) {

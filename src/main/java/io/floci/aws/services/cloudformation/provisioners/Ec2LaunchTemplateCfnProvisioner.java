@@ -95,10 +95,12 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             // Only the keys the last deployment wrote are the stack's to remove.
             Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
             String tagSnapshot = tagSnapshot(region, previousId, owned, desiredTags, priorTagKeys);
-            lt = ec2Service.createLaunchTemplateVersion(region, previousId, null, null, data, versionDescription);
-            LaunchTemplateSnapshot snapshot = new LaunchTemplateSnapshot(
-                    region, lt.getLaunchTemplateId(), lt.getLatestVersionNumber(), priorLatest, priorDefault,
-                    tagSnapshot);
+            // The tags belong to no version, so a change of them alone makes none.
+            boolean leavesVersions = ctx.changesTagsAlone(r);
+            lt = leavesVersions ? existing
+                    : ec2Service.createLaunchTemplateVersion(region, previousId, null, null, data, versionDescription);
+            LaunchTemplateSnapshot snapshot = new LaunchTemplateSnapshot(region, lt.getLaunchTemplateId(),
+                    leavesVersions ? null : lt.getLatestVersionNumber(), priorLatest, priorDefault, tagSnapshot);
             try {
                 r.getAttributes().put(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             } catch (JacksonException e) {

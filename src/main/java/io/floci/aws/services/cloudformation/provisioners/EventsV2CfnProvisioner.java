@@ -123,36 +123,38 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
-        if (ctx.changesTagsAlone(r)) {
-            reconcileTags(ctx.priorPhysicalId(), prior.get().getTags(), request, ctx.region());
+        Map<String, String> tags = takeTags(request, prior.get().getTags());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreUpdatedPrior(r), () -> {
+            if (!ctx.changesTagsAlone(r)) {
+                service.replaceEventBusSettings(ctx.priorPhysicalId(), request, ctx.region(), checks);
+            }
+            MovedTags.move(r, tags, ctx, ctx.priorPhysicalId(), this::tagCalls);
             publishBusAttributes(r, service.findEventBus(ctx.priorPhysicalId(), ctx.region()).orElseThrow());
-            return;
-        }
-        keepTags(r, prior.get().getTags(), request, ctx);
-        publishBusAttributes(r, service.replaceEventBusSettings(ctx.priorPhysicalId(), request, ctx.region(), checks));
-    }
-
-    /** Gives the resource the request's tags, for an update that changes nothing else and so writes no setting. */
-    private void reconcileTags(String arn, Map<String, String> current, ObjectNode request, String region) {
-        Map<String, String> desired = new LinkedHashMap<>();
-        request.path("Tags").properties().forEach(tag -> desired.put(tag.getKey(), tag.getValue().stringValue(null)));
-        CfnRollback.reconcileTags(current, current.keySet(), desired, dropped -> {
-            ObjectNode untag = MAPPER.createObjectNode().put("ResourceArn", arn);
-            dropped.forEach(untag.putArray("TagKeys")::add);
-            service.untagResource(untag, region);
-        }, changed -> {
-            ObjectNode tag = MAPPER.createObjectNode().put("ResourceArn", arn);
-            changed.forEach(tag.putObject("Tags")::put);
-            service.tagResource(tag, region);
         });
     }
 
-    /** Leaves the tags as the resource has them where the update does not change them. */
-    private static void keepTags(StackResource r, Map<String, String> current, ObjectNode request,
-                                 ProvisionContext ctx) {
-        if (ctx.leavesTags(r)) {
-            current.forEach(request.putObject("Tags")::put);
-        }
+    /**
+     * The tags of {@code request}, which then has those of the resource: the settings are written whole, and the tags
+     * have actions of their own.
+     */
+    private static Map<String, String> takeTags(ObjectNode request, Map<String, String> held) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        request.path("Tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().stringValue(null)));
+        held.forEach(request.putObject("Tags")::put);
+        return tags;
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> service.findSubscriber(arn, region).map(SubscriberV2::getTags)
+                .or(() -> service.findEventBus(arn, region).map(EventBusV2::getTags)).orElse(Map.of()), dropped -> {
+            ObjectNode untag = MAPPER.createObjectNode().put("ResourceArn", arn);
+            dropped.forEach(untag.putArray("TagKeys")::add);
+            service.untagResource(untag, region);
+        }, given -> {
+            ObjectNode tag = MAPPER.createObjectNode().put("ResourceArn", arn);
+            given.forEach(tag.putObject("Tags")::put);
+            service.tagResource(tag, region);
+        });
     }
 
     /**
@@ -187,17 +189,17 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
         SubscriberV2 subscriber;
         EventBusV2KeyAuthorizer.Checks checks = busKeys.by(operationCaller.caller(ctx.region()));
         if (prior.isPresent() && sameIdentity(prior.get(), request)) {
-            if (ctx.changesTagsAlone(r)) {
+            if (ctx.writes(r.getResourceType(), props)) {
                 r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
-                reconcileTags(ctx.priorPhysicalId(), prior.get().getTags(), request, ctx.region());
-                subscriber = service.findSubscriber(ctx.priorPhysicalId(), ctx.region()).orElseThrow();
-            } else if (ctx.writes(r.getResourceType(), props)) {
-                r.getAttributes().put(UPDATED_PRIOR_ATTR, writeSnapshot(prior.get()));
-                keepTags(r, prior.get().getTags(), request, ctx);
-                subscriber = service.replaceSubscriberSettings(ctx.priorPhysicalId(), request, ctx.region(), checks);
-            } else {
-                subscriber = prior.get();
+                Map<String, String> tags = takeTags(request, prior.get().getTags());
+                CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreUpdatedPrior(r), () -> {
+                    if (!ctx.changesTagsAlone(r)) {
+                        service.replaceSubscriberSettings(ctx.priorPhysicalId(), request, ctx.region(), checks);
+                    }
+                    MovedTags.move(r, tags, ctx, ctx.priorPhysicalId(), this::tagCalls);
+                });
             }
+            subscriber = service.findSubscriber(ctx.priorPhysicalId(), ctx.region()).orElseThrow();
         } else {
             ctx.requireCreate(r, props, prior.isPresent());
             request.remove("ResumePosition");
@@ -393,6 +395,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
             restoreDeletedPrior(resource);
         } else if (resource.getAttributes().containsKey(UPDATED_PRIOR_ATTR)) {
             restoreUpdatedPrior(resource);
+            MovedTags.restore(resource, this::tagCalls);
         }
         return true;
     }

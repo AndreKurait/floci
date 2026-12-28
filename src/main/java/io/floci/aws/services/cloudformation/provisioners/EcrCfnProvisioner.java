@@ -16,7 +16,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -124,9 +123,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         }
         putOrDeleteLifecyclePolicy(name, CfnRollback.snapshotText(snapshot, "lifecyclePolicy"), true, region);
         putOrDeleteRepositoryPolicy(name, CfnRollback.snapshotText(snapshot, "repositoryPolicy"), true, region);
-        CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot),
-                keys -> ecrService.untagResource(name, null, keys, region),
-                tags -> ecrService.tagResource(name, null, tags, region));
+        MovedTags.restore(resource, this::tagCalls);
         String mutability = snapshot.path("mutability").asText();
         // An update taken before the filters were snapshotted under "filters" kept them under "exclusionFilters".
         JsonNode stored = snapshot.has("filters") ? snapshot.get("filters") : snapshot.path("exclusionFilters");
@@ -263,19 +260,16 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The update path for the repository this resource already owns. Tags are driven to the
-     * template's desired state (TagResource alone leaves unspecified tags in place, so dropped
-     * keys are untagged first), and so is ImageTagMutability: a template that no longer declares
-     * it means the MUTABLE default the API applies when the parameter is omitted, not "keep the
-     * previous value". {@code scanOnPush} is applied when it is not null: the caller passes false for
-     * a scanning configuration the update drops, and null for one nobody declared, which leaves the
-     * stored setting intact.
+     * The update path for the repository this resource already owns. ImageTagMutability is driven to the
+     * template's desired state: a template that no longer declares it means the MUTABLE default the API applies
+     * when the parameter is omitted, not "keep the previous value". {@code scanOnPush} is applied when it is not
+     * null: the caller passes false for a scanning configuration the update drops, and null for one nobody
+     * declared, which leaves the stored setting intact.
      */
     private Repository reconcileExisting(StackResource r, JsonNode props, String repoName, String mutability,
                                          List<ExclusionFilter> filters, Boolean scanOnPush,
                                          Map<String, String> tags, ProvisionContext ctx) {
         String region = ctx.region();
-        Map<String, String> currentTags = ecrService.listTagsForResource(repoName, null, region);
         Repository current = ecrService.describeRepositories(List.of(repoName), null, region).getFirst();
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", region);
@@ -287,19 +281,8 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("lifecyclePolicy", current.getLifecyclePolicyText());
         snapshot.put("repositoryPolicy", current.getRepositoryPolicyText());
         snapshot.put("emptyOnDelete", Boolean.parseBoolean(r.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)));
-        Set<String> touchedKeys = new HashSet<>(currentTags.keySet());
-        touchedKeys.addAll(tags.keySet());
-        CfnRollback.putTagSnapshot(snapshot, r, ctx, touchedKeys, currentTags);
         r.getAttributes().put(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-        if (!ctx.leaves(REPOSITORY, props, "Tags")) {
-            List<String> stale = ProvisionContext.staleTagKeys(currentTags, tags);
-            if (!stale.isEmpty()) {
-                ecrService.untagResource(repoName, null, stale, region);
-            }
-            if (!tags.isEmpty()) {
-                ecrService.tagResource(repoName, null, tags, region);
-            }
-        }
+        MovedTags.moveAll(r, tags, ctx, repoName, this::tagCalls);
         Repository repo = current;
         if (!ctx.leaves(REPOSITORY, props, "ImageTagMutability")
                 || !ctx.leaves(REPOSITORY, props, "ImageTagMutabilityExclusionFilters")) {
@@ -310,6 +293,12 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
             repo = ecrService.putImageScanningConfiguration(repoName, null, scanOnPush, region);
         }
         return repo;
+    }
+
+    private MovedTags.Calls tagCalls(String repoName, String region) {
+        return new MovedTags.Calls(() -> ecrService.listTagsForResource(repoName, null, region),
+                keys -> ecrService.untagResource(repoName, null, keys, region),
+                tags -> ecrService.tagResource(repoName, null, tags, region));
     }
 
     private static List<ExclusionFilter> exclusionFilters(JsonNode props, ProvisionContext ctx) {

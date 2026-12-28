@@ -330,7 +330,9 @@ class EfsCfnProvisionerTest {
         fs.getTags().add(old);
         stubExisting(fs);
 
-        provisioner.provision(resource(), props(), ctx(FS_ID, null));
+        StackResource r = resource();
+        TagFixtures.gave(r, "old");
+        provisioner.provision(r, props(), ctx(FS_ID, null));
 
         verify(efs).untagResource(REGION, FS_ID, List.of("old"));
     }
@@ -715,7 +717,7 @@ class EfsCfnProvisionerTest {
     }
 
     @Test
-    void accessPointUpdateRemovesATagAddedOutsideTheStack() throws Exception {
+    void accessPointUpdateLeavesATagAddedOutsideTheStack() throws Exception {
         AccessPointDescription prior = accessPoint(AP_ID);
         Tag outside = new Tag();
         outside.setKey("added-by-hand");
@@ -727,7 +729,7 @@ class EfsCfnProvisionerTest {
 
         provisioner.provision(resource("AWS::EFS::AccessPoint", "Ap"), props, ctx(AP_ID, null));
 
-        verify(efs).untagResource(REGION, AP_ID, List.of("added-by-hand"));
+        verify(efs, never()).untagResource(any(), any(), any());
     }
 
     @Test

@@ -54,6 +54,8 @@ io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	APP	prefix	app/
 io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	APP	stem	app
 io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	ENVIRONMENT	prefix	/environment/
 io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	ENVIRONMENT	stem	/environment
+io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	DEPLOYMENT	prefix	/deployment/
+io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	DEPLOYMENT	stem	/deployment
 io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderResourceType	APP	prefix	app/
 io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderResourceType	APP	stem	app
 io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderResourceType	ENVIRONMENT	prefix	/environment/

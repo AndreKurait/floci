@@ -211,8 +211,16 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the Cognito update snapshot for "
                     + resource.getLogicalId(), e);
         }
+        if (USER_POOL.equals(resource.getResourceType())) {
+            MovedTags.restore(resource, this::tagCalls);
+        }
         resource.getAttributes().remove(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR);
         return true;
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> cognitoService.listTagsForResource(arn),
+                keys -> cognitoService.untagResource(arn, keys), tags -> cognitoService.tagResource(arn, tags));
     }
 
     private static void snapshot(StackResource r, Object settings) {
@@ -253,11 +261,9 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             Object mode = req.get("MfaConfiguration");
             if (ctx.leavesAllBut(USER_POOL, props, POOL_NOT_UPDATED)) {
                 // The tags and the factors have actions of their own, so the settings stay as they are.
-                req.keySet().retainAll(Set.of("UserPoolId", "UserPoolTags"));
+                req.keySet().retainAll(Set.of("UserPoolId"));
             }
-            if (left.test("UserPoolTags")) {
-                req.remove("UserPoolTags");
-            }
+            req.remove("UserPoolTags");
             if (enabledMfasManaged) {
                 req.remove("MfaConfiguration");
                 // Required MFA goes out together with its factors in applyEnabledMfas, so the pool never pairs
@@ -281,8 +287,8 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("ProviderName", AwsEndpoints.host("cognito-idp", ctx.region()) + "/" + pool.getId());
         r.getAttributes().put("ProviderURL", cognitoService.getIssuer(pool.getId()));
         boolean keepsFactors = enabledMfasManaged && !setsMfas && !POOL_SMS.stream().allMatch(left);
-        if (setsMfas || keepsFactors) {
-            // The pool is already created or updated here, so a refused MFA configuration has to
+        if (setsMfas || keepsFactors || ctx.isUpdate()) {
+            // The pool is already created or updated here, so a refused MFA configuration or tag has to
             // undo that: a new pool is deleted, an updated one gets its snapshot back.
             String poolId = pool.getId();
             CfnRollback.guarded(r, ctx, !ctx.isUpdate(),
@@ -291,8 +297,11 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     () -> {
                         if (keepsFactors) {
                             giveSmsFactorItsSender(pool);
-                        } else {
+                        } else if (setsMfas) {
                             applyEnabledMfas(poolId, props, ctx);
+                        }
+                        if (ctx.isUpdate()) {
+                            MovedTags.move(r, tags == null ? Map.of() : tags, ctx, pool.getArn(), this::tagCalls);
                         }
                     });
         }
@@ -309,8 +318,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 "AdminCreateUserConfig", fresh.getAdminCreateUserConfig(),
                 "AutoVerifiedAttributes", fresh.getAutoVerifiedAttributes(),
                 "LambdaConfig", fresh.getLambdaConfig(),
-                "Policies", fresh.getPolicies(),
-                "UserPoolTags", fresh.getUserPoolTags());
+                "Policies", fresh.getPolicies());
         defaults.forEach((name, value) -> {
             if (ctx.previouslyDeclared(name)) {
                 req.putIfAbsent(name, value);
@@ -401,8 +409,8 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> refreshTokenRotation = resolveMapOrNull(props, "RefreshTokenRotation", ctx);
         Boolean enableTokenRevocation = parseBooleanOrNull(ctx.resolveOptional(props, "EnableTokenRevocation"));
         Integer authSessionValidity = parseInteger(props, "AuthSessionValidity", ctx);
-        Boolean enablePropagateAdditionalUserContextData =
-                parseBooleanOrNull(ctx.resolveOptional(props, "EnablePropagateAdditionalUserContextData"));
+        Boolean propagateUserContext = parseBooleanOrNull(
+                ctx.resolveOptional(props, "EnablePropagateAdditionalUserContextData"));
 
         // UserPoolId and GenerateSecret are createOnly in the schema: a change to either replaces
         // the client, as on AWS, and the service's own update would refuse the pool move anyway,
@@ -424,8 +432,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     identityProviders, tokenValidityUnits, writeAttributes,
-                    refreshTokenRotation, enableTokenRevocation, authSessionValidity,
-                    enablePropagateAdditionalUserContextData);
+                    refreshTokenRotation, enableTokenRevocation, authSessionValidity, propagateUserContext);
         } else {
             ctx.requireCreate(r, props, prior != null);
             Supplier<UserPoolClient> create = () -> cognitoService.createUserPoolClient(
@@ -434,8 +441,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                     defaultRedirectURI, explicitAuthFlows, accessTokenValidity, idTokenValidity,
                     logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes,
-                    refreshTokenRotation, enableTokenRevocation, authSessionValidity,
-                    enablePropagateAdditionalUserContextData);
+                    refreshTokenRotation, enableTokenRevocation, authSessionValidity, propagateUserContext);
             // AWS client ids are random, so a create never collides with an existing client. Under
             // Floci's floci:override-cognito-client-id tag the id follows the name, and the store
             // would overwrite whichever client already holds it, the one being replaced or any

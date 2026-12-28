@@ -492,11 +492,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         boolean throughputPending = false;
         String importArn = null;
         boolean own = ctx.reusesPriorEntity(tableName);
-        // An update of an imported table finds it here: ImportTable is not asked again whether the table exists.
-        TableDefinition table = own && declares(importSource) ? describeOrNull(scope, tableName) : null;
+        // An update finds its table here. CreateTable is not asked whether it exists: it checks the keys first, and a
+        // table made before Floci checked their order may have them in another one.
+        TableDefinition table = own ? describeOrNull(scope, tableName) : null;
         boolean created = false;
         boolean asksForReplicas = globalTable && access.enforces();
-        TableDefinition standing = own && asksForReplicas ? describeOrNull(scope, tableName) : null;
+        TableDefinition standing = asksForReplicas ? table : null;
         if (standing != null) {
             requireReplicaChanges(r, standing, regions, ctx);
         }
@@ -510,7 +511,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         if (table == null) {
-            if (ctx.isUpdate() && describeOrNull(scope, tableName) == null) {
+            if (ctx.isUpdate() && (own || describeOrNull(scope, tableName) == null)) {
                 ctx.requireCreate(r, props, !own && describeOrNull(scope, ctx.priorPhysicalId()) != null);
             }
             try {
@@ -542,10 +543,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 if (!"ResourceInUseException".equals(e.getErrorCode())) {
                     throw e;
                 }
-                if (!own) {
-                    throw CfnExceptions.alreadyExists(r.getResourceType(), tableName);
-                }
-                table = dynamoDb.tables().describeTable(scope, tableName);
+                throw CfnExceptions.alreadyExists(r.getResourceType(), tableName);
             }
         }
 
@@ -613,7 +611,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
                         : null;
-                snapshotBeforeUpdate(r, scope, tableName, table, currentTags, currentTtl, currentPitr, kinesisManaged,
+                snapshotBeforeUpdate(r, scope, tableName, table, currentTtl, currentPitr, kinesisManaged,
                         policyApplies, priorPolicy, streamPolicyManaged ? streamPolicySnapshot(r, scope, table) : null,
                         scaled == null ? null : capacityScaling.snapshot(tableName, scaled, region));
                 if (asksForReplicas) {
@@ -624,9 +622,15 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            if (!left.test("Tags")) {
-                reconcileTags(scope, table.getTableArn(), currentTags,
-                        parseCfnTags(props != null ? props.get("Tags") : null, engine));
+            Map<String, String> tags = parseCfnTags(props != null ? props.get("Tags") : null, engine);
+            if (!inPlaceUpdate) {
+                MovedTags.Calls calls = tagCalls(table.getTableArn(), region);
+                CfnRollback.reconcileTags(currentTags, currentTags.keySet(), tags, calls.untag(), calls.tag());
+                if (ctx.isUpdate()) {
+                    MovedTags.record(r, tags);
+                }
+            } else if (!left.test("Tags")) {
+                MovedTags.move(r, tags, MovedTags.owned(r, "Tags", ctx), ctx, table.getTableArn(), this::tagCalls);
             }
             // A new table gets its replicas once it is there, so what a policy says of its tags counts.
             if (asksForReplicas && standing == null) {
@@ -835,8 +839,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 .equals(members(props, "KeySchema", "AttributeName", resolve))) {
             changed.add("KeySchema");
         }
-        if (!members(prior, "LocalSecondaryIndexes", "IndexName", resolvePrior)
-                .equals(members(props, "LocalSecondaryIndexes", "IndexName", resolve))) {
+        if (!localIndexes(prior, resolvePrior).equals(localIndexes(props, resolve))) {
             changed.add("LocalSecondaryIndexes");
         }
         Map<JsonNode, JsonNode> types = members(props, ATTRIBUTE_DEFINITIONS, "AttributeName", resolve);
@@ -846,6 +849,24 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         });
         return changed;
+    }
+
+    /**
+     * The local secondary indexes by their name, each with its keys by theirs: the order of a table's or an index's
+     * HASH and RANGE key says nothing, so putting them in order is no reason to make the table anew.
+     */
+    private static Map<JsonNode, List<Object>> localIndexes(JsonNode props, UnaryOperator<JsonNode> resolve) {
+        Map<JsonNode, List<Object>> indexes = new HashMap<>();
+        members(props, "LocalSecondaryIndexes", "IndexName", resolve).forEach((name, index) -> {
+            Map<String, JsonNode> rest = new HashMap<>();
+            index.properties().forEach(member -> rest.put(member.getKey(), member.getValue()));
+            Map<JsonNode, JsonNode> keys = members(index, "KeySchema", "AttributeName", UnaryOperator.identity());
+            if (!keys.isEmpty()) {
+                rest.remove("KeySchema");
+            }
+            indexes.put(name, List.of(rest, keys));
+        });
+        return indexes;
     }
 
     /** The members of a list property by their name, resolved as far as {@code resolve} does. */
@@ -1055,15 +1076,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileTags(Scope scope, String tableArn, Map<String, String> current,
-                               Map<String, String> desired) {
-        List<String> staleTags = ProvisionContext.staleTagKeys(current, desired);
-        if (!staleTags.isEmpty()) {
-            dynamoDb.tables().untagResource(scope, tableArn, staleTags);
-        }
-        if (!desired.isEmpty()) {
-            dynamoDb.tables().tagResource(scope, tableArn, desired);
-        }
+    private MovedTags.Calls tagCalls(String tableArn, String region) {
+        Scope scope = new Scope(AwsArnUtils.parse(tableArn).accountId(), region);
+        return new MovedTags.Calls(() -> dynamoDb.tables().listTagsOfResource(scope, tableArn),
+                keys -> dynamoDb.tables().untagResource(scope, tableArn, keys),
+                tags -> dynamoDb.tables().tagResource(scope, tableArn, tags));
     }
 
     /**
@@ -1547,7 +1564,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps the tags, stream setting, TTL setting, recovery setting, active Kinesis streaming
+     * Keeps the stream setting, TTL setting, recovery setting, active Kinesis streaming
      * destinations, deletion protection, indexes, billing mode, encryption and capacity a table or
      * global table has before an in-place update changes them, plus the replica regions and scaled
      * capacities of a global table, with the account and region that address it, its resource policy
@@ -1555,7 +1572,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * {@link #rollbackUpdate} can put them back. Warm throughput is not kept, as it cannot be lowered.
      */
     private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, TableDefinition table,
-                                             Map<String, String> tags, TimeToLive ttl, PointInTimeRecovery pitr,
+                                             TimeToLive ttl, PointInTimeRecovery pitr,
                                              boolean kinesisManaged,
                                              boolean policyApplies, String resourcePolicy,
                                              ObjectNode streamPolicy, ArrayNode scaling) {
@@ -1563,8 +1580,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("accountId", scope.accountId());
         snapshot.put("region", scope.region());
         snapshot.put("tableName", tableName);
-        ObjectNode tagsNode = snapshot.putObject("tags");
-        tags.forEach(tagsNode::put);
         snapshot.put("streamEnabled", table.isStreamEnabled());
         snapshot.put("streamViewType", table.getStreamViewType());
         snapshot.put("streamArn", table.getStreamArn());
@@ -1683,10 +1698,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         String tableName = JsonNodes.asText(snapshot.path("tableName"));
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
 
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileTags(scope, table.getTableArn(),
-                dynamoDb.tables().listTagsOfResource(scope, table.getTableArn()), tags);
+        MovedTags.restore(resource, this::tagCalls);
 
         if (snapshot.has("shape")) {
             table = tableShape.moveTo(scope, tableName, table, DynamoDbCfnTableShape.fromSnapshot(snapshot.get("shape")),
@@ -1886,8 +1898,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         });
         if (standing != null && !ctx.leaves(TABLE, props, "Tags")) {
             String home = standing.getTableArn();
-            Map<String, String> current = dynamoDb.tables().listTagsOfResource(scope, home);
             Map<String, String> desired = parseCfnTags(props != null ? props.get("Tags") : null, ctx.engine());
+            Map<String, String> current = MovedTags.touched(dynamoDb.tables().listTagsOfResource(scope, home),
+                    MovedTags.owned(r, "Tags", ctx), desired);
             tagRequests(home, current, desired).forEach((operation, body) -> ctx.requireUpdateCall(r, operation, body));
             tagRequests(home, desired, current).forEach((operation, body) -> ctx.undoneBy(r, operation, body));
         }

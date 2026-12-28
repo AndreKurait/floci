@@ -119,7 +119,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `StopDBCluster` | Stop a cluster and its member instances |
 | `StartDBCluster` | Start a stopped cluster and its members |
 | `RebootDBCluster` | Restart a cluster's database and its members' proxies |
-| `CreateDBInstanceReadReplica` | Create a read replica of a PostgreSQL, MySQL or MariaDB instance, initialised from a copy of the source; see [Read replicas](#read-replicas) |
+| `CreateDBInstanceReadReplica` | Create a read replica of a PostgreSQL, MySQL or MariaDB instance or Multi-AZ DB cluster, initialised from a copy of the source; see [Read replicas](#read-replicas) |
 | `PromoteReadReplica` | Detach a read replica into a standalone instance and turn automated backups on |
 | `SwitchoverReadReplica` | Refused with `InvalidDBInstanceState`: AWS supports switchover only for Oracle and SQL Server replicas, neither of which is emulated |
 | `PromoteReadReplicaDBCluster` | Refused with `InvalidDBClusterStateFault`: no cluster is created as a replica of an instance |
@@ -272,16 +272,16 @@ A CloudFormation update that drops `VpcSecurityGroupIds` the previous template d
 cluster back on its VPC's default security group, as AWS does; groups the stack never declared are left
 alone. Of the other cluster settings, `BackupRetentionPeriod` goes to `1` with every change of a setting while the
 template leaves it out, one set outside the stack included. An update that drops `EnableCloudwatchLogsExports` turns
-off the log types the previous template named, and one that drops `ManageMasterUserPassword` ends the management of
-the password. A setting that the template leaves out otherwise keeps its stored value,
+off the log types the previous template named, one that drops an `EnableLocalWriteForwarding` of `true` turns that off,
+and one that drops `ManageMasterUserPassword` ends the management of the password. A setting that the template leaves out otherwise keeps its stored value,
 `EnableIAMDatabaseAuthentication`, `DeletionProtection` and the two windows among them. An update sends
-`EnableIAMDatabaseAuthentication`, `MasterUserPassword`, the two windows, `ServerlessV2ScalingConfiguration` and
-`VpcSecurityGroupIds` only when the template changes them, so one changed outside the stack stays until then, also when
+`EnableIAMDatabaseAuthentication`, `EnableLocalWriteForwarding`, `MasterUserAuthenticationType`,
+`MasterUserPassword`, the two windows, `ServerlessV2ScalingConfiguration` and `VpcSecurityGroupIds` only when the template changes them, so one changed outside the stack stays until then, also when
 the update fails and rolls back. The other settings that Floci changes in an update are sent every time when the
 template declares them, and go back to its value. `Port` and `EngineVersion` count for a create alone.
 When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
-left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had, and
-`ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
+left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had,
+`EnableLocalWriteForwarding` goes off again, and `ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
 Every other keeps the failed update's value, IAM database authentication and a master password among them.
 When a value in the previous template can't be read any more, such as a deleted Systems Manager parameter's, and the
 stack [has not kept it](cloudformation.md#kept-parameter-values), a setting it stands for goes back to what the cluster
@@ -392,6 +392,10 @@ enable and disable deltas; omitted fields preserve their values, including an ex
 false snapshot-copy flag. Create, modify and describe return the stored settings.
 `RestoreDBClusterFromSnapshot` and `RestoreDBClusterToPointInTime` also set `DeletionProtection`
 on the new cluster, defaulting to false.
+
+`EnableLocalWriteForwarding` is for Aurora clusters, which report `LocalWriteForwardingStatus` as `enabled` or
+`disabled`, and as `requested` while they are a secondary cluster of a global cluster. The readers of a Floci cluster
+take writes either way, since they share the writer's database.
 
 Aurora member instances retain `PromotionTier` from create and modify, defaulting
 to 1 and accepting 0 through 15. Both the instance response and the cluster member
@@ -932,6 +936,23 @@ than applying the [AWS restore default](https://docs.aws.amazon.com/AmazonRDS/la
 Floci does not enforce every engine-specific storage allocation, IOPS range or ratio, or regional
 storage-type availability. Magnetic `standard` storage is refused.
 
+### Settings of some engines
+
+| Setting | What Floci does with it |
+|---|---|
+| `DedicatedLogVolume` | Stored and described. It needs `io1` or `io2` storage and a [version that has it](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIOPS.dlv.html) of MariaDB, MySQL or PostgreSQL. Snapshots, read replicas and restores have the value of their source unless the request gives one, and a copy with other storage has none. The transaction log stays on the container's one volume |
+| `CharacterSetName` | The server collation of a SQL Server instance, applied when its container is first started. Without one it is `SQL_Latin1_General_CP1_CI_AS`. Other engines ignore it |
+| `Timezone` | The time zone of a SQL Server instance by its Windows name, applied to its container. Other engines refuse it |
+| `ProcessorFeatures`, `UseDefaultProcessorFeatures` | Checked for the class, stored and described for SQL Server Standard, Enterprise and Web. The container's processors stay as they are. An instance with features of its own changes its class only with one of the two |
+| `AdditionalStorageVolumes` | Up to three volumes of SQL Server Standard or Enterprise, `rdsdbdata2` to `rdsdbdata4`, of 20 to 65536 GiB of gp3 or io2. A modify adds, changes or (`SetForDelete`) deletes one. They are described and not mounted in the container |
+
+The collations, time zones and processor features are those of the
+[RDS user guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_SQLServer.html), and
+`DescribeDBEngineVersions` lists the first two with `ListSupportedCharacterSets` and `ListSupportedTimezones`. What an
+engine, version or class does not take is refused with `InvalidParameterCombination`, a value nobody has with
+`InvalidParameterValue`, before the instance is created or changed. A volume given no size gets 20 GiB, and one given no
+type gp3. AWS documents neither of the two, nor the wording of these refusals.
+
 ### Storage autoscaling threshold changes
 
 For standalone instances with instance-owned storage, `ModifyDBInstance` checks an explicit
@@ -1129,6 +1150,13 @@ and a `StatusInfos` entry of type `read replication`, the source lists it under
 it is the ARN. A `DBSubnetGroupName` with a source given by plain identifier is refused with
 `DBSubnetGroupNotAllowedFault`, as on AWS.
 
+`SourceDBClusterIdentifier` makes the replica from a Multi-AZ DB cluster of the same region, one of engine
+`postgres`, `mysql` or `mariadb`, by identifier or ARN. It takes `DBClusterInstanceClass`, storage and the rest from
+the cluster, but the default parameter group, and a `DBSubnetGroupName` may be given. The replica carries
+`ReadReplicaSourceDBClusterIdentifier` and the cluster lists it under `ReadReplicaIdentifiers`. An Aurora cluster is
+refused with `InvalidParameterValue`, and one that isn't available or has no automated backups with
+`InvalidDBClusterStateFault`.
+
 The replica's database is initialised from a dump of the source taken when the replica is
 created, the same mechanism `CreateDBSnapshot` and `RestoreDBInstanceFromDBSnapshot` use, so it
 holds the source's data as of that moment. Writes made to the source afterwards are not streamed to
@@ -1139,7 +1167,7 @@ off (`BackupRetentionPeriod` 0) is refused with the same error AWS uses.
 `PromoteReadReplica` clears the link on both ends, sets the requested `BackupRetentionPeriod`
 (one day when omitted) and `PreferredBackupWindow`, and reboots the instance as AWS does, so open
 connections drop while the container, endpoint and data stay. Deleting a source promotes its
-same-region replicas; a cross-region replica keeps its link with the replication status
+same-region replicas, a cluster's too; a cross-region replica keeps its link with the replication status
 `terminated` until it is promoted or deleted, which is what AWS does for PostgreSQL. Deleting a
 replica drops it from its source's list.
 
@@ -1663,6 +1691,11 @@ replica is, so only `aurora-postgresql` primaries accept secondaries; writes aft
 streamed. `DescribeGlobalClusters` reports every member with `IsWriter` and, on the primary, the
 secondaries under `Readers`; `DescribeDBClusters` reports `GlobalClusterIdentifier` on members.
 
+`EnableGlobalWriteForwarding` is for members of a global cluster and refused for any other with
+`InvalidParameterCombination`. A secondary reports `GlobalWriteForwardingStatus`, here and among the global cluster's
+members, as `enabled` or `disabled`, and a primary keeps the setting until it is a secondary. A write to a secondary
+stays in that secondary's database, since the members don't replicate.
+
 `SwitchoverGlobalCluster`, and `FailoverGlobalCluster` with or without `AllowDataLoss`, promote
 the named secondary and demote the current primary to a secondary, the topology AWS keeps for a
 switchover and restores after a managed failover once the old primary region is healthy again.
@@ -1859,6 +1892,21 @@ passwords. These database-role checks apply independently of Floci's IAM policy
 enforcement setting. Disabling IAM database authentication restores ordinary
 password authentication for new connections. Password attempts refused because of that membership report
 `PAM authentication failed` with SQLSTATE `28000`.
+
+`MasterUserAuthenticationType` of `CreateDBInstance`, `CreateDBCluster`, `ModifyDBInstance` and `ModifyDBCluster` says
+how the master user signs in. `iam-db-auth` makes the master user a member of `rds_iam`, in a new database before the
+first client can connect, and `password` takes that membership away.
+
+- A new master user with `iam-db-auth` needs no `MasterUserPassword`. As for every other member of `rds_iam`, its token
+  is accepted while IAM database authentication is enabled.
+- It is for PostgreSQL engines. Any other is refused `iam-db-auth` with `InvalidParameterCombination`, as the
+  [API reference](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBInstance.html) has it: "This
+  option is only valid for RDS for PostgreSQL and Aurora PostgreSQL engines."
+- The master user of an Aurora member is its cluster's, so a request for the member changes nothing here.
+- The membership is a grant in the database, so a stopped one can't be changed. It fails with `InvalidDBInstanceState`
+  or `InvalidDBClusterStateFault`.
+- A restore, a read replica, a green instance and a secondary cluster start with the setting of their source.
+- No response reports the setting, as on RDS. `rds_iam` in `pg_auth_members` does.
 
 The IAM session runs as the token's role: `current_user` and `session_user` both
 report it, and objects it creates belong to it. A missing role or a role without

@@ -158,9 +158,8 @@ import java.util.regex.Pattern;
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    /** Reads a request's body, within the limits the handlers' mapper has. */
-    private static final ObjectMapper BODY_MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
+    /** Reads within the limits the handlers' mapper has. */
+    private static final ObjectMapper MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
     /**
      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
      * "assumeRole": ...}) is not taken for the JSON string that key is.
@@ -1331,7 +1330,7 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx), BODY_MAPPER);
+        JsonNode node = RequestBodyReader.document(ctx, IamConditionContextResolver.bufferEntity(ctx), MAPPER);
         if (node != null) {
             ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
         }
@@ -1350,8 +1349,7 @@ final class PassedRoles {
         if (IamConditionContextResolver.sendsNoJsonBody(ctx)) {
             return null;
         }
-        JsonNode node = RequestBodyReader.requiredDocument(ctx, IamConditionContextResolver.sentEntity(ctx),
-                BODY_MAPPER);
+        JsonNode node = RequestBodyReader.requiredDocument(ctx, IamConditionContextResolver.sentEntity(ctx), MAPPER);
         if (node != null) {
             ctx.setProperty(SENT_JSON_BODY, node);
         }

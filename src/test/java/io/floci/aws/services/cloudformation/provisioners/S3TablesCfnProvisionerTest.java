@@ -111,6 +111,7 @@ class S3TablesCfnProvisionerTest {
         when(service.getTableBucket(BUCKET_ARN, REGION)).thenReturn(existing);
         StackResource resource = resource("TableBucket");
 
+        TagFixtures.gave(resource, "drop");
         provisioner.provision(resource, ProvisionContexts.json("""
                 {"TableBucketName":"analytics",
                  "EncryptionConfiguration":{"SSEAlgorithm":"aws:kms","KMSKeyArn":"%s"},

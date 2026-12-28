@@ -125,7 +125,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             String id = ctx.priorPhysicalId();
             snapshotBeforeUpdate(r, application(id));
             update(r, ctx, () -> service.updateApplication(id, name, description),
-                    () -> service.setApplicationTags(id, tags));
+                    () -> moveTags(r, ctx, AppConfigResourceType.APPLICATION, null, id, tags));
             return;
         }
         Map<String, Object> request = new HashMap<>();
@@ -148,18 +148,31 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             if (!ctx.changesTagsAlone(r)) {
                 settings.run();
             }
-            if (!ctx.leavesTags(r)) {
-                tags.run();
-            }
+            tags.run();
         });
+    }
+
+    private void moveTags(StackResource r, ProvisionContext ctx, AppConfigResourceType kind, String applicationId,
+                          String id, Map<String, String> tags) {
+        MovedTags.move(r, tags, ctx, id, (entity, region) -> tagCalls(kind, applicationId, entity));
+    }
+
+    private void restoreTags(StackResource r, AppConfigResourceType kind, String applicationId) {
+        MovedTags.restore(r, (entity, region) -> tagCalls(kind, applicationId, entity));
+    }
+
+    private MovedTags.Calls tagCalls(AppConfigResourceType kind, String applicationId, String id) {
+        return new MovedTags.Calls(() -> service.getResourceTags(kind.kind(), applicationId, id),
+                keys -> service.untagResource(kind.kind(), applicationId, id, keys),
+                tags -> service.tagResource(kind.kind(), applicationId, id, tags));
     }
 
     private void updateProfile(StackResource r, ProvisionContext ctx, ConfigurationProfile current,
                                Map<String, Object> request, Map<String, String> tags) {
         update(r, ctx, () -> putKmsKeyArn(r, service.replaceConfigurationProfile(current.getApplicationId(),
                         current.getId(), request)),
-                () -> service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(),
-                        current.getApplicationId(), current.getId(), tags));
+                () -> moveTags(r, ctx, AppConfigResourceType.CONFIGURATION_PROFILE, current.getApplicationId(),
+                        current.getId(), tags));
     }
 
     private void provisionEnvironment(StackResource r, JsonNode props, ProvisionContext ctx, boolean updating) {
@@ -176,7 +189,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                     .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
             snapshotBeforeUpdate(r, current);
             update(r, ctx, () -> service.updateEnvironment(current.getApplicationId(), current.getId(), name,
-                    description, monitors), () -> service.setResourceTags(AppConfigResourceType.ENVIRONMENT.kind(),
+                    description, monitors), () -> moveTags(r, ctx, AppConfigResourceType.ENVIRONMENT,
                     current.getApplicationId(), current.getId(), tags));
             return;
         }
@@ -291,7 +304,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             snapshotBeforeUpdate(r, service.getDeploymentStrategy(id));
             update(r, ctx, () -> service.updateDeploymentStrategy(id, description, duration, finalBakeMinutes,
                     growthFactor, effectiveGrowthType),
-                    () -> service.setResourceTags(AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), null, id, tags));
+                    () -> moveTags(r, ctx, AppConfigResourceType.DEPLOYMENT_STRATEGY, null, id, tags));
             return;
         }
         Map<String, Object> request = new HashMap<>();
@@ -567,13 +580,13 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
             case APPLICATION -> {
                 Application prior = MAPPER.treeToValue(snapshot, Application.class);
                 service.updateApplication(prior.getId(), prior.getName(), prior.getDescription());
-                service.setApplicationTags(prior.getId(), prior.getTags());
+                restoreTags(resource, AppConfigResourceType.APPLICATION, null);
             }
             case ENVIRONMENT -> {
                 Environment prior = MAPPER.treeToValue(snapshot, Environment.class);
                 service.restoreEnvironment(prior.getApplicationId(), prior.getId(), prior.getName(),
                         prior.getDescription(), jsonValue(snapshot.get("Monitors")));
-                service.setResourceTags(AppConfigResourceType.ENVIRONMENT.kind(), prior.getApplicationId(), prior.getId(), prior.getTags());
+                restoreTags(resource, AppConfigResourceType.ENVIRONMENT, prior.getApplicationId());
             }
             case PROFILE -> {
                 ConfigurationProfile prior = MAPPER.treeToValue(snapshot, ConfigurationProfile.class);
@@ -585,14 +598,14 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
                 properties.put("Validators", jsonValue(snapshot.get("Validators")));
                 putKmsKeyArn(resource,
                         service.replaceConfigurationProfile(prior.getApplicationId(), prior.getId(), properties));
-                service.setResourceTags(AppConfigResourceType.CONFIGURATION_PROFILE.kind(), prior.getApplicationId(), prior.getId(), prior.getTags());
+                restoreTags(resource, AppConfigResourceType.CONFIGURATION_PROFILE, prior.getApplicationId());
             }
             case STRATEGY -> {
                 DeploymentStrategy prior = MAPPER.treeToValue(snapshot, DeploymentStrategy.class);
                 service.updateDeploymentStrategy(prior.getId(), prior.getDescription(),
                         prior.getDeploymentDurationInMinutes(), prior.getFinalBakeTimeInMinutes(),
                         prior.getGrowthFactor(), prior.getGrowthType());
-                service.setResourceTags(AppConfigResourceType.DEPLOYMENT_STRATEGY.kind(), null, prior.getId(), prior.getTags());
+                restoreTags(resource, AppConfigResourceType.DEPLOYMENT_STRATEGY, null);
             }
             default -> throw new IllegalArgumentException(
                     "Unsupported AppConfig resource type " + resource.getResourceType());

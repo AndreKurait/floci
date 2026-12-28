@@ -7,13 +7,17 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
+import software.amazon.awssdk.services.rds.model.DbClusterNotFoundException;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -106,6 +110,33 @@ class CloudFormationRdsClusterEngineSettingsIntegrationTest {
         assertEquals("aurora", unchanged.storageType());
         assertEquals("IPV4", unchanged.networkType());
         assertEquals(3000, unchanged.iops());
+    }
+
+    /**
+     * The first is refused before the cluster is made. The second takes its engine from the cluster it is a copy of, so
+     * that the feature of its role is refused by the cluster, which then goes again.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"Engine\": \"aurora-postgresql\", \"MasterUsername\": \"dbadmin\", "
+                    + "\"MasterUserPassword\": \"password123\", \"EnableGlobalWriteForwarding\": true"
+                    + "|EnableGlobalWriteForwarding is only supported",
+            "\"SourceDBClusterIdentifier\": {\"Ref\": \"Source\"}, \"UseLatestRestorableTime\": true, "
+                    + "\"AssociatedRoles\": [{\"FeatureName\": \"unknown\", "
+                    + "\"RoleArn\": \"arn:aws:iam::000000000000:role/feature\"}]"
+                    + "|The feature unknown is not supported"})
+    void aRefusedCreateLeavesNoClusterBehind(String refused, String reason) {
+        stack.create("""
+                {"Resources": {
+                  "Source": {"Type": "AWS::RDS::DBCluster", "Properties": {"Engine": "aurora-postgresql",
+                    "MasterUsername": "dbadmin", "MasterUserPassword": "password123"}},
+                  "Cluster": {"Type": "AWS::RDS::DBCluster", "DependsOn": "Source", "Properties": {
+                    "DBClusterIdentifier": "%s", "DeletionProtection": true, %s}}}}
+                """.formatted(stack.name(), refused), "ROLLBACK_COMPLETE");
+
+        String failure = CfnStackWaits.failedResourceReason(stack.name());
+        assertTrue(failure.contains(reason), failure);
+        assertThrows(DbClusterNotFoundException.class, () -> describe(stack.name()));
     }
 
     private static String settings(String storageType, String networkType, int iops, boolean minorUpgrade) {

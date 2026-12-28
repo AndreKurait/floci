@@ -114,14 +114,15 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
                 () -> handled(type, before.appId(), () -> {
                     uiBuilder.update(KINDS.get(type), before.appId(), before.environmentName(), before.id(), body,
                             region);
-                    if (!ctx.leavesTags(r)) {
-                        CfnRollback.reconcileTags(before.tags().keySet(), tags,
-                                dropped -> uiBuilder.untagResource(region, arn, dropped),
-                                wanted -> uiBuilder.tagResource(region, arn, wanted));
-                    }
+                    MovedTags.moveAll(r, tags, ctx, arn, this::tagCalls);
                     describe(r, region);
                     return arn;
                 }));
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> uiBuilder.listTags(region, arn),
+                keys -> uiBuilder.untagResource(region, arn, keys), tags -> uiBuilder.tagResource(region, arn, tags));
     }
 
     /** Writes the attributes of the entity the resource has. */
@@ -231,6 +232,7 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the Amplify UI Builder update snapshot for "
                     + resource.getLogicalId(), e);
         }
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(SNAPSHOT);
     }
 

@@ -72,7 +72,7 @@ public class ResourceGroupsCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             create(r, values, tags, ctx);
         } else {
-            update(r, values, tags, ctx);
+            update(r, props, values, tags, ctx);
         }
         r.getAttributes().put("Arn", group(r.getPhysicalId(), ctx.region()).arn());
         settle(r, tags, digest);
@@ -108,19 +108,23 @@ public class ResourceGroupsCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     /** A setting the template no longer names is left as it is, as AWS's page says nothing of one. */
-    private void update(StackResource r, JsonNode values, Map<String, String> tags, ProvisionContext ctx) {
+    private void update(StackResource r, JsonNode props, JsonNode values, Map<String, String> tags,
+                        ProvisionContext ctx) {
+        // What the update leaves is not written again: it may have been changed outside the stack since.
+        JsonNode written = ctx.written(TYPE, props, values);
         String region = ctx.region();
         String name = r.getPhysicalId();
         ResourceGroup now = group(name, region);
-        String description = text(values, "Description");
+        String description = text(written, "Description");
         ObjectNode described = description == null || description.equals(now.description()) ? null
                 : named(name).put("Description", description);
         ObjectNode configured = !values.hasNonNull("Configuration") || !changed("Configuration", values, ctx) ? null
                 : (ObjectNode) named(name).set("Configuration", values.get("Configuration"));
-        JsonNode query = values.hasNonNull("Configuration") ? null : query(values, ctx);
+        JsonNode query = values.hasNonNull("Configuration") || ctx.leaves(TYPE, props, "ResourceQuery") ? null
+                : query(values, ctx);
         ObjectNode queried = query == null || query.equals(MAPPER.valueToTree(now.resourceQuery())) ? null
                 : (ObjectNode) named(name).set("ResourceQuery", query);
-        List<String> wanted = texts(values, "Resources");
+        List<String> wanted = texts(written, "Resources");
         List<String> added = new ArrayList<>(wanted == null ? List.of() : wanted);
         added.removeAll(now.members());
         List<String> before = wanted == null ? null : texts(previous(ctx), "Resources");

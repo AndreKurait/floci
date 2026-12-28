@@ -4,7 +4,12 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /** The storage a restore or a read replica asks for; a null member is one its request left out. */
 @RegisterForReflection
-public record RequestedStorage(Integer allocatedStorage, String storageType, Integer iops, Integer storageThroughput) {
+public record RequestedStorage(Integer allocatedStorage, String storageType, Integer iops, Integer storageThroughput,
+                               Boolean dedicatedLogVolume) {
+
+    public RequestedStorage(Integer allocatedStorage, String storageType, Integer iops, Integer storageThroughput) {
+        this(allocatedStorage, storageType, iops, storageThroughput, null);
+    }
 
     public static RequestedStorage ofType(String storageType) {
         return new RequestedStorage(null, storageType, null, null);

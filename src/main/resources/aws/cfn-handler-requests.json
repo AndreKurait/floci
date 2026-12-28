@@ -1104,6 +1104,766 @@
         ]
       }
     },
+    "AWS::AmplifyGen3::App": {
+      "identifier": [
+        "AppArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateApp",
+            "call": "amplifygen3:CreateApp",
+            "members": {
+              "AppName": "AppName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:DeleteBackendFromApp",
+            "call": "amplifygen3:DeleteBackendFromApp",
+            "members": {
+              "AppName": "AppArn"
+            }
+          },
+          {
+            "action": "amplifygen3:DeleteEnvironmentVariables",
+            "call": "amplifygen3:DeleteEnvironmentVariables",
+            "members": {
+              "AppName": "AppName"
+            }
+          },
+          {
+            "action": "amplifygen3:PutEnvironmentVariables",
+            "call": "amplifygen3:PutEnvironmentVariables",
+            "members": {
+              "AppName": "AppName"
+            }
+          },
+          {
+            "action": "amplifygen3:UpdateApp",
+            "call": "amplifygen3:UpdateApp",
+            "members": {
+              "AppName": "AppArn"
+            }
+          },
+          {
+            "action": "amplifygen3:UpdateEnvironment",
+            "call": "amplifygen3:UpdateEnvironment",
+            "members": {
+              "AppName": "AppName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteApp",
+            "call": "amplifygen3:DeleteApp",
+            "members": {
+              "AppName": "AppArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "AppArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "AppArn"
+            }
+          }
+        ]
+      },
+      "takes": {
+        "amplifygen3:DeleteBackendFromApp": [
+          "Backend"
+        ]
+      },
+      "writes": {
+        "amplifygen3:UpdateApp": [
+          "AppName",
+          "Backend",
+          "SourceConfig",
+          "Web"
+        ]
+      },
+      "removed": [
+        "Backend",
+        "PreviewEnvironment/EnvironmentVariables",
+        "ProductionEnvironment/EnvironmentVariables"
+      ],
+      "granting": {
+        "PreviewEnvironment/EnvironmentVariables": {
+          "create": [
+            {
+              "action": "amplifygen3:PutEnvironmentVariables",
+              "call": "amplifygen3:PutEnvironmentVariables",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:DeleteEnvironmentVariables",
+              "call": "amplifygen3:DeleteEnvironmentVariables",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:PutEnvironmentVariables",
+              "call": "amplifygen3:PutEnvironmentVariables",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/EnvironmentVariables": {
+          "create": [
+            {
+              "action": "amplifygen3:PutEnvironmentVariables",
+              "call": "amplifygen3:PutEnvironmentVariables",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:DeleteEnvironmentVariables",
+              "call": "amplifygen3:DeleteEnvironmentVariables",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:PutEnvironmentVariables",
+              "call": "amplifygen3:PutEnvironmentVariables",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "PreviewEnvironment/GradualRolloutConfig": {
+          "create": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "PreviewEnvironment/SourceConfig": {
+          "create": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "PreviewEnvironment/WafLogConfigs": {
+          "create": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "PreviewEnvironment/Web": {
+          "create": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/GradualRolloutConfig": {
+          "create": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/SourceConfig": {
+          "create": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/WafLogConfigs": {
+          "create": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/Web": {
+          "create": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName"
+              },
+              "apart": true
+            }
+          ],
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "PreviewEnvironment/Backend": {
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "PreviewEnvironment/EnvironmentRoleArn": {
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "PreviewEnvironment/EnvironmentRolePermissionMode": {
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "PreviewEnvironment/NetworkConfig": {
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "PreviewEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/Backend": {
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/EnvironmentRoleArn": {
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/EnvironmentRolePermissionMode": {
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        },
+        "ProductionEnvironment/NetworkConfig": {
+          "give": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ],
+          "take": [
+            {
+              "action": "amplifygen3:UpdateEnvironment",
+              "call": "amplifygen3:UpdateEnvironment",
+              "members": {
+                "AppName": "AppName",
+                "EnvironmentName": "ProductionEnvironment.EnvironmentName"
+              },
+              "apart": true
+            }
+          ]
+        }
+      }
+    },
+    "AWS::AmplifyGen3::Environment": {
+      "identifier": [
+        "EnvironmentArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateEnvironment",
+            "call": "amplifygen3:CreateEnvironment",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:DeleteEnvironmentVariables",
+            "call": "amplifygen3:DeleteEnvironmentVariables",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          },
+          {
+            "action": "amplifygen3:PutEnvironmentVariables",
+            "call": "amplifygen3:PutEnvironmentVariables",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          },
+          {
+            "action": "amplifygen3:UpdateEnvironment",
+            "call": "amplifygen3:UpdateEnvironment",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteEnvironment",
+            "call": "amplifygen3:DeleteEnvironment",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "EnvironmentArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "EnvironmentArn"
+            }
+          }
+        ]
+      },
+      "takes": {
+        "amplifygen3:DeleteEnvironmentVariables": [
+          "AppName",
+          "EnvironmentName"
+        ]
+      },
+      "drops": {
+        "amplifygen3:DeleteEnvironmentVariables": [
+          "EnvironmentVariables"
+        ]
+      },
+      "writes": {
+        "amplifygen3:PutEnvironmentVariables": [
+          "AppName",
+          "EnvironmentName",
+          "EnvironmentVariables"
+        ],
+        "amplifygen3:UpdateEnvironment": [
+          "AppName",
+          "Backend",
+          "EnvironmentName",
+          "EnvironmentRoleArn",
+          "EnvironmentRolePermissionMode",
+          "GradualRolloutConfig",
+          "NetworkConfig",
+          "SourceConfig",
+          "WafLogConfigs",
+          "Web"
+        ]
+      },
+      "removed": [
+        "EnvironmentVariables"
+      ],
+      "creating": {
+        "EnvironmentVariables": [
+          {
+            "action": "amplifygen3:PutEnvironmentVariables",
+            "call": "amplifygen3:PutEnvironmentVariables",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          }
+        ],
+        "WafLogConfigs": [
+          {
+            "action": "amplifygen3:UpdateEnvironment",
+            "call": "amplifygen3:UpdateEnvironment",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::AmplifyUIBuilder::Component": {
       "identifier": [
         "AppId",
@@ -8341,12 +9101,44 @@
           "SourceVersion",
           "TimeoutInMinutes",
           "VpcConfig"
-        ],
-        "codebuild:UpdateProjectVisibility": [
-          "ResourceAccessRole"
         ]
       },
       "granting": {
+        "ResourceAccessRole": {
+          "create": [
+            {
+              "action": "codebuild:UpdateProjectVisibility",
+              "call": "codebuild:UpdateProjectVisibility",
+              "conditions": {
+                "projectVisibility": "Visibility"
+              }
+            }
+          ],
+          "give": [
+            {
+              "action": "codebuild:UpdateProjectVisibility",
+              "call": "codebuild:UpdateProjectVisibility",
+              "members": {
+                "projectArn": "Name"
+              },
+              "changed": {
+                "projectVisibility": "Visibility"
+              }
+            }
+          ],
+          "take": [
+            {
+              "action": "codebuild:UpdateProjectVisibility",
+              "call": "codebuild:UpdateProjectVisibility",
+              "members": {
+                "projectArn": "Name"
+              },
+              "changed": {
+                "projectVisibility": "Visibility"
+              }
+            }
+          ]
+        },
         "Visibility": {
           "create": [
             {
@@ -29840,7 +30632,8 @@
               "SourceDBInstanceIdentifier": "SourceDBInstanceIdentifier"
             },
             "with": [
-              "SourceDBInstanceIdentifier"
+              "SourceDBInstanceIdentifier",
+              "SourceDBClusterIdentifier"
             ],
             "without": [
               "RestoreTime",
@@ -29882,7 +30675,8 @@
               "UseLatestRestorableTime",
               "SourceDbiResourceId",
               "SourceDBInstanceAutomatedBackupsArn",
-              "SourceDBInstanceIdentifier"
+              "SourceDBInstanceIdentifier",
+              "SourceDBClusterIdentifier"
             ],
             "requestTags": true
           },
@@ -32709,7 +33503,13 @@
         ],
         "route53:UpdateHostedZoneFeatures": [
           "HostedZoneFeatures"
+        ],
+        "route53:UpdateHostedZoneTier": [
+          "HostedZoneConfig/HostedZoneTier"
         ]
+      },
+      "missing": {
+        "HostedZoneConfig": {}
       },
       "granting": {
         "QueryLoggingConfig": {

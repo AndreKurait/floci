@@ -572,6 +572,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         StackResource r = new StackResource();
         r.setResourceType("AWS::Lambda::EventSourceMapping");
 
+        TagFixtures.gave(r, "old", "team");
         provisioner.provision(r, props, context);
 
         @SuppressWarnings("unchecked")

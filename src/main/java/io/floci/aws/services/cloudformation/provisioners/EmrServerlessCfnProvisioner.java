@@ -121,7 +121,8 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        restore(snapshot, true, true);
+        restore(snapshot);
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }
@@ -168,7 +169,7 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * The update AWS's handler makes, from the application the prior physical id names: it fails, as the handler's
-     * check of the application does, when that one is gone. The application's settings and tags as they are now are
+     * check of the application does, when that one is gone. The application's settings as they are now are
      * snapshotted first, so a later resource's failure puts them back, and a failure here puts back what it had changed
      * before it propagates: nothing, when UpdateApplication refused the update.
      */
@@ -180,23 +181,21 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode update = updatedSettings(template, changes);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("applicationId", id);
-        snapshot.put("arn", live.getArn());
         snapshot.set("settings", restoring(live, update));
-        snapshot.set("tags", MAPPER.valueToTree(live.getTags() == null ? Map.of() : live.getTags()));
         publish(r, live);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         AtomicBoolean settingsChanged = new AtomicBoolean();
-        AtomicBoolean tagsTouched = new AtomicBoolean();
         CfnRollback.guarded(r, ctx, false, () -> { },
-                () -> restore(snapshot, settingsChanged.get(), tagsTouched.get()), () -> {
+                () -> {
+                    if (settingsChanged.get()) {
+                        restore(snapshot);
+                    }
+                }, () -> {
                     if (!update.isEmpty()) {
                         jobRuns.updateApplication(id, MAPPER.convertValue(update, UpdateApplicationRequest.class));
                         settingsChanged.set(true);
                     }
-                    if (!ctx.leavesTags(r)) {
-                        tagsTouched.set(true);
-                        reconcileTags(live.getArn(), tags);
-                    }
+                    MovedTags.moveAll(r, tags, ctx, live.getArn(), this::tagCalls);
                 });
     }
 
@@ -257,26 +256,20 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
         return restore;
     }
 
-    /** Puts back the settings and the tags the snapshot holds, each when the update got as far as changing it. */
-    private void restore(JsonNode snapshot, boolean settingsChanged, boolean tagsTouched) {
-        String id = JsonNodes.asText(snapshot.path("applicationId"));
+    /** Puts back the settings the snapshot holds. */
+    private void restore(JsonNode snapshot) {
         JsonNode settings = snapshot.path("settings");
-        if (settingsChanged && !settings.isEmpty()) {
-            jobRuns.updateApplication(id, MAPPER.convertValue(settings, UpdateApplicationRequest.class));
-        }
-        if (tagsTouched) {
-            Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-            reconcileTags(JsonNodes.asText(snapshot.path("arn")), tags);
+        if (!settings.isEmpty()) {
+            jobRuns.updateApplication(JsonNodes.asText(snapshot.path("applicationId")),
+                    MAPPER.convertValue(settings, UpdateApplicationRequest.class));
         }
     }
 
-    /** Drives the application's tags to {@code desired}, removing every other, as AWS's handler does. */
-    private void reconcileTags(String arn, Map<String, String> desired) {
+    private MovedTags.Calls tagCalls(String arn, String region) {
         EmrServerlessService.ResourceArn resource = applications.resourceArn(arn);
-        CfnRollback.reconcileTags(applications.listTags(resource).keySet(), desired,
+        return new MovedTags.Calls(() -> applications.listTags(resource),
                 dropped -> applications.untagResource(resource, dropped),
-                added -> applications.tagResource(resource, added));
+                given -> applications.tagResource(resource, given));
     }
 
     /** The template's settings named in {@code names}, as the API names and shapes them. */

@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.DhcpConfiguration;
 import io.floci.aws.services.ec2.model.DhcpOptions;
+import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -51,7 +52,6 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
         List<DhcpConfiguration> desired = configurations(props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Ec2Tags.validatedTags(tags);
-        boolean applyTags = props.has("Tags") || ctx.previouslyDeclared("Tags");
         DhcpOptions existing = existingOptions(resource, ctx);
         boolean reused = existing != null && configurationMap(existing.getConfigurations()).equals(configurationMap(desired));
         if (!reused) {
@@ -62,22 +62,19 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
         resource.setPhysicalId(id);
         resource.getAttributes().put("DhcpOptionsId", id);
         CfnRollback.guarded(resource, ctx, !reused, () -> ec2.deleteDhcpOptions(ctx.region(), id),
-                () -> undoInPlace(resource), () -> {
-                    if (!applyTags || reused && ctx.leavesTags(resource)) {
-                        return;
-                    }
+                () -> { }, () -> {
                     if (reused) {
-                        Map<String, String> current = Ec2Tags.current(ec2, ctx.region(), id);
-                        if (!current.equals(tags)) {
-                            ObjectNode snapshot = MAPPER.createObjectNode().put("kind", "tags")
-                                    .put("region", ctx.region()).put("id", id);
-                            ObjectNode priorTags = snapshot.putObject("tags");
-                            current.forEach(priorTags::put);
-                            resource.getAttributes().put(PRIOR_ATTR, snapshot.toString());
-                        }
+                        MovedTags.move(resource, tags, ctx, id, this::tagCalls);
+                    } else if (!tags.isEmpty()) {
+                        ec2.createTags(ctx.region(), List.of(id), Ec2Tags.validatedTags(tags));
                     }
-                    Ec2Tags.reconcile(ec2, ctx.region(), id, tags);
                 });
+    }
+
+    private MovedTags.Calls tagCalls(String id, String region) {
+        return new MovedTags.Calls(() -> Ec2Tags.current(ec2, region, id),
+                keys -> ec2.deleteTags(region, List.of(id), keys.stream().map(key -> new Tag(key, null)).toList()),
+                tags -> ec2.createTags(region, List.of(id), Ec2Tags.validatedTags(tags)));
     }
 
     private DhcpOptions existingOptions(StackResource resource, ProvisionContext ctx) {
@@ -189,11 +186,7 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Unreadable DHCP rollback snapshot", failure);
         }
         String region = snapshot.path("region").asString();
-        if ("tags".equals(snapshot.path("kind").asString())) {
-            Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asString()));
-            Ec2Tags.reconcile(ec2, region, snapshot.path("id").asString(), tags);
-        } else if ("association".equals(snapshot.path("kind").asString())) {
+        if ("association".equals(snapshot.path("kind").asString())) {
             String vpc = snapshot.path("vpc").asString();
             String previous = snapshot.path("previous").asString();
             boolean restored = ec2.associateDhcpOptionsIfCurrent(region, previous, vpc,
@@ -210,6 +203,7 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         undoInPlace(resource);
+        MovedTags.restore(resource, this::tagCalls);
         ReplacementCleanup.rollback(resource, this::delete);
         return true;
     }

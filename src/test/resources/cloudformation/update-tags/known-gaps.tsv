@@ -1,8 +1,27 @@
+AWS::ACMPCA::CertificateAuthority	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::ACMPCA::CertificateAuthority	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::ACMPCA::CertificateAuthority	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Amplify::App	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Amplify::App	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Amplify::App	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Amplify::Branch	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Amplify::Branch	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Amplify::Branch	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Component	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Component	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Component	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Form	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Form	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Form	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Theme	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Theme	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::AmplifyUIBuilder::Theme	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
 AWS::Batch::JobDefinition	change	left: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	change	replaced	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	change	system tags: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	drop	left: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	drop	system tags: 	An update registers a new revision and leaves the one before as it was.
+AWS::Batch::JobDefinition	outside: drop	replaced	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	rollback	left: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	rollback	system tags: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobDefinition	stack tag	left: 	An update registers a new revision and leaves the one before as it was.
@@ -12,11 +31,37 @@ AWS::Batch::JobDefinition	stack tag rollback	replaced	An update registers a new 
 AWS::Batch::JobDefinition	stack tag rollback	system tags: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobQueue	stack tag	left: stack in [batch-compute-environments 	The compute environment beside it can have no other tags than it was made with.
 AWS::Batch::JobQueue	stack tag rollback	left: stack in [batch-compute-environments 	The compute environment beside it can have no other tags than it was made with.
-AWS::CodePipeline::Webhook	other change	has: [new]	The tags of the template are a part of the definition that PutWebhook writes.
+AWS::CloudFormation::StackSet	outside: change	taken	UpdateStackSet takes the whole list of tags.
+AWS::CloudFormation::StackSet	outside: drop	taken	UpdateStackSet takes the whole list of tags.
+AWS::CloudFormation::StackSet	outside: rollback	taken	UpdateStackSet takes the whole list of tags.
+AWS::CodeBuild::Project	outside: change	taken	UpdateProject takes the whole list of tags.
+AWS::CodeBuild::Project	outside: drop	taken	UpdateProject takes the whole list of tags.
+AWS::CodeBuild::Project	outside: rollback	taken	UpdateProject takes the whole list of tags.
 AWS::EC2::EC2Fleet	change	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	drop	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	rollback	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	stack tag	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	stack tag rollback	left: 	A deleted fleet is still described for a while, with its tags.
+AWS::ECR::Repository	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::ECR::Repository	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::ECR::Repository	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::EMRContainers::VirtualCluster	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::EMRContainers::VirtualCluster	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::EMRContainers::VirtualCluster	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::EMRServerless::Application	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::EMRServerless::Application	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::EMRServerless::Application	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::ElastiCache::ServerlessCache	outside: change	taken	The update still gives the resource exactly the tags of the template.
+AWS::ElastiCache::ServerlessCache	outside: drop	taken	The update still gives the resource exactly the tags of the template.
+AWS::ElastiCache::ServerlessCache	outside: rollback	taken	The update still gives the resource exactly the tags of the template.
+AWS::ElastiCache::SubnetGroup	outside: change	taken	The update still gives the resource exactly the tags of the template.
+AWS::ElastiCache::SubnetGroup	outside: drop	taken	The update still gives the resource exactly the tags of the template.
+AWS::ElastiCache::SubnetGroup	outside: rollback	taken	The update still gives the resource exactly the tags of the template.
+AWS::Logs::LogGroup	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Logs::LogGroup	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Logs::LogGroup	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Redshift::ClusterSubnetGroup	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Redshift::ClusterSubnetGroup	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
+AWS::Redshift::ClusterSubnetGroup	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
 AWS::RedshiftServerless::Snapshot	stack tag	left: next in [redshiftserverless-namespaces 	The namespace beside it is given the new tag, which a snapshot cannot be.
 AWS::RedshiftServerless::Snapshot	stack tag rollback	left: next in [redshiftserverless-namespaces 	The namespace beside it is given the new tag, which a snapshot cannot be.

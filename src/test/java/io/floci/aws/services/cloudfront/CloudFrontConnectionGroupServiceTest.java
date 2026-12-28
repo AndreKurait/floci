@@ -192,6 +192,23 @@ class CloudFrontConnectionGroupServiceTest {
     }
 
     @Test
+    void theTagActionsChangeTheTagsOfTheGroup() {
+        CloudFrontService service = service();
+        ConnectionGroup created = service.createConnectionGroup("tagged-group", null, true, null, null,
+                Map.of("team", "core"));
+
+        service.tagResource(created.getArn(), Map.of("tier", "gold"));
+        assertEquals(Map.of("team", "core", "tier", "gold"), service.getConnectionGroup(created.getId()).getTags());
+
+        service.untagResource(created.getArn(), List.of("team"));
+        assertEquals(Map.of("tier", "gold"), service.getConnectionGroup(created.getId()).getTags());
+        assertEquals(Map.of("tier", "gold"), service.listTagsForResource(created.getArn()));
+
+        service.untagResource(created.getArn(), List.of("tier"));
+        assertNull(service.getConnectionGroup(created.getId()).getTags());
+    }
+
+    @Test
     void deleteRequiresDisabledAndTheCurrentEtag() {
         CloudFrontService service = service();
         ConnectionGroup created = service.createConnectionGroup("delete-group", null, true, null, null, Map.of());

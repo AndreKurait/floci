@@ -471,6 +471,7 @@ class SesCfnProvisionerTest {
         provisioner.provision(resource, props("{\"EmailIdentity\": \"example.com\"}"), next);
 
         verify(identities, never()).save(any(), anyString());
+        verify(next.handlerWork(), never()).finishUndo(any(), any(), any());
     }
 
     @Test

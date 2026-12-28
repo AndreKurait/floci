@@ -2,6 +2,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elb.ElbClassicService;
@@ -15,6 +18,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -189,6 +193,30 @@ class ElbClassicCfnProvisionerTest {
 
         assertEquals("UnsupportedOperation", failure.getErrorCode());
         verifyNoInteractions(service);
+    }
+
+    /** An Auto Scaling group registers its instances itself, and an update that writes everything leaves them. */
+    @Test
+    void instancesThatNoTemplateNamedAreNeitherTakenNorAskedFor() {
+        when(service.hasLoadBalancer(REGION, "web")).thenReturn(true);
+        loadBalancer.setInstanceIds(List.of("i-1"));
+        resource.setPhysicalId("web");
+        List<String> asked = new ArrayList<>();
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        doAnswer(call -> asked.add(call.getArgument(0))).when(access).require(anyString(), any(), any());
+        CfnHandlerWork work = new CfnHandlerWork(access, new CfnHandlerAccess(CfnResourceAccesses.unchecked()),
+                provisioner, false);
+
+        ObjectNode moved = properties();
+        ((ObjectNode) moved.path("Listeners").get(0)).put("InstancePort", 9090);
+        provisioner.provision(resource, moved, new ProvisionContext(context("web", null).engine(), REGION,
+                "000000000000", "test-stack", "web", event -> { }, null, null, null, null, null, null,
+                new CfnPassedRoles(null, false), work));
+
+        assertEquals(List.of("elasticloadbalancing:CreateLoadBalancerListeners",
+                "elasticloadbalancing:DeleteLoadBalancerListeners"), asked);
+        verify(service, never()).deregisterInstances(anyString(), anyString(), anyList());
     }
 
     private static ObjectNode properties() {

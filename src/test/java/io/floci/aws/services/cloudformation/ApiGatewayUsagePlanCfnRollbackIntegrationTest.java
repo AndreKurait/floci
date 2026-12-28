@@ -160,7 +160,7 @@ class ApiGatewayUsagePlanCfnRollbackIntegrationTest {
                 throw new IllegalStateException("simulated write failure");
             }).doCallRealMethod().when(apiGatewayService).replaceUsagePlanLimits(anyString(), eq(planId), any());
             Mockito.doThrow(new IllegalStateException("simulated restore failure")).doCallRealMethod()
-                    .when(apiGatewayService).restoreUsagePlan(anyString(), eq(planId), any(), any(), any(), anyMap());
+                    .when(apiGatewayService).restoreUsagePlan(anyString(), eq(planId), any(), any(), any());
 
             String changed = """
                 "UsagePlanName": "apigw-usageplan-retry-changed",

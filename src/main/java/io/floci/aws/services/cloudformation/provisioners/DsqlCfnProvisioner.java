@@ -109,12 +109,11 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
                             new ClusterSettings(left.test("MetricGroups") ? null : metricGroups,
                                     left.test("RecoveryPeriodInDays") ? null : recovery));
                 }
-                if (!left.test("Tags")) {
-                    reconcileTags(region, dsqlService.getCluster(region, identifier), tags);
-                }
                 if (!left.test("PolicyDocument")) {
                     dsqlService.replaceClusterPolicy(region, identifier, policy);
                 }
+                MovedTags.move(resource, tags, ctx, dsqlService.getCluster(region, identifier).getArn(),
+                        this::tagCalls);
             });
             cluster = dsqlService.getCluster(region, identifier);
         } else {
@@ -161,7 +160,8 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return undoUpdate(resource);
+        boolean undone = undoUpdate(resource);
+        return MovedTags.restore(resource, this::tagCalls) || undone;
     }
 
     private DsqlCluster awaitSettled(String region, String identifier) {
@@ -185,19 +185,10 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
         }
     }
 
-    private void reconcileTags(String region, DsqlCluster cluster, Map<String, String> wanted) {
-        List<String> removed = new ArrayList<>();
-        for (String key : cluster.getTags().keySet()) {
-            if (!wanted.containsKey(key)) {
-                removed.add(key);
-            }
-        }
-        if (!removed.isEmpty()) {
-            dsqlService.untagResource(region, cluster.getArn(), removed);
-        }
-        if (!wanted.isEmpty()) {
-            dsqlService.tagResource(region, cluster.getArn(), wanted);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> dsqlService.listTags(region, arn),
+                keys -> dsqlService.untagResource(region, arn, keys),
+                tags -> dsqlService.tagResource(region, arn, tags));
     }
 
     private static Map<String, String> tags(JsonNode tagList) {

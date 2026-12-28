@@ -1163,8 +1163,36 @@ class CodePipelineServiceTest {
                  "tags": [{"key": "team", "value": "other"}]}
                 """));
         assertEquals(Map.of("team", "ops"), guarded.storedTags(webhookArn));
+        assertThrows(IllegalStateException.class, () -> handle(guarded, "TagResource",
+                "{\"resourceArn\": \"" + webhookArn + "\", \"tags\": [{\"key\": \"team\", \"value\": \"other\"}]}"));
+        assertEquals(Map.of("team", "ops"), guarded.storedTags(webhookArn));
         assertEquals("one", handle(guarded, "ListWebhooks", "{}").path("webhooks").path(0).path("definition")
                 .path("targetPipeline").asString());
+    }
+
+    @Test
+    void aWebhookTakesAndLosesTagsByItsArn() throws Exception {
+        String webhookArn = "arn:aws:codepipeline:us-east-1:000000000000:webhook:tagged-hook";
+        handle("PutWebhook", """
+                {"webhook": {"name": "tagged-hook", "targetPipeline": "one", "targetAction": "ManualApproval"}}
+                """);
+        handle("TagResource", "{\"resourceArn\": \"" + webhookArn
+                + "\", \"tags\": [{\"key\": \"team\", \"value\": \"ops\"}, {\"key\": \"env\", \"value\": \"dev\"}]}");
+        handle("RegisterWebhookWithThirdParty", "{\"webhookName\": \"tagged-hook\"}");
+        handle("UntagResource", "{\"resourceArn\": \"" + webhookArn + "\", \"tagKeys\": [\"env\"]}");
+
+        JsonNode expected = mapper.readTree("[{\"key\": \"team\", \"value\": \"ops\"}]");
+        assertEquals(expected, handle("ListTagsForResource", "{\"resourceArn\": \"" + webhookArn + "\"}").path("tags"));
+        assertEquals(expected, handle("ListWebhooks", "{}").path("webhooks").path(0).path("tags"));
+        assertEquals(Map.of("team", "ops"), service.storedTags(webhookArn));
+
+        handle("UntagResource", "{\"resourceArn\": \"" + webhookArn + "\", \"tagKeys\": [\"team\"]}");
+        assertTrue(handle("ListWebhooks", "{}").path("webhooks").path(0).path("tags").isMissingNode());
+        for (String operation : List.of("TagResource", "UntagResource", "ListTagsForResource")) {
+            AwsException missing = assertThrows(AwsException.class, () -> handle(operation, "{\"resourceArn\": \""
+                    + webhookArn.replace("tagged", "missing") + "\", \"tags\": [], \"tagKeys\": []}"));
+            assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        }
     }
 
     /**

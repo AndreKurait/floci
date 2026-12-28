@@ -16,7 +16,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -64,12 +63,14 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         if (inPlace) {
             EventSubscription prior = redshift.describeEventSubscriptions(name, null, null, null, null).items().getFirst();
             resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot(prior, attributesBefore).toString());
-            Map<String, String> given = ctx.leavesTags(resource) ? prior.getTags() : tags;
             subscription = ctx.changesTagsAlone(resource)
                     ? redshift.reconcileEventSubscription(name, prior.getSnsTopicArn(), prior.getSourceType(),
                             prior.getSourceIdsList(), prior.getEventCategoriesList(), prior.getSeverity(),
-                            prior.isEnabled(), given)
-                    : redshift.reconcileEventSubscription(name, topic, type, ids, categories, severity, enabled, given);
+                            prior.isEnabled(), prior.getTags())
+                    : redshift.reconcileEventSubscription(name, topic, type, ids, categories, severity, enabled,
+                            prior.getTags());
+            CfnRollback.guarded(resource, ctx, false, () -> { }, () -> rollbackUpdate(resource),
+                    () -> MovedTags.move(resource, tags, ctx, redshift.eventSubscriptionArn(name), this::tagCalls));
         } else {
             subscription = redshift.createEventSubscription(name, topic, type, ids, categories, severity, enabled,
                     tags);
@@ -129,12 +130,13 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         }
         try {
             JsonNode snapshot = MAPPER.readTree(raw);
-            Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+            MovedTags.restore(resource, this::tagCalls);
             redshift.restoreEventSubscription(resource.getPhysicalId(), JsonNodes.asText(snapshot.path("topic")),
                     JsonNodes.asText(snapshot.path("type"), null), readStrings(snapshot.path("ids")),
                     readStrings(snapshot.path("categories")), JsonNodes.asText(snapshot.path("severity"), null),
-                    JsonNodes.asBoolean(snapshot.path("enabled"), false), tags, JsonNodes.asText(snapshot.path("status")));
+                    JsonNodes.asBoolean(snapshot.path("enabled"), false),
+                    redshift.storedTags(redshift.eventSubscriptionArn(resource.getPhysicalId())),
+                    JsonNodes.asText(snapshot.path("status")));
             resource.getAttributes().clear();
             snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
                     resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
@@ -142,6 +144,11 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         } catch (JacksonException e) {
             throw new IllegalStateException("Invalid Redshift event subscription update snapshot", e);
         }
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> redshift.storedTags(arn), keys -> redshift.deleteTags(arn, keys),
+                tags -> redshift.createTags(arn, tags));
     }
 
     private static ObjectNode snapshot(EventSubscription subscription, Map<String, String> attributes) {
@@ -153,8 +160,6 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         snapshot.put("status", subscription.getStatus());
         snapshot.set("ids", array(subscription.getSourceIdsList()));
         snapshot.set("categories", array(subscription.getEventCategoriesList()));
-        ObjectNode tags = snapshot.putObject("tags");
-        subscription.getTags().forEach(tags::put);
         snapshot.set("attributes", MAPPER.valueToTree(attributes));
         return snapshot;
     }

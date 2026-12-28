@@ -16,12 +16,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Provisions CodeBuild report groups and the credentials that CodeBuild signs in to a source provider with. */
+/** Provisions CodeBuild report groups. */
 @ApplicationScoped
 public class CodeBuildReportGroupCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String REPORT_GROUP = "AWS::CodeBuild::ReportGroup";
-    private static final String SOURCE_CREDENTIAL = "AWS::CodeBuild::SourceCredential";
     private static final int NAME_MAX = 128;
     private static final TypeReference<Map<String, Object>> OBJECT = new TypeReference<>() {};
 
@@ -36,7 +35,7 @@ public class CodeBuildReportGroupCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(REPORT_GROUP, SOURCE_CREDENTIAL);
+        return Set.of(REPORT_GROUP);
     }
 
     @Override
@@ -49,11 +48,7 @@ public class CodeBuildReportGroupCfnProvisioner extends InPlaceCfnLifecycle {
         }
         JsonNode values = values(r, props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        switch (r.getResourceType()) {
-            case REPORT_GROUP -> reportGroup(r, values, tags, creates, ctx);
-            case SOURCE_CREDENTIAL -> sourceCredential(r, values, creates, ctx.region());
-            default -> throw new IllegalArgumentException("Unhandled resource type " + r.getResourceType());
-        }
+        reportGroup(r, values, tags, creates, ctx);
         r.getAttributes().put("Arn", r.getPhysicalId());
         settle(r, tags, digest);
     }
@@ -74,20 +69,6 @@ public class CodeBuildReportGroupCfnProvisioner extends InPlaceCfnLifecycle {
         }
     }
 
-    /**
-     * CodeBuild has one credential for a provider and a kind of sign-in, so a new one never takes the place of one the
-     * stack did not make, and another kind of sign-in is another credential.
-     */
-    private void sourceCredential(StackResource r, JsonNode values, boolean creates, String region) {
-        String server = text(values, "ServerType");
-        String kind = text(values, "AuthType");
-        boolean own = !creates && codeBuild.listSourceCredentials(region).stream()
-                .anyMatch(held -> held.getArn().equals(r.getPhysicalId()) && held.getAuthType().equals(kind));
-        create(SOURCE_CREDENTIAL, server + "/" + kind, "ResourceAlreadyExistsException",
-                () -> r.setPhysicalId(codeBuild.importSourceCredentials(region, account(), text(values, "Token"),
-                        server, kind, own).getArn()));
-    }
-
     private String account() {
         return regionResolver.getAccountId();
     }
@@ -104,13 +85,8 @@ public class CodeBuildReportGroupCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
-        CfnDeletes.safeDelete(resourceType, physicalId, () -> {
-            if (REPORT_GROUP.equals(resourceType)) {
-                codeBuild.deleteReportGroup(region, physicalId);
-            } else {
-                codeBuild.deleteSourceCredentials(region, physicalId);
-            }
-        }, "ResourceNotFoundException");
+        CfnDeletes.safeDelete(resourceType, physicalId, () -> codeBuild.deleteReportGroup(region, physicalId),
+                "ResourceNotFoundException");
     }
 
     @Override

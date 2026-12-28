@@ -6,6 +6,8 @@ import io.floci.aws.services.cloudformation.CloudFormationUpdateAuditTest.Held;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
+import io.floci.aws.services.cognito.CognitoRiskConfigurations;
+import io.floci.aws.services.cognito.CognitoUiCustomizations;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.AdditionalAnswers;
+import org.mockito.MockMakers;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -609,6 +612,10 @@ abstract class CloudFormationHalfMadeUpdateFixture {
         private static final Pattern ASKS = Pattern.compile(
                 "[.](canonical|customer|default|effective|has|holds|read|require|resolve|validate)(?=[A-Z]|$)");
 
+        /** Objects that a service hands out and that do its work, so a call of one is a call of the service. */
+        private static final Set<Class<?>> HANDED_OUT =
+                Set.of(CognitoRiskConfigurations.class, CognitoUiCustomizations.class);
+
         private final Map<String, Integer> made = new TreeMap<>();
         /** Whether the thread is in such a call. What a service asks of another one is part of the call. */
         private final ThreadLocal<Boolean> inCall = ThreadLocal.withInitial(() -> false);
@@ -675,7 +682,9 @@ abstract class CloudFormationHalfMadeUpdateFixture {
 
         private Object stand(Class<?> kind, Object service) {
             Answer<Object> passesOn = AdditionalAnswers.delegatesTo(service);
+            // Only the inline maker can stand before what a service hands out, whose class is final.
             return Mockito.mock(kind, Mockito.withSettings().stubOnly()
+                    .mockMaker(HANDED_OUT.contains(kind) ? MockMakers.INLINE : null)
                     .defaultAnswer(call -> call(kind.getSimpleName(), call, passesOn)));
         }
 
@@ -706,7 +715,9 @@ abstract class CloudFormationHalfMadeUpdateFixture {
             Map<Path, String> before = watched ? written() : null;
             inCall.set(true);
             try {
-                return passesOn.answer(call);
+                Object answer = passesOn.answer(call);
+                return answer != null && HANDED_OUT.contains(answer.getClass())
+                        ? stand(answer.getClass(), answer) : answer;
             } finally {
                 inCall.set(false);
                 if (watched && !READS.matcher(method).find() && !written().equals(before)) {

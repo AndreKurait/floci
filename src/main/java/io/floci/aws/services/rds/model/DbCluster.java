@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -24,6 +25,9 @@ public class DbCluster {
     private boolean iamDatabaseAuthenticationEnabled;
     private boolean httpEndpointEnabled;
     private List<String> dbClusterMembers = new ArrayList<>();
+    /** The DB instances that are read replicas of this Multi-AZ DB cluster. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<String> readReplicaIdentifiers = new ArrayList<>();
     // The member that holds the writer role. Null on a cluster persisted before the role was
     // modelled, in which case the first member is the writer, as it always was reported.
     private String clusterWriterIdentifier;
@@ -80,6 +84,15 @@ public class DbCluster {
     private boolean copyTagsToSnapshot;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
     private String kmsKeyId;
+    /** How the master user signs in, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String masterUserAuthenticationType;
+    /** Whether the cluster's readers forward writes to its writer, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean localWriteForwarding;
+    /** Whether the cluster forwards writes to the primary cluster of its global cluster, while it is a secondary. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean globalWriteForwarding;
 
     private String dockerVolumeName;
     private String volumeId;
@@ -180,11 +193,27 @@ public class DbCluster {
         return dbClusterMembers.isEmpty() ? null : dbClusterMembers.get(0);
     }
 
+    public Boolean getLocalWriteForwarding() { return localWriteForwarding; }
+    public void setLocalWriteForwarding(Boolean localWriteForwarding) {
+        this.localWriteForwarding = localWriteForwarding;
+    }
+
+    public Boolean getGlobalWriteForwarding() { return globalWriteForwarding; }
+    public void setGlobalWriteForwarding(Boolean globalWriteForwarding) {
+        this.globalWriteForwarding = globalWriteForwarding;
+    }
+
     public String getGlobalClusterIdentifier() { return globalClusterIdentifier; }
     public void setGlobalClusterIdentifier(String globalClusterIdentifier) { this.globalClusterIdentifier = globalClusterIdentifier; }
 
     public String getParameterGroupName() { return parameterGroupName; }
     public void setParameterGroupName(String parameterGroupName) { this.parameterGroupName = parameterGroupName; }
+
+    public List<String> getReadReplicaIdentifiers() { return readReplicaIdentifiers; }
+    public void setReadReplicaIdentifiers(List<String> readReplicaIdentifiers) {
+        this.readReplicaIdentifiers = readReplicaIdentifiers != null
+                ? new ArrayList<>(readReplicaIdentifiers) : new ArrayList<>();
+    }
 
     public String getDbSubnetGroupName() { return dbSubnetGroupName; }
     public void setDbSubnetGroupName(String dbSubnetGroupName) { this.dbSubnetGroupName = dbSubnetGroupName; }
@@ -272,6 +301,8 @@ public class DbCluster {
     public boolean isDeletionProtection() { return deletionProtection; }
     public void setDeletionProtection(boolean deletionProtection) { this.deletionProtection = deletionProtection; }
 
+    public String getMasterUserAuthenticationType() { return masterUserAuthenticationType; }
+    public void setMasterUserAuthenticationType(String type) { this.masterUserAuthenticationType = type; }
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
 
