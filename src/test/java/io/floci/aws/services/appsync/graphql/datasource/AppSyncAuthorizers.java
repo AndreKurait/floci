@@ -27,17 +27,24 @@ final class AppSyncAuthorizers {
     private AppSyncAuthorizers() {
     }
 
-    @SuppressWarnings("unchecked")
     static AppSyncDataSourceAuthorizer authorizer(IamService iam, RdsService rds, RegionResolver regions,
                                                   ObjectMapper mapper, EmulatorConfig config,
                                                   StoredResourceArns... stores) {
+        return authorizerOver(new ResourceArnBuilder(), iam, rds, regions, mapper, config, stores);
+    }
+
+    /** An authorizer whose role requests find their resources with {@code arns}. */
+    @SuppressWarnings("unchecked")
+    static AppSyncDataSourceAuthorizer authorizerOver(ResourceArnBuilder arns, IamService iam, RdsService rds,
+                                                      RegionResolver regions, ObjectMapper mapper,
+                                                      EmulatorConfig config, StoredResourceArns... stores) {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(ignored -> List.<ResourcePolicyProvider>of().iterator());
         Instance<ScpProvider> scps = mock(Instance.class);
         when(scps.isResolvable()).thenReturn(false);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers, scps,
-                new ResourceArnBuilder(), StoredResourceKeys.resolver("000000000000", "us-east-1", stores),
+                arns, StoredResourceKeys.resolver("000000000000", "us-east-1", stores),
                 new PassedRoleLookups(iam, List.of()));
         return new AppSyncDataSourceAuthorizer(iam, new AssumeRolePolicyEvaluator(mapper, evaluator), access,
                 rds, regions, config);

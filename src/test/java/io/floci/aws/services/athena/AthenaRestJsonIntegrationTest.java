@@ -23,6 +23,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingDatabase;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingTable;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -30,7 +32,6 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
-import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -312,12 +313,13 @@ class AthenaRestJsonIntegrationTest {
                 .then().statusCode(200)
                 .body("DatabaseList", notNullValue());
         athena().when().get("/data-catalogs/AwsDataCatalog/databases/rest_missing/tables")
-                .then().body("__type", not(equalTo("UnknownOperationException")))
-                .body("TableMetadataList", notNullValue());
+                .then().statusCode(400)
+                .body("__type", equalTo("MetadataException"))
+                .body("message", relayedMissingDatabase("rest_missing"));
         athena().when().get("/data-catalogs/AwsDataCatalog/databases/rest_missing/tables/rest_table")
                 .then().statusCode(400)
-                .body("__type", not(equalTo("UnknownOperationException")))
-                .body("message", containsString("rest_table"));
+                .body("__type", equalTo("MetadataException"))
+                .body("message", relayedMissingTable());
     }
 
     @Test

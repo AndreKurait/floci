@@ -78,7 +78,7 @@ class AppConfigPinnedRoutesTest {
     void renamedProfileAndEnvironmentStayTheOnesIamResolved() throws Exception {
         iamResolves();
         // The original profile and environment are renamed away and others take their names.
-        service.updateConfigurationProfile(app, profile, "retired", "old");
+        service.updateConfigurationProfile(app, profile, Map.of("Name", "retired", "Description", "old"));
         String otherProfile = hostedProfile("p", INTRUDER);
         service.updateEnvironment(app, env, Map.of("Name", "retired"));
         service.createEnvironment(app, Map.of("Name", "production"));

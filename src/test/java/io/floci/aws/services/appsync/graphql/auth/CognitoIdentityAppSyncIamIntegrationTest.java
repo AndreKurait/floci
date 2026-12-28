@@ -119,14 +119,14 @@ class CognitoIdentityAppSyncIamIntegrationTest {
                 assertEquals("Permission denied", refusal.getMessage());
             } else {
                 assertEquals(guest.accessKeyId(), authorize(signedGuest).get("user"));
-                assertFalse(validator.isFieldDenied(guest.accessKeyId(), PUBLIC_ARN));
+                assertFalse(validator.isDenied(guest.accessKeyId(), PUBLIC_ARN));
             }
-            assertTrue(validator.isFieldDenied(guest.accessKeyId(), SECRET_ARN));
+            assertTrue(validator.isDenied(guest.accessKeyId(), SECRET_ARN));
 
             for (AwsCredentials allowed : List.of(otherAudience, authenticated, ordinary)) {
                 assertEquals(allowed.accessKeyId(), authorize(signed(allowed)).get("user"));
-                assertFalse(validator.isFieldDenied(allowed.accessKeyId(), SECRET_ARN));
-                assertFalse(validator.isFieldDenied(allowed.accessKeyId(), PUBLIC_ARN));
+                assertFalse(validator.isDenied(allowed.accessKeyId(), SECRET_ARN));
+                assertFalse(validator.isDenied(allowed.accessKeyId(), PUBLIC_ARN));
             }
 
             // Positive credentials still require their real signature and registered session token.

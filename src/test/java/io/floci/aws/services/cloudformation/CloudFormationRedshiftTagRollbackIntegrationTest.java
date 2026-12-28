@@ -58,7 +58,7 @@ class CloudFormationRedshiftTagRollbackIntegrationTest {
                 new RedshiftContainerHandle("container", call.getArgument(1), "localhost", 5432)));
         runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> when(mock.start(anyString(),
                 anyString(), anyString(), anyString(), anyString(), anyString(), any(Endpoint.class), anyBoolean(),
-                any())).thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
+                any(), any())).thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
     }
 
     @Test

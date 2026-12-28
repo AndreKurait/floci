@@ -67,7 +67,7 @@ class AppConfigRequestTargetsTest {
         String app = service.createApplication(Map.of("Name", "orders")).getId();
         String original = service.createEnvironment(app, Map.of("Name", "production")).getId();
         targets.environment(app, original);
-        service.deleteEnvironment(app, original);
+        service.deleteEnvironment(app, original, null);
         service.createEnvironment(app, Map.of("Name", original));
         assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
                 () -> targets.getEnvironment(app, original)).getErrorCode());

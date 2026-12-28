@@ -75,6 +75,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -200,6 +201,26 @@ class ScraperCollectorManagerTest {
     }
 
     @Test
+    void aWorkspaceWithACustomerManagedKeyTakesAScraperOnlyWithItsSourceAndTargetRolesInOneAccount() {
+        String key = "arn:aws:kms:eu-west-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        Optional<String> refusal = Optional.of("Workspaces created with customer managed keys cannot use AWS managed"
+                + " collectors for ingestion: give the scraper a role configuration with both the source and target"
+                + " set to the same account.");
+
+        assertEquals(Optional.empty(), ScraperCollectorManager.customerKeyRefusal(key, SOURCE_ROLE, TARGET_ROLE));
+        assertEquals(Optional.empty(), ScraperCollectorManager.customerKeyRefusal(null, null, null));
+        // The collector AWS manages, as the scraper's service-linked role, or with only one of the two roles.
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, null, null));
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, SOURCE_ROLE, null));
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, null, TARGET_ROLE));
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, SOURCE_ROLE,
+                TARGET_ROLE.replace("000000000000", "111111111111")));
+        assertEquals(refusal, ScraperCollectorManager.customerKeyRefusal(key, SOURCE_ROLE,
+                TARGET_ROLE.replace("arn:aws:", "arn:aws-cn:")));
+        assertTrue(refusal.get().length() <= 256, refusal.get());
+    }
+
+    @Test
     void eachRolesSessionIsOfThatRolesOwnAccount() {
         Clock clock = Mockito.mock(Clock.class);
         when(clock.instant()).thenReturn(MINTED);
@@ -215,9 +236,40 @@ class ScraperCollectorManagerTest {
 
         // The role it writes as is the workspace's account's, as in the user guide's cross-account setup.
         verify(sessions).issue(Mockito.eq(scraper.getArn() + "#writer#" + target), Mockito.eq(target),
-                Mockito.eq("111111111111"), Mockito.eq("s-1"), anyString(), Mockito.eq(MINTED));
+                Mockito.eq("111111111111"), Mockito.eq("s-1"), anyString(), Mockito.any(), Mockito.eq(MINTED));
         verify(sessions, never()).issue(anyString(), Mockito.eq(target), Mockito.eq("000000000000"), anyString(),
-                Mockito.any(), Mockito.any());
+                Mockito.any(), Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    void aRunningCollectorsNextSessionsAreIssuedOnlyWhileItsRolesStillLetItActAsThem() {
+        Roles roles = new Roles();
+        EcsTaskRoleCredentials sessions = rotatingSessions();
+        Scraper scraper = scraper("s-1");
+        scraper.setRoleConfiguration("{\"sourceRoleArn\": \"" + SOURCE_ROLE + "\", \"targetRoleArn\": \""
+                + TARGET_ROLE + "\"}");
+        ScraperCollectorManager manager = new ScraperCollectorManager(null,
+                Mockito.mock(ContainerLifecycleManager.class), roles.config, null, null, null, null, sessions,
+                Mockito.mock(ContainerCredentialsEndpoint.class), null, null, null, null, null, null, roles.service,
+                roles.access, Mockito.mock(RoleResourceAccessAuthorizer.class), Clock.fixed(MINTED, ZoneOffset.UTC));
+
+        manager.keepRunning("000000000000", "eu-west-1", scraper, namedCluster(), "c-1", false, false);
+
+        // The check each of its sessions after the first is minted under, the endpoint's included.
+        ArgumentCaptor<BooleanSupplier> renewable = ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(sessions).issue(Mockito.eq(scraper.getArn() + "#writer#" + TARGET_ROLE), Mockito.eq(TARGET_ROLE),
+                Mockito.eq("000000000000"), Mockito.eq("s-1"), anyString(), renewable.capture(), Mockito.eq(MINTED));
+        when(roles.service.refusal(SOURCE_ROLE, "000000000000", "scraper.aps.amazonaws.com", scraper.getArn(),
+                List.of())).thenReturn(Optional.of("The role " + SOURCE_ROLE + " does not trust it."));
+        assertFalse(renewable.getValue().getAsBoolean());
+        when(roles.service.refusal(SOURCE_ROLE, "000000000000", "scraper.aps.amazonaws.com", scraper.getArn(),
+                List.of())).thenReturn(Optional.empty());
+        when(roles.access.refusal(Mockito.eq(SOURCE_ROLE), anyString(), Mockito.eq(TARGET_ROLE),
+                Mockito.eq("eu-west-1"), Mockito.any())).thenReturn(Optional.of("not authorized"));
+        assertFalse(renewable.getValue().getAsBoolean());
+        when(roles.access.refusal(Mockito.eq(SOURCE_ROLE), anyString(), Mockito.eq(TARGET_ROLE),
+                Mockito.eq("eu-west-1"), Mockito.any())).thenReturn(Optional.empty());
+        assertTrue(renewable.getValue().getAsBoolean());
     }
 
     @Test
@@ -750,7 +802,8 @@ class ScraperCollectorManagerTest {
         verify(start.spec, never()).withLinkLocalIp(anyString());
         verify(start.endpoint, never()).serve(any(), anyString());
         verify(start.sessions, atLeastOnce()).issue(endsWith("#writer#" + start.scraper.getRoleArn()), anyString(),
-                anyString(), anyString(), Mockito.eq(ScraperCollectorManager.putMetricDataOnly(DATASET)), any());
+                anyString(), anyString(), Mockito.eq(ScraperCollectorManager.putMetricDataOnly(DATASET)), any(),
+                any());
         // It exports to Floci's address on the VPC network, and is copied no credential file.
         assertEquals(Set.of(CloudWatchCollector.CONFIG_FILE, ScraperCollectorManager.SERVICE_ACCOUNT + "/ca.crt",
                 ScraperCollectorManager.SERVICE_ACCOUNT + "/token"), start.copied.keySet());
@@ -914,11 +967,13 @@ class ScraperCollectorManagerTest {
                     ? ScraperCollectorManager.remoteWriteOnly(WORKSPACE)
                     : ScraperCollectorManager.putMetricDataOnly(DATASET);
             verify(start.sessions).issue(endsWith("#writer#" + roleArn), Mockito.eq(roleArn),
-                    Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.eq(policy), Mockito.eq(MINTED));
+                    Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.eq(policy), any(),
+                    Mockito.eq(MINTED));
             verify(start.sessions).issue(endsWith("#source#" + roleArn), Mockito.eq(roleArn),
-                    Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.isNull(), Mockito.eq(MINTED));
+                    Mockito.eq("000000000000"), Mockito.eq("s-1"), Mockito.isNull(), any(),
+                    Mockito.eq(MINTED));
             verify(start.sessions, Mockito.times(2)).issue(anyString(), anyString(), anyString(), anyString(), any(),
-                    any());
+                    any(), any());
         }
     }
 
@@ -1006,7 +1061,8 @@ class ScraperCollectorManagerTest {
         assertTrue(reason.orElseThrow().startsWith("Floci runs natively or on host networking, so it cannot give the"
                 + " collector a resolver that answers only the Amazon MSK names of its VPC"), reason.toString());
         verify(start.docker, never()).createAndStart(any(), Mockito.<Consumer<String>>any());
-        verify(start.sessions, never()).issue(anyString(), anyString(), anyString(), anyString(), any(), any());
+        verify(start.sessions, never()).issue(anyString(), anyString(), anyString(), anyString(), any(), any(),
+                any());
         assertFalse(start.runs());
         assertEquals(Optional.empty(), start.collectorAsks("orders.corp.example.com"),
                 "nothing confines a collector that did not start");
@@ -1661,7 +1717,7 @@ class ScraperCollectorManagerTest {
             when(ec2.effectiveVpcCidr("000000000000", "eu-west-1", "vpc-1")).thenReturn(Optional.of("10.0.0.0/16"));
 
             if (iam == null) {
-                when(sessions.issue(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                when(sessions.issue(anyString(), anyString(), anyString(), anyString(), any(), any(), any()))
                         .thenReturn(Optional.of("/v2/credentials/1"));
                 Instant rotated = MINTED.plusSeconds(SESSION_SECONDS - 300);
                 when(sessions.resolveByPath(Mockito.eq("/v2/credentials/1"), any())).thenAnswer(call -> Optional.of(
@@ -2581,7 +2637,7 @@ class ScraperCollectorManagerTest {
 
         verify(sessions).issue(endsWith("#writer#" + scraper.getRoleArn()), Mockito.eq(scraper.getRoleArn()),
                 Mockito.eq("000000000000"), Mockito.eq("s-1"),
-                Mockito.eq(ScraperCollectorManager.putMetricDataOnly(DATASET)), Mockito.eq(MINTED));
+                Mockito.eq(ScraperCollectorManager.putMetricDataOnly(DATASET)), Mockito.any(), Mockito.eq(MINTED));
     }
 
     // Catches: a collector with a Kafka exporter kept with an unlimited writer session, or a session issued for the
@@ -2604,9 +2660,9 @@ class ScraperCollectorManagerTest {
 
         verify(sessions).issue(endsWith("#writer#" + scraper.getRoleArn()), Mockito.eq(scraper.getRoleArn()),
                 Mockito.eq("000000000000"), Mockito.eq("s-1"),
-                Mockito.eq(ScraperCollectorManager.remoteWriteOnly(WORKSPACE)), Mockito.eq(MINTED));
+                Mockito.eq(ScraperCollectorManager.remoteWriteOnly(WORKSPACE)), Mockito.any(), Mockito.eq(MINTED));
         verify(sessions, Mockito.times(1)).issue(anyString(), anyString(), anyString(), anyString(), Mockito.any(),
-                Mockito.any());
+                Mockito.any(), Mockito.any());
     }
 
     /**
@@ -2662,7 +2718,8 @@ class ScraperCollectorManagerTest {
     /** {@code sessions}, a mock, issuing the sessions of {@link #rotatingSessions}. */
     private static EcsTaskRoleCredentials rotating(EcsTaskRoleCredentials sessions) {
         // Each role's session is issued with its session policy, null for the source's.
-        when(sessions.issue(anyString(), anyString(), anyString(), anyString(), Mockito.any(), Mockito.any()))
+        when(sessions.issue(anyString(), anyString(), anyString(), anyString(), Mockito.any(), Mockito.any(),
+                Mockito.any()))
                 .thenReturn(Optional.of("/v2/credentials/1"));
         Instant rotated = MINTED.plusSeconds(SESSION_SECONDS - 300);
         when(sessions.resolveByPath(Mockito.eq("/v2/credentials/1"), Mockito.any())).thenAnswer(call ->

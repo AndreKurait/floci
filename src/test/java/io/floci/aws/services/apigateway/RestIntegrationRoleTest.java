@@ -78,8 +78,7 @@ class RestIntegrationRoleTest extends ServiceRoleLambdaContract {
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         AwsServiceRouter serviceRouter = mock(AwsServiceRouter.class, CALLS_REAL_METHODS);
         integrationAuthorizer = mock(ApiGatewayIntegrationAuthorizer.class);
-        when(integrationAuthorizer.mayCall(any(), any(), any(), any(), any(), any())).thenReturn(true);
-        when(integrationAuthorizer.mayCallWithoutCallerIdentity(any(), any(), any(), any(), any(), any()))
+        when(integrationAuthorizer.mayInvokeFunction(any(), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(true);
         controller = new ApiGatewayExecuteController(gateway, null, null, lambda,
                 new RegionResolver("us-east-1", OWNER), mapper, null, serviceRouter, null, null, null,
@@ -94,8 +93,7 @@ class RestIntegrationRoleTest extends ServiceRoleLambdaContract {
         integration.setType(type);
         integration.setUri("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
                 + FUNCTION + "/invocations");
-        when(integrationAuthorizer.mayCall(any(), any(), any(), any(), any(), any())).thenReturn(false);
-        when(integrationAuthorizer.mayCallWithoutCallerIdentity(any(), any(), any(), any(), any(), any()))
+        when(integrationAuthorizer.mayInvokeFunction(any(), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(false);
 
         assertEquals(500, invoke());

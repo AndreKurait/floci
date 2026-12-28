@@ -5,6 +5,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -49,8 +50,7 @@ class ApiGatewayIntegrationResourceKeysTest {
 
     private static final String ACCOUNT = "111122223333";
     private static final String REGION = "us-east-1";
-    private static final String ACTION = "sqs:SendMessage";
-    private static final String QUEUE = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":orders";
+    private static final String FUNCTION = "arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:orders";
     private static final String SOURCE = "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":api/prod/POST/orders";
     private static final String TRUST = """
             {"Version":"2012-10-17","Statement":{"Effect":"Allow",
@@ -58,18 +58,18 @@ class ApiGatewayIntegrationResourceKeysTest {
             """;
     private static final String DENY_PROD = """
             {"Version":"2012-10-17","Statement":[
-            {"Effect":"Allow","Action":"sqs:SendMessage","Resource":"*"},
-            {"Effect":"Deny","Action":"sqs:SendMessage","Resource":"*",
+            {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"},
+            {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"*",
             "Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}]}
             """;
     private static final String ALLOW_DEV = """
             {"Version":"2012-10-17","Statement":[
-            {"Effect":"Allow","Action":"sqs:SendMessage","Resource":"*",
+            {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
             "Condition":{"StringEquals":{"aws:ResourceTag/env":"dev"}}}]}
             """;
     private static final String ALLOW_ALL = """
             {"Version":"2012-10-17","Statement":[
-            {"Effect":"Allow","Action":"sqs:SendMessage","Resource":"*"}]}
+            {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"}]}
             """;
 
     @TempDir
@@ -99,45 +99,45 @@ class ApiGatewayIntegrationResourceKeysTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aDenyOnATagOfTheTargetRefusesTheBackendCall(boolean evaluatesSessions) {
-        iam.putRolePolicy("integration-role", "send", DENY_PROD);
+        iam.putRolePolicy("integration-role", "invoke", DENY_PROD);
 
-        assertFalse(authorizer(evaluatesSessions, StoredResourceKeys.tagged("sqs", QUEUE, Map.of("env", "prod")))
-                .mayCall(role.getArn(), ACTION, QUEUE, REGION, SOURCE, ACCOUNT));
-        assertTrue(authorizer(evaluatesSessions, StoredResourceKeys.tagged("sqs", QUEUE, Map.of("env", "dev")))
-                .mayCall(role.getArn(), ACTION, QUEUE, REGION, SOURCE, ACCOUNT));
-        assertTrue(authorizer(evaluatesSessions, StoredResourceKeys.tagged("sqs", QUEUE, Map.of()))
-                .mayCall(role.getArn(), ACTION, QUEUE, REGION, SOURCE, ACCOUNT));
+        assertFalse(authorizer(evaluatesSessions, StoredResourceKeys.tagged("lambda", FUNCTION, Map.of("env", "prod")))
+                .mayInvokeFunction(role.getArn(), FUNCTION, REGION, SOURCE, ACCOUNT, false));
+        assertTrue(authorizer(evaluatesSessions, StoredResourceKeys.tagged("lambda", FUNCTION, Map.of("env", "dev")))
+                .mayInvokeFunction(role.getArn(), FUNCTION, REGION, SOURCE, ACCOUNT, false));
+        assertTrue(authorizer(evaluatesSessions, StoredResourceKeys.tagged("lambda", FUNCTION, Map.of()))
+                .mayInvokeFunction(role.getArn(), FUNCTION, REGION, SOURCE, ACCOUNT, false));
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void anAllowOnATagOfTheTargetAllowsTheBackendCallOnlyWhereTheTargetCarriesIt(boolean evaluatesSessions) {
-        iam.putRolePolicy("integration-role", "send", ALLOW_DEV);
+        iam.putRolePolicy("integration-role", "invoke", ALLOW_DEV);
 
-        assertTrue(authorizer(evaluatesSessions, StoredResourceKeys.tagged("sqs", QUEUE, Map.of("env", "dev")))
-                .mayCall(role.getArn(), ACTION, QUEUE, REGION, SOURCE, ACCOUNT));
-        assertFalse(authorizer(evaluatesSessions, StoredResourceKeys.tagged("sqs", QUEUE, Map.of("env", "prod")))
-                .mayCall(role.getArn(), ACTION, QUEUE, REGION, SOURCE, ACCOUNT));
-        assertFalse(authorizer(evaluatesSessions, StoredResourceKeys.tagged("sqs", QUEUE, Map.of()))
-                .mayCall(role.getArn(), ACTION, QUEUE, REGION, SOURCE, ACCOUNT));
+        assertTrue(authorizer(evaluatesSessions, StoredResourceKeys.tagged("lambda", FUNCTION, Map.of("env", "dev")))
+                .mayInvokeFunction(role.getArn(), FUNCTION, REGION, SOURCE, ACCOUNT, false));
+        assertFalse(authorizer(evaluatesSessions, StoredResourceKeys.tagged("lambda", FUNCTION, Map.of("env", "prod")))
+                .mayInvokeFunction(role.getArn(), FUNCTION, REGION, SOURCE, ACCOUNT, false));
+        assertFalse(authorizer(evaluatesSessions, StoredResourceKeys.tagged("lambda", FUNCTION, Map.of()))
+                .mayInvokeFunction(role.getArn(), FUNCTION, REGION, SOURCE, ACCOUNT, false));
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aTargetWhoseKeysCannotBeReadRefusesTheBackendCall(boolean evaluatesSessions) {
-        iam.putRolePolicy("integration-role", "send", ALLOW_ALL);
+        iam.putRolePolicy("integration-role", "invoke", ALLOW_ALL);
 
-        assertFalse(authorizer(evaluatesSessions, StoredResourceKeys.unreadable("sqs"))
-                .mayCall(role.getArn(), ACTION, QUEUE, REGION, SOURCE, ACCOUNT));
+        assertFalse(authorizer(evaluatesSessions, StoredResourceKeys.unreadable("lambda"))
+                .mayInvokeFunction(role.getArn(), FUNCTION, REGION, SOURCE, ACCOUNT, false));
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aTargetWithoutTagsStillAllowsACallTheRolesPoliciesAllow(boolean evaluatesSessions) {
-        iam.putRolePolicy("integration-role", "send", ALLOW_ALL);
+        iam.putRolePolicy("integration-role", "invoke", ALLOW_ALL);
 
-        assertTrue(authorizer(evaluatesSessions, StoredResourceKeys.tagged("sqs", QUEUE, Map.of()))
-                .mayCall(role.getArn(), ACTION, QUEUE, REGION, SOURCE, ACCOUNT));
+        assertTrue(authorizer(evaluatesSessions, StoredResourceKeys.tagged("lambda", FUNCTION, Map.of()))
+                .mayInvokeFunction(role.getArn(), FUNCTION, REGION, SOURCE, ACCOUNT, false));
     }
 
     /**
@@ -157,13 +157,16 @@ class ApiGatewayIntegrationResourceKeysTest {
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers,
                 new ResourceArnBuilder(), conditions, new PassedRoleLookups(iam, List.of()));
         ServiceRoleAuthorizer serviceRoles = ServiceRoleAuthorizers.over(config, iam, conditions);
+        ResolvedServiceCatalog catalog = mock(ResolvedServiceCatalog.class);
+        when(catalog.canonicalCredentialScope("lambda")).thenReturn("lambda");
+        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
         if (!evaluatesSessions) {
             return new ApiGatewayIntegrationAuthorizer(config, mock(ServiceCallAuthorizer.class), serviceRoles,
-                    access);
+                    access, catalog, regions);
         }
         ServiceRoleCallAuthorizer sessions = new ServiceRoleCallAuthorizer(config, iam, assume, evaluator, providers,
                 scps, conditions, clock);
         return new ApiGatewayIntegrationAuthorizer(config, mock(ServiceCallAuthorizer.class), serviceRoles, access,
-                sessions);
+                sessions, catalog, regions);
     }
 }

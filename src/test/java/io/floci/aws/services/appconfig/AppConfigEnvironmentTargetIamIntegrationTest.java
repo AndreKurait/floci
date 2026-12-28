@@ -100,7 +100,7 @@ class AppConfigEnvironmentTargetIamIntegrationTest {
             doAnswer(invocation -> {
                 Object selected = invocation.callRealMethod();
                 if (fixture.app.equals(invocation.getArgument(0)) && armed.compareAndSet(true, false)) {
-                    service.deleteEnvironment(fixture.app, fixture.environment);
+                    service.deleteEnvironment(fixture.app, fixture.environment, null);
                     service.updateEnvironment(fixture.app, fixture.sibling, Map.of("Name", fixture.environment));
                 }
                 return selected;

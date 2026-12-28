@@ -57,7 +57,7 @@ class AppConfigCfnIdentityTest {
         String app = service.createApplication(Map.of("Name", "app")).getId();
         String original = service.createEnvironment(app, Map.of("Name", "original")).getId();
         String other = service.createEnvironment(app, Map.of("Name", original)).getId();
-        service.deleteEnvironment(app, original);
+        service.deleteEnvironment(app, original, null);
         delete("Environment", original, app);
         assertEquals(other, service.getEnvironment(app, other).getId());
     }
@@ -68,7 +68,7 @@ class AppConfigCfnIdentityTest {
         String original = profile(app, "original");
         String other = profile(app, original);
         service.createHostedConfigurationVersion(app, other, new byte[]{1}, "text/plain", null);
-        service.deleteConfigurationProfile(app, original);
+        service.deleteConfigurationProfile(app, original, null);
         delete("ConfigurationProfile", original, app);
         assertEquals(other, service.getConfigurationProfile(app, other).getId());
         assertEquals(1, service.getHostedConfigurationVersion(app, other, 1).getVersionNumber());
@@ -110,8 +110,8 @@ class AppConfigCfnIdentityTest {
         String app = service.createApplication(Map.of("Name", "app-name")).getId();
         service.createEnvironment(app, Map.of("Name", "environment-name"));
         profile(app, "profile-name");
-        service.deleteEnvironment("app-name", "environment-name");
-        service.deleteConfigurationProfile("app-name", "profile-name");
+        service.deleteEnvironment("app-name", "environment-name", null);
+        service.deleteConfigurationProfile("app-name", "profile-name", null);
         assertEquals(0, service.listEnvironments(app).size());
         assertEquals(0, service.listConfigurationProfiles(app).size());
         service.deleteApplication("app-name");

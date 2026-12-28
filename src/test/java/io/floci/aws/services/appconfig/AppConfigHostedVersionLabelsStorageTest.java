@@ -298,7 +298,7 @@ class AppConfigHostedVersionLabelsStorageTest {
     }
 
     private static void remove(AppConfigService service, Selection selection) {
-        service.deleteConfigurationProfile(selection.app(), selection.profile());
+        service.deleteConfigurationProfileById(selection.app(), selection.profile());
         service.deleteApplication(selection.app());
     }
 

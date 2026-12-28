@@ -481,7 +481,7 @@ class VerifiedPermissionsCfnProvisionerTest {
                 Map.of("PolicyTemplateId", "PT1"));
         ObjectNode prior = props.deepCopy().put("Description", "per-document grants");
 
-        provisioner.provision(same, props, ctx(STORE_ID + "|PT1", prior));
+        same = ProvisionContexts.provisionUpdate(provisioner, same, props, ctx(STORE_ID + "|PT1", prior));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicyTemplate(request.capture(), eq(REGION));
@@ -501,7 +501,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         StackResource moved = resource("AWS::VerifiedPermissions::PolicyTemplate", STORE_ID + "|PT1",
                 Map.of("PolicyTemplateId", "PT1"));
 
-        provisioner.provision(moved, props, ctx(STORE_ID + "|PT1", prior));
+        moved = ProvisionContexts.provisionUpdate(provisioner, moved, props, ctx(STORE_ID + "|PT1", prior));
 
         assertEquals("PS2|PT2", moved.getPhysicalId());
         assertEquals("PT2", moved.getAttributes().get("PolicyTemplateId"));
@@ -559,7 +559,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         ObjectNode prior = props.deepCopy();
         ((ObjectNode) prior.path("Definition").path("Static")).put("Description", "everyone");
 
-        provisioner.provision(r, props, ctx("SP1", prior));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx("SP1", prior));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicy(request.capture(), eq(REGION));
@@ -593,7 +593,7 @@ class VerifiedPermissionsCfnProvisionerTest {
                 Map.of("PolicyId", "SP1", "PolicyType", "STATIC"));
         ObjectNode prior = props.deepCopy().put("PolicyStoreId", STORE_ID);
 
-        provisioner.provision(r, props, ctx("SP1", prior));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx("SP1", prior));
 
         verify(service, never()).updatePolicy(any(), any());
         assertEquals("SP2", r.getPhysicalId());

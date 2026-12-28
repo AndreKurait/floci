@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -129,7 +130,7 @@ class CodeBuildSecretVariablesIntegrationTest {
                 secretsManager, config, mock(ContainerDetector.class), mock(RegionResolver.class),
                 mock(ContainerReachableEndpoint.class), mock(Ec2Service.class), roleCredentials, imagePulls,
                 secretVariables));
-        doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
+        doReturn(ContainerCommands.Result.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
     }
 

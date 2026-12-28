@@ -458,4 +458,16 @@ class PropertyChangesTest {
         assertEquals(Set.of("A"), changes.unchanged());
         assertEquals(Set.of("A"), created.withMoved(change -> true).added());
     }
+
+    @Test
+    void rewritingUnchangedLeavesOnlyCreateOnlyPropertiesUnchanged() {
+        PropertyChanges changes = PropertyChanges.between("AWS::SQS::Queue", true,
+                json("{\"QueueName\": \"q\", \"VisibilityTimeout\": 30, \"DelaySeconds\": 5}"),
+                json("{\"QueueName\": \"q\", \"VisibilityTimeout\": 30}")).rewritingUnchanged();
+
+        assertEquals(Set.of("QueueName"), changes.unchanged());
+        assertEquals(Set.of("VisibilityTimeout"), changes.changed());
+        assertEquals(Set.of("DelaySeconds"), changes.dropped());
+        assertFalse(changes.requiresReplacement());
+    }
 }

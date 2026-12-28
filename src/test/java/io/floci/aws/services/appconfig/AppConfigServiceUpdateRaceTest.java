@@ -77,8 +77,8 @@ class AppConfigServiceUpdateRaceTest {
                 Map.of("Name", "settings", "LocationUri", "hosted"));
 
         deleteWaitsForTheWrite(store,
-                () -> service.updateConfigurationProfile(app.getId(), profile.getId(), Map.of("Name", "renamed")),
-                () -> service.deleteConfigurationProfile(app.getId(), profile.getId()));
+                () -> service.replaceConfigurationProfile(app.getId(), profile.getId(), Map.of("Name", "renamed")),
+                () -> service.deleteConfigurationProfile(app.getId(), profile.getId(), null));
 
         assertTrue(service.findConfigurationProfile(profile.getId()).isEmpty(), "the entity outlived its delete");
     }
@@ -92,7 +92,7 @@ class AppConfigServiceUpdateRaceTest {
 
         deleteWaitsForTheWrite(store,
                 () -> service.updateEnvironment(app.getId(), env.getId(), "gamma", null, List.of()),
-                () -> service.deleteEnvironment(app.getId(), env.getId()));
+                () -> service.deleteEnvironment(app.getId(), env.getId(), null));
 
         assertTrue(service.findEnvironment(env.getId()).isEmpty(), "the entity outlived its delete");
     }
@@ -105,8 +105,21 @@ class AppConfigServiceUpdateRaceTest {
         Environment env = service.createEnvironment(app, Map.of("Name", "environment"));
         deleteWaitsForTheWrite(store,
                 () -> service.updateEnvironment(app, env.getId(), Map.of("Description", "patched")),
-                () -> service.deleteEnvironment(app, env.getId()));
+                () -> service.deleteEnvironment(app, env.getId(), null));
         assertTrue(service.findEnvironment(env.getId()).isEmpty());
+    }
+
+    @Test
+    void aNativeProfilePatchCannotResurrectADeletedProfile() throws Exception {
+        ParkingStore<ConfigurationProfile> store = new ParkingStore<>();
+        AppConfigService service = serviceWithStore(PROFILES, store);
+        String app = service.createApplication(Map.of("Name", "app")).getId();
+        ConfigurationProfile profile = service.createConfigurationProfile(app,
+                Map.of("Name", "profile", "LocationUri", "hosted"));
+        deleteWaitsForTheWrite(store,
+                () -> service.updateConfigurationProfile(app, profile.getId(), Map.of("Name", "patched")),
+                () -> service.deleteConfigurationProfile(app, profile.getId(), null));
+        assertTrue(service.findConfigurationProfile(profile.getId()).isEmpty());
     }
 
     @Test
