@@ -79,7 +79,7 @@ public class RdsIntegrationCfnProvisioner extends RdsCfnLifecycle implements Cfn
         } else {
             create(r, ctx, stub, () -> {
                 Integration created = integrations.createIntegration(new CreateRequest(
-                        name != null ? name : ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false),
+                        name != null ? name : generated(r, ctx),
                         source, target, key, encryptionContext, tags, dataFilter, description), region);
                 r.setPhysicalId(created.getIntegrationArn());
                 r.getAttributes().put("IntegrationArn", created.getIntegrationArn());
@@ -88,6 +88,11 @@ public class RdsIntegrationCfnProvisioner extends RdsCfnLifecycle implements Cfn
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
+    }
+
+    /** The name takes no two hyphens in a row, which a stack's name and a shortened one may have. */
+    private static String generated(StackResource r, ProvisionContext ctx) {
+        return ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false).replaceAll("-{2,}", "-");
     }
 
     private static String declared(ProvisionContext ctx, JsonNode props, String name) {

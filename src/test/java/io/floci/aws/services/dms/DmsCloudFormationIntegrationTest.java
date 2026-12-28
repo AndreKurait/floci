@@ -12,6 +12,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import tools.jackson.databind.JsonNode;
@@ -98,6 +100,25 @@ class DmsCloudFormationIntegrationTest {
         stack.update(task("three", "customers"), "UPDATE_COMPLETE");
         assertThat(attributes(created, "Task").path("TableMappings").asString(), containsString("customers"));
         assertEquals("stopped", attributes(created, "Task").path("Status").asString());
+    }
+
+    /** An identifier takes no two hyphens in a row, which a stack's name may have, also where it is cut. */
+    @ParameterizedTest
+    @ValueSource(strings = {"dms-stack-of-a-long-name-that-is-cut", "dms--stack"})
+    void aGeneratedIdentifierHasNoTwoHyphensInARow(String name) {
+        Stack created = CfnStackWaits.createStack(stack.client(CloudFormationClient.builder()), name, """
+                {"Resources": {
+                  "GroupOfTheWholeMigration": {"Type": "AWS::DMS::ReplicationSubnetGroup", "Properties": {
+                    "ReplicationSubnetGroupDescription": "group", "SubnetIds": ["%s", "%s"]}},
+                  "InstanceOfTheWholeMigration": {"Type": "AWS::DMS::ReplicationInstance", "Properties": {
+                    "ReplicationInstanceClass": "dms.t3.micro",
+                    "ReplicationSubnetGroupIdentifier": {"Ref": "GroupOfTheWholeMigration"}}}},
+                 "Outputs": {"Instance": {"Value": {"Ref": "InstanceOfTheWholeMigration"}}}}"""
+                .formatted(subnet("a"), subnet("b")), "CREATE_COMPLETE");
+        String identifier = attributes(created, "Instance").path("ReplicationInstanceIdentifier").asString();
+        assertThat(identifier, startsWith("dms-stack"));
+        assertThat(identifier, containsString("-instanceofthewholemigrat"));
+        CfnStackWaits.deleteStack(name);
     }
 
     @Test
