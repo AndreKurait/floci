@@ -6,11 +6,11 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.core.dns.DnsRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

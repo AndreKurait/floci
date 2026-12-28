@@ -10,9 +10,8 @@ import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
-import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyStatement;
@@ -32,6 +31,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -709,12 +710,13 @@ public class IamPolicyEvaluator {
     /**
      * {@code decision}, made on {@code resource}'s own policy, as the enforcement path takes it: a policy that allows
      * the request neither for the caller nor for its account is {@link ResourcePolicyDecision#MISSING_REQUIRED_ALLOW}
-     * on a resource whose policy must allow it ({@link ResourcePolicyRequirements}). A resource with no policy
-     * ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
+     * on a resource whose policy must allow {@code action} ({@link ResourcePolicyRequirements}). A resource with no
+     * policy ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
      */
     public static ResourcePolicyDecision withRequirement(ResourcePolicyDecision decision, boolean hasPolicy,
-                                                         String resource) {
-        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy && ResourcePolicyRequirements.requires(resource)
+                                                         String action, String resource) {
+        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy
+                && ResourcePolicyRequirements.requires(action, resource)
                 ? ResourcePolicyDecision.MISSING_REQUIRED_ALLOW : decision;
     }
 
@@ -2022,9 +2024,8 @@ public class IamPolicyEvaluator {
                 }
             } else if ("Service".equalsIgnoreCase(type)) {
                 if (principal.type() == RequestPrincipal.Type.SERVICE && principal.servicePrincipal() != null) {
-                    String wanted = ServicePrincipals.canonical(principal.servicePrincipal());
                     for (String pattern : patterns) {
-                        if (!"*".equals(pattern) && ServicePrincipals.canonical(pattern).equals(wanted)) {
+                        if (!"*".equals(pattern) && principal.isService(pattern)) {
                             return PrincipalMatch.CALLER;
                         }
                     }
@@ -2141,44 +2142,11 @@ public class IamPolicyEvaluator {
             return matchesOpenResource(patterns, resource, ctx, policyVariables(stmt), every)
                     == (stmt.getResources() != null);
         }
-        String alias = logGroupResourceAlias(action, resource);
+        // Matched inside each statement, so a denial, NotResource and a caller's ceilings keep their precedence.
+        String other = RequestResources.otherPolicyArn(action, resource).orElse(null);
         boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
-                || alias != null && matchesAnyResource(patterns, alias, ctx, policyVariables(stmt));
+                || other != null && matchesAnyResource(patterns, other, ctx, policyVariables(stmt));
         return stmt.getResources() != null ? matched : !matched;
-    }
-
-    /**
-     * A log group's ARN in a policy may end in :* or not. The CloudWatch Logs API reference says of the ARN that does,
-     * "Use this version to refer to the ARN in IAM policies when specifying permissions for most API actions", the
-     * exceptions being TagResource, UntagResource and ListTagsForResource, and its user guide writes the ARN without it.
-     * Match them inside each statement so explicit denies, NotResource and caller ceilings
-     * retain their normal precedence. Stream actions and the three ARN tag APIs stay distinct.
-     */
-    private static String logGroupResourceAlias(String action, String resource) {
-        if (action == null || !action.startsWith("logs:") || !AwsArnUtils.isArnFor(resource, "logs")) {
-            return null;
-        }
-        switch (action) {
-            case "logs:tagresource", "logs:untagresource", "logs:listtagsforresource", "logs:createlogstream",
-                    "logs:deletelogstream" -> {
-                return null;
-            }
-            default -> {
-            }
-        }
-        String target = AwsArnUtils.parse(resource).resource();
-        if (!target.startsWith(CloudWatchLogsResourceType.LOG_GROUP.prefix())) {
-            return null;
-        }
-        String name = target.substring(CloudWatchLogsResourceType.LOG_GROUP.prefix().length());
-        boolean suffixed = name.endsWith(":*");
-        if (suffixed) {
-            name = name.substring(0, name.length() - 2);
-        }
-        if (name.isEmpty() || name.indexOf(':') >= 0 || name.indexOf('*') >= 0 || name.indexOf('?') >= 0) {
-            return null;
-        }
-        return suffixed ? resource.substring(0, resource.length() - 2) : resource + ":*";
     }
 
     /**
@@ -2451,7 +2419,7 @@ public class IamPolicyEvaluator {
             Map.entry("DateLessThan", true), Map.entry("DateLessThanEquals", true),
             Map.entry("DateGreaterThan", true), Map.entry("DateGreaterThanEquals", true),
             Map.entry("IpAddress", true), Map.entry("NotIpAddress", true),
-            Map.entry("Null", true), Map.entry("BinaryEquals", false));
+            Map.entry("Null", true), Map.entry("BinaryEquals", true));
 
     /**
      * The operators a policy variable may be used with: "Conditions support variables when you
@@ -2642,11 +2610,38 @@ public class IamPolicyEvaluator {
             case "DateGreaterThanEquals"     -> compareDates(ctxValue, condValue, order -> order >= 0);
             case "IpAddress"                 -> matchesIpAddress(condValue, ctxValue);
             case "NotIpAddress"              -> !matchesIpAddress(condValue, ctxValue);
+            case "BinaryEquals"              -> binaryEquals(ctxValue, condValue);
             default -> {
                 LOG.warnv("Unsupported condition operator: {0} — treating as no-match", operator);
                 yield false;
             }
         };
+    }
+
+    /**
+     * IAM's binary comparison, "byte for byte against a base-64 encoded representation of the binary value in the
+     * policy": both sides are read as the bytes they encode, so a side encoding none never matches. What encodes bytes
+     * is their standard base64, padding included, as DynamoDB's guide requires of a binary partition key's value.
+     */
+    private static boolean binaryEquals(String ctxValue, String condValue) {
+        byte[] reached = binary(ctxValue);
+        byte[] stated = binary(condValue);
+        return reached != null && stated != null && Arrays.equals(reached, stated);
+    }
+
+    /** The bytes {@code text} is the standard base64 of, or null when it is no such encoding. */
+    private static byte[] binary(String text) {
+        if (text == null) {
+            return null;
+        }
+        String body = text.trim();
+        try {
+            byte[] bytes = Base64.getDecoder().decode(body);
+            return Base64.getEncoder().encodeToString(bytes).equals(body) ? bytes : null;
+        } catch (IllegalArgumentException ignored) {
+            // Not base64 at all: it encodes nothing, so it matches no binary value.
+            return null;
+        }
     }
 
     /**

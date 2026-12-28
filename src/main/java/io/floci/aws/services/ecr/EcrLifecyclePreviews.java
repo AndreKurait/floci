@@ -1,30 +1,26 @@
 package io.floci.aws.services.ecr;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.ecr.model.ImageIdentifier;
 import io.floci.aws.services.ecr.model.LifecyclePolicyPreview;
 import io.floci.aws.services.ecr.model.Repository;
-import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonParser;
-import tools.jackson.core.StreamReadFeature;
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Synchronous evaluation with durable immutable completion and transient, generation-bound progress. */
+/**
+ * Lifecycle policy previews. A start evaluates the policy before it answers and stores the completed preview with the
+ * repository; only a preview still being evaluated is kept in memory, bound to the repository it was started for.
+ */
 public final class EcrLifecyclePreviews {
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+    private static final int DEFAULT_PAGE_SIZE = 100;
+
     private final EcrService service;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
 
@@ -32,6 +28,7 @@ public final class EcrLifecyclePreviews {
         this.service = service;
     }
 
+    /** What a request sees of a preview: a page of its results, with how many images the whole preview expires. */
     public record View(String registryId, String repositoryName, String policy, String status,
                        List<LifecyclePolicyPreview.Result> results, int expiringCount, String nextToken) {
         public View {
@@ -41,152 +38,115 @@ public final class EcrLifecyclePreviews {
 
     private record Pending(EcrService.PreviewRepository repository, String policy) {}
 
-    View start(String name, String registryId, String suppliedPolicy, String region) {
+    /**
+     * Evaluates the given policy, or the repository's own when none is given, against the repository's images as the
+     * lifecycle sweep would, and keeps the result as the repository's preview, in place of any earlier one. A start
+     * that fails keeps the earlier one. The policy is checked as {@code PutLifecyclePolicy} checks it, before the
+     * registry is read.
+     */
+    View start(String name, String registryId, String suppliedPolicy, String region, Instant now) {
         EcrService.PreviewRepository captured = service.previewRepository(name, registryId, region);
         String text = suppliedPolicy == null ? captured.repository().getLifecyclePolicyText() : suppliedPolicy;
         if (text == null) {
-            throw new AwsException("LifecyclePolicyNotFoundException",
-                    "No lifecycle policy associated with repository " + name, 400);
+            throw EcrService.lifecyclePolicyNotFound(captured.repository());
         }
-        EcrLifecyclePreviewEvaluator.Policy policy = EcrLifecyclePreviewEvaluator.parse(text);
+        EcrService.validateLifecyclePolicyDocument(text);
+        EcrLifecyclePolicy policy = EcrLifecyclePolicy.parse(text);
         Pending operation = new Pending(captured, text);
-        while (true) {
-            Pending previous = pending.putIfAbsent(captured.scope(), operation);
-            if (previous == null) {
-                break;
-            }
-            if (service.matchesPreview(previous.repository(), captured)) {
-                throw new AwsException("LifecyclePolicyPreviewInProgressException",
-                        "A lifecycle policy preview is already in progress for repository " + name, 400);
-            }
-            if (pending.replace(captured.scope(), previous, operation)) {
-                break;
-            }
-        }
-        try (EcrLifecyclePreviewInventory inventory = service.previewInventory()) {
-            String physical = service.previewPhysical(captured, inventory.catalog());
-            service.lockRepositoryWrites(physical);
-            try {
-                service.revalidatePreview(captured);
-                if (!physical.equals(service.previewPhysical(captured, inventory.catalog()))) {
-                    throw new AwsException("ServerException", "Registry namespace changed during preview", 500);
-                }
-                List<EcrLifecyclePreviewEvaluator.Image> images = inventory.read(physical,
-                        captured.repository().getRepositoryGeneration(), service.previewMetadata(captured));
-                Instant evaluatedAt = Instant.now();
-                List<LifecyclePolicyPreview.Result> results = EcrLifecyclePreviewEvaluator.evaluate(
-                        policy, images, evaluatedAt);
-                LifecyclePolicyPreview complete = service.completePreview(captured, text, evaluatedAt, results);
-                return view(captured.repository(), complete.policyText(), "COMPLETE", List.of(), results.size(), null);
-            } finally {
-                service.unlockRepositoryWrites(physical);
-            }
+        begin(captured, operation);
+        try {
+            List<LifecyclePolicyPreview.Result> results = service.previewResults(captured, policy, now);
+            LifecyclePolicyPreview complete = service.completePreview(captured, text, now, results);
+            return view(captured.repository(), complete.policyText(), "COMPLETE", complete.results(),
+                    complete.results().size(), null);
         } finally {
             pending.remove(captured.scope(), operation);
         }
     }
 
+    /** Refuses a second preview of one repository; one started for a deleted repository of that name gives way. */
+    private void begin(EcrService.PreviewRepository captured, Pending operation) {
+        while (true) {
+            Pending previous = pending.putIfAbsent(captured.scope(), operation);
+            if (previous == null) {
+                return;
+            }
+            if (service.matchesPreview(previous.repository(), captured)) {
+                throw new AwsException("LifecyclePolicyPreviewInProgressException",
+                        "A lifecycle policy preview is already in progress for repository "
+                                + captured.repository().getRepositoryName(), 400);
+            }
+            if (pending.replace(captured.scope(), previous, operation)) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * A page of the repository's last preview: the images named, or else those the tag status selects, a page at a
+     * time, ordered by digest. Pagination cannot be combined with image IDs, as the API reference says. A page token
+     * names the preview it came from and is refused, before the preview is looked up, when it names another listing,
+     * and after, when a newer preview has replaced its own. The registry is neither started nor read.
+     */
     View get(String name, String registryId, List<ImageIdentifier> ids, String tagStatus,
              Integer maxResults, String token, String region) {
-        validateSelectors(ids, tagStatus, maxResults, token);
+        boolean named = ids != null && !ids.isEmpty();
+        if (named && maxResults != null) {
+            throw new AwsException("InvalidParameterException", "Invalid parameter at 'MaxResults' failed to satisfy "
+                    + "constraint: 'Cannot provide MaxResults if providing ImageIds'", 400);
+        }
         EcrService.PreviewRepository captured = service.previewRepository(name, registryId, region);
+        Repository repository = captured.repository();
+        String status = tagStatus == null ? "ANY" : tagStatus;
+        String scope = "GetLifecyclePolicyPreview:" + region + ":" + repository.getRegistryId() + ":" + name + ":"
+                + status + ":";
+        if (token != null && (named || token.isEmpty() || !Pagination.tokenStartsWith(token, scope))) {
+            throw EcrService.invalidPreviewNextToken();
+        }
         Pending operation = pending.get(captured.scope());
         if (operation != null && service.matchesPreview(operation.repository(), captured)) {
             if (token != null) {
-                throw invalid("Pagination token does not identify a completed preview");
+                throw EcrService.invalidPreviewNextToken();
             }
-            return view(captured.repository(), operation.policy(), "IN_PROGRESS", List.of(), 0, null);
+            return view(repository, operation.policy(), "IN_PROGRESS", List.of(), 0, null);
         }
-        LifecyclePolicyPreview snapshot = captured.repository().getLifecyclePolicyPreview();
-        if (snapshot == null || snapshot.repositoryGeneration() == null || !snapshot.repositoryGeneration().equals(
-                captured.repository().getRepositoryGeneration())) {
+        LifecyclePolicyPreview preview = repository.getLifecyclePolicyPreview();
+        if (preview == null || preview.repositoryGeneration() == null
+                || !preview.repositoryGeneration().equals(repository.getRepositoryGeneration())) {
             throw new AwsException("LifecyclePolicyPreviewNotFoundException",
-                    "No lifecycle policy preview associated with repository " + name, 400);
+                    "Lifecycle policy preview does not exist for the repository with name '" + name
+                            + "' in the registry with id '" + repository.getRegistryId() + "'", 400);
         }
-        String filter = tagStatus == null ? "ANY" : tagStatus;
-        List<LifecyclePolicyPreview.Result> selected = snapshot.results().stream()
-                .filter(row -> matchesFilter(row, filter))
-                .filter(row -> ids == null || ids.isEmpty() || ids.stream().anyMatch(id -> matchesId(row, id)))
+        List<LifecyclePolicyPreview.Result> selected = preview.results().stream()
+                .filter(result -> switch (status) {
+                    case "TAGGED" -> !result.imageTags().isEmpty();
+                    case "UNTAGGED" -> result.imageTags().isEmpty();
+                    default -> true;
+                })
+                .filter(result -> !named || ids.stream().anyMatch(id -> names(id, result)))
                 .toList();
-        if (ids != null && !ids.isEmpty()) {
-            return view(captured.repository(), snapshot.policyText(), "COMPLETE", selected,
-                    snapshot.results().size(), null);
+        int expiring = preview.results().size();
+        if (named) {
+            List<LifecyclePolicyPreview.Result> sorted = selected.stream()
+                    .sorted(Comparator.comparing(LifecyclePolicyPreview.Result::imageDigest)).toList();
+            return view(repository, preview.policyText(), "COMPLETE", sorted, expiring, null);
         }
-        int offset = token == null ? 0 : decodeToken(token, captured.scope(), snapshot.previewId(), filter);
-        if (offset > selected.size()) {
-            throw invalid("Pagination token offset is outside the preview");
-        }
-        int end = Math.min(selected.size(), offset + (maxResults == null ? 100 : maxResults));
-        String next = end < selected.size() ? encodeToken(captured.scope(), snapshot.previewId(), filter, end) : null;
-        return view(captured.repository(), snapshot.policyText(), "COMPLETE", selected.subList(offset, end),
-                snapshot.results().size(), next);
+        PaginatedResult<LifecyclePolicyPreview.Result> page = Pagination.paginate(selected,
+                LifecyclePolicyPreview.Result::imageDigest, maxResults != null ? maxResults : DEFAULT_PAGE_SIZE, token,
+                scope + preview.previewId(), refused -> EcrService.invalidPreviewNextToken());
+        return view(repository, preview.policyText(), "COMPLETE", page.items(), expiring, page.nextToken());
     }
 
-    private static void validateSelectors(List<ImageIdentifier> ids, String status, Integer maxResults, String token) {
-        if (status != null && !List.of("TAGGED", "UNTAGGED", "ANY").contains(status)) {
-            throw invalid("filter.tagStatus must be TAGGED, UNTAGGED or ANY");
-        }
-        if (maxResults != null && (maxResults < 1 || maxResults > 100)) {
-            throw invalid("maxResults must be between 1 and 100");
-        }
-        if (ids != null && !ids.isEmpty()) {
-            if (ids.size() > 100 || maxResults != null || token != null) {
-                throw invalid("imageIds cannot be combined with pagination and accepts at most 100 identifiers");
-            }
-            for (ImageIdentifier id : ids) {
-                if (id == null || (id.getImageDigest() == null && id.getImageTag() == null)
-                        || (id.getImageDigest() != null && !id.getImageDigest().matches("sha256:[a-f0-9]{64}"))
-                        || (id.getImageTag() != null && (id.getImageTag().isEmpty() || id.getImageTag().length() > 300))) {
-                    throw invalid("Each image identifier requires a valid digest or tag");
-                }
-            }
-        }
-    }
-
-    private static boolean matchesFilter(LifecyclePolicyPreview.Result row, String filter) {
-        return "ANY".equals(filter) || ("TAGGED".equals(filter) && !row.imageTags().isEmpty())
-                || ("UNTAGGED".equals(filter) && row.imageTags().isEmpty());
-    }
-
-    private static boolean matchesId(LifecyclePolicyPreview.Result row, ImageIdentifier id) {
-        return (id.getImageDigest() == null || id.getImageDigest().equals(row.imageDigest()))
-                && (id.getImageTag() == null || row.imageTags().contains(id.getImageTag()));
+    /** Whether an image ID names the result: by digest, by tag, or by both when it gives both. */
+    private static boolean names(ImageIdentifier id, LifecyclePolicyPreview.Result result) {
+        return (id.getImageDigest() == null || id.getImageDigest().equals(result.imageDigest()))
+                && (id.getImageTag() == null || result.imageTags().contains(id.getImageTag()))
+                && (id.getImageDigest() != null || id.getImageTag() != null);
     }
 
     private static View view(Repository repository, String policy, String status,
                              List<LifecyclePolicyPreview.Result> results, int total, String token) {
-        return new View(repository.getRegistryId(), repository.getRepositoryName(), policy, status, results, total, token);
-    }
-
-    private static String encodeToken(String scope, String preview, String filter, int offset) {
-        try {
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(JSON.writeValueAsBytes(
-                    Map.of("scope", scope, "preview", preview, "filter", filter, "offset", offset)));
-        } catch (JacksonException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private static int decodeToken(String token, String scope, String preview, String filter) {
-        try {
-            if (token.isEmpty() || token.length() > 4096) {
-                throw invalid("Invalid pagination token");
-            }
-            String decoded = new String(Base64.getUrlDecoder().decode(token), StandardCharsets.UTF_8);
-            JsonNode value = JSON.readTree(decoded);
-            if (!value.isObject() || value.size() != 4 || !scope.equals(value.path("scope").asString())
-                    || !preview.equals(value.path("preview").asString()) || !filter.equals(value.path("filter").asString())
-                    || !value.path("offset").isIntegralNumber() || !value.path("offset").canConvertToInt()
-                    || value.path("offset").intValue() < 1) {
-                throw invalid("Pagination token does not match this preview and filter");
-            }
-            return value.path("offset").intValue();
-        } catch (JacksonException | IllegalArgumentException e) {
-            throw invalid("Invalid pagination token");
-        }
-    }
-
-    private static AwsException invalid(String message) {
-        return new AwsException("InvalidParameterException", message, 400);
+        return new View(repository.getRegistryId(), repository.getRepositoryName(), policy, status, results, total,
+                token);
     }
 }

@@ -34,7 +34,7 @@ public class EcsTask {
      */
     private List<ServiceConnectAlias> serviceConnectAliases;
     private LaunchType launchType;
-    /** Volatile and, at a task's end, set last: who polls the task without its monitor sees the rest of the end with STOPPED. */
+    /** Volatile, so a reader that sees a new status also sees the cluster count written before it. */
     private volatile String lastStatus;
     private String desiredStatus;
     private String cpu;

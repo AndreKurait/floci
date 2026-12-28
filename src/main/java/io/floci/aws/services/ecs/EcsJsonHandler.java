@@ -68,6 +68,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -817,6 +818,7 @@ public class EcsJsonHandler {
     private Response handleUntagResource(JsonNode req, String region) {
         String resourceArn = JsonNodes.asText(req.path("resourceArn"));
         List<String> tagKeys = jsonArrayToList(req.path("tagKeys"));
+        tagKeys.forEach(key -> refuseReservedPrefix("keys", key));
         service.untagResource(resourceArn, tagKeys);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -1480,7 +1482,8 @@ public class EcsJsonHandler {
         return new EphemeralStorage(JsonNodes.asInt(node.path("sizeInGiB"), 0));
     }
 
-    private List<CapacityProviderStrategyItem> parseCapacityProviderStrategy(JsonNode node) {
+    /** Parses a {@code capacityProviderStrategy} member. Reused by EventBridge's ECS targets. */
+    public static List<CapacityProviderStrategyItem> parseCapacityProviderStrategy(JsonNode node) {
         if (node == null || !node.isArray() || node.isEmpty()) {
             return null;
         }
@@ -1779,31 +1782,63 @@ public class EcsJsonHandler {
      * distinct keys are still rejected.
      */
     private Map<String, String> parseTagMap(JsonNode node) {
+        return parseTagMap(node, "key", "value");
+    }
+
+    /** As above, for a list whose members have other names. Reused by EventBridge's ECS targets. */
+    public static Map<String, String> parseTagMap(JsonNode node, String keyMember, String valueMember) {
         Map<String, String> result = new HashMap<>();
-        if (!node.isArray()) {
+        if (node == null || !node.isArray()) {
             return result;
         }
-        if (SystemTags.counted(node) > MAX_TAGS_PER_RESOURCE) {
+        requireTagCount(SystemTags.counted(node));
+        for (JsonNode item : node) {
+            String key = JsonNodes.asText(item.path(keyMember));
+            String value = JsonNodes.asText(item.path(valueMember));
+            requireTag(key, value);
+            result.put(key, value);
+        }
+        return result;
+    }
+
+    /** The tags a CloudFormation stack declares, refused as the ECS API refuses a request's own. */
+    public static Map<String, String> requireTags(Map<String, String> tags) {
+        requireTagCount(SystemTags.counted(tags));
+        tags.forEach(EcsJsonHandler::requireTag);
+        return tags;
+    }
+
+    /** ECS reserves {@code aws:}, in any case, as a prefix of a tag's key and of its value. */
+    private static void refuseReservedPrefix(String part, String text) {
+        if (text.toLowerCase(Locale.ROOT).startsWith("aws:")) {
+            throw new AwsException("InvalidParameterException",
+                    "Tag " + part + " cannot start with aws:, which is reserved for AWS use.", 400);
+        }
+    }
+
+    private static void requireTagCount(int count) {
+        if (count > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("InvalidParameterException",
                     "Too many tags specified. A resource takes at most "
                             + MAX_TAGS_PER_RESOURCE + " tags.", 400);
         }
-        for (JsonNode item : node) {
-            String key = JsonNodes.asText(item.path("key"));
-            String value = JsonNodes.asText(item.path("value"));
-            if (key.isEmpty() || key.length() > MAX_TAG_KEY_LENGTH) {
-                throw new AwsException("InvalidParameterException",
-                        "Tag keys must be between 1 and " + MAX_TAG_KEY_LENGTH
-                                + " characters long.", 400);
-            }
-            if (value.length() > MAX_TAG_VALUE_LENGTH) {
-                throw new AwsException("InvalidParameterException",
-                        "Tag values can be up to " + MAX_TAG_VALUE_LENGTH
-                                + " characters long.", 400);
-            }
-            result.put(key, value);
+    }
+
+    private static void requireTag(String key, String value) {
+        if (!SystemTags.given(key)) {
+            refuseReservedPrefix("keys", key);
         }
-        return result;
+        refuseReservedPrefix("values", value);
+        if (key.isEmpty() || key.length() > MAX_TAG_KEY_LENGTH) {
+            throw new AwsException("InvalidParameterException",
+                    "Tag keys must be between 1 and " + MAX_TAG_KEY_LENGTH
+                            + " characters long.", 400);
+        }
+        if (value.length() > MAX_TAG_VALUE_LENGTH) {
+            throw new AwsException("InvalidParameterException",
+                    "Tag values can be up to " + MAX_TAG_VALUE_LENGTH
+                            + " characters long.", 400);
+        }
     }
 
     private static final int MAX_TAGS_PER_RESOURCE = EcsService.MAX_TAGS_PER_RESOURCE;

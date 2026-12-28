@@ -37,6 +37,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend.OwnedEntry;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.account.AccountRegions;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.ec2.Ec2SystemdV1Runtime.GuestIdentityChangedException;
@@ -599,6 +600,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final Object vpcEndpointTokenLock = new Object();
     /** How long the purge of an account waits for the removal of its routers. */
     private static final int ROUTER_REMOVAL_WAIT_SECONDS = 120;
+
+    private AccountRegions accountRegions;
 
     public void addRouteTableListener(VpcRouteTableListener listener) {
         if (listener != null && !this.routeTableListeners.contains(listener)) {
@@ -1252,7 +1255,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       RegionResolver regionResolver, RamService ramService, Clock clock,
                       VpcPeeringRouters peeringRouters, TransitGatewayRouters transitGatewayRouters,
                       jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders,
-                      jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup) {
+                      jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup,
+                      AccountRegions accountRegions) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
                 instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
                 ramService);
@@ -1267,6 +1271,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.vpcDependencyProviders = vpcDependencyProviders;
         this.taggableResourceProviders = taggableResourceProviders;
         this.closedAccountLookup = closedAccountLookup;
+        this.accountRegions = accountRegions;
         this.resourceGroupsServices = resourceGroupsServices;
         this.launchTemplateSelections = launchTemplateSelections;
         this.regionResolver = regionResolver;
@@ -8188,8 +8193,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         copy.setTags(new ArrayList<>(source.getTags()));
         copy.setAttachments(new ArrayList<>(source.getAttachments()));
         copy.setClientToken(source.getClientToken());
-        copy.setRequestParameters(source.getRequestParameters());
-        copy.setRequestTags(new LinkedHashMap<>(source.getRequestTags()));
+        copy.setCreationParameters(source.getCreationParameters());
+        copy.setCreationTags(new LinkedHashMap<>(source.getCreationTags()));
         copy.setManagedFilesystem(filesystem);
         copy.setRestoreSnapshotId(source.getRestoreSnapshotId());
         return copy;
@@ -13845,8 +13850,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String token = extras.clientToken();
         // Two requests with one token at once: the second one waits here and finds the endpoint of the first.
         synchronized (token == null || token.isBlank() ? new Object() : vpcEndpointTokenLock) {
+            // Looked up before the VPC and the ids the request names, so a retry still finds the endpoint after a route
+            // table, subnet or security group it was created with was taken off it and deleted. A record marked
+            // deleted, which a stale tag write can store back, no longer holds its token.
             Optional<VpcEndpoint> first = dryRun ? Optional.empty() : Ec2ClientTokens.replay(token,
-                    () -> vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream(), VpcEndpoint::getClientToken,
+                    () -> vpcEndpoints.scan(k -> k.startsWith(region + "::")).stream()
+                            .filter(existing -> !"deleted".equals(existing.getState())),
+                    VpcEndpoint::getClientToken,
                     creationParameters(vpcId, serviceName, endpointType, routeTableIds, subnetIds, securityGroupIds,
                             privateDnsEnabled, policyDocument, subnetConfigurations, ipAddressType, extras),
                     tagMap(endpointTags), VpcEndpoint::getCreationParameters, VpcEndpoint::getCreationTags);
@@ -14129,6 +14139,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static boolean routesPackets(VpcEndpoint endpoint) {
         return "Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType()) || endpointPrivateDnsName(endpoint) != null;
+    }
+
+    /**
+     * The requested addresses in subnet order. A blank address is the same as none, and two entries for one subnet
+     * keep their order, as the endpoint takes the first one's address.
+     */
+    private static String addressesBySubnet(List<VpcEndpointSubnetConfiguration> configurations) {
+        return configurations.stream()
+                .sorted(Comparator.comparing(VpcEndpointSubnetConfiguration::getSubnetId,
+                        Comparator.nullsFirst(Comparator.naturalOrder())))
+                .map(config -> config.getSubnetId() + "/" + (isSet(config.getIpv4()) ? config.getIpv4() : "")
+                        + "/" + (isSet(config.getIpv6()) ? config.getIpv6() : ""))
+                .collect(Collectors.joining(","));
+    }
+
+    private static String sortedIds(List<String> ids) {
+        return ids.stream().distinct().sorted().collect(Collectors.joining(","));
     }
 
     private static void validateVpcEndpointIpAddressType(String ipAddressType) {
@@ -22976,24 +23003,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requestTags.put(tag.getKey(), tag.getValue());
         }
         synchronized (capacityReservationLock) {
-            List<String> parameters = Arrays.asList(instanceType, instancePlatform, availabilityZone,
-                    availabilityZoneId, String.valueOf(instanceCount), tenancy, String.valueOf(ebsOptimized),
-                    String.valueOf(ephemeralStorage), endDateType, String.valueOf(endDate), instanceMatchCriteria,
-                    outpostArn, placementGroupArn, String.valueOf(startDate), String.valueOf(commitmentDuration),
-                    deliveryPreference);
-            Optional<CapacityReservation> replay = Ec2ClientTokens.replay(clientToken,
-                    () -> capacityReservations.scan(k -> k.startsWith(region + "::")).stream()
-                            .filter(existing -> callerAccountId().equals(existing.getOwnerId()))
-                            .filter(existing -> existing.getCreationParameters().isEmpty()),
-                    CapacityReservation::getClientToken,
-                    first -> parameters.equals(first.getRequestParameters())
-                            && requestTags.equals(first.getRequestTags()),
-                    "Parameters differ from the previous request with this ClientToken.");
-            if (replay.isPresent()) {
-                reconcileCapacityMembership(region);
-                return new CapacityReservation(getRequiredCapacityReservation(region,
-                        replay.get().getCapacityReservationId()));
-            }
             Instant now = capacityReservationNow();
             if (instanceType == null || instanceType.isBlank()) {
                 throw new AwsException("MissingParameter",
@@ -23037,8 +23046,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             reservation.setStartDate(startDate == null ? now : startDate);
             reservation.setCreateDate(now);
             reservation.setClientToken(clientToken);
-            reservation.setRequestParameters(parameters);
-            reservation.setRequestTags(new LinkedHashMap<>(requestTags));
             reservation.setTags(requestTags.entrySet().stream()
                     .map(tag -> new Tag(tag.getKey(), tag.getValue())).collect(Collectors.toCollection(ArrayList::new)));
             reservation.setDeliveryPreference(deliveryPreference);
@@ -23053,22 +23060,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             reservation.setPlacementGroupArn(placementGroupArn);
             reservation.setCreationParameters(capacityReservationCreationParameters(
                     reservation, startDate, commitmentDuration, deliveryPreference));
-            if (isSet(clientToken)) {
-                for (CapacityReservation existing : capacityReservations.scan(k -> k.startsWith(region + "::"))) {
-                    if (clientToken.equals(existing.getClientToken()) && callerAccountId().equals(existing.getOwnerId())) {
-                        boolean sameRequest = existing.getCreationParameters().isEmpty()
-                                ? parameters.equals(existing.getRequestParameters())
-                                    && requestTags.equals(existing.getRequestTags())
-                                : reservation.getCreationParameters().equals(existing.getCreationParameters());
-                        if (!sameRequest) {
-                            throw new AwsException("IdempotentParameterMismatch",
-                                    "Parameters differ from the previous request with this ClientToken.", 400);
-                        }
-                        reconcileCapacityMembership(region);
-                        return new CapacityReservation(getRequiredCapacityReservation(region,
-                                existing.getCapacityReservationId()));
-                    }
-                }
+            Optional<CapacityReservation> earlier = Ec2ClientTokens.replay(clientToken,
+                    () -> capacityReservations.scan(k -> k.startsWith(region + "::")).stream()
+                            .filter(existing -> callerAccountId().equals(existing.getOwnerId())),
+                    CapacityReservation::getClientToken,
+                    existing -> reservation.getCreationParameters().equals(existing.getCreationParameters()),
+                    "Parameters differ from the previous request with this ClientToken.");
+            if (earlier.isPresent()) {
+                reconcileCapacityMembership(region);
+                return new CapacityReservation(getRequiredCapacityReservation(region,
+                        earlier.get().getCapacityReservationId()));
             }
             validateCapacityReservationSchedule(startDate, commitmentDuration, deliveryPreference, endDate, now);
             if (startDate != null) {
@@ -25782,29 +25783,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 secondaryPrivateIpAddressCount, natGatewayTags);
         if (!dryRun) {
             synchronized (privateIpAllocationLock) {
-                NatGateway replay = replayNatGateway(region, clientToken, null, creationParameters);
-                if (replay != null) {
-                    return replay;
+                Optional<NatGateway> replay = natGatewayReplay(region, clientToken, creationParameters);
+                if (replay.isPresent()) {
+                    return replay.get();
                 }
             }
         }
         ensureDefaultResources(region);
         List<String> secondaryEips = secondaryAllocationIds == null ? List.of() : secondaryAllocationIds;
         String connectivity = isSet(connectivityType) ? connectivityType : "public";
-        List<String> requestParameters = Arrays.asList(subnetId, allocationId, connectivity, privateIpAddress,
-                String.join(",", secondaryEips),
-                String.join(",", secondaryPrivateIpAddresses == null ? List.of() : secondaryPrivateIpAddresses),
-                secondaryPrivateIpAddressCount);
-        Map<String, String> requestTags = tagMap(natGatewayTags);
         Subnet subnet = requireSubnet(region, subnetId);
-        if (!dryRun) {
-            synchronized (privateIpAllocationLock) {
-                NatGateway replay = replayNatGateway(region, clientToken, subnet.getAvailabilityZone(), creationParameters);
-                if (replay != null) {
-                    return replay;
-                }
-            }
-        }
         boolean privateGateway = "private".equalsIgnoreCase(connectivityType);
         if (dryRun) {
             if (isSet(allocationId)) {
@@ -25858,8 +25846,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         natGateway.setConnectivityType(connectivity);
         natGateway.setCreateTime(clock.instant());
         natGateway.setRegion(region);
-        natGateway.setRequestParameters(requestParameters);
-        natGateway.setRequestTags(requestTags);
         if (routing != null) {
             natGateway.setState("pending");
             if (!routing.hasInternetGateway(region, subnet.getVpcId())) {
@@ -25869,9 +25855,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         synchronized (privateIpAllocationLock) {
-            NatGateway replay = replayNatGateway(region, clientToken, subnet.getAvailabilityZone(), creationParameters);
-            if (replay != null) {
-                return replay;
+            Optional<NatGateway> replay = natGatewayReplay(region, clientToken, creationParameters);
+            if (replay.isPresent()) {
+                return replay.get();
             }
             try {
                 // Checked under the same lock that writes the association below, so two gateways
@@ -26026,31 +26012,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return parameters;
     }
 
-    /** The token is literal and scoped to its original account, Region and availability zone. */
-    private NatGateway replayNatGateway(String region, String clientToken, String availabilityZone,
-                                        Map<String, List<String>> parameters) {
-        if (clientToken == null) {
-            return null;
-        }
-        for (NatGateway gateway : natGateways.scan(k -> true)) {
-            if (!clientToken.equals(gateway.getClientToken())
-                    || !callerAccountId().equals(gateway.getCreationAccountId())
-                    || !region.equals(gateway.getRegion())) {
-                continue;
-            }
-            boolean sameParameters = parameters.equals(gateway.getCreationParameters());
-            // Before looking up mutable resources, an exact replay can use its stored zone.
-            if (availabilityZone == null ? sameParameters
-                    : availabilityZone.equals(gateway.getCreationAvailabilityZone())) {
-                if (!sameParameters) {
-                    throw new AwsException("IdempotentParameterMismatch",
-                            "Arguments on this idempotent request are inconsistent "
-                                    + "with arguments used in previous request(s).", 400);
-                }
-                return new NatGateway(gateway);
-            }
-        }
-        return null;
+    /**
+     * The gateway an earlier create with {@code clientToken} made, in the caller's account and Region, which a
+     * deleted record no longer answers. A retry with the token is answered with that gateway, and refused when its
+     * parameters differ, whatever zone they name.
+     */
+    private Optional<NatGateway> natGatewayReplay(String region, String clientToken,
+                                                  Map<String, List<String>> parameters) {
+        return Ec2ClientTokens.replay(clientToken,
+                () -> natGateways.scan(k -> k.startsWith(region + "::")).stream()
+                        .filter(existing -> !"deleted".equals(existing.getState()))
+                        .filter(existing -> callerAccountId().equals(existing.getCreationAccountId())),
+                NatGateway::getClientToken,
+                existing -> parameters.equals(existing.getCreationParameters()),
+                "Arguments on this idempotent request are inconsistent with arguments used in previous request(s).")
+                .map(NatGateway::new);
     }
 
     private void rollbackUnpublishedNatGateway(String region, NatGateway gateway, RuntimeException failure) {
@@ -27697,23 +27673,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The regions DescribeRegions lists for {@code partition}: the enabled ones by default, which
-     * on AWS means every region that needs no opt-in, or all published regions with
+     * on AWS means every region that needs no opt-in or was opted in, or all published regions with
      * {@code AllRegions}, narrowed to the ones every filter ({@code endpoint}, {@code opt-in-status},
-     * {@code region-name}) admits. Nothing in this emulator opts a region in, so the opt-in ones
-     * only ever report {@code not-opted-in}.
+     * {@code region-name}) admits. The opt-in ones the caller's account enabled through Account
+     * Management are listed with the others and report {@code opted-in}.
      */
     public List<AwsPartition.Region> describeRegions(AwsPartition partition, boolean allRegions,
                                                      List<Map.Entry<String, List<String>>> filters) {
         requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), REGION_FILTERS);
         return partition.regions().stream()
-                .filter(region -> allRegions || !region.optIn())
+                .filter(region -> allRegions || isRegionEnabled(region))
                 .filter(region -> filters.stream().allMatch(filter -> regionMatchesFilter(partition, region, filter)))
                 .toList();
     }
 
     /** The {@code optInStatus} DescribeRegions reports for {@code region}. */
-    static String regionOptInStatus(AwsPartition.Region region) {
-        return region.optIn() ? "not-opted-in" : "opt-in-not-required";
+    public String regionOptInStatus(AwsPartition.Region region) {
+        if (!region.optIn()) {
+            return "opt-in-not-required";
+        }
+        return isRegionEnabled(region) ? "opted-in" : "not-opted-in";
+    }
+
+    private boolean isRegionEnabled(AwsPartition.Region region) {
+        return !region.optIn() || accountRegions != null && accountRegions.isEnabled(regionResolver.getAccountId(), region);
     }
 
     private boolean regionMatchesFilter(AwsPartition partition, AwsPartition.Region region,
@@ -28888,8 +28871,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     && token.equals(existing.getClientToken()))
                             .flatMap(existing -> settleEndedHolders(region, existing).stream()),
                     Volume::getClientToken,
-                    first -> parameters.equals(first.getRequestParameters())
-                            && requestTags.equals(first.getRequestTags()),
+                    first -> parameters.equals(first.getCreationParameters())
+                            && requestTags.equals(first.getCreationTags()),
                     "Parameters differ from the previous request with this ClientToken.");
             if (replay.isPresent()) {
                 return replay.get();
@@ -29045,8 +29028,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return vol;
         }
         vol.setClientToken(token);
-        vol.setRequestParameters(parameters);
-        vol.setRequestTags(requestTags);
+        vol.setCreationParameters(parameters);
+        vol.setCreationTags(requestTags);
         String volumeId = vol.getVolumeId();
         if (volumeTags != null) {
             // Tags on create are tags like any other: DescribeTags lists them in this region.
@@ -34582,7 +34565,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
 
     public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager, Ec2PortForwardManager portForwardManager, AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog, Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory, jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance, VpcNetworkManager vpcNetworkManager, IamService iamService, jakarta.enterprise.inject.Instance<ClusterNodeInstanceProvider> clusterNodeInstanceProviders, Ec2VolumeBlockDeviceManager volumeBlockDeviceManager, jakarta.enterprise.inject.Instance<VpcRouteTableListener> routeTableListenersInstance, jakarta.enterprise.inject.Instance<Ec2InstanceLaunchListener> instanceLaunchListenersInstance, Ec2EbsEncryptionService ebsEncryptionService, jakarta.enterprise.inject.Instance<VpcDependencyProvider> vpcDependencyProviders, jakarta.enterprise.inject.Instance<ResourceGroupsService> resourceGroupsServices, jakarta.enterprise.inject.Instance<Ec2LaunchTemplateSelections> launchTemplateSelections, RegionResolver regionResolver, Clock clock, RamService ramService) {
-        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog, storageFactory, requestContextInstance, vpcNetworkManager, iamService, clusterNodeInstanceProviders, volumeBlockDeviceManager, routeTableListenersInstance, instanceLaunchListenersInstance, null, ebsEncryptionService, vpcDependencyProviders, resourceGroupsServices, launchTemplateSelections, regionResolver, ramService, clock, null, null, null, null);
+        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog, storageFactory, requestContextInstance, vpcNetworkManager, iamService, clusterNodeInstanceProviders, volumeBlockDeviceManager, routeTableListenersInstance, instanceLaunchListenersInstance, null, ebsEncryptionService, vpcDependencyProviders, resourceGroupsServices, launchTemplateSelections, regionResolver, ramService, clock, null, null, null, null, null);
     }
 
     public NatGateway createNatGateway(String region, String subnetId, String allocationId, String connectivityType, String privateIpAddress, List<String> secondaryAllocationIds, List<String> secondaryPrivateIpAddresses, String secondaryPrivateIpAddressCount, List<Tag> natGatewayTags, String clientToken) {

@@ -11,17 +11,21 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.HeldDecision;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer.HeldRequest;
 import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -205,7 +209,30 @@ public class ForwardedRequestAuthorizer {
                                            String region, String accountId) {
         return !iamEnforcementFilter.enforces() ? Optional.empty()
                 : roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
-                        refusal(caller, check.action(), check.resource(), region, context, request.body()));
+                        refusal(caller, check.action(), check.resource(), region, context, request.body()),
+                        heldDecision(caller, HeldRequest::context));
+    }
+
+    /**
+     * How a request an operation {@code caller} may make has its service make to another as the caller, on what its
+     * resources hold, is decided, with the condition {@code keys} of it.
+     */
+    private HeldDecision heldDecision(Caller caller, Function<HeldRequest, Map<String, List<String>>> keys) {
+        return HeldDecision.unlessUnusable(held -> refusal(caller, held.use().action(), held.target(), held.region(),
+                keys.apply(held), held.request()));
+    }
+
+    /**
+     * The keys of a request that {@code held}'s service makes while it serves one {@code service} made for the caller:
+     * it is called via both, in that order, or where no AWS page names {@code service} there, null, via one unknown.
+     */
+    private static Map<String, List<String>> heldKeys(HeldRequest held, String service) {
+        if (service == null) {
+            return IamEnforcementFilter.withUnnamedForwardedCall(held.context());
+        }
+        Map<String, List<String>> keys = new HashMap<>(held.context());
+        IamConditionContextResolver.putForwardingServices(keys, List.of(service, held.use().endpoint()));
+        return keys;
     }
 
     /**
@@ -228,7 +255,7 @@ public class ForwardedRequestAuthorizer {
                     }
                     asked.set(true);
                     return refusal(caller, action, check.resource() + below, region, context, request.body());
-                });
+                }, held -> Optional.empty());
         if (refusal.isEmpty() && !asked.get()) {
             throw new IllegalStateException("The tables ask nothing of " + action + " for " + operation);
         }
@@ -255,7 +282,8 @@ public class ForwardedRequestAuthorizer {
         return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
                 refusal(caller, check.action(), check.resource(), region, IamConditionContextResolver.invokedIn(
                         service == null ? IamEnforcementFilter.withUnnamedForwardedCall(context)
-                                : IamEnforcementFilter.withForwardedCall(context, service), region), request.body()));
+                                : IamEnforcementFilter.withForwardedCall(context, service), region), request.body()),
+                heldDecision(caller, held -> heldKeys(held, service)));
     }
 
     /** Why the policies refuse {@code caller} the {@code request}'s {@code action} on {@code resource}, or nothing. */

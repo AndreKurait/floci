@@ -260,6 +260,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     public static final String PROPAGATE_TAGS_NONE = "NONE";
     /** The most tags ECS lets a resource carry, the limit a request's own tag list is held to as well. */
     static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final String CLUSTER_NAME_TAG = "aws:ecs:clusterName";
+    private static final String SERVICE_NAME_TAG = "aws:ecs:serviceName";
     /** A service deployment whose target revision's tasks are not all up yet. */
     public static final String DEPLOYMENT_STATUS_IN_PROGRESS = "IN_PROGRESS";
     /** A service deployment whose target revision is running at its requested task count. */
@@ -370,10 +372,24 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                EcsServiceDiscoveryRegistrar discoveryRegistrar,
                CloudWatchMetricsService cloudWatchMetricsService, Clock clock) {
         this(regionResolver, containerManager, config, lbRegistrar, storageFactory, eventPublisher,
-                execSessions, discoveryRegistrar, cloudWatchMetricsService, clock, newTaskLauncher(), newTaskStopper());
+                execSessions, discoveryRegistrar, cloudWatchMetricsService, clock, newTaskLauncher(),
+                newTaskStopper(), WaitTimer.SYSTEM);
     }
 
-    /** With explicit task executors for deterministic lifecycle tests. */
+    /** With explicit task executors, in place of the service's own threads. */
+    EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
+               EmulatorConfig config, EcsLoadBalancerRegistrar lbRegistrar,
+               StorageFactory storageFactory, EcsEventPublisher eventPublisher,
+               EcsExecSessionRegistry execSessions,
+               EcsServiceDiscoveryRegistrar discoveryRegistrar,
+               CloudWatchMetricsService cloudWatchMetricsService, Clock clock,
+               ExecutorService taskLauncher, ExecutorService taskStopper) {
+        this(regionResolver, containerManager, config, lbRegistrar, storageFactory, eventPublisher,
+                execSessions, discoveryRegistrar, cloudWatchMetricsService, clock, taskLauncher, taskStopper,
+                WaitTimer.SYSTEM);
+    }
+
+    /** With explicit task executors and a wait timer for deterministic lifecycle tests. */
     EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
                EmulatorConfig config, EcsLoadBalancerRegistrar lbRegistrar,
                StorageFactory storageFactory, EcsEventPublisher eventPublisher,
@@ -2021,6 +2037,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The tags {@code enableECSManagedTags} puts on a task: its cluster's name and, for a service's task, the
+     * service's. They come on top of the {@link #taskTags} that {@link #checkTaskTagCount} counts, as AWS does not
+     * count a tag whose key starts with {@code aws:} toward the limit of a resource.
+     */
+    private static Map<String, String> managedTags(EcsCluster cluster, EcsServiceModel owningService) {
+        return owningService == null
+                ? Map.of(CLUSTER_NAME_TAG, cluster.getClusterName())
+                : Map.of(CLUSTER_NAME_TAG, cluster.getClusterName(),
+                        SERVICE_NAME_TAG, owningService.getServiceName());
+    }
+
+    /**
      * Refuses a request whose tasks would carry more tags than a resource takes, before any is launched: the tags it
      * names and the task definition's it propagates, a key in both counted once, as {@link #taskTags} merges them.
      * Every key counts, as the handler counts a request's own list, with the same refusal.
@@ -2135,15 +2163,18 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * @param owningServiceArn ARN of the service this task is being launched for, or {@code null}
-     *                         for a caller-driven {@code RunTask}/{@code StartTask}. Only the
-     *                         service reconciler supplies it; it is what later identifies the
-     *                         task as service-owned, since the caller-supplied {@code group}
-     *                         cannot be trusted for that.
+     * @param owningService the service this task is being launched for, or {@code null} for a
+     *                      caller-driven {@code RunTask}/{@code StartTask}. Only the service
+     *                      reconciler supplies it; its ARN is what later identifies the task as
+     *                      service-owned, since the caller-supplied {@code group} cannot be
+     *                      trusted for that.
+     * @param byScheduler   whether the service scheduler, not a deployment, launches the task; it then gets the
+     *                      task back while the task is still starting.
      */
     private List<EcsTask> launchTasks(EcsCluster cluster, TaskDefinition taskDef, RunTaskRequest request,
                                        String containerInstanceArn,
-                                       String owningServiceArn, boolean byScheduler, String region) {
+                                       EcsServiceModel owningService, boolean byScheduler, String region) {
+        String owningServiceArn = owningService == null ? null : owningService.getServiceArn();
         // Fail loudly instead of silently launching zero containers and leaving
         // a task that looks RUNNING with nothing behind it.
         if (taskDef.getContainerDefinitions() == null || taskDef.getContainerDefinitions().isEmpty()) {
@@ -2230,6 +2261,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     null, null)));
             applyPlatform(task, taskDef, request);
             Map<String, String> taskTags = taskTags(taskDef, request);
+            if (request.isEnableECSManagedTags()) {
+                taskTags.putAll(managedTags(cluster, owningService));
+            }
             if (!taskTags.isEmpty()) {
                 task.setTags(taskTags);
             }
@@ -2315,8 +2349,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
             if (!dockerMode) {
                 task.setContainers(mockContainers(task, taskDef, region, TaskStatus.RUNNING));
-                markTaskRunning(task);
                 adjustRunningTasksCount(cluster, 1);
+                markTaskRunning(task);
                 LOG.infov("Started ECS task (mock): {0}", taskArn);
                 if (eventPublisher != null) {
                     eventPublisher.emitTaskLadder(task, TaskStatus.PENDING, TaskStatus.RUNNING, region);
@@ -2336,8 +2370,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 synchronized (task) {
                     taskHandles.put(taskArn, handle);
                     task.setJustStarted(firstLookMillis > 0 && task.getOwningServiceArn() != null);
-                    markTaskRunning(task);
                     adjustRunningTasksCount(cluster, 1);
+                    markTaskRunning(task);
                     LOG.infov("Started ECS task (docker): {0}", taskArn);
                     stopRequested = TaskStatus.STOPPED.name().equals(task.getDesiredStatus());
                     if (!stopRequested) {
@@ -2513,7 +2547,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * Moves a cluster's running task count by {@code delta}, never below zero, and says whether it
      * moved. Launches, the reconciler and the task stopper's threads all change it, so it is read
-     * and written under the cluster's monitor rather than one update overwriting another.
+     * and written under the cluster's monitor rather than one update overwriting another. Called
+     * before the task's status changes: DescribeTasks takes no lock, and a client that has seen the
+     * new status must find it counted.
      */
     private static boolean adjustRunningTasksCount(EcsCluster cluster, int delta) {
         synchronized (cluster) {
@@ -2555,6 +2591,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         request.setNetworkConfiguration(networkConfiguration);
         request.setPlatformVersion(platformVersion);
         request.setEnableExecuteCommand(svc.isEnableExecuteCommand());
+        request.setEnableECSManagedTags(svc.isEnableECSManagedTags());
         if (placement.capacityProviderName() != null) {
             request.setCapacityProviderStrategy(List.of(
                     new CapacityProviderStrategyItem(placement.capacityProviderName(), 1, 0)));
@@ -2568,7 +2605,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             request.setPropagateTags(PROPAGATE_TAGS_TASK_DEFINITION);
         }
         EcsTask task = launchTasks(cluster, taskDef, request, containerInstanceArn,
-                svc.getServiceArn(), byScheduler, region).getFirst();
+                svc, byScheduler, region).getFirst();
         task.setDeploymentId(deploymentId);
         return task;
     }
@@ -3115,6 +3152,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /** The STOPPED half of a stop, with what Docker reported about each container. */
     private void markTaskStopped(EcsTask task, Map<String, Integer> exitCodes, Map<String, Instant> finishedAt,
                                  String region) {
+        // The running count moves before the task says STOPPED: DescribeTasks takes no lock.
+        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
+        boolean countMoved = cluster != null && adjustRunningTasksCount(cluster, -1);
         if (task.getContainers() != null) {
             task.getContainers().forEach(c -> {
                 Integer code = exitCodes.get(c.getName());
@@ -3135,8 +3175,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         containerManager.releaseTaskNetwork(task, region);
         lbRegistrar.releaseInstancePorts(task.getTaskArn());
 
-        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
-        if (cluster != null && adjustRunningTasksCount(cluster, -1)) {
+        if (countMoved) {
             persistCluster(region, cluster);
         }
 
@@ -7426,6 +7465,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         containerManager.cleanupStoppedTask(claimed);
         retainPendingCleanupHandle(taskArn, claimed);
 
+        // The running count moves before the task says STOPPED: DescribeTasks takes no lock.
+        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
+        if (cluster != null) {
+            adjustRunningTasksCount(cluster, -1);
+        }
         task.setDesiredStatus(TaskStatus.STOPPED.name());
         task.setStoppingAt(clock.instant());
         task.setStoppedAt(clock.instant());
@@ -7434,11 +7478,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         task.setStopCode(STOP_CODE_ESSENTIAL_CONTAINER_EXITED);
         task.setLastStatus(TaskStatus.STOPPED.name());
         task.bumpVersion();
-
-        EcsCluster cluster = resolveClusterByArn(task.getClusterArn());
-        if (cluster != null) {
-            adjustRunningTasksCount(cluster, -1);
-        }
 
         LOG.infov("ECS task {0} reconciled to STOPPED (all containers exited)", taskArn);
         String region = taskRegion(task);
@@ -8847,7 +8886,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
 
-private ContainerInstance placeOnContainerInstance(EcsCluster cluster, String requestedArn,
+    private ContainerInstance placeOnContainerInstance(EcsCluster cluster, String requestedArn,
                                                        TaskDefinition definition, int index) {
         String prefix = containerInstanceKey(cluster.getClusterArn(), "");
         List<ContainerInstance> active = containerInstances.entrySet().stream()
@@ -8879,20 +8918,9 @@ private ContainerInstance placeOnContainerInstance(EcsCluster cluster, String re
         return reference.substring(reference.lastIndexOf('/') + 1);
     }
 
-private final AtomicInteger placementCursor = new AtomicInteger();
+    private final AtomicInteger placementCursor = new AtomicInteger();
 
-EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
-               EmulatorConfig config, EcsLoadBalancerRegistrar lbRegistrar,
-               StorageFactory storageFactory, EcsEventPublisher eventPublisher,
-               EcsExecSessionRegistry execSessions,
-               EcsServiceDiscoveryRegistrar discoveryRegistrar,
-               CloudWatchMetricsService cloudWatchMetricsService, Clock clock,
-               ExecutorService taskLauncher, ExecutorService taskStopper) {
-        this(regionResolver, containerManager, config, lbRegistrar, storageFactory, eventPublisher,
-                execSessions, discoveryRegistrar, cloudWatchMetricsService, clock,
-                taskLauncher, taskStopper, WaitTimer.SYSTEM);
-    }
-EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
+    EcsService(RegionResolver regionResolver, EcsContainerManager containerManager,
                EmulatorConfig config, EcsLoadBalancerRegistrar lbRegistrar,
                StorageFactory storageFactory, EcsEventPublisher eventPublisher,
                EcsExecSessionRegistry execSessions,

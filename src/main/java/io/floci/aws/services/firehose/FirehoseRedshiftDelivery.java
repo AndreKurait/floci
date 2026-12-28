@@ -5,6 +5,7 @@ import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
@@ -13,6 +14,7 @@ import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets.Backend;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -75,8 +77,9 @@ public class FirehoseRedshiftDelivery {
                                   String bucket, String key) {
         // A missing role is not exempt: the authorizer refuses it with enforcement on and ignores it with enforcement off.
         String role = destination.getRoleArn() == null ? "" : destination.getRoleArn();
-        List<Permission> permissions = role.isBlank()
-                ? List.of() : List.of(new Permission("s3:GetObject", RedshiftRoleAccess.objectArn(role, bucket, key)));
+        List<Permission> permissions = role.isBlank() ? List.of()
+                : List.of(new Permission(IamAuthorizedActions.actionFor("s3", "GetObject"),
+                        RedshiftRoleAccess.objectArn(role, bucket, key)));
         Optional<String> refusal = roleAuthorizer.refusal(role, accountId, FIREHOSE_PRINCIPAL, streamArn, permissions);
         if (refusal.isPresent()) {
             throw new IllegalStateException("Firehose cannot load s3://" + bucket + "/" + key + ": "
@@ -124,7 +127,7 @@ public class FirehoseRedshiftDelivery {
      */
     private RedshiftRoleAccess.RoleSession mintLoadCredentials(String roleArn) {
         return RedshiftRoleAccess.roleExists(roleArn, iamService)
-                ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, null, null, LOAD_CREDENTIALS_TTL)
+                ? RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER, LOAD_CREDENTIALS_TTL)
                 : null;
     }
 

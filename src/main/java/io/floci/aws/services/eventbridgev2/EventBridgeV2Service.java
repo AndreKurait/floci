@@ -1074,7 +1074,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
             }
             JsonNode detail = detail(entry);
             if (detail == null) {
-                drafts.add(Draft.refused("MalformedDetail", "Detail is malformed."));
+                drafts.add(Draft.refused("MalformedDetail", "Detail is not valid JSON"));
                 continue;
             }
             Instant time = times.get(i);
@@ -1083,6 +1083,15 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
                     sequenceNumber, ids.deduplicationId(), ids.eventGroupId())));
         }
         return publish(eventBusArn, region, drafts);
+    }
+
+    /**
+     * As {@link #putRawEvents(JsonNode, String, RawEvents.OpenFormat, EventBusV2KeyAuthorizer.Checks)}, for a request
+     * without a schema registry.
+     */
+    public List<PutEventsResult> putRawEvents(JsonNode request, String region, EventBusV2KeyAuthorizer.Checks checks) {
+        return putRawEvents(request, region, (registry, contentType, data) ->
+                RawEvents.Entry.refused("SchemaRegistryConfiguration is required for open-format events"), checks);
     }
 
     /** Publishes each entry's JSON or bytes as an event of its own shape. An invalid entry is refused on its own. */
