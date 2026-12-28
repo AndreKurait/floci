@@ -193,6 +193,7 @@ public class Ec2QueryHandler {
     private final Ec2FleetHandler fleetHandler;
     private final Ec2VpcEncryptionControlService encryptionControls;
     private final Ec2VpcEncryptionControlHandler encryptionControlHandler;
+    private final Ec2AddressTransferHandler addressTransferHandler;
 
     @Inject
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -205,6 +206,7 @@ public class Ec2QueryHandler {
                            Ec2CustomerGatewayService customerGateways, Ec2VpnGatewayService vpnGateways,
                            Ec2VpnConnectionService vpnConnections, Ec2FleetService fleets,
                            Ec2VpcEncryptionControlService encryptionControls,
+                           Ec2AddressTransferService addressTransfers,
                            ForwardedRequestAuthorizer forwardedRequests) {
         this.service = service;
         this.config = config;
@@ -227,6 +229,7 @@ public class Ec2QueryHandler {
         this.encryptionControls = encryptionControls;
         this.encryptionControlHandler = new Ec2VpcEncryptionControlHandler(encryptionControls, service,
                 ISO_FMT::format);
+        this.addressTransferHandler = new Ec2AddressTransferHandler(addressTransfers, ISO_FMT::format);
     }
 
     /**
@@ -248,7 +251,9 @@ public class Ec2QueryHandler {
                         service, regionResolver, Clock.systemUTC()),
                 new Ec2VpcEncryptionControlService(AccountAwareStorageBackend.inMemory("000000000000"),
                         AccountAwareStorageBackend.inMemory("000000000000"), service, regionResolver, null,
-                        Clock.systemUTC()), null);
+                        Clock.systemUTC()),
+                new Ec2AddressTransferService(AccountAwareStorageBackend.inMemory("000000000000"), service,
+                        regionResolver, Clock.systemUTC()), null);
     }
 
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
@@ -642,6 +647,10 @@ public class Ec2QueryHandler {
                 case "ReleaseAddress" -> handleReleaseAddress(params, region);
                 case "DescribeAddresses" -> handleDescribeAddresses(params, region);
                 case "DescribeAddressesAttribute" -> handleDescribeAddressesAttribute(params, region);
+                case "EnableAddressTransfer" -> addressTransferHandler.enable(params, region);
+                case "DisableAddressTransfer" -> addressTransferHandler.disable(params, region);
+                case "DescribeAddressTransfers" -> addressTransferHandler.describe(params, region);
+                case "AcceptAddressTransfer" -> handleAcceptAddressTransfer(params, region);
                 // Regions & Account
                 case "DescribeAvailabilityZones" -> handleDescribeAvailabilityZones(params, region);
                 case "DescribeRegions" -> handleDescribeRegions(params, region);
@@ -6400,6 +6409,12 @@ public class Ec2QueryHandler {
                 .elem("networkBorderGroup", addr.getNetworkBorderGroup())
                 .end("AllocateAddressResponse");
         return xmlResponse(xml.build());
+    }
+
+    private Response handleAcceptAddressTransfer(MultivaluedMap<String, String> p, String region) {
+        List<Tag> resourceTags = parseTagsForResource(p, "elastic-ip");
+        return addressTransferHandler.accept(p, region,
+                (home, allocationId) -> applyResourceTags(resourceTags, home, allocationId));
     }
 
     private Response handleAssociateAddress(MultivaluedMap<String, String> p, String region) {

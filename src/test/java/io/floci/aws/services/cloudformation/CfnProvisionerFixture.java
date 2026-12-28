@@ -406,6 +406,7 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
+import io.floci.aws.services.ec2.Ec2AddressTransferService;
 import io.floci.aws.services.ec2.Ec2BlockPublicAccessService;
 import io.floci.aws.services.ec2.Ec2ClientVpnService;
 import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
@@ -1260,7 +1261,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2InstanceCfnProvisioner(ec2Service, ssmService,
                         ssmService == null ? null : stateManager(ssmService), access));
                 discovered.add(new Ec2LaunchTemplateCfnProvisioner(ec2Service));
-                discovered.add(new Ec2NetworkCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
+                discovered.add(new Ec2NetworkCfnProvisioner(ec2Service, mock(Ec2IpamService.class),
+                        mock(Ec2AddressTransferService.class)));
                 discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
                 discovered.add(new Ec2SubnetCidrBlockCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));

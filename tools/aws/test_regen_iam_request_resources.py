@@ -1977,6 +1977,36 @@ def test_a_record_answered_for_the_id_its_request_names_it_by_finds_the_types_it
     assert r.with_lookup_find(profile, ["instance"], formats, keys, {"instance"}) == profile
 
 
+def test_the_one_thing_a_request_requires_finds_what_it_is_documented_as(tmp_path):
+    # EC2's AcceptAddressTransfer takes "The Elastic IP address you are accepting for transfer" as its `Address` and
+    # answers the transfer, which holds the `AllocationId` of the address.
+    documented = {"Accept": "<p>The Elastic IP address you are accepting for transfer.</p>",
+                  "Look": "<p>The address of the caller.</p>", "Move": "<p>The Elastic IP address to move.</p>"}
+    service = model({name: {"Address": "String", "To": "String"} for name in documented})
+    service["shapes"].update({
+        "Transfer": {"type": "structure", "members": {"AllocationId": {"shape": "String"},
+                                                      "PublicIp": {"shape": "String"}}},
+        "TransferOut": {"type": "structure", "members": {"Transfer": {"shape": "Transfer"}}}})
+    for name, text in documented.items():
+        operation = service["operations"][name]
+        operation["output"] = {"shape": "TransferOut"}
+        request = service["shapes"][operation["input"]["shape"]]
+        request["members"]["Address"]["documentation"] = text
+        request["required"] = ["Address", "To"] if name == "Move" else ["Address"]
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+
+    keys = r.described_lookup_keys(models, "Accept", ["elastic-ip"])
+    assert keys == {"AllocationId": [["Address"]]}
+    formats = {"elastic-ip": "arn:${Partition}:svc:${Region}:${Account}:elastic-ip/${AllocationId}"}
+    assert r.with_lookup_find([], ["elastic-ip"], formats, keys, {"elastic-ip"}) == [
+        {"type": "elastic-ip", "fill": {}, "find": ["Address"]}]
+    # Not a thing of another type, nor one of the things a request requires.
+    assert r.described_lookup_keys(models, "Accept", ["instance"]) == {}
+    assert r.described_lookup_keys(models, "Look", ["elastic-ip"]) == {}
+    assert r.described_lookup_keys(models, "Move", ["elastic-ip"]) == {}
+
+
 def test_an_id_named_beside_its_records_type_finds_the_types_that_record_links(tmp_path):
     # EC2's ReplaceNetworkAclAssociation names the association it replaces by `AssociationId` beside its new
     # `NetworkAclId`; the `NetworkAclAssociation` holds its `NetworkAclAssociationId` beside the subnet it links.

@@ -27930,6 +27930,49 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return association;
     }
 
+    /** The caller's Elastic IP {@code allocationId}, which has to exist. */
+    Address addressOf(String region, String allocationId) {
+        return getRequiredAddress(region, allocationId);
+    }
+
+    boolean hasAddress(String region, String allocationId) {
+        return addresses.get(key(region, allocationId)).isPresent();
+    }
+
+    /**
+     * Moves an Elastic IP that nothing uses from {@code owner} to {@code recipient}, without its tags: "Any tags that
+     * are associated with an Elastic IP address being transferred are reset when the transfer is complete."
+     *
+     * @param gone the refusal when the owner has the address no more
+     * @param moved what else is stored of the move, which is undone when that fails
+     */
+    void handOverAddress(String region, String owner, String allocationId, String recipient,
+                         Supplier<AwsException> gone, Runnable moved) {
+        String key = key(region, allocationId);
+        synchronized (privateIpAllocationLock) {
+            Address address = AccountAwareStorageBackend.readInAccount(addresses, owner, key).orElseThrow(gone);
+            boolean used = RequestScopes.callAs(owner, region, () -> address.getAssociationId() != null
+                    || isHeldByNatGateway(region, allocationId)
+                    || serviceAssociation(region, allocationId).isPresent());
+            if (used) {
+                throw new AwsException("InvalidTransfer.AddressAssociated", "The Elastic IP address '"
+                        + address.getPublicIp() + "' is associated and cannot be transferred.", 400);
+            }
+            Address taken = address.associatedAs(null);
+            taken.setTags(new ArrayList<>());
+            deleteInRecordAccount(addresses, owner, key);
+            try {
+                AccountAwareStorageBackend.putInAccount(addresses, recipient, key, taken);
+                moved.run();
+            } catch (RuntimeException notStored) {
+                AccountAwareStorageBackend.deleteInAccount(addresses, recipient, key);
+                putInRecordAccount(addresses, owner, key, address);
+                throw notStored;
+            }
+        }
+        removeTags(owner, region, allocationId);
+    }
+
     private Address getRequiredAddress(String region, String allocationId) {
         Address addr = addresses.get(key(region, allocationId)).orElse(null);
         if (addr == null)

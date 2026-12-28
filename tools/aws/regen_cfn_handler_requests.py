@@ -288,17 +288,16 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
 # asked for on, where the page's policies name none of the request's others. `open`: the members of the request that
 # name something else than the property they are named as. `instead`: the actions of other services any one of which is
 # needed instead of the type's own, each on the resource the property `on` gives, of that service. `members`: the
-# property giving a request member where the two are named apart. `needs`: the one action the page says is needed, which
-# takes a property away too. `names`: the action a listed name that is none stands for. `covers`: the properties it
-# gives with no action of their own. `own`: the actions of a property that says who may use the resource, where the two
-# are named apart, and `unless` the value of one that a create gives without it. `with`: the properties of which a
-# create has one when it makes this request, and `without` those of which it has none then; for an update, those of
-# which the resource has one before. `elsewhere`: the
-# properties whose action is needed on another resource than the type's, with the members that name it. `writes`: the
-# actions of an update of which any one writes a property where no request says so, none where a part of it decides
-# or the stack asks for the one it makes.
-# `reads`: the property giving a member of the request that a condition key reads, where the two are named apart, for
-# `Subscription[]/Protocol` in the request of each entry and for `VPCs[0]/VPCId` of the first alone.
+# property giving a request member where the two are named apart. `needs`: the one action the page says is needed, but
+# for those of `with`, which takes a property away too. `names`: the action a listed name that is none stands for.
+# `covers`: the properties it gives with no action of their own. `own`: the actions of a property that says who may
+# use the resource, where the two are named apart, and `unless` the value of one that a create gives without it.
+# `with`: the properties of which a create has one when it makes this request, and `without` those of which it has
+# none then; for an update, those of which the resource has one before. `elsewhere`: the properties whose action is
+# needed on another resource than the type's, with the members that name it. `writes`: the actions of an update of
+# which any one writes a property where no request says so, none where a part of it decides or the stack asks for the
+# one it makes. `reads`: the property giving a member of the request that a condition key reads, where the two are
+# named apart, for `Subscription[]/Protocol` in the request of each entry and for `VPCs[0]/VPCId` of the first alone.
 STORED_QUERY = {
     # "QueryName": "The name of the query."
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-config-storedquery.html",
@@ -1001,9 +1000,13 @@ PAGES = {
     ("AWS::EC2::VPCEndpointServicePermissions", UPDATE): ENDPOINT_PERMISSIONS,
     ("AWS::EC2::VPCEndpointServicePermissions", DELETE): ENDPOINT_PERMISSIONS,
     # "You can allocate an Elastic IP address from an address pool", "can, optionally, associate it with an Amazon EC2
-    # instance". Floci takes over no address with a TransferAddress but allocates one. ReleaseAddress "releases the
-    # specified Elastic IP address", and DisassociateAddress only takes it from what it is with.
+    # instance". "TransferAddress": "The Elastic IP address you are accepting for transfer", which AcceptAddressTransfer
+    # does instead of an allocation. ReleaseAddress "releases the specified Elastic IP address", and DisassociateAddress
+    # only takes it from what it is with.
     ("AWS::EC2::EIP", CREATE): ADDRESS | {"needs": "ec2:AllocateAddress", "covers": ("Address",),
+                                          "members": {"Address": "TransferAddress"},
+                                          "with": {"ec2:AcceptAddressTransfer": ("TransferAddress",)},
+                                          "without": {"ec2:AllocateAddress": ("TransferAddress",)},
                                           "own": {"InstanceId": ("ec2:AssociateAddress",)}},
     ("AWS::EC2::EIP", DELETE): ADDRESS | {"needs": "ec2:ReleaseAddress"},
     # "The ARN of the model or system-defined inference profile that is the source for the inference profile." The schema
@@ -1748,9 +1751,9 @@ class Needs:
     def needed(self, resource_type: str, operation: str) -> list[str]:
         """The one action the handler needs, or those it needs at least one of; none where AWS says none."""
         writing = self.writing(resource_type, operation)
-        said = PAGES.get((resource_type, operation), {}).get("needs")
-        if said:
-            return [said]
+        page = PAGES.get((resource_type, operation), {})
+        if "needs" in page:
+            return [page["needs"], *page.get("with", ())]
         own = [action for action in writing
                if action.split(":")[0] in self.namespaces[service_of(resource_type)]] or writing
         if self.api(resource_type):

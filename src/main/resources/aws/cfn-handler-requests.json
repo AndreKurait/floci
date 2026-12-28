@@ -12512,6 +12512,20 @@
               "IpamPoolId": "IpamPoolId",
               "PublicIpv4Pool": "PublicIpv4Pool"
             },
+            "without": [
+              "TransferAddress"
+            ],
+            "requestTags": true
+          },
+          {
+            "action": "ec2:AcceptAddressTransfer",
+            "call": "ec2:AcceptAddressTransfer",
+            "members": {
+              "Address": "TransferAddress"
+            },
+            "with": [
+              "TransferAddress"
+            ],
             "requestTags": true
           }
         ],

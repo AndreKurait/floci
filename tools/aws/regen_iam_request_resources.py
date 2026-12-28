@@ -5406,6 +5406,32 @@ def subject_record_keys(models: dict[str, dict], operation: str) -> dict[str, li
     return _found_by_one_member(found)
 
 
+def described_lookup_keys(models: dict[str, dict], operation: str, types: list[str]) -> dict[str, list[list[str]]]:
+    """Each id field of a structure at the top of the operation's response that the request does not hold, looked up by
+    the one member the request requires, a string that is no id or name itself and that its documentation says is a
+    thing of one of the action's `types`: EC2's `AcceptAddressTransfer` takes "The Elastic IP address you are
+    accepting for transfer" as its `Address`, and answers the `AddressTransfer` holding its `AllocationId`."""
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or "output" not in spec or _reading(model) != "all":
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]]
+        fields = request.get("members", {})
+        required = request.get("required", [])
+        if len(required) != 1 or kind_of(required[0]) or shapes[fields[required[0]]["shape"]].get("type") != "string" \
+                or not any(_lead(fields[required[0]].get("documentation")).startswith(f"the {kind.replace('-', ' ')} ")
+                           for kind in types):
+            continue
+        for member in shapes[spec["output"]["shape"]].get("members", {}).values():
+            record = shapes[member["shape"]]
+            if record.get("type") == "structure":
+                for name in _record_links(record.get("members", {}), fields, shapes, required[0]):
+                    found.setdefault(name, set()).add(required[0])
+    return _found_by_one_member(found)
+
+
 # A request or response member holding a token, not a page's: `ConfigurationToken`, not `NextToken`.
 TOKEN_RE = re.compile(r"(?<!Next)Token$")
 
@@ -5545,8 +5571,8 @@ def with_answered_record(resources: list[dict], operation: str, types: list[str]
 def with_lookup_find(resources: list[dict], types: list[str], formats: dict[str, str],
                      keys: dict[str, list[list[str]]], required: set[str], operation: str | None = None) -> list[dict]:
     """The resources and, for each type the action requires (`required_types`) that no resource names yet whose format
-    has one variable of its own the operation looks up (`lookup_keys`, `record_lookup_keys`, `prefixed_record_keys`),
-    that type found by the members the request looks it up by, once for each way it may give them:
+    has one variable of its own the operation looks up (`lookup_keys`, `record_lookup_keys`, `prefixed_record_keys`,
+    `described_lookup_keys`), that type found by the members the request looks it up by, once for each way it may give them:
     `GetGroupMembershipId` finds the membership of its `GroupId` and `MemberId.UserId` in its `IdentityStoreId`. A row
     the operation's passed role is read into, which `without_passed_roles` drops, names no type: EC2's
     `ReplaceIamInstanceProfileAssociation` `IamInstanceProfile.Arn`, the profile passed, is no `instance`."""
@@ -7472,7 +7498,8 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         if required:
             resources = with_record_through(resources, formats, record_reached(models, name, types), required)
             resources = with_lookup_find(resources, types, formats,
-                                         {**prefixed_record_keys(models, name), **record_lookup_keys(models, name),
+                                         {**described_lookup_keys(models, name, types),
+                                          **prefixed_record_keys(models, name), **record_lookup_keys(models, name),
                                           **lookup_keys(models, name)}, required, operation)
             resources = with_replaced_links(resources, types, formats, prefixed_record_keys(models, name), required)
         elif requires_none(upstream["action"], types):

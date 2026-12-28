@@ -5,6 +5,7 @@ import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2AddressTransferService;
 import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2IpamService.WantedBlock;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -104,11 +105,14 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     private final Ec2Service ec2Service;
     private final Ec2IpamService ipams;
+    private final Ec2AddressTransferService addressTransfers;
 
     @Inject
-    public Ec2NetworkCfnProvisioner(Ec2Service ec2Service, Ec2IpamService ipams) {
+    public Ec2NetworkCfnProvisioner(Ec2Service ec2Service, Ec2IpamService ipams,
+                                    Ec2AddressTransferService addressTransfers) {
         this.ec2Service = ec2Service;
         this.ipams = ipams;
+        this.addressTransfers = addressTransfers;
     }
 
     @Override
@@ -1300,7 +1304,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * address is allocated; an update keeps the allocated address, as it does for a dropped pool.
      * {@code InstanceId} is associated after the address exists; an update that names another
      * instance moves the association, and one that drops the property leaves the association as it
-     * is. Only the keys the stack wrote are removed from the tags.
+     * is. Only the keys the stack wrote are removed from the tags. {@code TransferAddress} takes over an address that
+     * another account offers instead of allocating one; it is the stack's from then on, and released with it.
      */
     private void provisionEip(StackResource r, JsonNode props, ProvisionContext ctx) {
         Address held = !ctx.isUpdate() ? null
@@ -1330,6 +1335,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private Address allocateEip(JsonNode props, ProvisionContext ctx) {
+        String transferred = nonBlank(ctx.resolveOptional(props, "TransferAddress"));
+        if (transferred != null) {
+            String allocationId = addressTransfers.accept(ctx.region(), transferred).allocationId();
+            return findAddress(allocationId, transferred, ctx.region());
+        }
         String publicIpv4Pool = nonBlank(ctx.resolveOptional(props, "PublicIpv4Pool"));
         String networkBorderGroup = nonBlank(ctx.resolveOptional(props, "NetworkBorderGroup"));
         String ipamPoolId = nonBlank(ctx.resolveOptional(props, "IpamPoolId"));
