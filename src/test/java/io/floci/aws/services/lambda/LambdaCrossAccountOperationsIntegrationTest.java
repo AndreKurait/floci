@@ -2,7 +2,9 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.services.lambda.LambdaCrossAccountOperations.Operation;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
+import io.floci.aws.services.s3.model.S3Checksum;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -26,8 +28,10 @@ import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.FUNCTION
 import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.answer;
 import static io.floci.aws.services.lambda.LambdaCrossAccountOperations.state;
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -109,6 +113,50 @@ class LambdaCrossAccountOperationsIntegrationTest {
 
         assertEquals(403, operation.call(user, theirs + ":1").statusCode());
         assertEquals(before, state(OWNER, theirs));
+    }
+
+    /**
+     * UpdateFunctionCode's {@code S3Bucket} "can be in a different Amazon Web Services account" from the function's: it
+     * is the caller's, for a dry run too, where the function's account has a bucket of that name, whose uploads do not
+     * redeploy the function.
+     */
+    @Test
+    void anUpdateDeploysTheObjectOfTheCallersBucketAlone() {
+        String suffix = suffix();
+        String bucket = "code-" + suffix;
+        String theirs = LambdaCrossAccountOperations.createFunction(cleanup, OWNER, "shared-" + suffix, 1);
+        LambdaRestFixtures.addPermission(OWNER, theirs, null,
+                Map.of("Principal", CALLER, "Action", "lambda:UpdateFunctionCode"));
+        String user = LambdaRestFixtures.createUser(cleanup, CALLER, "user-" + suffix, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["lambda:UpdateFunctionCode","s3:*"],"Resource":"*"}]}""");
+        byte[] owners = LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'owner';");
+        byte[] callers = LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'caller';");
+        LambdaRestFixtures.putCode(cleanup, OWNER, bucket, "code.zip", owners);
+        assertNoCodeInS3(user, theirs, bucket);
+
+        LambdaRestFixtures.putCode(cleanup, CALLER, bucket, "code.zip", callers);
+        String before = state(OWNER, theirs);
+        LambdaRestFixtures.updateCodeFromS3(user, theirs, bucket, "code.zip", true).then().statusCode(200);
+        assertEquals(before, state(OWNER, theirs));
+        LambdaRestFixtures.updateCodeFromS3(user, theirs, bucket, "code.zip", false).then().statusCode(200)
+                .body("FunctionArn", equalTo(theirs)).body("CodeSha256", equalTo(S3Checksum.sha256Base64(callers)));
+
+        LambdaRestFixtures.putCode(cleanup, OWNER, bucket, "code.zip", owners);
+        assertEquals(S3Checksum.sha256Base64(callers), LambdaRestFixtures.codeSha256(OWNER, theirs));
+
+        given().header("Authorization", LambdaRestFixtures.authorization(CALLER, "s3"))
+                .delete("/" + bucket + "/code.zip").then().statusCode(204);
+        assertNoCodeInS3(user, theirs, bucket);
+    }
+
+    private static void assertNoCodeInS3(String user, String function, String bucket) {
+        String before = state(OWNER, function);
+        for (boolean dryRun : new boolean[] {true, false}) {
+            LambdaRestFixtures.updateCodeFromS3(user, function, bucket, "code.zip", dryRun).then().statusCode(400)
+                    .body("message", startsWith("Unable to fetch code from s3://" + bucket + "/code.zip"));
+        }
+        assertEquals(before, state(OWNER, function));
     }
 
     @Test
