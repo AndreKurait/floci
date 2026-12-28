@@ -141,11 +141,18 @@ as ECS gives them to a task's container:
 - `user`, `readonlyRootFilesystem` and `ulimits`.
 - `linuxParameters`: `initProcessEnabled`, `sharedMemorySize`, `tmpfs`, `maxSwap`, `swappiness` and `devices`.
 - `volumes` at the `mountPoints`. A volume without a `host.sourcePath` is a Docker volume that is removed with the
-  attempt's container; it can be mounted at one path. EFS and S3 Files volumes are not mounted.
+  attempt's container; it can be mounted at one path. A volume with an `efsVolumeConfiguration` keeps its files: it is
+  the [local volume](ecs.md#efs-volume-ownership) that an ECS task gets for the same file system, access point and root
+  directory. S3 Files volumes are not mounted.
 - `privileged`.
 - [`secrets`](#job-secrets), as environment variables.
 - [`jobRoleArn`](#job-role), whose credentials the container gets.
 - [`logConfiguration`](#job-logs) of the `awslogs` driver.
+
+As [AWS's page](https://docs.aws.amazon.com/batch/latest/APIReference/API_EFSVolumeConfiguration.html) says, an EFS access
+point or IAM authorization needs `transitEncryption` `ENABLED`, IAM authorization needs a `jobRoleArn`, and a volume with
+an access point has no `rootDirectory` other than `/`. Floci does not evaluate the file system's policy or the job
+role's permissions for the mount.
 
 `repositoryCredentials`, the options of other log drivers and `secretOptions` are returned but not applied.
 

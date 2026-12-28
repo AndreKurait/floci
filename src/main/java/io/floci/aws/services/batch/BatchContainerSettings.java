@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchResourceRequirement;
+import io.floci.aws.services.ecs.container.EcsEfsVolumes;
 import io.floci.aws.services.ecs.container.EcsLinuxParameters;
 import io.floci.aws.services.ecs.container.EcsUlimits;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
@@ -41,18 +42,21 @@ final class BatchContainerSettings {
 
     private final EmulatorConfig config;
     private final HostVolumePolicy hostPaths;
+    private final EcsEfsVolumes efsVolumes;
 
-    BatchContainerSettings(EmulatorConfig config) {
+    BatchContainerSettings(EmulatorConfig config, EcsEfsVolumes efsVolumes) {
         this.config = config;
+        this.efsVolumes = efsVolumes;
         this.hostPaths = new HostVolumePolicy(config);
     }
 
     /**
+     * @param region       the job's Region, whose EFS access points its volumes name
      * @param container    what the job definition says about the container; null for a job an older Floci stored
      * @param requirements the resources the job was submitted with, which stand before the container's own members
      * @throws AwsException when the container needs what the operator does not allow
      */
-    void apply(ContainerBuilder.Builder builder, String jobId, BatchContainerProperties container,
+    void apply(ContainerBuilder.Builder builder, String jobId, String region, BatchContainerProperties container,
                List<BatchResourceRequirement> requirements) {
         BigDecimal vcpus = requirement(requirements, "VCPU", jobId);
         BigDecimal requiredMemory = requirement(requirements, "MEMORY", jobId);
@@ -92,7 +96,7 @@ final class BatchContainerSettings {
         }
         EcsLinuxParameters.apply(builder, definition, memoryMb);
         EcsUlimits.apply(builder, definition);
-        mountVolumes(builder, jobId, container);
+        mountVolumes(builder, jobId, region, container);
     }
 
     /** The container as ECS holds one, with what ECS and Batch write the same way. */
@@ -109,10 +113,12 @@ final class BatchContainerSettings {
     }
 
     /**
-     * Mounts the volumes where the mount points say. One without a host path is Docker's own and goes with the
-     * container: "the data isn't guaranteed to persist after the containers that are associated with it stop running."
+     * Mounts the volumes where the mount points say. One of a file system keeps its files, as for a task of Amazon ECS.
+     * One with neither that nor a host path is Docker's own and goes with the container: "the data isn't guaranteed to
+     * persist after the containers that are associated with it stop running."
      */
-    private void mountVolumes(ContainerBuilder.Builder builder, String jobId, BatchContainerProperties container) {
+    private void mountVolumes(ContainerBuilder.Builder builder, String jobId, String region,
+                              BatchContainerProperties container) {
         Map<String, Map<String, Object>> volumes = new HashMap<>();
         container.getVolumes().forEach(volume -> volumes.put(text(volume, "name"), volume));
         Set<String> dockerVolumes = new HashSet<>();
@@ -120,13 +126,16 @@ final class BatchContainerSettings {
             String path = text(mountPoint, "containerPath");
             String name = text(mountPoint, "sourceVolume");
             Map<String, Object> volume = name == null ? null : volumes.get(name);
-            if (path == null || volume == null || volume.get("efsVolumeConfiguration") != null
-                    || volume.get("s3filesVolumeConfiguration") != null) {
-                LOG.warnv("Batch job {0} runs without its mount of volume {1} at {2}: Floci mounts host and Docker"
+            if (path == null || volume == null || volume.get("s3filesVolumeConfiguration") != null) {
+                LOG.warnv("Batch job {0} runs without its mount of volume {1} at {2}: Floci mounts host, Docker and EFS"
                         + " volumes of its job definition only", jobId, name, path);
                 continue;
             }
             boolean readOnly = Boolean.TRUE.equals(mountPoint.get("readOnly"));
+            if (volume.get("efsVolumeConfiguration") instanceof Map<?, ?> efs) {
+                efsVolumes.mount(builder, BatchEfsVolumes.configuration(efs), path, readOnly, region);
+                continue;
+            }
             String hostPath = volume.get("host") instanceof Map<?, ?> host ? text(host, "sourcePath") : null;
             if (hostPath != null) {
                 hostPaths.validate(hostPath, HostVolumePolicy.VOLUME_SOURCE_PATH, hostAccess());

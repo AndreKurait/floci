@@ -5,8 +5,15 @@ import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchResourceRequirement;
+import io.floci.aws.services.ecs.container.EcsContainerManager;
+import io.floci.aws.services.ecs.container.EcsEfsVolumes;
+import io.floci.aws.services.efs.EfsService;
+import io.floci.aws.services.efs.model.AccessPointDescription;
+import io.floci.aws.services.efs.model.PosixUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,6 +42,8 @@ class BatchContainerSettingsTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
     private final BatchContainerProperties container = new BatchContainerProperties();
+    private final ContainerLifecycleManager containers = mock(ContainerLifecycleManager.class);
+    private final EfsService efs = mock(EfsService.class);
     private EmulatorConfig.BatchServiceConfig batch;
 
     @BeforeEach
@@ -77,7 +86,7 @@ class BatchContainerSettingsTest {
         container.setReadonlyRootFilesystem(false);
 
         apply();
-        new BatchContainerSettings(config).apply(builder, "job-1", null, null);
+        settings().apply(builder, "job-1", "us-east-1", null, null);
 
         verifyNoInteractions(builder);
     }
@@ -217,10 +226,56 @@ class BatchContainerSettingsTest {
         assertTrue(refused.getMessage().contains("Volume scratch"), refused.getMessage());
     }
 
+    /** The volume is the one that a task of Amazon ECS gets for the same configuration, so the two share its files. */
     @Test
-    void aMountOfAFileSystemOrOfNoVolumeIsLeftOut() {
-        container.setVolumes(List.of(Map.of("name", "shared", "efsVolumeConfiguration",
-                Map.of("fileSystemId", "fs-1"))));
+    void aFileSystemIsMountedAsForATask() {
+        AccessPointDescription accessPoint = new AccessPointDescription();
+        accessPoint.setAccessPointId("fsap-1");
+        accessPoint.setFileSystemId("fs-2");
+        PosixUser owner = new PosixUser();
+        owner.setUid(1000L);
+        owner.setGid(1001L);
+        accessPoint.setPosixUser(owner);
+        when(efs.describeAccessPoints("us-east-1", null, "fsap-1")).thenReturn(List.of(accessPoint));
+        container.setVolumes(List.of(
+                Map.of("name", "shared", "efsVolumeConfiguration", Map.of("fileSystemId", "fs-1",
+                        "rootDirectory", "/data")),
+                Map.of("name", "point", "efsVolumeConfiguration", Map.of("fileSystemId", "fs-2",
+                        "transitEncryption", "ENABLED", "authorizationConfig", Map.of("accessPointId", "fsap-1")))));
+        container.setMountPoints(List.of(Map.of("sourceVolume", "shared", "containerPath", "/shared"),
+                Map.of("sourceVolume", "point", "containerPath", "/point", "readOnly", true)));
+
+        apply();
+
+        verify(builder).withNamedVolume(volumeName("fs-1", null, "/data"), "/shared", false);
+        verify(builder).withNamedVolume(volumeName("fs-2", "fsap-1", null), "/point", true);
+        verify(builder).withGroupAdd("1001");
+        verifyNoMoreInteractions(builder);
+    }
+
+    @Test
+    void anAccessPointOfAnotherFileSystemFailsTheJob() {
+        AccessPointDescription accessPoint = new AccessPointDescription();
+        accessPoint.setFileSystemId("fs-other");
+        when(efs.describeAccessPoints("us-east-1", null, "fsap-1")).thenReturn(List.of(accessPoint));
+        container.setVolumes(List.of(Map.of("name", "point", "efsVolumeConfiguration", Map.of("fileSystemId", "fs-1",
+                "authorizationConfig", Map.of("accessPointId", "fsap-1")))));
+        container.setMountPoints(List.of(Map.of("sourceVolume", "point", "containerPath", "/point")));
+
+        assertThrows(AwsException.class, this::apply);
+
+        verifyNoInteractions(builder);
+    }
+
+    private String volumeName(String fileSystem, String accessPoint, String root) {
+        return ContainerStorageHelper.dockerName(config,
+                EcsContainerManager.efsVolumeToken(fileSystem, accessPoint, root));
+    }
+
+    @Test
+    void aMountOfAnotherKindOrOfNoVolumeIsLeftOut() {
+        container.setVolumes(List.of(Map.of("name", "shared", "s3filesVolumeConfiguration",
+                Map.of("fileSystemArn", "arn:aws:s3files:us-east-1:000000000000:file-system/fs-1"))));
         container.setMountPoints(List.of(Map.of("sourceVolume", "shared", "containerPath", "/shared"),
                 Map.of("sourceVolume", "missing", "containerPath", "/missing"), Map.of("sourceVolume", "shared")));
 
@@ -230,8 +285,12 @@ class BatchContainerSettingsTest {
         verifyNoInteractions(builder);
     }
 
+    private BatchContainerSettings settings() {
+        return new BatchContainerSettings(config, new EcsEfsVolumes(config, containers, efs));
+    }
+
     private void apply(BatchResourceRequirement... requirements) {
-        new BatchContainerSettings(config).apply(builder, "job-1", container, List.of(requirements));
+        settings().apply(builder, "job-1", "us-east-1", container, List.of(requirements));
     }
 
     private static BatchResourceRequirement requirement(String type, String value) {

@@ -1127,6 +1127,7 @@ public class BatchService {
             }
             validateEnvironment(container.getEnvironment());
             validateSecrets(container.getSecrets());
+            BatchEfsVolumes.require(container);
             def.setContainerProperties(container);
         }
         def.setParameters(stringMap(request.path("parameters")));
@@ -2683,6 +2684,7 @@ public class BatchService {
             }
             validateEnvironment(range.getContainer().getEnvironment());
             validateSecrets(range.getContainer().getSecrets());
+            BatchEfsVolumes.require(range.getContainer());
             if (range.getConsumableResourceProperties() != null) {
                 range.setConsumableResourceProperties(
                         checkedConsumableResources(range.getConsumableResourceProperties()));

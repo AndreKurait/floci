@@ -718,7 +718,7 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, logStreamer, config,
                 mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, roles, null,
-                null);
+                null, null);
     }
 
     private ContainerLifecycleManager pullingLifecycleManager() {
@@ -740,7 +740,7 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(spec);
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM,
-                imagePulls, null, null);
+                imagePulls, null, null, null);
     }
 
     private BatchJob job() {
@@ -931,7 +931,7 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, null,
-                secrets, null);
+                secrets, null, null);
     }
 
     @Test
@@ -1032,7 +1032,7 @@ class BatchDockerRunnerTest {
                         "/v2/credentials/1"), "169.254.170.3"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, null,
-                null, roles);
+                null, roles, null);
     }
 
     private static List<String> environmentOf(ContainerBuilder.Builder builder) {
