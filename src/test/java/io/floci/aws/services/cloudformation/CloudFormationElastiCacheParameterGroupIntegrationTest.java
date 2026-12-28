@@ -83,6 +83,29 @@ class CloudFormationElastiCacheParameterGroupIntegrationTest {
         assertThrows(CacheParameterGroupNotFoundException.class, () -> group(replacement));
     }
 
+    @Test
+    void anUpdateOfAnotherPropertyLeavesTheTags() {
+        String name = CfnStackWaits.output(CfnStackWaits.createStack(cfn, stackName, template("redis7", BEFORE, ""),
+                "CREATE_COMPLETE"), "Ref");
+        String arn = group(name).arn();
+        elastiCache.addTagsToResource(request -> request.resourceName(arn)
+                .tags(Tag.builder().key("stage").value("outside").build()));
+        elastiCache.removeTagsFromResource(request -> request.resourceName(arn).tagKeys("dropped"));
+        Map<String, String> parameters = Map.of("timeout", "10", "maxmemory-policy", "allkeys-lru");
+        String described = BEFORE.replace("before", "described");
+
+        CfnStackWaits.updateStack(cfn, stackName,
+                template("redis7", described, CfnStackWaits.failingResourceAfter("It")), "UPDATE_ROLLBACK_COMPLETE");
+        assertGroup(name, "before", parameters, Map.of("stage", "outside"));
+
+        CfnStackWaits.updateStack(cfn, stackName, template("redis7", described, ""), "UPDATE_COMPLETE");
+        assertGroup(name, "described", parameters, Map.of("stage", "outside"));
+
+        CfnStackWaits.updateStack(cfn, stackName, template("redis7", AFTER, ""), "UPDATE_COMPLETE");
+        assertGroup(name, "after", Map.of("timeout", "20", "tcp-keepalive", "60"), Map.of("stage", "new"));
+        CfnStackWaits.deleteStack(cfn, stackName);
+    }
+
     private void assertGroup(String name, String description, Map<String, String> parameters,
                              Map<String, String> tags) {
         CacheParameterGroup group = group(name);

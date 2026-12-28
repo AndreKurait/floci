@@ -18,6 +18,5 @@ AWS::EC2::EC2Fleet	drop	left: 	A deleted fleet is still described for a while, w
 AWS::EC2::EC2Fleet	rollback	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	stack tag	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	stack tag rollback	left: 	A deleted fleet is still described for a while, with its tags.
-AWS::ElastiCache::ParameterGroup	other change	missing: kept	gap: An update takes the tags away that the resource has beside those of the template before.
 AWS::RedshiftServerless::Snapshot	stack tag	left: next in [redshiftserverless-namespaces 	The namespace beside it is given the new tag, which a snapshot cannot be.
 AWS::RedshiftServerless::Snapshot	stack tag rollback	left: next in [redshiftserverless-namespaces 	The namespace beside it is given the new tag, which a snapshot cannot be.
