@@ -9629,7 +9629,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         mutateBucketUndoable(bucketName, false, bucket -> {
             String resolvedAcl = resolveObjectAclXml(
                     cannedAcl, grantRead, grantWrite, grantFullControl, grantReadAcp, grantWriteAcp);
-            String newAcl = resolvedAcl != null ? resolvedAcl : (bodyAcl.isBlank() ? null : bodyAcl);
+            String newAcl = resolvedAcl != null ? resolvedAcl : bodyAcl(bodyAcl);
             // Block Public Access is consulted before the bucket's Object Ownership: on a bucket whose ACLs are
             // disabled a public ACL is refused AccessDenied, any other AccessControlListNotSupported
             // (aws-emulator-evaluation-suite, bucket-acl-write-blocked-by-ownership-enforced,
@@ -9673,7 +9673,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             String resolvedAcl = resolveObjectAclXml(effectiveObjectOwnerAccount(obj, ownedObject.account(), false),
                     ownedObject.account(), cannedAcl, grantRead,
                     grantWrite, grantFullControl, grantReadAcp, grantWriteAcp);
-            String newAcl = resolvedAcl != null ? resolvedAcl : (bodyAcl.isBlank() ? null : bodyAcl);
+            String newAcl = resolvedAcl != null ? resolvedAcl : bodyAcl(bodyAcl);
             // As for a bucket's ACL, Block Public Access is consulted before the bucket's Object Ownership
             // (aws-emulator-evaluation-suite, acl-disabled-bucket-rejects-put-object-acl).
             rejectPublicAclWhenBlocked("PutObjectAcl", bucketName, key, newAcl);
@@ -9682,6 +9682,18 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
             replicateChange(ownedObject.account(), bucket, obj, S3Replication.Change.ACL);
         }
+    }
+
+    /** The ACL a request has in its body, null for a request without one; it has to be one whole document. */
+    private static String bodyAcl(String body) {
+        if (body.isBlank()) {
+            return null;
+        }
+        if (!"AccessControlPolicy".equals(XmlParser.rootElementName(body))) {
+            throw new AwsException("MalformedACLError",
+                    "The XML you provided was not well-formed or did not validate against our published schema", 400);
+        }
+        return body;
     }
 
     private static void rejectAclWhenOwnershipEnforced(Bucket bucket) {
