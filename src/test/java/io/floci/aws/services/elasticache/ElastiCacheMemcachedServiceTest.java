@@ -105,6 +105,18 @@ class ElastiCacheMemcachedServiceTest {
     }
 
     @Test
+    void theSecurityGroupsOfAClusterAreReplaced() {
+        service.createCacheCluster(request("my-cluster"));
+
+        service.setSecurityGroups("my-cluster", List.of("sg-1", "sg-2"));
+        assertEquals(List.of("sg-1", "sg-2"), service.getCacheCluster("my-cluster").getSecurityGroupIds());
+        service.setSecurityGroups("my-cluster", List.of());
+        assertEquals(List.of(), service.getCacheCluster("my-cluster").getSecurityGroupIds());
+        assertEquals("CacheClusterNotFound", assertThrows(AwsException.class,
+                () -> service.setSecurityGroups("never-made", List.of())).getErrorCode());
+    }
+
+    @Test
     void createClusterStoresWhatTheRequestSetForTheDescribe() {
         CacheSubnetGroup subnetGroup = new CacheSubnetGroup();
         subnetGroup.setName("my-subnets");

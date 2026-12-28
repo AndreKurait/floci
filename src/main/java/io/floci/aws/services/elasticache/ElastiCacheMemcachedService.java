@@ -387,6 +387,15 @@ public class ElastiCacheMemcachedService implements AccountPurgeable {
                         "Cache cluster " + clusterId + " not found.", 404));
     }
 
+    /** Gives a cluster exactly the security groups {@code groupIds}, as ModifyCacheCluster does, or none of its own. */
+    public void setSecurityGroups(String clusterId, List<String> groupIds) {
+        synchronized (lockFor(clusterId)) {
+            CacheCluster cluster = getCacheCluster(clusterId);
+            cluster.setSecurityGroupIds(new ArrayList<>(groupIds));
+            putRuntimeCluster(cluster);
+        }
+    }
+
     public Collection<CacheCluster> listCacheClusters(String filterClusterId) {
         if (filterClusterId != null && !filterClusterId.isBlank()) {
             return List.of(getCacheCluster(filterClusterId));

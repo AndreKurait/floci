@@ -56,8 +56,8 @@ class ElastiCacheReplicationGroupUpdateTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ElastiCacheService cache = mock(ElastiCacheService.class);
-    private final ElastiCacheCfnProvisioner provisioner =
-            new ElastiCacheCfnProvisioner(cache, mock(ElastiCacheMemcachedService.class));
+    private final ElastiCacheMemcachedService memcached = mock(ElastiCacheMemcachedService.class);
+    private final ElastiCacheCfnProvisioner provisioner = new ElastiCacheCfnProvisioner(cache, memcached);
     private final ReplicationGroup group = new ReplicationGroup("app-redis", "d", ReplicationGroupStatus.AVAILABLE,
             AuthMode.NO_AUTH, new Endpoint("localhost", 6420), Instant.now(), 6420);
 
@@ -335,6 +335,122 @@ class ElastiCacheReplicationGroupUpdateTest {
         assertEquals(replaces, provisioner.hasReplacementUpdate(resource));
         assertEquals(replaces ? Map.of("NumCacheNodes", CfnReplacement.ALWAYS) : Map.of(),
                 provisioner.conditionalReplacements(CLUSTER, before, mapper.readTree(after)));
+    }
+
+    /** A cluster with the security group {@code sg-1}, which the service that {@code engine} has finds. */
+    private CacheCluster holdCluster(String engine) {
+        CacheCluster cluster = new CacheCluster("app-redis", CacheClusterStatus.AVAILABLE, engine, "7.1",
+                new Endpoint("localhost", 6400), Instant.now());
+        cluster.setNumCacheNodes(1);
+        cluster.setSecurityGroupIds(List.of("sg-1"));
+        boolean served = "memcached".equals(engine);
+        when(cache.findCacheClusters("app-redis")).thenReturn(served ? List.of() : List.of(cluster));
+        when(memcached.getCacheCluster("app-redis")).thenReturn(served ? cluster : null);
+        return cluster;
+    }
+
+    private StackResource updateCluster(CfnResourceAccess access, String engine, String before, String after) {
+        String template = "{\"Engine\":\"" + engine + "\",\"CacheNodeType\":\"cache.t3.micro\",\"NumCacheNodes\":1%s}";
+        return update(access, CLUSTER, template.formatted(before), template.formatted(after), null);
+    }
+
+    private static String groups(String... ids) {
+        return Stream.of(ids).map(id -> "\"" + id + "\"")
+                .collect(Collectors.joining(",", ",\"VpcSecurityGroupIds\":[", "]"));
+    }
+
+    private void verifyClusterGroups(String engine, int times, String... ids) {
+        boolean served = "memcached".equals(engine);
+        verify(cache, times(served ? 0 : times)).setCacheClusterSecurityGroups("app-redis", List.of(ids));
+        verify(memcached, times(served ? times : 0)).setSecurityGroups("app-redis", List.of(ids));
+    }
+
+    private void verifyNoClusterGroups() {
+        verify(cache, never()).setCacheClusterSecurityGroups(any(), any());
+        verify(memcached, never()).setSecurityGroups(any(), any());
+    }
+
+    // Catches: a stack update that reports other security groups while the old ones go on deciding who connects.
+    @ParameterizedTest
+    @ValueSource(strings = {"redis", "valkey", "memcached"})
+    void theSecurityGroupsOfAClusterAreChangedAndPutBack(String engine) {
+        holdCluster(engine);
+
+        StackResource resource = updateCluster(CfnResourceAccesses.unchecked(), engine, groups("sg-1"),
+                groups("sg-2", "sg-3"));
+        assertEquals("CREATE_COMPLETE", resource.getStatus(), resource.getStatusReason());
+        verifyClusterGroups(engine, 1, "sg-2", "sg-3");
+        verifyClusterGroups(engine, 0, "sg-1");
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verifyClusterGroups(engine, 1, "sg-1");
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verifyClusterGroups(engine, 1, "sg-1");
+    }
+
+    @Test
+    void aClusterWhoseTemplateDropsItsSecurityGroupsHasNoneOfItsOwn() {
+        holdCluster("redis");
+
+        updateCluster(CfnResourceAccesses.unchecked(), "redis", groups("sg-1"), "");
+
+        verifyClusterGroups("redis", 1);
+    }
+
+    @Test
+    void theSecurityGroupsOfAClusterThatTheUpdateLeavesAreNotWritten() {
+        holdCluster("redis").setSecurityGroupIds(List.of("sg-given-outside"));
+
+        StackResource resource = updateCluster(CfnResourceAccesses.unchecked(), "redis", groups("sg-1"),
+                groups("sg-1") + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"cache\"}]");
+        assertEquals("CREATE_COMPLETE", resource.getStatus(), resource.getStatusReason());
+        verify(cache).addTagsToResource(any(), any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verifyNoClusterGroups();
+    }
+
+    @Test
+    void aClusterWhoseTagsCannotBeMovedGetsItsSecurityGroupsBack() {
+        holdCluster("redis");
+        doThrow(new AwsException("InvalidARN", "no tags today", 400))
+                .when(cache).addTagsToResource(any(), any(), any());
+
+        StackResource resource = updateCluster(CfnResourceAccesses.unchecked(), "redis", groups("sg-1"),
+                groups("sg-2") + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"cache\"}]");
+
+        assertEquals("CREATE_FAILED", resource.getStatus());
+        verifyClusterGroups("redis", 1, "sg-2");
+        verifyClusterGroups("redis", 1, "sg-1");
+    }
+
+    @Test
+    void anUndoOfAClustersSecurityGroupsThatFailsIsKeptForTheNextAttempt() {
+        holdCluster("redis");
+        StackResource resource = updateCluster(CfnResourceAccesses.unchecked(), "redis", groups("sg-1"),
+                groups("sg-2"));
+        doThrow(new AwsException("InvalidCacheClusterState", "busy", 400)).doNothing()
+                .when(cache).setCacheClusterSecurityGroups("app-redis", List.of("sg-1"));
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verifyClusterGroups("redis", 2, "sg-1");
+    }
+
+    @Test
+    void aCallerWithoutModifyCacheClusterChangesNoSecurityGroups() {
+        holdCluster("redis");
+
+        StackResource refused = updateCluster(allowing("CreateCacheCluster", "AddTagsToResource"), "redis",
+                groups("sg-1"), groups("sg-2"));
+        assertEquals("AccessDenied", refused.getErrorCode(), refused.getStatusReason());
+        assertTrue(refused.getStatusReason().contains("elasticache:ModifyCacheCluster"), refused.getStatusReason());
+        verifyNoClusterGroups();
+
+        StackResource allowed = updateCluster(allowing("ModifyCacheCluster"), "redis", groups("sg-1"),
+                groups("sg-2"));
+        assertEquals("CREATE_COMPLETE", allowed.getStatus(), allowed.getStatusReason());
+        verifyClusterGroups("redis", 1, "sg-2");
     }
 
     /** The previous properties include what the failed update tried to give, and the group has one shard. */
