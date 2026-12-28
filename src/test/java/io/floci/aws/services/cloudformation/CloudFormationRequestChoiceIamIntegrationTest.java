@@ -6,6 +6,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -35,7 +36,10 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
             AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "OFF" | "MfaConfiguration": "OPTIONAL" | cognito-idp:UpdateUserPool | cognito-idp:UpdateUserPool
             AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "OPTIONAL", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | "MfaConfiguration": "ON", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | cognito-idp:SetUserPoolMfaConfig | cognito-idp:UpdateUserPool cognito-idp:SetUserPoolMfaConfig
             AWS::Cognito::UserPool | MfaConfiguration | "UserPoolName": "NAME" | "MfaConfiguration": "ON", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | "MfaConfiguration": "OPTIONAL", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"] | cognito-idp:UpdateUserPool cognito-idp:SetUserPoolMfaConfig | cognito-idp:SetUserPoolMfaConfig
-            AWS::DSQL::Cluster | MultiRegionProperties | "DeletionProtectionEnabled": false | "MultiRegionProperties": {"WitnessRegion": "us-west-2"} | "MultiRegionProperties": {"WitnessRegion": "us-east-2"} | dsql:UpdateCluster dsql:PutMultiRegionProperties | dsql:UpdateCluster dsql:PutMultiRegionProperties
+            AWS::DSQL::Cluster | MultiRegionProperties | "DeletionProtectionEnabled": false | "MultiRegionProperties": {"WitnessRegion": "us-west-2"} | "MultiRegionProperties": {"WitnessRegion": "us-east-2"} | dsql:UpdateCluster dsql:PutMultiRegionProperties dsql:PutWitnessRegion | dsql:UpdateCluster dsql:PutMultiRegionProperties dsql:PutWitnessRegion
+            AWS::DSQL::Cluster | MultiRegionProperties | "DeletionProtectionEnabled": false | "MultiRegionProperties": {"WitnessRegion": "us-west-2"} | "MultiRegionProperties": {"WitnessRegion": "us-west-2", "Clusters": ["arn:aws:dsql:us-east-2:ACCOUNT:cluster/peerpeerpeerpeerpeerpeer01"]} | dsql:UpdateCluster dsql:PutMultiRegionProperties dsql:PutWitnessRegion dsql:AddPeerCluster | dsql:UpdateCluster dsql:PutMultiRegionProperties dsql:PutWitnessRegion dsql:RemovePeerCluster
+            AWS::DSQL::Cluster | MultiRegionProperties | "DeletionProtectionEnabled": false | "MultiRegionProperties": {"Clusters": ["arn:aws:dsql:us-east-2:ACCOUNT:cluster/peerpeerpeerpeerpeerpeer01", "arn:aws:dsql:us-west-2:ACCOUNT:cluster/peerpeerpeerpeerpeerpeer02"]} | "MultiRegionProperties": {"Clusters": ["arn:aws:dsql:us-east-2:ACCOUNT:cluster/peerpeerpeerpeerpeerpeer01"]} | dsql:UpdateCluster dsql:PutMultiRegionProperties dsql:AddPeerCluster dsql:RemovePeerCluster | dsql:UpdateCluster dsql:PutMultiRegionProperties dsql:AddPeerCluster
+            AWS::DSQL::Cluster | RecoveryPeriodInDays | "DeletionProtectionEnabled": false | "RecoveryPeriodInDays": 7 | "RecoveryPeriodInDays": 14 | dsql:UpdateCluster dsql:UpdateClusterRecoveryConfiguration | dsql:UpdateCluster dsql:UpdateClusterRecoveryConfiguration
             AWS::DynamoDB::Table | KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"} | dynamodb:EnableKinesisStreamingDestination iam:CreateServiceLinkedRole | dynamodb:DisableKinesisStreamingDestination
             AWS::DynamoDB::Table | KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"} | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MICROSECOND"} | dynamodb:UpdateKinesisStreamingDestination | dynamodb:UpdateKinesisStreamingDestination
             AWS::DynamoDB::Table | KinesisStreamSpecification | "TableName": "NAME", "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}], "BillingMode": "PAY_PER_REQUEST" | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["First", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"} | "KinesisStreamSpecification": {"StreamArn": {"Fn::GetAtt": ["Second", "Arn"]}, "ApproximateCreationDateTimePrecision": "MILLISECOND"} | dynamodb:EnableKinesisStreamingDestination dynamodb:DisableKinesisStreamingDestination | dynamodb:EnableKinesisStreamingDestination dynamodb:DisableKinesisStreamingDestination
@@ -63,6 +67,9 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
             AWS::ServiceCatalog::CloudFormationProduct | Description | "Name": "NAME", "Owner": "team", "ProvisioningArtifactParameters": [{"Name": "v1", "DisableTemplateValidation": true, "Info": {"LoadTemplateFromURL": "https://bucket.s3.amazonaws.com/one.json"}}] | "Description": "one" | "Description": "two" | servicecatalog:UpdateProduct | servicecatalog:UpdateProduct
             AWS::ServiceCatalog::CloudFormationProduct | Name | "Owner": "team", "ProvisioningArtifactParameters": [{"Name": "v1", "DisableTemplateValidation": true, "Info": {"LoadTemplateFromURL": "https://bucket.s3.amazonaws.com/one.json"}}] | "Name": "NAME-one" | "Name": "NAME-two" | servicecatalog:UpdateProduct | servicecatalog:UpdateProduct
             """;
+
+    private static final String CLUSTER = "AWS::DSQL::Cluster";
+    private static final String UNPROTECTED = "\"DeletionProtectionEnabled\": false";
 
     /** What the template has twice, as {@code First} and {@code Second}, for a resource of the service to name. */
     private static final Map<String, String> BESIDE = Map.of(
@@ -100,8 +107,45 @@ class CloudFormationRequestChoiceIamIntegrationTest extends CloudFormationEnforc
         deleteStack(root);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            "RecoveryPeriodInDays": 7 | dsql:UpdateClusterRecoveryConfiguration
+            "MultiRegionProperties": {"WitnessRegion": "us-west-2"} | dsql:PutMultiRegionProperties
+            "MultiRegionProperties": {"Clusters": ["arn:aws:dsql:us-east-2:ACCOUNT:cluster/peerpeerpeerpeerpeerpeer01"]} | dsql:AddPeerCluster
+            """)
+    void aCreateNeedsTheActionOfWhatItGives(String properties, String needed) {
+        String template = template(CLUSTER, UNPROTECTED, properties);
+        deploy("CreateStack", caller(allow("*"), statement("Deny", needed, "*")), template, "ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + needed));
+        deleteStack(root);
+
+        deploy("CreateStack", caller(allow("*")), template, "CREATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"""
+            {"Effect": "Allow", "Action": "dsql:*", "Resource": "*",
+             "Condition": {"StringEquals": {"aws:RequestTag/team": "red"}}}
+            """, """
+            {"Effect": "Allow", "Action": "dsql:*", "Resource": "*"},
+            {"Effect": "Deny", "Action": "dsql:CreateCluster", "Resource": "*",
+             "Condition": {"Null": {"aws:RequestTag/team": "true"}}}
+            """})
+    void aCreateIsAskedForWithTheTagsItGives(String statements) {
+        Map<String, String> creates = caller(STACKS_ONLY, statements);
+        deploy("CreateStack", creates, template(CLUSTER, UNPROTECTED, """
+                "Tags": [{"Key": "team", "Value": "red"}]
+                """), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        assertCreateRefused(creates, template(CLUSTER, UNPROTECTED, null), "dsql:CreateCluster", "");
+        deleteStack(root);
+    }
+
     private String template(String type, String properties, String more) {
-        String made = resource(type, (more == null ? properties : properties + ", " + more).replace("NAME", stack));
+        String made = resource(type, (more == null ? properties : properties + ", " + more).replace("NAME", stack)
+                .replace("ACCOUNT", account));
         String beside = BESIDE.get(type.substring(0, type.lastIndexOf("::")));
         if (beside == null) {
             return made;

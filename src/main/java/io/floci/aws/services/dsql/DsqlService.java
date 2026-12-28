@@ -461,15 +461,13 @@ public class DsqlService implements Resettable, AccountPurgeable {
     }
 
     /**
-     * The tags of the cluster whose ARN is {@code arn} in {@code account}, read in place under the key the handlers
-     * read, its identifier in the ARN's Region, and matched on the whole ARN it records; none when there is no such
-     * cluster.
+     * The cluster whose ARN is {@code arn} in {@code account}, read in place under the key the handlers read, its
+     * identifier in the ARN's Region, and matched on the whole ARN it records, if there is one.
      */
-    Map<String, String> clusterTagsInAccount(String account, String arn, String identifier) {
+    Optional<DsqlCluster> clusterInAccount(String account, String arn, String identifier) {
         return AccountAwareStorageBackend.readInAccount(clusters, account,
                         key(AwsArnUtils.parse(arn).region(), identifier))
-                .filter(cluster -> arn.equals(cluster.getArn()))
-                .map(DsqlCluster::getTags).orElse(Map.of());
+                .filter(cluster -> arn.equals(cluster.getArn()));
     }
 
     /**

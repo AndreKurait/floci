@@ -9523,6 +9523,18 @@ def passed_name_companions(documents: list[dict], models: dict[str, dict] | None
 REQUIRED_ENTRY_RE = re.compile(r"<dt>\s*(?P<action>[a-z0-9-]+:[A-Za-z]+)\s*</dt>\s*<dd>(?P<body>.*?)</dd>", re.S)
 MEMBER_PATH = r"[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*"
 WHEN_SPECIFYING_RE = re.compile(rf"^When specifying (?P<path>{MEMBER_PATH}) ?,")
+# The other forms such an entry says when in: a sentence of its own naming the member ("You need this permission when you
+# specify recoveryPeriodInDays."), and what it permits, in the words of the one member it is named after ("Permission to
+# configure multi-Region properties for a cluster.", `multiRegionProperties`). One whose resource is another thing the
+# request names, by its ID or its ARN ("Resources: exact ARN of the source cluster"), is not placed.
+NEEDED_WHEN_RE = re.compile(rf"\bYou need this permission when you specify (?P<path>{MEMBER_PATH}) ?\.")
+PERMISSION_TO_RE = re.compile(r"^Permission to [a-z]+ (?:an? |the )?(?P<words>[A-Za-z][A-Za-z -]*?)(?: for an? [a-z]+)?\.")
+ELSEWHERE_RE = re.compile(r"\bResources: exact ARN of the ")
+# And a sentence of an entry needing the action for what a list of the request no longer names ("When you list peer
+# clusters in multiRegionProperties.clusters, you need this permission for each current peer cluster that your list
+# omits.").
+OMITTED_RE = re.compile(rf"\bWhen you list [^.]+? in (?P<path>{MEMBER_PATH}) ?, you need this permission for each "
+                        r"current [a-z]+(?: [a-z]+)* that your list omits\.")
 EACH_SPECIFIED_RE = re.compile(r"exact ARN of each specified (?P<words>[a-z]+(?: [a-z]+)*)")
 # A sentence of the operation's saying the action is needed for each thing a member lists ("When you list peer
 # clusters in multiRegionProperties.clusters, you need dsql:AddPeerCluster for every peer cluster in your request."),
@@ -9846,6 +9858,27 @@ def _request_path(shapes: dict, spec: dict, path: str) -> str | None:
     return None if shape["type"] in ("structure", "list", "map") else path
 
 
+def _request_paths(shapes: dict, spec: dict, path: str) -> tuple[str, ...]:
+    """As `_request_path`, a structure at `path` read as each scalar and each list of scalars it holds, at any depth, in
+    order: a request gives a structure by giving one of them."""
+    under = [f"{within}.{member}" for within, shape in _request_structures(shapes, spec)
+             if (within == path or within.startswith(path + ".")) and "*" not in within
+             for member in shape.get("members") or {}]
+    return tuple(sorted({read for each in under or [path]
+                         if (read := _request_path(shapes, spec, each)) is not None}))
+
+
+def _named_member(shapes: dict, spec: dict, words: str) -> str | None:
+    """The path of the one member of the operation's request, or of a structure under it, whose name is `words`, their
+    spaces, hyphens and letter case aside ("multi-Region properties": `multiRegionProperties`); None for none or
+    several."""
+    letters = re.sub(r"[^a-z]", "", words.lower())
+    structures = [("", shapes[spec["input"]["shape"]]), *_request_structures(shapes, spec)]
+    named = [f"{path}.{member}".lstrip(".") for path, shape in structures if "*" not in path
+             for member in shape.get("members") or {} if member.lower() == letters]
+    return named[0] if len(named) == 1 else None
+
+
 def _arn_entries(shapes: dict, spec: dict, path: str) -> bool:
     """Whether the member at `path` lists ARNs, by botocore's name of its entries' shape (`ClusterArn`)."""
     shape = shapes[spec["input"]["shape"]]
@@ -9906,7 +9939,8 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
     clusters in multiRegionProperties.clusters, you need dsql:AddPeerCluster for every peer cluster in your request");
     and one needing it for what the words after its verb name, the member of the request they name as the generators'
     names go (`stem`: ElastiCache's DeleteReplicationGroup "CreateSnapshot permission is required to create a final
-    snapshot", `FinalSnapshotIdentifier`). The action is needed where the request gives the member: on the operation's
+    snapshot", `FinalSnapshotIdentifier`); and an entry needing it for each thing that a list of the request, which takes
+    the place of the one the resource holds (`held`), leaves out (UpdateCluster's dsql:RemovePeerCluster). The action is needed where the request gives the member: on the operation's
     own resources of the types the reference gives both it and the operation's own action (step 3.1), and on each ARN
     the member lists where the words name what it lists ("exact ARN of each specified peer cluster", "every peer
     cluster": step 3.2). An entry naming no member ("Permission to retrieve cluster information") says no when, and
@@ -9923,6 +9957,7 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
         already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
         triggers: dict[str, set[tuple[str, str | None]]] = {}
         every: set[str] = set()
+        omitted: set[tuple[str, str]] = set()
         for shapes, spec in requests:
             text = spec.get("documentation") or ""
             plain = _plain(text)
@@ -9939,6 +9974,13 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                 each = EACH_SPECIFIED_RE.search(body)
                 if when:
                     triggers.setdefault(entry["action"], set()).add((when["path"], each["words"] if each else None))
+                elif gone := OMITTED_RE.search(body):
+                    omitted.add((entry["action"], gone["path"]))
+                elif ELSEWHERE_RE.search(body) is None:
+                    said, permits = NEEDED_WHEN_RE.search(body), PERMISSION_TO_RE.match(body)
+                    path = said["path"] if said else permits and _named_member(shapes, spec, permits["words"])
+                    if path:
+                        triggers.setdefault(entry["action"], set()).add((path, None))
             for sentence in LISTED_RE.finditer(plain):
                 triggers.setdefault(sentence["action"], set()).add((sentence["path"], sentence["words"]))
             members = shapes[spec["input"]["shape"]].get("members", {})
@@ -9952,23 +9994,36 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                 continue
             types, own = _own_types(actions, each, name)
             for path, words in sorted(paths, key=lambda pair: (pair[0], pair[1] or "")):
-                held = {_request_path(shapes, spec, path) for shapes, spec in requests} - {None}
+                held = {_request_paths(shapes, spec, path) for shapes, spec in requests} - {()}
                 if len(held) != 1:
                     raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for {path}, which "
                                      f"its request does not hold as one member")
-                member = held.pop()
                 listing = words is not None and types and related(stem(words), stem(path.rsplit(".", 1)[-1])) \
                     and all(_arn_entries(shapes, spec, path) for shapes, spec in requests
                             if _request_path(shapes, spec, path) is not None)
                 needed = found.setdefault(namespace, {}).setdefault(name, [])
-                if own:
-                    needed.append({"action": action, "member": member, "types": own,
-                                   "callerPolicyWhenChained": False})
-                if listing:
-                    needed.append({"action": action, "member": member, "on": [member], "types": types,
-                                   "callerPolicyWhenChained": False})
+                for member in held.pop():
+                    if own:
+                        needed.append({"action": action, "member": member, "types": own,
+                                       "callerPolicyWhenChained": False})
+                    if listing:
+                        needed.append({"action": action, "member": member, "on": [member], "types": types,
+                                       "callerPolicyWhenChained": False})
                 if not needed:
                     del found[namespace][name]
+        for action, path in sorted(omitted):
+            service, each = action.split(":", 1)
+            if service != namespace or each not in listed or action in already:
+                continue
+            if not all(_request_path(shapes, spec, path) is not None and _arn_entries(shapes, spec, path)
+                       for shapes, spec in requests):
+                raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for what {path} "
+                                 f"omits, which its request does not hold as a list of ARNs")
+            types, _ = _own_types(actions, each, name)
+            if types:
+                found.setdefault(namespace, {}).setdefault(name, []).append(
+                    {"action": action, "member": path, "held": path, "types": types,
+                     "callerPolicyWhenChained": False})
         for action in sorted(every - set(triggers)):
             each = action.split(":", 1)[1]
             if each not in listed or _tagging(actions, each) or action in already:
@@ -12088,6 +12143,14 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and _companion_keys_hold(companion.get("keys", {})) \
             and ("member" not in fields or bool(NAME_RE.match(str(companion["member"])))) \
             and isinstance(values, list) and values == ["true"] \
+            and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
+            and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    # Or the request gives the list that the record holds anew, and what it leaves out calls for it: an UpdateCluster of
+    # Aurora DSQL needs dsql:RemovePeerCluster on each peer its multiRegionProperties.clusters no longer lists.
+    if fields == {"member", "held", "types"}:
+        types = companion["types"]
+        return companion["held"] == companion["member"] and "carried" not in companion \
+            and "*" not in str(companion["member"]) and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
     # One a value the request gives at a path into its body calls for, by whether it is empty: an UpdateDomainName of

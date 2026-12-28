@@ -3642,16 +3642,22 @@ the bare `DbGroups.N`, so no group the handler takes escapes the check, and `red
 `dbuser` when its `AutoCreate` is `true`, which the handler reads in any letter case and not with blanks around it. A
 required-permissions entry naming the member it is for gives the action when the
 request gives that member: Aurora DSQL's `CreateCluster` and `UpdateCluster` need `dsql:AddPeerCluster` on the cluster
-and on each peer `multiRegionProperties.clusters` lists ("When specifying multiRegionProperties.clusters"), and
-`CreateCluster` needs `dsql:PutWitnessRegion` where `multiRegionProperties.witnessRegion` sets one. A sentence saying
+and on each peer `multiRegionProperties.clusters` lists ("When specifying multiRegionProperties.clusters"),
+`dsql:UpdateClusterRecoveryConfiguration` for a `recoveryPeriodInDays` ("You need this permission when you specify
+recoveryPeriodInDays"), and, by the words of what the entry permits, `dsql:PutMultiRegionProperties` for a member of
+`multiRegionProperties` ("Permission to configure multi-Region properties for a cluster") and `dsql:PutWitnessRegion`
+for its `witnessRegion` ("Permission to set a witness Region"). An `UpdateCluster` whose
+`multiRegionProperties.clusters` leaves out a peer that the cluster has needs `dsql:RemovePeerCluster` on that peer
+("you need this permission for each current peer cluster that your list omits"). A sentence saying
 what the action is required to do names the member by its words: ElastiCache's `DeleteReplicationGroup` and
 `DeleteServerlessCache` and MemoryDB's `DeleteCluster` need their snapshot action where the request names a final
 snapshot ("CreateSnapshot permission is required to create a final snapshot"). A sentence saying the operation requires
 a list of actions gives each on every request, where the operation is, or on `*` where the Service Reference gives the
 action no resource type: CloudFront's `CopyDistribution` needs `cloudfront:GetDistribution` on the distribution it
 copies and `cloudfront:CreateDistribution` on `*` ("This API operation requires the following IAM permissions"). An
-entry saying neither is not read: the Aurora DSQL guide's policy allowing a user to create clusters grants
-`dsql:CreateCluster` without the actions such entries list beside it. A guide's
+entry saying none of these is not read ("Permission to retrieve cluster information", `dsql:GetCluster`): the Aurora
+DSQL guide's policy allowing a user to create clusters grants `dsql:CreateCluster` without the actions such entries
+list beside it. A guide's
 troubleshooting saying a request was refused for a permission gives that action where the request names the thing the
 action's name past its verb names: RDS's `StopDBInstance` needs `rds:CreateDBSnapshot` on the DB instance and the
 snapshot where its `DBSnapshotIdentifier` names one, as the Instance Scheduler on AWS implementation guide reports

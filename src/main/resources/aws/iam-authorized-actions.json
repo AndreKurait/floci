@@ -5731,8 +5731,40 @@
           "callerPolicyWhenChained": false
         },
         {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.multiRegionEnabled",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "dsql:PutWitnessRegion",
           "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:UpdateClusterRecoveryConfiguration",
+          "member": "recoveryPeriodInDays",
           "types": [
             "Cluster"
           ],
@@ -5754,6 +5786,55 @@
           "on": [
             "multiRegionProperties.clusters.*"
           ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.multiRegionEnabled",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutWitnessRegion",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:UpdateClusterRecoveryConfiguration",
+          "member": "recoveryPeriodInDays",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:RemovePeerCluster",
+          "member": "multiRegionProperties.clusters",
+          "held": "multiRegionProperties.clusters",
           "types": [
             "Cluster"
           ],

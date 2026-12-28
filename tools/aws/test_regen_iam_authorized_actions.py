@@ -6661,6 +6661,10 @@ def test_botocore_documentation_needing_an_action_for_a_member_gives_it_where_th
         {"action": "dsql:AddPeerCluster", "member": peers, "types": ["Cluster"], "callerPolicyWhenChained": False},
         {"action": "dsql:AddPeerCluster", "member": peers, "on": [peers], "types": ["Cluster"],
          "callerPolicyWhenChained": False},
+        {"action": "dsql:PutMultiRegionProperties", "member": peers, "types": ["Cluster"],
+         "callerPolicyWhenChained": False},
+        {"action": "dsql:PutMultiRegionProperties", "member": "multiRegionProperties.witnessRegion",
+         "types": ["Cluster"], "callerPolicyWhenChained": False},
         {"action": "dsql:PutWitnessRegion", "member": "multiRegionProperties.witnessRegion", "types": ["Cluster"],
          "callerPolicyWhenChained": False}]}}
     built = anchored()
@@ -6675,6 +6679,49 @@ def test_botocore_documentation_needing_an_action_for_a_member_gives_it_where_th
     assert r.documented_companions([document], models)["dsql"]["CreateCluster"][1]["on"] == [peers]
     assert r.documented_companions([document], models, {"dsql": {"CreateCluster": [
         {"action": "dsql:AddPeerCluster"}]}}) == {}
+
+
+def test_an_entry_of_the_required_permissions_says_in_a_sentence_or_in_its_words_which_member_it_is_for():
+    entry = "<dt>dsql:PutWitnessRegion</dt> <dd> <p>{}</p> <p>Resources: <code>{}</code> </p> </dd>".format
+    local = "arn:aws:dsql:region:account-id:cluster/*"
+
+    def read(text: str, resource: str = local) -> dict:
+        document, models = cluster_document("PutWitnessRegion", documentation=entry(text, resource))
+        return r.documented_companions([document], models)
+
+    witness = {"dsql": {"CreateCluster": [{"action": "dsql:PutWitnessRegion", "types": ["Cluster"],
+                                           "member": "multiRegionProperties.witnessRegion",
+                                           "callerPolicyWhenChained": False}]}}
+    assert read("Permission to set a witness Region.") == witness
+    assert read("With this permission, you can set it. You need this permission when you specify "
+                "<code>multiRegionProperties.witnessRegion</code>.") == witness
+    # Words that no member is named as, and a thing the request names by its ID or its ARN, say nothing.
+    assert read("Permission to retrieve cluster information.") == {}
+    assert read("You need this permission when you specify <code>multiRegionProperties.witnessRegion</code>.",
+                "</code>exact ARN of the source cluster<code>") == {}
+    with pytest.raises(ValueError, match="for source, which its request does not hold as one member"):
+        read("You need this permission when you specify <code>source</code>.")
+
+
+def test_an_entry_for_what_a_list_of_the_request_omits_asks_for_it_on_what_the_resource_holds():
+    peers = "multiRegionProperties.clusters"
+    entry = ("<dt>dsql:RemovePeerCluster</dt> <dd> <p>Permission to remove peer clusters. When you list peer clusters "
+             "in <code>{}</code>, you need this permission for each current peer cluster that your list omits.</p> "
+             "</dd>").format
+    document, models = cluster_document("RemovePeerCluster", documentation=entry(peers))
+    companion = {"action": "dsql:RemovePeerCluster", "member": peers, "held": peers, "types": ["Cluster"],
+                 "callerPolicyWhenChained": False}
+    found = r.documented_companions([document], models)
+    assert found == {"dsql": {"CreateCluster": [companion]}}
+    built = anchored()
+    built["companions"] = found
+    assert r.validate(built, []) == []
+    for broken in ({"held": "multiRegionProperties.peers"}, {"member": peers + ".*", "held": peers + ".*"},
+                   {"types": []}):
+        assert not r._companion_source_holds("dsql", {**companion, **broken}), broken
+    document, models = cluster_document("RemovePeerCluster", documentation=entry("multiRegionProperties.peers"))
+    with pytest.raises(ValueError, match="which its request does not hold as a list of ARNs"):
+        r.documented_companions([document], models)
 
 
 def test_words_after_the_verb_of_a_required_permission_name_the_member_it_is_needed_for():
@@ -6869,7 +6916,7 @@ def test_a_refusal_whose_action_names_no_member_of_the_request_fails_the_generat
 
 @pytest.mark.parametrize("extra, documentation", [
     # An entry saying no when, an action the reference does not list for the operation, or a tagging one.
-    ("PutMultiRegionProperties", CLUSTER_DOCUMENTATION),
+    ("PutMultiRegionProperties", CLUSTER_DOCUMENTATION.replace(" multi-Region properties", " several Regions")),
     ("TagResource", CLUSTER_DOCUMENTATION.replace("dsql:AddPeerCluster", "dsql:TagResource")),
 ])
 def test_an_entry_saying_no_when_or_of_an_action_not_listed_or_tagging_gives_none(extra, documentation):

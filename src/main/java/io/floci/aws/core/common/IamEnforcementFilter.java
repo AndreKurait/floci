@@ -947,8 +947,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.held() != null) {
-                if (companion.member() != null && !companion.setTo(IamConditionContextResolver.requestValues(
-                        credentialScope, companion.member(), ctx))) {
+                if (companion.member() != null && !companion.replacesHeld() && !companion.setTo(
+                        IamConditionContextResolver.requestValues(credentialScope, companion.member(), ctx))) {
                     continue;
                 }
                 if (companion.namesRegion()) {
@@ -963,7 +963,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     }
                     continue;
                 }
-                List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
+                List<String> heldOn = companion.replacesHeld()
+                        ? leftOut(companion, checkedOn, arnBuilder::storedResourceArns, PassedRoles.jsonBody(ctx))
+                        : heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
                 if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
                         credentialScope, heldOn, withCompanionKeys(targetContexts, companion, credentialScope, ctx,
                                 region), region, accountId, akid)) {
@@ -1802,6 +1804,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return found.stream().distinct().toList();
+    }
+
+    /**
+     * The resources that {@link #heldBy} finds and the list {@code body} gives in their place leaves out
+     * ({@link Companion#replacesHeld}), none where it gives no list: the peers an UpdateCluster takes from a cluster,
+     * whose record names the cluster itself too.
+     */
+    static List<String> leftOut(Companion companion, List<String> checkedOn,
+                                Function<String, StoredResourceArns> services, JsonNode body) {
+        JsonNode given = body == null ? null : body.at("/" + companion.member().replace('.', '/'));
+        if (given == null || !given.isArray()) {
+            return List.of();
+        }
+        Set<String> kept = new HashSet<>(checkedOn);
+        given.forEach(each -> kept.add(JsonNodes.asText(each, "")));
+        return heldBy(companion, checkedOn, services).stream().filter(held -> !kept.contains(held)).toList();
     }
 
     /**

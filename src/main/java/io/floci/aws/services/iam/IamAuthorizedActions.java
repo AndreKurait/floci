@@ -1579,6 +1579,16 @@ public final class IamAuthorizedActions {
         }
 
         /**
+         * Whether the request gives the list anew that the record holds ({@link #member} and {@link #held} are the
+         * same), which needs the action on each of its resources that the request leaves out: an UpdateCluster of
+         * Aurora DSQL needs {@code dsql:RemovePeerCluster} on each peer its {@code multiRegionProperties.clusters}
+         * no longer lists.
+         */
+        public boolean replacesHeld() {
+            return held != null && held.equals(member);
+        }
+
+        /**
          * Whether the companion's key names each tag its value carries, under the Service Reference's
          * {@code ${TagKey}} placeholder ({@code aws:RequestTag/${TagKey}}), as a session tag companion's does, rather
          * than one value.
@@ -4962,12 +4972,15 @@ public final class IamAuthorizedActions {
                 }
                 if (held != null) {
                     // One the resource's record calls for, with nothing of the request beside it but a flag a member
-                    // named on its own sets to one of its values.
+                    // named on its own sets to one of its values, or the list that takes the place of the record's.
                     List<String> values = texts(companion.path("values"));
+                    boolean replaced = held.equals(member);
                     if (held.isEmpty() || attribute != null || claim != null || key != null
                             || carried != null || always || anyResource || companion.has("header")
-                            || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
-                            || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
+                            || (member == null || replaced) != values.isEmpty()
+                            || member != null && !companion.has("types")
+                            || member != null && !replaced && (member.indexOf('.') >= 0
+                            || member.startsWith("/") || member.startsWith("?"))
                             || companion.has("on")
                             || companion.has("types") && texts(companion.path("types")).isEmpty()
                             || companion.has("regions") || companion.has("regionsAt")
