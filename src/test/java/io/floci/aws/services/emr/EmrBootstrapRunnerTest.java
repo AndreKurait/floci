@@ -24,6 +24,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import io.floci.aws.testing.UnenforcedS3Access;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -579,8 +580,7 @@ class EmrBootstrapRunnerTest {
         Path image = Files.createDirectory(directory.resolve("image"));
         FakeAwsCli.write(image, "2.38.0");
         Path work = Files.createDirectory(directory.resolve("work"));
-        Path here = Files.writeString(work.resolve("aws"), "#!/bin/sh\nprintf 'here|'\nprintf '%s|' \"$@\"\n");
-        assertTrue(here.toFile().setExecutable(true));
+        Path here = RunnableFile.write(work.resolve("aws"), "#!/bin/sh\nprintf 'here|'\nprintf '%s|' \"$@\"\n");
         Path folders = Files.createDirectory(directory.resolve("folders"));
         Files.createDirectory(folders.resolve("aws"));
 

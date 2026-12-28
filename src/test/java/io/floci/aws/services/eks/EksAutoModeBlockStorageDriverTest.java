@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -151,8 +152,11 @@ class EksAutoModeBlockStorageDriverTest {
                 "driver|ebs.csi.eks.amazonaws.com|ebs.csi.eks.amazonaws.com|",
                 "other|rancher.io/local-path||/opt/local-path/other");
 
+        Relabel run = runRelabel(dir, "printf '%s\\n' '" + volumes.replace("\n", "' '") + "'");
+
+        assertEquals(0, run.exitCode);
         assertEquals("annotate pv old --overwrite pv.kubernetes.io/provisioned-by=floci.io/auto-mode-local-path",
-                runRelabel(dir, "printf '%s\\n' '" + volumes.replace("\n", "' '") + "'").stdout.strip());
+                run.stdout.strip());
     }
 
     /**
@@ -189,12 +193,11 @@ class EksAutoModeBlockStorageDriverTest {
     /** As above; with the provisioner's Deployment answered by {@code deployment}. */
     private static Relabel runRelabel(Path dir, String list, String deployment) throws Exception {
         Path kubectl = dir.resolve("kubectl");
-        Files.writeString(kubectl, String.join("\n", "#!/bin/sh", "case \"$*\" in",
+        RunnableFile.write(kubectl, String.join("\n", "#!/bin/sh", "case \"$*\" in",
                 "  *' rollout status '*) ;;",
                 "  *' get deployment/floci-auto-mode-ebs-provisioner '*) " + deployment + ";;",
                 "  'get pv '*) " + list + ";;",
                 "  *) echo \"$@\";;", "esac", ""));
-        assertTrue(kubectl.toFile().setExecutable(true));
         String script = EksAutoModeBlockStorageDriver.relabelCommand()[2].replace(" >/dev/null", "");
         ProcessBuilder builder = new ProcessBuilder("sh", "-c", script);
         builder.environment().put("PATH", dir + ":" + System.getenv("PATH"));
@@ -339,8 +342,7 @@ class EksAutoModeBlockStorageDriverTest {
     /** Runs the presence check against a {@code ctr} that runs {@code ctr}. */
     private static int runPresent(Path dir, String ctr) throws Exception {
         Path fake = dir.resolve("ctr");
-        Files.writeString(fake, String.join("\n", "#!/bin/sh", ctr, ""));
-        assertTrue(fake.toFile().setExecutable(true));
+        RunnableFile.write(fake, String.join("\n", "#!/bin/sh", ctr, ""));
         ProcessBuilder builder = new ProcessBuilder(EksAutoModeBlockStorageDriver.presentCommand());
         builder.environment().put("PATH", dir + ":" + System.getenv("PATH"));
         Process process = builder.redirectError(ProcessBuilder.Redirect.DISCARD).start();

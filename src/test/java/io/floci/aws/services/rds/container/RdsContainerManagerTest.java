@@ -28,6 +28,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
@@ -582,8 +583,7 @@ class RdsContainerManagerTest {
         Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
         Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
         writeStubPsql("printf '160004\\n'\n");
-        Files.writeString(tempDir.resolve("pg_config"), "#!/bin/sh\nexit 1\n");
-        assertTrue(tempDir.resolve("pg_config").toFile().setExecutable(true));
+        RunnableFile.write(tempDir.resolve("pg_config"), "#!/bin/sh\nexit 1\n");
 
         assertNotEquals(0, runControlsScript());
         assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
@@ -697,8 +697,7 @@ class RdsContainerManagerTest {
 
     private void writeStubPgConfig() throws IOException {
         Path pgConfig = tempDir.resolve("pg_config");
-        Files.writeString(pgConfig, "#!/bin/sh\nprintf '%s\\n' \"" + tempDir + "/share\"\n");
-        assertTrue(pgConfig.toFile().setExecutable(true));
+        RunnableFile.write(pgConfig, "#!/bin/sh\nprintf '%s\\n' \"" + tempDir + "/share\"\n");
     }
 
     private int runControlsScript() throws Exception {
@@ -713,8 +712,7 @@ class RdsContainerManagerTest {
 
     private void writeStubPsql(String body) throws IOException {
         Path psql = tempDir.resolve("psql");
-        Files.writeString(psql, "#!/bin/sh\n" + body + "exit 0\n");
-        assertTrue(psql.toFile().setExecutable(true));
+        RunnableFile.write(psql, "#!/bin/sh\n" + body + "exit 0\n");
     }
 
     /** Runs {@code script} as the superuser admin, its files under the temp directory and psql stubbed. */

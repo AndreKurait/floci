@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.net;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -36,9 +37,8 @@ class VpcRoutingGuardedExecTest {
 
     private int execute(int guardExit, String policy) throws Exception {
         Path nft = directory.resolve("nft");
-        Files.writeString(nft, "#!/bin/sh\ncat >/dev/null\nprintf 'guard\\n' >> \"$EVENTS\"\nexit "
+        RunnableFile.write(nft, "#!/bin/sh\ncat >/dev/null\nprintf 'guard\\n' >> \"$EVENTS\"\nexit "
                 + guardExit + "\n");
-        assertTrue(nft.toFile().setExecutable(true));
         ProcessBuilder builder = new ProcessBuilder("sh", "-c",
                 VpcRoutingCommands.guardedEndpoint(policy));
         builder.environment().put("PATH", directory + ":/usr/bin:/bin");

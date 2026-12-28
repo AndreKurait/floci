@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -396,9 +397,7 @@ class RdsArchiveRetryTest {
 
     private static Path writeStub(Path dir, String name, String content) throws IOException {
         Path stub = dir.resolve(name);
-        Files.writeString(stub, content);
-        assertTrue(stub.toFile().setExecutable(true));
-        return stub;
+        return RunnableFile.write(stub, content);
     }
 
     @ParameterizedTest

@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda.launcher;
 
 import io.floci.aws.services.lambda.launcher.BootstrapProcess.Result;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -91,8 +92,7 @@ class ProvidedRuntimeBootstrapTest {
     }
 
     private void executable(Path path, String content) throws Exception {
-        Files.writeString(path, content);
-        assertTrue(path.toFile().setExecutable(true));
+        RunnableFile.write(path, content);
     }
 
     private Result run(String... arguments) throws Exception {

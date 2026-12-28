@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda.launcher.kubernetes;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess.Result;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -43,8 +44,7 @@ class LambdaPodBootstrapTest {
         // Replace only transport: generated download commands copy local zip fixtures.
         // Real unzip, chmod, shell redirection and the installed delegate execute below.
         Path wget = bin.resolve("wget");
-        Files.writeString(wget, "#!/bin/sh\n[ \"$1\" = -q ] && [ \"$2\" = -O ] || exit 99\nexec cp \"$4\" \"$3\"\n");
-        assertTrue(wget.toFile().setExecutable(true));
+        RunnableFile.write(wget, "#!/bin/sh\n[ \"$1\" = -q ] && [ \"$2\" = -O ] || exit 99\nexec cp \"$4\" \"$3\"\n");
     }
 
     @Test

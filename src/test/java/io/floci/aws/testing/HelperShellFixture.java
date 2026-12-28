@@ -54,8 +54,7 @@ public final class HelperShellFixture {
 
     public static void writeTool(Path bin, String name, String script) throws IOException {
         Path tool = bin.resolve(name);
-        Files.writeString(tool, "#!/bin/sh\nset -eu\n" + script);
-        assertTrue(tool.toFile().setExecutable(true));
+        RunnableFile.write(tool, "#!/bin/sh\nset -eu\n" + script);
     }
 
     /** Where {@code tool} is on this host's PATH, if it is. */

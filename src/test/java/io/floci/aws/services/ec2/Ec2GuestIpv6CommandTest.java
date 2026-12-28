@@ -6,6 +6,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -219,7 +220,7 @@ class Ec2GuestIpv6CommandTest {
         Files.createDirectories(dir.resolve("net/eth0"));
         Files.createDirectories(dir.resolve("net/eth7"));
         Path ip = dir.resolve("ip");
-        Files.writeString(ip, """
+        RunnableFile.write(ip, """
                 #!/bin/sh
                 printf 'ip %s\\n' "$*" >> "$IPV6_TEST_DIR/calls"
                 case "$*" in
@@ -238,7 +239,7 @@ class Ec2GuestIpv6CommandTest {
                 esac
                 """);
         Path sysctl = dir.resolve("sysctl");
-        Files.writeString(sysctl, """
+        RunnableFile.write(sysctl, """
                 #!/bin/sh
                 printf 'sysctl %s\\n' "$*" >> "$IPV6_TEST_DIR/calls"
                 failure=$(cat "$IPV6_TEST_DIR/failure" 2>/dev/null || true)
@@ -249,8 +250,6 @@ class Ec2GuestIpv6CommandTest {
                   *) echo "unexpected sysctl $*" >&2; exit 98 ;;
                 esac
                 """);
-        assertTrue(ip.toFile().setExecutable(true));
-        assertTrue(sysctl.toFile().setExecutable(true));
         return calls;
     }
 
