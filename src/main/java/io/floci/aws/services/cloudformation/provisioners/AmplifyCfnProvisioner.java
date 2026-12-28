@@ -35,8 +35,8 @@ import java.util.function.Supplier;
  * <p>It follows the resource handlers AWS published for the first three
  * (github.com/aws-cloudformation/aws-cloudformation-resource-providers-amplify). An update sends the properties the
  * template has and leaves the others alone, so one that the template drops keeps its value; the tags alone are driven
- * to the template's set. An update of an {@code AppId}, a {@code BranchName} or a {@code DomainName} makes a new
- * entity, and the dispatcher records the displaced one.
+ * to the template's set, by an update that changes them. An update of an {@code AppId}, a {@code BranchName} or a
+ * {@code DomainName} makes a new entity, and the dispatcher records the displaced one.
  *
  * <p>An update of a domain does not wait until the domain is {@code AVAILABLE}, as AWS's handler does.
  */
@@ -134,7 +134,7 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(SNAPSHOT, before.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> found(type, arn, () -> {
             update(type, prior, body);
-            if (!DOMAIN.equals(type)) {
+            if (!DOMAIN.equals(type) && !ctx.leavesTags(r)) {
                 CfnRollback.reconcileTags(amplify.listTags(prior.region(), arn).keySet(), tags,
                         dropped -> amplify.untagResource(prior.region(), arn, dropped),
                         kept -> amplify.tagResource(prior.region(), arn, kept));

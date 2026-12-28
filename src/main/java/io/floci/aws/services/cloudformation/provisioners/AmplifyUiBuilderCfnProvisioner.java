@@ -27,7 +27,7 @@ import java.util.function.Supplier;
  *
  * <p>It follows the resource handlers AWS published
  * (github.com/aws-cloudformation/aws-cloudformation-resource-providers-amplifyuibuilder): an update sends all the
- * template has, and drives the tags to the template's.
+ * template has, and one that changes the tags drives them to the template's.
  */
 @ApplicationScoped
 public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
@@ -114,9 +114,11 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
                 () -> handled(type, before.appId(), () -> {
                     uiBuilder.update(KINDS.get(type), before.appId(), before.environmentName(), before.id(), body,
                             region);
-                    CfnRollback.reconcileTags(before.tags().keySet(), tags,
-                            dropped -> uiBuilder.untagResource(region, arn, dropped),
-                            wanted -> uiBuilder.tagResource(region, arn, wanted));
+                    if (!ctx.leavesTags(r)) {
+                        CfnRollback.reconcileTags(before.tags().keySet(), tags,
+                                dropped -> uiBuilder.untagResource(region, arn, dropped),
+                                wanted -> uiBuilder.tagResource(region, arn, wanted));
+                    }
                     describe(r, region);
                     return arn;
                 }));
