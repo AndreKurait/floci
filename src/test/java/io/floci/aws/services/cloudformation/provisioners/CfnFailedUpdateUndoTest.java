@@ -154,7 +154,7 @@ class CfnFailedUpdateUndoTest {
     @MethodSource("undoneByTheirRecord")
     void theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(String type, Update update)
             throws Exception {
-        String stack = "wrote-nothing-" + type.replace("::", "-");
+        String stack = "wrote-nothing-" + leaves + type.replace("::", "-");
         run(stack, "CREATE", type, update.before());
         afterTheWrite = allow();
         run(stack, "UPDATE", type, update.after());
@@ -174,6 +174,14 @@ class CfnFailedUpdateUndoTest {
         assertFalse(actions.isEmpty());
         assertEquals(List.of("write", "undo"), done);
         assertFalse(dispatcher.requiresUpdateRecovery(stack(stack).getResources().get("One")));
+    }
+
+    /** As above, for a provisioner that leaves the undo of a failed update to the rollback of the stack. */
+    @ParameterizedTest
+    @MethodSource("undoneByTheirRecord")
+    void soDoesThatOfOneThatLeavesTheUndoToTheStack(String type, Update update) throws Exception {
+        leaves = true;
+        theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(type, update);
     }
 
     /** @return the reason of the stack once an update is rolled back by who may only do {@code actions} */

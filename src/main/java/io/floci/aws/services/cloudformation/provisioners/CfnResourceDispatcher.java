@@ -553,9 +553,11 @@ public class CfnResourceDispatcher {
             }
             SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
                     () -> owner.undoFailedCreate(resource, ctx, e));
+            // The record of an earlier update, which this one never came to replace, is no sign that this one wrote.
             if (!restores && keptItsPlace(resource, properties, ctx)) {
                 if (resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
-                        || owner.leavesUndoToTheStack(resource)) {
+                        || owner.leavesUndoToTheStack(resource) && !(owner.retainsFailedUpdateState(resource)
+                                && CfnHandlerWork.recordedNothing(resource, before))) {
                     CfnHandlerWork.oweUndo(resource);
                 } else if (CfnRollbackPolicy.replays(resource.getResourceType())
                         && !(e instanceof CfnRequestRefusedException)) {
