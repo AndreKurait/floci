@@ -812,6 +812,152 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A form's list is counted by its entries, each of which a Query handler makes a structure of, or by its different
+     * values, as the table has it, never by both.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", textBlock = """
+            count() | G.Shard.1.Slots=a&G.Shard.3.Slots=b&G.Shard.3.Zone=z | 2
+            count() | G.Shard.1.Slots=a&G.Shard.2.Slots=b&G.Shard.1=x | 2
+            count() | G.Shard.1.Slots=a&G.Shard.2.Slots=b&G.Shard.3=x&G.Shard.4=y&G.Shard.5=z | 5
+            count() | G.member.1.Slots=a | 1
+            count() | G.Shard.1=a&G.Shard.2=a | 2
+            distinct() | G.Shard.1=a&G.Shard.2=b&G.Shard.3=b&G.Shard.4= | 2
+            distinct() | G.Shard.1=a&G.Shard.2.Slots=b | 1
+            distinct() | G.member.1=a | 1
+            distinct() | G.Shard.1.Slots=a | -
+            count() | Other.Shard.1.Slots=a | -
+            """)
+    void aListIsCountedByItsStructuresOrItsDifferentValues(String step, String form, String count) {
+        assertEquals(count == null ? List.of() : List.of(count),
+                IamConditionContextResolver.formValues(parameters(form), "G.Shard." + step));
+    }
+
+    /** A document's list is counted by each entry its handler makes one of, and what is no list has none. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", quoteCharacter = '\'', textBlock = """
+            {"NodeGroupConfiguration":[{"Slots":"a"},{},"x"]} | 3
+            {"NodeGroupConfiguration":[]} | -
+            {"NodeGroupConfiguration":{"Slots":"a"}} | -
+            """)
+    void aListOfADocumentIsCountedByItsEntries(String document, String count) {
+        assertEquals(count == null ? null : List.of(count), IamConditionContextResolver.requestConditionsOfBody(
+                "elasticache:CreateReplicationGroup", json(document), null).get("elasticache:NumNodeGroups"));
+    }
+
+    /**
+     * ElastiCache's keys hold what the rows of the Service Authorization Reference and the ElastiCache guide's example
+     * policies say of a request, as a form or, as a stack checks it, as the document of its SDK input. A boolean key
+     * that several members give together holds the one value they give it, or either where they leave it open.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', emptyValue = "", textBlock = """
+            CreateReplicationGroup | ReplicationGroupId=g | AtRestEncryptionEnabled=false,AuthTokenEnabled=false,ClusterModeEnabled=false,EngineType=redis,MultiAZEnabled=false,TransitEncryptionEnabled=false
+            CreateReplicationGroup | AtRestEncryptionEnabled=true&AuthToken=t&Engine=valkey&EngineVersion=8.0&CacheNodeType=cache.r7g.large | AtRestEncryptionEnabled=true,AuthTokenEnabled=true,ClusterModeEnabled=false,EngineType=valkey,EngineVersion=8.0,CacheNodeType=cache.r7g.large,MultiAZEnabled=false,TransitEncryptionEnabled=false
+            CreateReplicationGroup | NumNodeGroups=1 | NumNodeGroups=1,ClusterModeEnabled=false
+            CreateReplicationGroup | NumNodeGroups=2 | NumNodeGroups=2,ClusterModeEnabled=true
+            CreateReplicationGroup | NumNodeGroups=1&ClusterMode=Enabled | NumNodeGroups=1,ClusterModeEnabled=true
+            CreateReplicationGroup | NumNodeGroups=3&ClusterMode=disabled | NumNodeGroups=3,ClusterModeEnabled=false
+            CreateReplicationGroup | NumNodeGroups=3&ClusterMode=compatible | NumNodeGroups=3,ClusterModeEnabled=true;false
+            CreateReplicationGroup | NumNodeGroups=0 | NumNodeGroups=0,ClusterModeEnabled=true;false
+            CreateReplicationGroup | NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaCount=1 | NumNodeGroups=1,ReplicasPerNodeGroup=1,ClusterModeEnabled=false
+            CreateReplicationGroup | NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaCount=1&NodeGroupConfiguration.NodeGroupConfiguration.2.ReplicaCount=5 | NumNodeGroups=2,ReplicasPerNodeGroup=1;5,ClusterModeEnabled=true
+            CreateReplicationGroup | NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaCount=1&NodeGroupConfiguration.NodeGroupConfiguration.2.ReplicaCount=1&NodeGroupConfiguration.NodeGroupConfiguration.3.ReplicaCount=1 | NumNodeGroups=3,ClusterModeEnabled=true
+            CreateReplicationGroup | MultiAZEnabled=true&PreferredCacheClusterAZs.AvailabilityZone.1=a | MultiAZEnabled=true
+            CreateReplicationGroup | PreferredCacheClusterAZs.AvailabilityZone.1=a | MultiAZEnabled=true;false
+            CreateReplicationGroup | TransitEncryptionEnabled=true | TransitEncryptionEnabled=true
+            CreateReplicationGroup | TransitEncryptionEnabled=true&TransitEncryptionMode=required | TransitEncryptionEnabled=true
+            CreateReplicationGroup | TransitEncryptionEnabled=true&TransitEncryptionMode=preferred | TransitEncryptionEnabled=true;false
+            CreateReplicationGroup | TransitEncryptionMode=required | TransitEncryptionEnabled=true;false
+            ModifyReplicationGroup | ReplicationGroupId=g | AuthTokenEnabled=false,TransitEncryptionEnabled=
+            ModifyReplicationGroup | TransitEncryptionMode=required | TransitEncryptionEnabled=true
+            ModifyReplicationGroup | TransitEncryptionEnabled=true&TransitEncryptionMode=preferred | TransitEncryptionEnabled=false
+            ModifyReplicationGroup | TransitEncryptionEnabled=true | TransitEncryptionEnabled=true;false
+            ModifyReplicationGroup | TransitEncryptionEnabled=false | TransitEncryptionEnabled=false
+            ModifyReplicationGroup | ClusterMode=enabled&MultiAZEnabled=false | ClusterModeEnabled=true,MultiAZEnabled=false
+            ModifyReplicationGroupShardConfiguration | NodeGroupCount=4 | NumNodeGroups=4,AtRestEncryptionEnabled=false,AuthTokenEnabled=false
+            IncreaseReplicaCount | NewReplicaCount=3 | ReplicasPerNodeGroup=3,AtRestEncryptionEnabled=false
+            CreateReplicationGroup | AuthToken= | AuthTokenEnabled=false
+            CreateCacheCluster | AZMode=cross-az | MultiAZEnabled=true
+            CreateCacheCluster | AZMode=single-az&PreferredAvailabilityZones.PreferredAvailabilityZone.1=a | MultiAZEnabled=false
+            CreateCacheCluster | PreferredAvailabilityZones.PreferredAvailabilityZone.1=a&PreferredAvailabilityZones.PreferredAvailabilityZone.2=a | MultiAZEnabled=false
+            CreateCacheCluster | PreferredAvailabilityZones.PreferredAvailabilityZone.1=a&PreferredAvailabilityZones.PreferredAvailabilityZone.2=b | MultiAZEnabled=true
+            CreateCacheCluster | CacheClusterId=c | MultiAZEnabled=false,AuthTokenEnabled=false,EngineType=
+            ModifyCacheCluster | CacheClusterId=c | MultiAZEnabled=
+            CreateServerlessCache | Engine=valkey&MajorEngineVersion=8&CacheUsageLimits.DataStorage.Maximum=10&CacheUsageLimits.DataStorage.Unit=GB&CacheUsageLimits.ECPUPerSecond.Minimum=1000 | EngineType=valkey,EngineVersion=8,MaximumDataStorage=10,DataStorageUnit=GB,MinimumECPUPerSecond=1000
+            CreateUser | AuthenticationMode.Type=iam | UserAuthenticationMode=iam
+            CreateUser | NoPasswordRequired=true | UserAuthenticationMode=
+            """)
+    void elastiCacheReadsWhatARequestCreatesOrChanges(String operation, String form, String expected) {
+        String action = "elasticache:" + operation;
+        Map<String, String> sent = parameters(form);
+        ObjectNode document = JacksonConfig.jsonMapper().createObjectNode();
+        // Each list of a form carries its members under one name more, which the SDK input has not.
+        sent.forEach((member, value) -> put(document, member.replaceFirst(
+                "\\.(NodeGroupConfiguration|AvailabilityZone|PreferredAvailabilityZone)(\\.\\d+)", "$2"), value));
+        Map<String, List<String>> ofForm = resolver.requestConditions(action, new SentRequest(null, sent), "us-east-1",
+                "000000000000");
+        for (Map<String, List<String>> read : List.of(ofForm == null ? Map.<String, List<String>>of() : ofForm,
+                IamConditionContextResolver.requestConditionsOfBody(action, document, null))) {
+            for (String key : expected.split(",")) {
+                String[] held = key.split("=", 2);
+                assertEquals(held[1].isEmpty() ? null : List.of(held[1].split(";")), read.get("elasticache:" + held[0]),
+                        held[0]);
+            }
+        }
+    }
+
+    /** What a form's boolean says otherwise than {@code true} or {@code false} may be read as either by a service. */
+    @ParameterizedTest
+    @CsvSource({"true, true", "TRUE, TRUE", "false, false", "' true', true;false", "yes, true;false", "1, true;false",
+            "' ', true;false", "'', true;false"})
+    void aBooleanOfAFormWrittenOtherwiseIsReadAsEither(String value, String expected) {
+        assertEquals(List.of(expected.split(";")), resolver.requestConditions("elasticache:CreateReplicationGroup",
+                new SentRequest(null, Map.of("AtRestEncryptionEnabled", value)), "us-east-1", "000000000000")
+                .get("elasticache:AtRestEncryptionEnabled"));
+    }
+
+    /** One stray value of a list of structures hides none of them: the group has the shards ElastiCache makes. */
+    @Test
+    void aStrayValueBesideTheShardsLeavesTheirNumber() {
+        Map<String, List<String>> held = resolver.requestConditions("elasticache:CreateReplicationGroup",
+                new SentRequest(null, parameters("NodeGroupConfiguration.NodeGroupConfiguration.1=x"
+                        + "&NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaCount=1"
+                        + "&NodeGroupConfiguration.NodeGroupConfiguration.2.ReplicaCount=1")), "us-east-1", "000000000000");
+        assertEquals(List.of("2"), held.get("elasticache:NumNodeGroups"));
+        assertEquals(List.of("true"), held.get("elasticache:ClusterModeEnabled"));
+    }
+
+    private static Map<String, String> parameters(String form) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        for (String parameter : form.split("&")) {
+            String[] sides = parameter.split("=", 2);
+            parameters.put(sides[0], sides[1]);
+        }
+        return parameters;
+    }
+
+    private static void put(ObjectNode document, String member, String value) {
+        String[] steps = member.split("\\.");
+        JsonNode holder = document;
+        for (int i = 0; i < steps.length - 1; i++) {
+            boolean listed = steps[i + 1].matches("\\d+");
+            if (holder instanceof ArrayNode list) {
+                int index = Integer.parseInt(steps[i]) - 1;
+                holder = index < list.size() ? list.get(index) : list.addObject();
+            } else {
+                ObjectNode structure = (ObjectNode) holder;
+                holder = listed ? structure.withArrayProperty(steps[i]) : structure.withObjectProperty(steps[i]);
+            }
+        }
+        if (holder instanceof ArrayNode list) {
+            list.add(value);
+        } else {
+            ((ObjectNode) holder).put(steps[steps.length - 1], value);
+        }
+    }
+
+    /**
      * Payment Cryptography's keys a key exchange carries hold what the Service Authorization Reference's rows say:
      * {@code payment-cryptography:WrappingKeyIdentifier} and the other identifiers "the <member> specified in the
      * request", read in whichever member of the request's key material holds one, and

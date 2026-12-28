@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -33,6 +34,8 @@ final class RequestConditionKeys {
                 }
                 return document;
             });
+
+    private static final Pattern WHOLE_NUMBER = Pattern.compile("[+-]?\\d+");
 
     private RequestConditionKeys() {}
 
@@ -302,6 +305,54 @@ final class RequestConditionKeys {
         TABLE.path("memberValues").path(action).path(key).properties()
                 .forEach(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return values;
+    }
+
+    /**
+     * A value a boolean key takes by what several members of its request hold together: {@code value} where each member
+     * of {@code when} holds one of those given for it. {@code ""} is a member left out or blank, {@code *} any value,
+     * {@code >1} a whole number above that one, a number that number however it is written, and other text itself, letter
+     * case aside.
+     */
+    record MemberCase(Map<String, List<String>> when, String value) {
+
+        boolean holds(Function<String, List<String>> values) {
+            return when.entrySet().stream().allMatch(member -> {
+                List<String> given = values.apply(member.getKey()).stream()
+                        .filter(value -> value != null && !value.isBlank()).map(String::trim).toList();
+                return given.isEmpty() ? member.getValue().contains("") : given.stream()
+                        .allMatch(value -> member.getValue().stream().anyMatch(accepted -> accepts(accepted, value)));
+            });
+        }
+
+        private static boolean accepts(String accepted, String value) {
+            boolean above = accepted.startsWith(">");
+            String number = above ? accepted.substring(1) : accepted;
+            if (WHOLE_NUMBER.matcher(number).matches() && WHOLE_NUMBER.matcher(value).matches()) {
+                int compared = new BigInteger(value).compareTo(new BigInteger(number));
+                return above ? compared > 0 : compared == 0;
+            }
+            return "*".equals(accepted) || accepted.equalsIgnoreCase(value);
+        }
+    }
+
+    /**
+     * The cases that give {@code key} its value for {@code action}, the first that holds counting, where it is what
+     * several members hold together: the ElastiCache guide gives {@code elasticache:TransitEncryptionEnabled} by a
+     * request's {@code TransitEncryptionEnabled} and its {@code TransitEncryptionMode}. Empty for a key each of its
+     * members gives alone.
+     */
+    static List<MemberCase> memberCases(String action, String key) {
+        List<MemberCase> cases = new ArrayList<>();
+        for (JsonNode each : TABLE.path("memberCases").path(action).path(key)) {
+            Map<String, List<String>> when = new LinkedHashMap<>();
+            each.path("when").properties().forEach(member -> {
+                List<String> accepted = new ArrayList<>();
+                member.getValue().forEach(value -> accepted.add(JsonNodes.asText(value)));
+                when.put(member.getKey(), List.copyOf(accepted));
+            });
+            cases.add(new MemberCase(when, JsonNodes.asText(each.path("value"))));
+        }
+        return cases;
     }
 
     /**

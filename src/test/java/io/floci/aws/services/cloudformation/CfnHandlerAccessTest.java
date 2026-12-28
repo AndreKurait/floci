@@ -1417,6 +1417,10 @@ class CfnHandlerAccessTest {
             AWS::EKS::IdentityProviderConfig | eks:AssociateIdentityProviderConfig | eks:issuerUrl | {"ClusterName": "c", "Oidc": {"IssuerUrl": "%s"}}
             AWS::AutoScaling::AutoScalingGroup | autoscaling:CreateAutoScalingGroup | autoscaling:TrafficSourceIdentifiers | {"AutoScalingGroupName": "g", "MinSize": "1", "MaxSize": "1", "TrafficSources": [{"Identifier": "other", "Type": "elb"}, {"Identifier": "%s", "Type": "elb"}]}
             AWS::AutoScaling::AutoScalingGroup | autoscaling:CreateAutoScalingGroup | autoscaling:VPCZoneIdentifiers | {"AutoScalingGroupName": "g", "MinSize": "1", "MaxSize": "1", "VPCZoneIdentifier": [["other", "subnet-z"], ["%s,subnet-y"]]}
+            AWS::ElastiCache::CacheCluster | elasticache:CreateCacheCluster | elasticache:CacheNodeType | {"ClusterName": "c", "Engine": "redis", "CacheNodeType": "%s"}
+            AWS::ElastiCache::ReplicationGroup | elasticache:CreateReplicationGroup | elasticache:EngineVersion | {"ReplicationGroupId": "g", "EngineVersion": "%s"}
+            AWS::ElastiCache::ServerlessCache | elasticache:CreateServerlessCache | elasticache:DataStorageUnit | {"ServerlessCacheName": "c", "Engine": "valkey", "CacheUsageLimits": {"DataStorage": {"Maximum": 10, "Unit": "%s"}}}
+            AWS::ElastiCache::User | elasticache:CreateUser | elasticache:UserAuthenticationMode | {"UserId": "u", "AuthenticationMode": {"Type": "%s"}}
             AWS::Events::Rule | events:PutRule | events:detail.service | {"Name": "r", "EventPattern": {"detail": {"service": ["%s"]}}}
             AWS::Events::Rule | events:PutRule | events:source | {"Name": "r", "EventPattern": "{\\"source\\": [\\"%s\\"]}"}
             AWS::Events::Rule | events:PutTargets | events:TargetArn | {"Name": "r", "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:000000000000:other"}, {"Id": "b", "Arn": "arn:aws:sqs:us-east-1:000000000000:%s"}]}
@@ -1462,6 +1466,48 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(deny, type, properties.formatted("true")));
         assertRefused(() -> create(deny, type, properties.formatted("\"true\"")));
         assertDoesNotThrow(() -> create(deny, type, properties.formatted("false")));
+    }
+
+    /** What a template leaves out of a replication group is what the request holds without it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AtRestEncryptionEnabled | "Port": 6379 | "AtRestEncryptionEnabled": true
+            AtRestEncryptionEnabled | "AtRestEncryptionEnabled": "false" | "AtRestEncryptionEnabled": "true"
+            AuthTokenEnabled | "TransitEncryptionEnabled": true | "AuthToken": "a-token-of-the-group"
+            ClusterModeEnabled | "NumNodeGroups": 1 | "NumNodeGroups": 2
+            ClusterModeEnabled | "NodeGroupConfiguration": [{"ReplicaCount": 1}] | "NodeGroupConfiguration": [{"ReplicaCount": 1}, {"ReplicaCount": 1}]
+            ClusterModeEnabled | "NumNodeGroups": 2, "ClusterMode": "compatible" | "NumNodeGroups": 2, "ClusterMode": "enabled"
+            MultiAZEnabled | "PreferredCacheClusterAZs": ["us-east-1a", "us-east-1b"] | "MultiAZEnabled": true
+            TransitEncryptionEnabled | "Port": 6379 | "TransitEncryptionEnabled": true
+            TransitEncryptionEnabled | "TransitEncryptionEnabled": true, "TransitEncryptionMode": "preferred" | "TransitEncryptionEnabled": true, "TransitEncryptionMode": "required"
+            """)
+    void aReplicationGroupIsCheckedWithWhatItsTemplateLeavesOut(String key, String refused, String allowed) {
+        String action = "elasticache:CreateReplicationGroup";
+        String type = "AWS::ElastiCache::ReplicationGroup";
+        String group = "{\"ReplicationGroupId\": \"g\", %s}";
+        String may = """
+                {"Effect":"Allow","Action":"%s","Resource":"*","Condition":{"Bool":{"elasticache:%s":"true"}}}"""
+                .formatted(action, key);
+        assertRefused(() -> create(may, type, group.formatted(refused)));
+        assertDoesNotThrow(() -> create(may, type, group.formatted(allowed)));
+        String mayNot = statement("Allow", action) + """
+                ,{"Effect":"Deny","Action":"%s","Resource":"*","Condition":{"Bool":{"elasticache:%s":"false"}}}"""
+                .formatted(action, key);
+        assertRefused(() -> create(mayNot, type, group.formatted(refused)));
+        assertDoesNotThrow(() -> create(mayNot, type, group.formatted(allowed)));
+    }
+
+    /** The replicas and the node groups are counted over all that a template configures. */
+    @Test
+    void everyNodeGroupOfAReplicationGroupIsWithinTheLimit() {
+        String may = """
+                {"Effect":"Allow","Action":"elasticache:CreateReplicationGroup","Resource":"*","Condition":{
+                 "NumericLessThanEquals":{"elasticache:NumNodeGroups":"2","elasticache:ReplicasPerNodeGroup":"3"}}}""";
+        String group = "{\"NodeGroupConfiguration\": [{\"ReplicaCount\": 1}, {\"ReplicaCount\": %s}%s]}";
+        String type = "AWS::ElastiCache::ReplicationGroup";
+        assertDoesNotThrow(() -> create(may, type, group.formatted("3", "")));
+        assertRefused(() -> create(may, type, group.formatted("4", "")));
+        assertRefused(() -> create(may, type, group.formatted("3", ", {\"ReplicaCount\": 1}")));
     }
 
     /** The key of a control plane configuration says that the request has one, whatever it sets. */

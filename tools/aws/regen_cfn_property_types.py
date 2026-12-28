@@ -449,6 +449,8 @@ REQUEST_TYPES = [
     'AWS::ECS::Service',
     'AWS::ElastiCache::CacheCluster',
     'AWS::ElastiCache::ReplicationGroup',
+    'AWS::ElastiCache::ServerlessCache',
+    'AWS::ElastiCache::User',
     'AWS::ElasticLoadBalancing::LoadBalancer',
     'AWS::ElasticLoadBalancingV2::Listener',
     'AWS::ElasticLoadBalancingV2::ListenerRule',

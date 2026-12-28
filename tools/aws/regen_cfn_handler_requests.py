@@ -188,8 +188,9 @@ and, as those of a create do, the ones that name what the request passes, which 
 connection that `TableInput.ViewDefinition` names, by glue:PassConnection of an UpdateTable. The others
 its keys read are in `changed`, in the same form: no source says whether a handler sends a property that the update
 leaves as it is, so its request is known to have the member only where the property changes. `secrets` are the
-properties giving those members that the SDK's model marks as sensitive (`Token`, of a SourceCredential): their values
-are not to be kept anywhere. Where no property gives a create's and the key has the type's own service as one of its
+properties giving those members that the SDK's model marks as sensitive (`Token`, of a SourceCredential), or of which a
+key reads only whether the request has one (`AuthToken`, of a ReplicationGroup): their values are not to be kept anywhere.
+Where no property gives a create's and the key has the type's own service as one of its
 values (`keyValues`), that is its value (`fixed`): the `Engine` of the DocDB and Neptune types, by `rds:DatabaseEngine`.
 
 `generated` are the properties naming what a create makes that its schema does not require: one a request leaves out is
@@ -1583,9 +1584,18 @@ def said_apart(resource_type: str, operation: str, read: set[str]) -> dict[str, 
 
 
 def entry_members(path: str) -> list[str]:
-    """The member at a path, with what tells the entry it is in from others: `Variables.*(name).value`, by `name`."""
+    """The member at a path, with what tells the entry it is in from others: `Variables.*(name).value`, by `name`. A
+    list counted (`NodeGroupConfiguration.count()`, `PreferredAvailabilityZones.distinct()`) is the list."""
+    path = path.removesuffix(".count()").removesuffix(".distinct()")
     return [ENTRY.sub(".*", path), *(ENTRY.sub(".*", path[:entry.start()]) + f".*.{entry[1]}"
                                      for entry in ENTRY.finditer(path))]
+
+
+def unread(cases: dict[str, list[dict]], member: str) -> bool:
+    """Whether the cases of a call's keys read of the member only whether the request has it: the `AuthToken`, by
+    `elasticache:AuthTokenEnabled`."""
+    accepted = [case["when"][member] for each in cases.values() for case in each if member in case["when"]]
+    return bool(accepted) and all(set(values) <= {"*", ""} for values in accepted)
 
 
 def named_as(names: Collection[str], member: str, holder: str = "", alike: bool = False) -> str | None:
@@ -2547,7 +2557,8 @@ def build(calls: dict, permissions: dict, requests: dict, condition_keys: dict, 
             updates = [*found.get(UPDATE, ()), *(need for each in granting.values() for kind in ("give", "take")
                                                  for need in each.get(kind, ()))]
             secrets = sorted({given for need in updates for member, given in need.get("changed", {}).items()
-                              if secret(need["call"], member)})
+                              if secret(need["call"], member)
+                              or unread(condition_keys.get("memberCases", {}).get(need["call"], {}), member)})
             if secrets:
                 entry["secrets"] = secrets
     return {

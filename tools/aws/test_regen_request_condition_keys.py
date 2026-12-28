@@ -4299,3 +4299,114 @@ def test_the_vendored_table_gives_the_vpc_of_the_subnets_on_both_operations():
     assert document["vpcOf"]["lambda:UpdateFunctionConfiguration"]["lambda:VpcIds"]["stored"] is True
     assert document["vpcOf"]["lambda:CreateFunction"]["lambda:VpcIds"]["stored"] is False
     assert "lambda:VpcIds" not in document["members"]["lambda:CreateFunction"]
+
+
+def shard_model() -> dict:
+    """A query request with a list of structures, one of values, and members a boolean key is given by together."""
+    return {"metadata": {"protocol": "query"}, "operations": {"Create": {"input": {"shape": "Message"}}}, "shapes": {
+        "Message": {"type": "structure", "members": {
+            "Mode": {"shape": "String"}, "Shards": {"shape": "Shards"}, "Zones": {"shape": "Zones"}}},
+        "Shards": {"type": "list", "member": {"shape": "Shard", "locationName": "Shard"}},
+        "Shard": {"type": "structure", "members": {"Replicas": {"shape": "Integer"}}},
+        "Zones": {"type": "list", "member": {"shape": "String", "locationName": "Zone"}},
+        "String": {"type": "string"}, "Integer": {"type": "integer"}}}
+
+
+@pytest.mark.parametrize("path, carried", [
+    ("Shards.count()", ("Shards.Shard.count()", "Shards")), ("Zones.distinct()", ("Zones.Zone.distinct()", "Zones"))])
+def test_a_list_may_be_counted_in_a_flat_form(path, carried):
+    assert r.flat_carried(shard_model(), "Message", path, "query") == carried
+    assert r._input_path(shard_model(), "Message", path) == path
+
+
+def test_what_is_no_list_is_not_counted():
+    with pytest.raises(ValueError, match="counts what is no list"):
+        r.flat_carried(shard_model(), "Message", "Mode.count()", "query")
+
+
+@pytest.mark.parametrize("path", ["Zones.count()", "Shards.distinct()"])
+def test_a_list_is_counted_by_what_it_holds(path):
+    with pytest.raises(ValueError, match="counts the "):
+        r.flat_carried(shard_model(), "Message", path, "query")
+
+
+CASES = [{"when": {"Mode": ["on"]}, "value": "true"}, {"when": {"Mode": [""], "Shards.count()": [">1"]}, "value": "true"}]
+
+
+def test_the_cases_of_a_key_name_its_members_as_the_request_carries_them(monkeypatch):
+    service = {**r.NO_SERVICE, "cases": {"svc:Several": {"Create": CASES}}}
+    monkeypatch.setitem(r.SERVICES, "svc", service)
+    members = {"svc:Create": {"svc:Several": ["Mode", "Shards.Shard.count()"], "svc:Mode": ["Mode"]},
+               "svc:Modify": {"svc:Several": ["Mode"]}}
+    inputs = {"svc:Create": {"Shards.Shard.count()": "Shards.count()"}}
+    # A key, or an operation, that no page gives cases for has none.
+    assert r.member_cases(members, inputs) == {"svc:Create": {"svc:Several": [
+        CASES[0], {"when": {"Mode": [""], "Shards.Shard.count()": [">1"]}, "value": "true"}]}}
+
+
+def test_a_case_of_a_member_its_key_is_not_read_from_is_refused(monkeypatch):
+    monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "cases": {"svc:Several": {"Create": CASES}}})
+    with pytest.raises(ValueError, match=r"gives svc:Several by Shards.count\(\) of svc:Create, which it is not read"):
+        r.member_cases({"svc:Create": {"svc:Several": ["Mode"]}}, {})
+
+
+def test_a_vendored_page_gives_each_operation_its_members_cases_and_default(monkeypatch, tmp_path):
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "svc:Several", "request": {"Create": {"paths": ["Mode", "Shards.count()"], "cases": CASES},
+                                           "Modify": {"paths": ["Mode"]}},
+         "default": "false", "defaultOperations": ["Create"]},
+        {"key": "svc:Several", "operationValues": {"Scale": "false"}}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "svc", [{"model": "svc", "source": page}])
+    service = r.vendored_service("svc")
+    assert service["cases"] == {"svc:Several": {"Create": CASES}}
+    assert service["defaults"]["svc:Several"] == {"value": "false", "always": [], "alwaysValue": None,
+                                                  "operations": ["Create", "Modify"], "defaultOperations": ["Create"],
+                                                  "unless": None}
+    assert service["operationValues"] == {"svc:Several": {"Scale": "false"}}
+
+
+def test_the_entries_of_a_flat_form_are_not_checked_one_by_one():
+    members = {"svc:Create": {"svc:Replicas": ["Limits.Replicas", "Limits.Shards.*.Replicas"]}}
+    types = {"svc:Replicas": ["Numeric"]}
+    assert r.nested_entries(members, types, {"svc:Create": "rest-json"}) == {"svc:Create": ["Limits", "Limits.Shards.*"]}
+    assert r.nested_entries(members, types, {"svc:Create": "query"}) == {}
+
+
+def test_the_vendored_table_reads_each_elasticache_key_the_reference_defines_where_a_request_gives_it():
+    document = json.loads(OUTPUT.read_text())
+    members, defaults, cases = document["members"], document["memberDefaults"], document["memberCases"]
+    create, modify = "elasticache:CreateReplicationGroup", "elasticache:ModifyReplicationGroup"
+    read = {key for action, keys in members.items() if action.startswith("elasticache:") for key in keys}
+    vendored = json.loads(r.fetch_elasticache_conditions.OUTPUT.read_text())
+    assert read - {"aws:RequestTag/${TagKey}", "aws:TagKeys"} == {entry["key"] for entry in vendored["keys"]}
+    assert members[create]["elasticache:NumNodeGroups"] == ["NodeGroupConfiguration.NodeGroupConfiguration.count()",
+                                                            "NumNodeGroups"]
+    assert document["inputMembers"][create]["NodeGroupConfiguration.NodeGroupConfiguration.count()"] \
+        == "NodeGroupConfiguration.count()"
+    assert defaults[create] == {
+        "elasticache:AtRestEncryptionEnabled": "false", "elasticache:AuthTokenEnabled": "false",
+        "elasticache:ClusterModeEnabled": "false", "elasticache:EngineType": "redis",
+        "elasticache:MultiAZEnabled": "false", "elasticache:TransitEncryptionEnabled": "false"}
+    # A change that says nothing of them leaves the group as it is, which no page gives the key as.
+    assert defaults[modify] == {"elasticache:AuthTokenEnabled": "false"}
+    assert cases["elasticache:CreateCacheCluster"]["elasticache:AuthTokenEnabled"] == [
+        {"when": {"AuthToken": ["*"]}, "value": "true"}, {"when": {"AuthToken": [""]}, "value": "false"}]
+
+
+@pytest.mark.parametrize("held", [
+    [], [{"when": {}, "value": "true"}], [{"when": {"AuthToken": ["*"]}, "value": "on"}],
+    [{"when": {"AuthToken": []}, "value": "true"}], [{"when": {"Token": ["*"]}, "value": "true"}],
+    [{"when": {"AuthToken": ["*"]}}]])
+def test_a_table_whose_cases_are_malformed_is_refused(held):
+    document = json.loads(OUTPUT.read_text())
+    document["memberCases"]["elasticache:CreateCacheCluster"]["elasticache:AuthTokenEnabled"] = held
+    assert validate(document) == ["memberCases is not, for each boolean key it gives, cases of what members the key is "
+                                  "read from hold, each with true or false"]
+
+
+def test_a_table_giving_no_transit_encryption_by_its_mode_is_refused():
+    document = json.loads(OUTPUT.read_text())
+    del document["memberCases"]["elasticache:ModifyReplicationGroup"]["elasticache:TransitEncryptionEnabled"][0]
+    assert validate(document) == ["elasticache:ModifyReplicationGroup does not give "
+                                  "elasticache:TransitEncryptionEnabled as true for a TransitEncryptionMode of required"]

@@ -6783,6 +6783,28 @@ floci populates:
   [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
   example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
   the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
+- The ElastiCache keys, each read from the parameters its row in the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticache.html)
+  names: `elasticache:CacheNodeType`, `elasticache:EngineVersion`, `elasticache:SnapshotRetentionLimit` and the others
+  that are one member as it is given. `elasticache:NumNodeGroups` is also how many node groups
+  `NodeGroupConfiguration` lists, and `elasticache:ReplicasPerNodeGroup` the count each of them is given.
+  `elasticache:AtRestEncryptionEnabled`, `elasticache:AuthTokenEnabled`, `elasticache:ClusterModeEnabled`,
+  `elasticache:MultiAZEnabled` and `elasticache:TransitEncryptionEnabled` are `false`, and `elasticache:EngineType` is
+  `redis`, for a replication group whose request does not say. Four of these are what several members say together
+  (`memberCases`), as the rows, the
+  [guide's example policies](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/IAM.ConditionKeys.html) and the
+  API's documentation put it: `elasticache:TransitEncryptionEnabled` is `true` on a `CreateReplicationGroup` with
+  `TransitEncryptionEnabled` and a `TransitEncryptionMode` of `required` or none, and on a `ModifyReplicationGroup`
+  with that mode. A request that leaves such a key open, such as one with the mode `preferred` on a create or the
+  `ClusterMode` `compatible`, is checked as `true` and as `false`: an Allow has to hold for both, and a Deny for one.
+  `tools/aws/fetch_elasticache_conditions.py` vendors the rows and sentences into
+  `tools/aws/sources/elasticache-condition-keys.json`. Two readings are left out, as no AWS page gives them: the
+  `NumCacheClusters` of a `CreateReplicationGroup` gives no `elasticache:ReplicasPerNodeGroup`, and the
+  `NoPasswordRequired` and `Passwords` of a user no `elasticache:UserAuthenticationMode`, which is the `Type` of its
+  `AuthenticationMode`. An Allow with a condition on such a key refuses the request, and a Deny with one does not apply
+  to it, unless its operator is a negated one or ends in `IfExists`, or it is a `Null` condition.
+- A boolean that a Query request leaves blank, or writes neither as `true` nor as `false` in any letter case, is
+  checked as both, since the service may read it as either.
 - `ecs:capacity-provider`: the ARN of each capacity provider a request's strategy names, `capacityProviderStrategy` of
   `RunTask`, `CreateService`, `UpdateService` and `CreateTaskSet` or `defaultCapacityProviderStrategy` of
   `CreateCluster` and `PutClusterCapacityProviders`. A strategy gives "the [short

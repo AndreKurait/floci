@@ -1,9 +1,12 @@
 package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -19,6 +22,36 @@ class RequestConditionKeysTest {
      * path the SDK's input gives it: a PutObject's {@code ACL} for {@code x-amz-acl}, and a CreateBucket's
      * {@code LocationConstraint} inside its {@code CreateBucketConfiguration}.
      */
+    /** A case holds where each of its members holds one of the values it takes. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', emptyValue = "", nullValues = "-", textBlock = """
+            on    | on    | true
+            on    | ' ON '| true
+            on    | off   | false
+            on    | -     | false
+            ''    | -     | true
+            ''    | ' '   | true
+            ''    | on    | false
+            *     | on    | true
+            *     | -     | false
+            1     | 01    | true
+            1     | 2     | false
+            >1    | +2    | true
+            >1    | 1     | false
+            >1    | -1    | false
+            >1    | 99999999999999999999 | true
+            >1    | two   | false
+            on,'' | -     | true
+            on    | on;off | false
+            on,off | on;off | true
+            """)
+    void aCaseTakesWhatItsMemberMayHold(String accepted, String given, boolean holds) {
+        RequestConditionKeys.MemberCase one = new RequestConditionKeys.MemberCase(
+                Map.of("Mode", List.of(accepted.replace("''", "").split(",", -1))), "true");
+        assertEquals(holds, one.holds(member -> given == null || !"Mode".equals(member) ? List.of()
+                : List.of(given.split(";"))));
+    }
+
     @Test
     void aMemberSentOutsideTheBodyIsAtTheSdkInputsPath() {
         assertEquals("ACL", RequestConditionKeys.inputMember("s3:PutObject", "^x-amz-acl"));
