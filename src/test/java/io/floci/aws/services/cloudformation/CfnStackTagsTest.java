@@ -88,6 +88,12 @@ class CfnStackTagsTest {
             AWS::Cognito::UserPool             | {} | {"UserPoolTags": {"Team": "blue"}}
             AWS::EC2::CapacityReservation      | {} | {"TagSpecifications": [{"ResourceType": "capacity-reservation", "Tags": [{"Key": "Team", "Value": "blue"}]}]}
             AWS::EC2::ClientVpnEndpoint        | {"TagSpecifications": [{"ResourceType": "client-vpn-endpoint", "Tags": [{"Key": "A", "Value": "b"}]}]} | {"TagSpecifications": [{"ResourceType": "client-vpn-endpoint", "Tags": [{"Key": "Team", "Value": "blue"}, {"Key": "A", "Value": "b"}]}]}
+            AWS::SNS::Topic                    | {"Tags": {"Ref": "AWS::NoValue"}} | {"Tags": [{"Key": "Team", "Value": "blue"}]}
+            AWS::SNS::Topic                    | {"Tags": [null]} | {"Tags": [{"Key": "Team", "Value": "blue"}, null]}
+            AWS::SNS::Topic                    | {"Tags": "none"} | {"Tags": "none"}
+            AWS::SNS::Topic                    | {"Tags": {"Ref": "Key"}} | {"Tags": {"Ref": "Key"}}
+            AWS::SSM::Parameter                | {"Tags": {"Ref": "AWS::NoValue"}} | {"Tags": {"Team": "blue"}}
+            AWS::EC2::CapacityReservation      | {"TagSpecifications": "none"} | {"TagSpecifications": "none"}
             AWS::SNS::Subscription             | {"Protocol": "sqs"} | {"Protocol": "sqs"}
             AWS::SSM::Document                 | {"Name": "d"} | {"Name": "d"}
             """)

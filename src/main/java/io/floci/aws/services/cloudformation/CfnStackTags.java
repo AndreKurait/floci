@@ -102,11 +102,11 @@ public final class CfnStackTags {
             return keys;
         }
         for (JsonNode tags : steps.length == 3 ? List.of(value) : value.valueStream()
-                .map(specification -> shape(shape(specification, engine).get(steps[steps.length - 1]), engine)).toList()) {
+                .map(specification -> member(specification, steps[steps.length - 1], engine)).toList()) {
             if (tags != null && tags.isObject()) {
                 keys.addAll(tags.propertyNames());
             } else if (tags != null) {
-                tags.forEach(tag -> keys.add(text(shape(tag, engine).path("Key"), engine)));
+                tags.forEach(tag -> keys.add(text(member(tag, "Key", engine), engine)));
             }
         }
         keys.remove(null);
@@ -217,6 +217,9 @@ public final class CfnStackTags {
     /** The entry for the resource itself in {@code specifications}, a list with tags for several, with the tags. */
     private static JsonNode specified(JsonNode specifications, Map<String, String> given, String type, String member,
                                       TagForm form, CloudFormationTemplateEngine engine) {
+        if (cannotHold(specifications)) {
+            return specifications;
+        }
         String own = CfnHandlerRequests.specified(type);
         ArrayNode merged = JsonNodeFactory.instance.arrayNode();
         boolean found = false;
@@ -239,6 +242,9 @@ public final class CfnStackTags {
     /** The tags {@code given} and then those of the template, in the form the template or else the schema has them. */
     private static JsonNode tagged(JsonNode template, Map<String, String> given, TagForm form,
                                    CloudFormationTemplateEngine engine) {
+        if (cannotHold(template)) {
+            return template;
+        }
         Map<String, String> added = new LinkedHashMap<>(given);
         if (template == null ? form == TagForm.MAP : template.isObject()) {
             ObjectNode tags = JsonNodeFactory.instance.objectNode();
@@ -250,7 +256,7 @@ public final class CfnStackTags {
         }
         ArrayNode tags = JsonNodeFactory.instance.arrayNode();
         if (template != null) {
-            template.forEach(tag -> added.remove(text(shape(tag, engine).path("Key"), engine)));
+            template.forEach(tag -> added.remove(text(member(tag, "Key", engine), engine)));
         }
         added.forEach((key, value) -> {
             ObjectNode tag = tags.addObject().put("Key", key).put("Value", value);
@@ -261,6 +267,16 @@ public final class CfnStackTags {
             }
         });
         return template == null ? tags : tags.addAll(template.valueStream().toList());
+    }
+
+    /** Whether a template gives something else than tags, which stays as it is, so its resource fails for it. */
+    private static boolean cannotHold(JsonNode tags) {
+        return tags != null && (!tags.isContainer() || tags.isObject() && tags.size() == 1
+                && tags.propertyNames().stream().allMatch(CfnStackTags::calls));
+    }
+
+    private static boolean calls(String member) {
+        return "Ref".equals(member) || member.startsWith("Fn::");
     }
 
     /** How a resource of {@code type} is given the tags of its stack, or empty when it is given none. */
@@ -282,7 +298,7 @@ public final class CfnStackTags {
         stackTags.forEach((key, value) -> {
             if (ReservedTagKeys.isReserved(key) || key.startsWith(ReservedTags.RESERVED_PREFIX)
                     || ReservedTags.DEPRECATED_API_GATEWAY_CUSTOM_ID_KEY.equals(key)
-                    || "Ref".equals(key) || key.startsWith("Fn::")
+                    || calls(key)
                     || CfnDynamicReferences.holdsDynamicReference(key)
                     || CfnDynamicReferences.holdsDynamicReference(value)) {
                 LOG.debugv("The tag {0} of a stack is not given to its resources", key);
@@ -298,12 +314,22 @@ public final class CfnStackTags {
         return properties == null ? copy : copy.setAll((ObjectNode) properties);
     }
 
+    /** What {@code node} is once the template's conditions chose, or null for none, as with {@code AWS::NoValue}. */
     private static JsonNode shape(JsonNode node, CloudFormationTemplateEngine engine) {
-        return engine == null || node == null ? node : engine.resolvePropertyShape(node);
+        JsonNode shape = engine == null || node == null ? node : engine.resolvePropertyShape(node);
+        return shape == null || shape.isNull() || shape.isMissingNode() ? null : shape;
+    }
+
+    private static JsonNode member(JsonNode node, String name, CloudFormationTemplateEngine engine) {
+        JsonNode shape = shape(node, engine);
+        return shape == null ? null : shape(shape.get(name), engine);
     }
 
     /** The text {@code node} resolves to, or null where it does not, which the provisioner reports. */
     private static String text(JsonNode node, CloudFormationTemplateEngine engine) {
+        if (node == null) {
+            return null;
+        }
         try {
             return JsonNodes.asText(engine == null ? node : engine.resolveNode(node), null);
         } catch (RuntimeException e) {
