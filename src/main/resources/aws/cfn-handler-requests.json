@@ -11229,11 +11229,7 @@
           "DeletionProtectionEnabled",
           "KmsEncryptionKey",
           "MetricGroups",
-          "MultiRegionProperties",
           "RecoveryPeriodInDays"
-        ],
-        "dsql:PutMultiRegionProperties": [
-          "MultiRegionProperties"
         ]
       },
       "removed": [
@@ -11251,6 +11247,16 @@
         },
         "MultiRegionProperties": {
           "create": [
+            {
+              "action": "dsql:PutMultiRegionProperties"
+            }
+          ],
+          "give": [
+            {
+              "action": "dsql:PutMultiRegionProperties"
+            }
+          ],
+          "take": [
             {
               "action": "dsql:PutMultiRegionProperties"
             }
@@ -30875,10 +30881,6 @@
           "StorageType",
           "UseDefaultProcessorFeatures",
           "VPCSecurityGroups"
-        ],
-        "rds:PromoteReadReplica": [
-          "BackupRetentionPeriod",
-          "PreferredBackupWindow"
         ],
         "rds:StartDBInstanceAutomatedBackupsReplication": [
           "AutomaticBackupReplicationKmsKeyId",

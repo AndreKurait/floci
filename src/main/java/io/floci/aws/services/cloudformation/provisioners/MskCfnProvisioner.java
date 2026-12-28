@@ -35,6 +35,7 @@ import java.util.function.BiFunction;
 public class MskCfnProvisioner extends InPlaceCfnLifecycle {
 
     private static final String CLUSTER = "AWS::MSK::Cluster";
+    private static final String UPDATE_CONFIGURATION = "kafka:UpdateClusterConfiguration";
     private static final String SERVERLESS_CLUSTER = "AWS::MSK::ServerlessCluster";
     private static final String CONFIGURATION = "AWS::MSK::Configuration";
     private static final String SCRAM_SECRETS = "AWS::MSK::BatchScramSecret";
@@ -107,10 +108,25 @@ public class MskCfnProvisioner extends InPlaceCfnLifecycle {
             String arn = r.getPhysicalId();
             // What the update does not change stays as the cluster has it: each group of settings has an action.
             JsonNode written = changedMembers(ctx.written(CLUSTER, props, values), "BrokerNodeGroupInfo", ctx);
+            // UpdateClusterKafkaVersion gives a configuration with another version alone.
+            if (written.has("ConfigurationInfo") && !written.has("KafkaVersion")) {
+                ctx.requireUpdateCall(r, UPDATE_CONFIGURATION,
+                        configured(arn, text(written.path("ConfigurationInfo"), "Arn")));
+                ctx.undoneBy(r, UPDATE_CONFIGURATION, configured(arn,
+                        msk.describeCluster(arn).getCurrentBrokerSoftwareInfo().getConfigurationArn()));
+            }
             change(r, arn, tags, ctx, () -> converge(arn, changed(arn, written)));
         }
         r.getAttributes().put("Arn", r.getPhysicalId());
         r.getAttributes().put("CurrentVersion", msk.describeCluster(r.getPhysicalId()).getCurrentVersion());
+    }
+
+    private static JsonNode configured(String clusterArn, String configurationArn) {
+        ObjectNode request = MAPPER.createObjectNode().put("ClusterArn", clusterArn);
+        if (configurationArn != null) {
+            request.putObject("configurationInfo").put("arn", configurationArn);
+        }
+        return request;
     }
 
     /** {@code values} with those members of the structure {@code name} that the previous template gave otherwise. */

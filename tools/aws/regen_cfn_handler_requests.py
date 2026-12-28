@@ -1141,9 +1141,12 @@ PAGES = {
     ("AWS::DSQL::Cluster", CREATE): {"page": TEMPLATE.format("dsql-cluster"), "needs": "dsql:CreateCluster", "own": {
         "PolicyDocument": ("dsql:PutClusterPolicy",), "Source": ("dsql:CreateClusterFromSource",),
         "MultiRegionProperties": ("dsql:PutMultiRegionProperties",)}, "elsewhere": {"Source": {}}},
+    # UpdateCluster's "Required permissions" are its own and dsql:PutMultiRegionProperties, "Permission to configure
+    # multi-Region properties for a cluster".
     ("AWS::DSQL::Cluster", UPDATE): {
-        "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_PutClusterPolicy.html",
-        "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy")}},
+        "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_UpdateCluster.html",
+        "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy"),
+                "MultiRegionProperties": ("dsql:PutMultiRegionProperties",)}},
     # "To update a policy, create a new policy version."
     # "associate SBOM files to a package version", "update a domain configuration": a new one is enabled.
     ("AWS::IoT::SoftwarePackageVersion", CREATE): reference("iot", Sbom=("iot:AssociateSbomWithPackageVersion",)),
@@ -1300,9 +1303,10 @@ PAGES = {
     # CreateDBClusterEndpoint takes in its EndpointType.
     ("AWS::RDS::DBClusterEndpoint", CREATE): {
         "page": TEMPLATE.format("rds-dbclusterendpoint"), "reads": {"EndpointType": "CustomEndpointType"}},
+    # AWS's handler makes a ModifyDBInstance in every update, after the PromoteReadReplica of a replica it promotes.
     ("AWS::RDS::DBInstance", UPDATE): reference("rds", by(
-        "rds:ModifyDBInstance", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port") | BACKUP_COPIES,
-        **INSTANCE_ROLES),
+        "rds:ModifyDBInstance", "BackupRetentionPeriod", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port",
+        "PreferredBackupWindow") | BACKUP_COPIES, **INSTANCE_ROLES),
     ("AWS::RDS::DBCluster", UPDATE): reference("rds", by(
         "rds:ModifyDBCluster", "EnableCloudwatchLogsExports", "MasterUserSecret", "PerformanceInsightsEnabled")
         | GLOBAL_CLUSTER, **CLUSTER_ROLES),

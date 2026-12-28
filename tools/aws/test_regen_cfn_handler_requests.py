@@ -1319,6 +1319,17 @@ def test_what_a_request_of_its_own_gives_is_not_written_by_another_that_needs_it
     assert beside(("UpdateThing", "PutThingPolicy"), listed=("PutThingPolicy",)) == ({}, {})
 
 
+def test_a_change_of_the_backups_or_of_the_regions_of_a_database_needs_the_action_of_its_request():
+    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+    written = types["AWS::RDS::DBInstance"]["writes"]
+
+    for each in ("BackupRetentionPeriod", "PreferredBackupWindow"):
+        assert [action for action, properties in written.items() if each in properties] == ["rds:ModifyDBInstance"]
+    regions = [{"action": "dsql:PutMultiRegionProperties"}]
+    assert types["AWS::DSQL::Cluster"]["granting"]["MultiRegionProperties"] == {
+        "create": regions, "give": regions, "take": regions}
+
+
 def test_only_what_an_update_gives_by_its_own_request_needs_both_actions():
     types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
 

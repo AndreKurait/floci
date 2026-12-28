@@ -837,6 +837,19 @@ are all it may need, more than one request takes, so Floci asks for less:
   the property. The [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html)
   says it where the two are named apart: `UserGroupIds` of a replication group needs
   `elasticache:ModifyReplicationGroup`. Each changed property is asked for, and one that did not change needs nothing.
+- Where the requests of several actions write the property, the update needs the action of the request it makes, and its
+  rollback that of the one which undoes it. A `RetentionPeriodHours` of a Kinesis stream below the one it has needs
+  [`kinesis:DecreaseStreamRetentionPeriod`](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_DecreaseStreamRetentionPeriod.html),
+  and one above it `kinesis:IncreaseStreamRetentionPeriod`. The first `AlertManagerDefinition`, `LoggingConfiguration`
+  or `QueryLoggingConfiguration` of a Prometheus workspace needs the action that creates one, and the next the one that
+  changes it. The same holds for the `SnapshotCopyConfigurations` of a Redshift Serverless namespace, where another
+  destination or key is a new one. A `WarmThroughputMiBps` needs `kinesis:UpdateStreamWarmThroughput` unless
+  `StreamModeDetails` changes too, a `ConfigurationInfo` of an MSK cluster `kafka:UpdateClusterConfiguration` unless
+  `KafkaVersion` does, and the `AdvancedOptions` of an OpenSearch domain `es:UpdateDomainConfig` unless `EngineVersion`
+  does. `BackupRetentionPeriod` and `PreferredBackupWindow` of a DB instance need `rds:ModifyDBInstance` also where the
+  update promotes a read replica, and the `MultiRegionProperties` of a DSQL cluster
+  [`dsql:PutMultiRegionProperties`](https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_UpdateCluster.html)
+  beside `dsql:UpdateCluster`.
 - An action that only takes something away gives nothing: `events:RemoveTargets` does not allow a new target. An entry of
   a list with the name or ID of a former one, or its ARN where it has neither, is given again and not dropped. Where the
   entries have none of these, a changed one needs only the action that gives it.
