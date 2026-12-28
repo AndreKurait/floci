@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -80,6 +82,27 @@ class CfnCreateOnlyPropertiesTest {
                 "AWS::Route53::HealthCheck", previous, endpointChanged));
         assertFalse(CfnCreateOnlyProperties.createOnlyValueChanged(
                 "AWS::Route53::HealthCheck", previous, portChanged));
+    }
+
+    /** Only a member of a structure is create-only here: the structure's other members change in place. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::BCMDataExports::Export | {"Export":{"Name":"VALUE","Description":"a"}} | {"Export":{"Name":"a","Description":"VALUE"}}
+            AWS::DMS::Endpoint | {"ElasticsearchSettings":{"EndpointUri":"VALUE","ErrorRetryDuration":1}} | {"ElasticsearchSettings":{"EndpointUri":"a","ErrorRetryDuration":"VALUE"}}
+            AWS::DMS::Endpoint | {"MongoDbSettings":{"AuthType":"VALUE"}} | {"MongoDbSettings":{"AuthType":"a","NestingLevel":"VALUE"}}
+            AWS::SageMaker::Domain | {"DomainSettings":{"RStudioServerProDomainSettings":{"DefaultResourceSpec":{"InstanceType":"VALUE"}}}} | {"DomainSettings":{"RStudioServerProDomainSettings":{"RStudioConnectUrl":"VALUE"}}}
+            AWS::SageMaker::UserProfile | {"UserSettings":{"RStudioServerProAppSettings":{"AccessStatus":"VALUE"}}} | {"UserSettings":{"ExecutionRole":"VALUE"}}
+            """)
+    void aMemberOfAStructureReplacesWhereItsOthersDoNot(String type, String replacing, String inPlace)
+            throws IOException {
+        assertTrue(changed(type, replacing));
+        assertFalse(changed(type, inPlace));
+    }
+
+    private static boolean changed(String type, String properties) throws IOException {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        return CfnCreateOnlyProperties.createOnlyValueChanged(type,
+                mapper.readTree(properties.replace("VALUE", "former")), mapper.readTree(properties.replace("VALUE", "new")));
     }
 
     @Test

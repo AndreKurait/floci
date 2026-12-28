@@ -80,6 +80,13 @@
   "AWS::Backup::LogicallyAirGappedBackupVault": [
     "BackupVaultName"
   ],
+  "AWS::Backup::RestoreTestingPlan": [
+    "RestoreTestingPlanName"
+  ],
+  "AWS::Backup::RestoreTestingSelection": [
+    "RestoreTestingPlanName",
+    "RestoreTestingSelectionName"
+  ],
   "AWS::Batch::JobDefinition": [
     "JobDefinitionName"
   ],
@@ -157,6 +164,14 @@
     "UserPoolId",
     "Identifier"
   ],
+  "AWS::Cognito::UserPoolRiskConfigurationAttachment": [
+    "UserPoolId",
+    "ClientId"
+  ],
+  "AWS::Cognito::UserPoolUICustomizationAttachment": [
+    "UserPoolId",
+    "ClientId"
+  ],
   "AWS::Cognito::UserPoolUser": [
     "UserPoolId",
     "Username"
@@ -212,8 +227,15 @@
   "AWS::DynamoDB::Table": [
     "TableName"
   ],
+  "AWS::EC2::GatewayRouteTableAssociation": [
+    "GatewayId"
+  ],
   "AWS::EC2::KeyPair": [
     "KeyName"
+  ],
+  "AWS::EC2::SecurityGroupVpcAssociation": [
+    "GroupId",
+    "VpcId"
   ],
   "AWS::EC2::TransitGatewayRoute": [
     "TransitGatewayRouteTableId",
@@ -375,6 +397,12 @@
     "CatalogId",
     "DatabaseName",
     "Name"
+  ],
+  "AWS::Glue::TableOptimizer": [
+    "TableName",
+    "DatabaseName",
+    "Type",
+    "CatalogId"
   ],
   "AWS::Glue::Trigger": [
     "Name"
@@ -649,6 +677,13 @@
     "CollectionId"
   ],
   "AWS::ResourceGroups::Group": [
+    "Name"
+  ],
+  "AWS::Route53::DNSSEC": [
+    "HostedZoneId"
+  ],
+  "AWS::Route53::KeySigningKey": [
+    "HostedZoneId",
     "Name"
   ],
   "AWS::Route53::RecordSet": [
