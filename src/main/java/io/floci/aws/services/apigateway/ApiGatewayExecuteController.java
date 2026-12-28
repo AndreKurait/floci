@@ -1403,7 +1403,7 @@ public class ApiGatewayExecuteController {
                 httpMethod, apiId, stageName, path, uri);
 
         io.floci.aws.services.apigatewayv2.proxy.ProxyResult result =
-                httpProxyInvoker.invoke(target, ctx, proxyOptions(integration));
+                httpProxyInvoker.invoke(target, ctx, proxyOptions(scope, integration));
 
         Response.ResponseBuilder rb = Response.status(result.statusCode());
         if (result.body() != null) rb.entity(result.body());
@@ -1759,7 +1759,7 @@ public class ApiGatewayExecuteController {
         LOG.debugv("execute-api: {0} {1}/{2}{3} → HTTP {4}", httpMethod, apiId, stageName, path, uri);
 
         io.floci.aws.services.apigatewayv2.proxy.ProxyResult result =
-                httpProxyInvoker.invoke(target, ctx, proxyOptions(integration));
+                httpProxyInvoker.invoke(target, ctx, proxyOptions(scope, integration));
 
         String responseBodyStr = result.body() != null
                 ? new String(result.body(), StandardCharsets.UTF_8) : "";
@@ -4108,12 +4108,13 @@ public class ApiGatewayExecuteController {
     }
 
     /** REST integrations default to AWS's 29s and may opt out of backend TLS verification. */
-    private static HttpProxyInvoker.ProxyOptions proxyOptions(Integration integration) {
+    private HttpProxyInvoker.ProxyOptions proxyOptions(GatewayResponseScope scope, Integration integration) {
         long timeoutMillis = integration.getTimeoutInMillis() != null
                 ? integration.getTimeoutInMillis() : 29_000L;
         boolean insecure = integration.getTlsConfig() != null
                 && integration.getTlsConfig().isInsecureSkipVerification();
-        return new HttpProxyInvoker.ProxyOptions(Duration.ofMillis(timeoutMillis), insecure);
+        return new HttpProxyInvoker.ProxyOptions(Duration.ofMillis(timeoutMillis), insecure,
+                apiGatewayService.clientIdentity(scope.region(), scope.stage()));
     }
 
     private Response dispatchHttpProxyV2(io.floci.aws.services.apigatewayv2.model.Integration integration,

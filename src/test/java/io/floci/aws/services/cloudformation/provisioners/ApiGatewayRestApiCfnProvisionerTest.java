@@ -55,6 +55,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -1873,7 +1874,37 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         assertEquals("dep-1", r.getPhysicalId());
         assertEquals("dep-1", r.getAttributes().get("DeploymentId"));
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
+    }
+
+    @Test
+    void theInlineStageOfADeploymentTakesItsCertificateAndDocumentationVersion() throws Exception {
+        when(api.createDeployment(anyString(), anyString(), anyMap()))
+                .thenReturn(new Deployment("dep-1", "", System.currentTimeMillis()));
+        provisioner.provision(resource("AWS::ApiGateway::Deployment", "Deployment"), props("""
+                {"RestApiId": "api-1", "StageName": "prod",
+                 "StageDescription": {"ClientCertificateId": "cert-1", "DocumentationVersion": "v1"}}
+                """), ctx());
+
+        verify(api).createStage(eq("us-east-1"), eq("api-1"),
+                argThat(request -> "v1".equals(request.get("documentationVersion"))), eq("cert-1"));
+    }
+
+    // Catches: a deployment left on an API outside the stack, as the rollback of a create deletes no deployment.
+    @Test
+    void aDeploymentWhoseInlineStageIsRefusedIsNotKept() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L));
+        when(api.createStage(anyString(), anyString(), anyMap(), eq("gone")))
+                .thenThrow(new AwsException("BadRequestException", "Invalid client certificate id specified", 400));
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        JsonNode properties = props("""
+                {"RestApiId": "api-1", "StageName": "prod", "StageDescription": {"ClientCertificateId": "gone"}}
+                """);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, properties, ctx()));
+
+        verify(api).deleteDeployment("us-east-1", "api-1", "dep-1");
     }
 
     // Catches: a new deployment that made the stage of its StageName again, without its variables, logs and tags.
@@ -1891,7 +1922,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertEquals("dep-2", serving.getDeploymentId());
         assertEquals("before", serving.getDescription());
         assertEquals(Map.of("color", "blue"), serving.getVariables());
-        verify(api, never()).createStage(any(), any(), anyMap());
+        verify(api, never()).createStage(any(), any(), anyMap(), any());
     }
 
     @Test
@@ -1914,7 +1945,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertEquals(Map.of("percentTraffic", 12.5, "useStageCache", false,
                 "stageVariableOverrides", Map.of("a", "x")), request.getValue().get("canarySettings"));
         assertEquals("dep-2", r.getPhysicalId());
-        verify(api, never()).createStage(any(), any(), anyMap());
+        verify(api, never()).createStage(any(), any(), anyMap(), any());
     }
 
     @Test
@@ -1931,7 +1962,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         verify(api).createDeployment(eq("us-east-1"), eq("api-1"), request.capture());
         assertFalse(request.getValue().containsKey("stageName"));
         assertFalse(request.getValue().containsKey("canarySettings"));
-        verify(api, never()).createStage(any(), any(), anyMap());
+        verify(api, never()).createStage(any(), any(), anyMap(), any());
     }
 
     @Test
@@ -1985,7 +2016,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         provisioner.provision(r, properties, ProvisionContexts.afterAFailedUpdate(ctx("dep-1", properties)));
 
         assertEquals(id, r.getPhysicalId());
-        verify(api, times(stage ? 1 : 0)).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api, times(stage ? 1 : 0)).createStage(eq("us-east-1"), eq("api-1"), anyMap(), any());
         verify(api, times(stage ? 0 : 1)).updateDeploymentDescription("us-east-1", "api-1", "dep-1", "old");
     }
 
@@ -2092,7 +2123,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
             made.setDeploymentId((String) request.get("deploymentId"));
             stages[0] = made;
             return made;
-        }).when(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        }).when(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), any());
         doAnswer(invocation -> {
             stages[0] = null;
             return null;
@@ -2177,7 +2208,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
             live.setDeploymentId((String) request.get("deploymentId"));
             live.setDescription((String) request.get("description"));
             return live;
-        }).when(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        }).when(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), any());
         return live;
     }
 
@@ -2214,7 +2245,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx());
 
         assertEquals("prod", r.getPhysicalId());
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
     }
 
     @Test
@@ -2231,11 +2262,10 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), request.capture());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), request.capture(), eq("cert-1"));
         assertEquals(Map.of("a", "1", "n", "2"), request.getValue().get("variables"));
         assertEquals(true, request.getValue().get("cacheClusterEnabled"));
         assertEquals("1.6", request.getValue().get("cacheClusterSize"));
-        assertEquals("cert-1", request.getValue().get("clientCertificateId"));
         assertEquals("v1", request.getValue().get("documentationVersion"));
         assertEquals(Map.of("percentTraffic", 12.5, "deploymentId", "dep-2", "useStageCache", false,
                 "stageVariableOverrides", Map.of("a", "x")), request.getValue().get("canarySettings"));
@@ -2250,7 +2280,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), request.capture());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), request.capture(), isNull());
         assertEquals(Set.of("stageName", "deploymentId", "description"), request.getValue().keySet());
     }
 
@@ -2266,7 +2296,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
                  "Variables": {"a": ["x"]}}
                 """), stageCtx(null, null)));
-        verify(api, never()).createStage(anyString(), anyString(), anyMap());
+        verify(api, never()).createStage(anyString(), anyString(), anyMap(), any());
     }
 
     @Test
@@ -2301,7 +2331,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
-    void stageUpdateThatDropsItsSettingsRemovesPriorVariablesAndTagsAndKeepsTheRest() throws Exception {
+    void stageUpdateThatDropsItsSettingsRemovesPriorVariablesReferencesAndTagsAndKeepsTheRest() throws Exception {
         existingStage(Map.of("team", "old", "by-hand", "x"));
 
         provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
@@ -2315,6 +2345,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         Map<String, String> expected = new HashMap<>();
         expected.put("/deploymentId", "dep-1");
+        expected.put("/clientCertificateId", null);
+        expected.put("/documentationVersion", null);
         expected.put("/variables/a", null);
         expected.put("/variables/gone", null);
         verify(api).updateStageForStack("us-east-1", "api-1", "prod", expected, Map.of());

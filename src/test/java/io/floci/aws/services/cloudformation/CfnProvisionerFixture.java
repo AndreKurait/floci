@@ -12,6 +12,7 @@ import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.amazonmq.AmazonMqService;
 import io.floci.aws.services.amplifygen3.AmplifyGen3Service;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderService;
+import io.floci.aws.services.apigateway.ApiGatewayClientCertificateService;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.appconfig.AppConfigService;
@@ -55,6 +56,7 @@ import io.floci.aws.services.cloudformation.provisioners.AmplifyGen3CfnProvision
 import io.floci.aws.services.cloudformation.provisioners.AmplifyUiBuilderCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ApiGatewayClientCertificateCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayDocumentationCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayDomainCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayGatewayResponseCfnProvisioner;
@@ -1085,6 +1087,8 @@ final class CfnProvisionerFixture {
             if (apiGatewayService != null) {
                 discovered.add(new ApiGatewayAccountCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayApiKeyCfnProvisioner(apiGatewayService));
+                discovered.add(new ApiGatewayClientCertificateCfnProvisioner(apiGatewayService,
+                        Mockito.mock(ApiGatewayClientCertificateService.class)));
                 discovered.add(new ApiGatewayUsagePlanCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayDomainCfnProvisioner(apiGatewayService));
                 discovered.add(new ApiGatewayV2DomainCfnProvisioner(apiGatewayService));

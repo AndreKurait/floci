@@ -32,6 +32,7 @@ Bucket	ba	s3-buckets.inventoryConfigurations	an empty map is no configuration
 Bucket	ba	s3-buckets.notificationConfiguration	an empty configuration is no notification
 Bucket	ba	s3-buckets.versioning	versioning that was on can be suspended, not removed
 CidrCollection	both	route53-cidr-collections.version	each change of a collection gives it its next version
+ClientCertificate	both	apigateway-client-certificates.certificatePem	a client certificate has a key pair and a certificate of its own
 CloudFrontDistributionTenant	ab	cloudfront-connection-groups	the account's default connection group, made for its first tenant
 Cluster	ba	cwlogs-groups	the log group of Container Insights stays when it is turned off
 CodeBuildProject	ba	codebuild-projects.<R>.concurrentBuildLimit	open: no AWS page says what dropping it does
@@ -206,7 +207,6 @@ Stage	ba	apigateway-stages.cacheClusterEnabled	open: no AWS page says what dropp
 Stage	ba	apigateway-stages.cacheClusterSize	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterStatus	the status follows the cache cluster, which stays
 Stage	ba	apigateway-stages.canarySettings	open: no AWS page says what dropping it does
-Stage	ba	apigateway-stages.clientCertificateId	open: no AWS page says what dropping it does
 Stream	both	kinesis-streams.shards	the shards that were split or merged stay until their records expire
 StreamMode	ab	kinesis-streams.shards	a stream keeps its shards when it becomes on demand
 Subnet	ba	ec2-subnets.enableDns64	open: no AWS page says what dropping it does

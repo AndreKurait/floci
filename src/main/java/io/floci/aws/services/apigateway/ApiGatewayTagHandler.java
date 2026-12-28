@@ -29,10 +29,12 @@ public class ApiGatewayTagHandler implements TagHandler {
             ApiGatewayResourceType.REST_API.prefix() + "[^/]+" + ApiGatewayResourceType.STAGE.prefix() + "([^/]+)");
 
     private final ApiGatewayService service;
+    private final ApiGatewayClientCertificateService clientCertificates;
 
     @Inject
-    public ApiGatewayTagHandler(ApiGatewayService service) {
+    public ApiGatewayTagHandler(ApiGatewayService service, ApiGatewayClientCertificateService clientCertificates) {
         this.service = service;
+        this.clientCertificates = clientCertificates;
     }
 
     @Override
@@ -64,6 +66,10 @@ public class ApiGatewayTagHandler implements TagHandler {
         if (vpcLinkId != null) {
             return service.getVpcLink(region, vpcLinkId).getTags();
         }
+        String certificateId = topLevelIdFromArn(arn, ApiGatewayResourceType.CLIENT_CERTIFICATE);
+        if (certificateId != null) {
+            return clientCertificates.get(region, certificateId).tags();
+        }
         String stageName = stageNameFromArn(arn);
         return stageName != null
                 ? service.getStageTags(region, apiIdFromArn(arn), stageName)
@@ -77,6 +83,7 @@ public class ApiGatewayTagHandler implements TagHandler {
         String apiKeyId = topLevelIdFromArn(arn, ApiGatewayResourceType.API_KEY);
         String usagePlanId = topLevelIdFromArn(arn, ApiGatewayResourceType.USAGE_PLAN);
         String vpcLinkId = topLevelIdFromArn(arn, ApiGatewayResourceType.VPC_LINK);
+        String certificateId = topLevelIdFromArn(arn, ApiGatewayResourceType.CLIENT_CERTIFICATE);
         String stageName = stageNameFromArn(arn);
         if (domainName != null) {
             service.tagDomainName(region, domainName, tags);
@@ -86,6 +93,8 @@ public class ApiGatewayTagHandler implements TagHandler {
             service.tagUsagePlan(region, usagePlanId, tags);
         } else if (vpcLinkId != null) {
             service.tagVpcLink(region, vpcLinkId, tags);
+        } else if (certificateId != null) {
+            clientCertificates.tag(region, certificateId, tags);
         } else if (stageName != null) {
             service.tagStage(region, apiIdFromArn(arn), stageName, tags);
         } else {
@@ -100,6 +109,7 @@ public class ApiGatewayTagHandler implements TagHandler {
         String apiKeyId = topLevelIdFromArn(arn, ApiGatewayResourceType.API_KEY);
         String usagePlanId = topLevelIdFromArn(arn, ApiGatewayResourceType.USAGE_PLAN);
         String vpcLinkId = topLevelIdFromArn(arn, ApiGatewayResourceType.VPC_LINK);
+        String certificateId = topLevelIdFromArn(arn, ApiGatewayResourceType.CLIENT_CERTIFICATE);
         String stageName = stageNameFromArn(arn);
         if (domainName != null) {
             service.untagDomainName(region, domainName, tagKeys);
@@ -109,6 +119,8 @@ public class ApiGatewayTagHandler implements TagHandler {
             service.untagUsagePlan(region, usagePlanId, tagKeys);
         } else if (vpcLinkId != null) {
             service.untagVpcLink(region, vpcLinkId, tagKeys);
+        } else if (certificateId != null) {
+            clientCertificates.untag(region, certificateId, tagKeys);
         } else if (stageName != null) {
             service.untagStage(region, apiIdFromArn(arn), stageName, tagKeys);
         } else {

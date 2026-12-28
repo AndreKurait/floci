@@ -23,6 +23,7 @@ AWS::ApiGateway::Account	unchecked:not read yet
 AWS::ApiGateway::ApiKey	engine
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
 AWS::ApiGateway::BasePathMapping	engine
+AWS::ApiGateway::ClientCertificate	engine
 AWS::ApiGateway::Deployment	provisioner
 AWS::ApiGateway::DocumentationPart	engine
 AWS::ApiGateway::DocumentationVersion	engine

@@ -2160,6 +2160,52 @@
         ]
       }
     },
+    "AWS::ApiGateway::ClientCertificate": {
+      "identifier": [
+        "ClientCertificateId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "apigateway:POST",
+            "call": "apigateway:GenerateClientCertificate",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "apigateway:PATCH",
+            "call": "apigateway:UpdateClientCertificate",
+            "members": {
+              "clientCertificateId": "ClientCertificateId"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:DeleteClientCertificate",
+            "members": {
+              "clientCertificateId": "ClientCertificateId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "apigateway:PUT",
+            "call": "apigateway:TagResource",
+            "apart": true
+          }
+        ],
+        "untag": [
+          {
+            "action": "apigateway:DELETE",
+            "call": "apigateway:UntagResource",
+            "apart": true
+          }
+        ]
+      }
+    },
     "AWS::ApiGateway::Deployment": {
       "identifier": [
         "DeploymentId",

@@ -79,6 +79,7 @@ RESOURCE_TYPES = [
     'AWS::AmplifyUIBuilder::Component',
     'AWS::AmplifyUIBuilder::Form',
     'AWS::AmplifyUIBuilder::Theme',
+    'AWS::ApiGateway::ClientCertificate',
     'AWS::ApiGateway::DocumentationPart',
     'AWS::ApiGateway::DocumentationVersion',
     'AWS::ApiGateway::VpcLink',

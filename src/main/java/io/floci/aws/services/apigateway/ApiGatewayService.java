@@ -32,6 +32,7 @@ import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
+import io.floci.aws.services.apigateway.model.ClientCertificate;
 import io.floci.aws.services.apigateway.model.CustomDomain;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.DeploymentExportSnapshot;
@@ -54,6 +55,7 @@ import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigateway.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
+import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker.ClientIdentity;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -113,6 +115,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @ApplicationScoped
@@ -156,6 +159,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     private final StorageBackend<String, GatewayResponse> gatewayResponseStore;
     private final StorageBackend<String, Model> modelStore;
     private final AccountAwareStorageBackend<DocumentationPart> documentationPartStore;
+    private final ApiGatewayClientCertificateService clientCertificates;
     private final StorageBackend<String, VpcLink> vpcLinkStore;
     private final StorageBackend<String, Account> accountStore;
     private final AccountAwareStorageBackend<CustomDomain> domainStore;
@@ -262,23 +266,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config,
                       TlsCertificateManager certificateManager, RegionResolver regionResolver) {
         this(storageFactory, config, certificateManager, regionResolver,
-                new ApiGatewayV2Service(storageFactory, config, regionResolver), Clock.systemUTC());
+                new ApiGatewayV2Service(storageFactory, config, regionResolver),
+                new ApiGatewayClientCertificateService(storageFactory, null, Clock.systemUTC()), Clock.systemUTC());
     }
 
     public ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config,
                              TlsCertificateManager certificateManager, RegionResolver regionResolver,
                              ApiGatewayV2Service apiGatewayV2Service) {
-        this(storageFactory, config, certificateManager, regionResolver, apiGatewayV2Service, Clock.systemUTC());
+        this(storageFactory, config, certificateManager, regionResolver, apiGatewayV2Service,
+                new ApiGatewayClientCertificateService(storageFactory, null, Clock.systemUTC()), Clock.systemUTC());
     }
 
     @Inject
     public ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config,
                              TlsCertificateManager certificateManager, RegionResolver regionResolver,
-                             ApiGatewayV2Service apiGatewayV2Service, Clock clock) {
+                             ApiGatewayV2Service apiGatewayV2Service,
+                             ApiGatewayClientCertificateService clientCertificates, Clock clock) {
         this.certificateManager = certificateManager;
         this.config = config;
         this.regionResolver = regionResolver;
         this.apiGatewayV2Service = apiGatewayV2Service;
+        this.clientCertificates = clientCertificates;
         this.clock = clock;
         this.apiStore = storageFactory.create("apigateway", "apigateway-apis.json",
                 new TypeReference<>() {
@@ -1435,7 +1443,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
         Set<String> selected = extensions == null || extensions.isBlank()
                 ? Set.of() : new HashSet<>(List.of(extensions.split(",")));
-        if (!Set.of("integrations", "authorizers", "apigateway", "documentation").containsAll(selected)) {
+        if (!EXPORT_EXTENSIONS.containsAll(selected)) {
             throw new AwsException("BadRequestException", "Unsupported export extensions: " + extensions, 400);
         }
         Deployment deployment = documentationDeployment(region, apiId, stage.getDeploymentId());
@@ -1456,7 +1464,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             } else {
                 document.putArray("servers").addObject().put("url", "https://" + host + "/" + stageName);
             }
-            if (stage.getDocumentationVersion() != null) {
+            // The parts are included by default, unlike the other extensions.
+            if (stage.getDocumentationVersion() != null
+                    && (selected.isEmpty() || all || selected.contains("documentation"))) {
                 RestApiDocumentationExporter.apply(document,
                         getDocumentationVersion(region, apiId, stage.getDocumentationVersion()),
                         "swagger".equals(exportType));
@@ -1473,6 +1483,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     private static final String STAGE_CANARY_PATH = "/canarySettings/";
     private static final String STAGE_CANARY_OVERRIDES_PATH = STAGE_CANARY_PATH + "stageVariableOverrides/";
     private static final String STAGE_VARIABLE_PATH = "/variables/";
+    private static final String CLIENT_CERTIFICATE_PATH = "/clientCertificateId";
+    private static final String DOCUMENTATION_VERSION_PATH = "/documentationVersion";
+    private static final String DESCRIPTION_PATH = "/description";
+    private static final Set<String> EXPORT_EXTENSIONS =
+            Set.of("integrations", "authorizers", "documentation", "apigateway");
     private static final Pattern STAGE_VARIABLE_NAME = Pattern.compile("[A-Za-z0-9_]+");
     private static final Pattern STAGE_VARIABLE_VALUE = Pattern.compile("[A-Za-z0-9-._~:/?#&=,]+");
     private static final String INVALID_THROTTLING = "Invalid throttling setting";
@@ -1484,12 +1499,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             "aws/apigateway-stage-request-shapes.json", "API Gateway stage request shapes",
             RequestConstraintCheck.standardMessages("BadRequestException"));
 
-    public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
+    public Stage createStage(String region, String apiId, Map<String, Object> request) {
+        return createStage(region, apiId, request, null);
+    }
+
+    /** CreateStage with a client certificate, which CloudFormation gives a new stage and the API only an existing one. */
+    public synchronized Stage createStage(String region, String apiId, Map<String, Object> request,
+                                          String clientCertificateId) {
         requireDocumentationApi(region, apiId);
-        String documentationVersion = request.get("documentationVersion") == null ? null
-                : documentationVersionName(request.get("documentationVersion"));
+        String documentationVersion = emptyToNull(request.get("documentationVersion"));
         if (documentationVersion != null) {
-            getDocumentationVersion(region, apiId, documentationVersion);
+            requireDocumentationVersion(region, apiId, documentationVersion);
         }
         String stageName = (String) request.get("stageName");
         String deploymentId = (String) request.get("deploymentId");
@@ -1517,9 +1537,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
 
         applyCacheClusterAndTracing(stage, request);
-        if (request.get("clientCertificateId") instanceof String clientCertificateId) {
-            stage.setClientCertificateId(clientCertificateId);
-        }
         if (request.get("canarySettings") instanceof Map<?, ?> canary) {
             stage.setCanarySettings(canarySettings(canary));
         }
@@ -1542,7 +1559,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         }
 
         stage.setDocumentationVersion(documentationVersion);
-        stageStore.put(stageKey(region, apiId, stageName), stage);
+        stage.setClientCertificateId(emptyToNull(clientCertificateId));
+        storeStage(region, apiId, stage, null);
         LOG.infov("Created stage {0} for API {1}", stageName, apiId);
         return stage;
     }
@@ -1600,6 +1618,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         Stage stage = JSON.convertValue(getStage(region, apiId, stageName), Stage.class);
         LOG.infov("Updating stage {0} with {1} operations", stageName, patchOperations != null ? patchOperations.size() : 0);
         CacheCluster cacheCluster = CacheCluster.of(stage);
+        String certificateBefore = stage.getClientCertificateId();
         if (patchOperations != null) {
             requireValidCacheCluster(stage, patchOperations);
             for (Map<String, String> op : patchOperations) {
@@ -1608,14 +1627,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 String value = op.get("value");
                 LOG.infov("Patch operation: op={0}, path={1}, value={2}", opType, path, value);
 
-                if ("/documentationVersion".equals(path)) {
-                    if (!"replace".equals(opType)) {
-                        throw new AwsException("BadRequestException",
-                                "Stage documentationVersion supports only replace", 400);
+                if (CLIENT_CERTIFICATE_PATH.equals(path) || DOCUMENTATION_VERSION_PATH.equals(path)) {
+                    requireReplace(opType, path);
+                    String assigned = value == null || value.isEmpty() ? null : value;
+                    if (assigned != null && DOCUMENTATION_VERSION_PATH.equals(path)) {
+                        requireDocumentationVersion(region, apiId, assigned);
                     }
-                    String version = documentationVersionName(value);
-                    getDocumentationVersion(region, apiId, version);
-                    stage.setDocumentationVersion(version);
+                    setStagePatchField(stage, path, assigned);
                     continue;
                 }
                 if ("remove" .equals(opType) && "/accessLogSettings" .equals(path)) {
@@ -1650,8 +1668,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     stage.setCacheClusterEnabled(Boolean.parseBoolean(value));
                 } else if ("/cacheClusterSize".equals(path)) {
                     stage.setCacheClusterSize(value);
-                } else if ("/clientCertificateId".equals(path)) {
-                    stage.setClientCertificateId(value);
                 } else if (path.startsWith(STAGE_CANARY_PATH)) {
                     patchCanarySetting(stage, path.substring(STAGE_CANARY_PATH.length()), value);
                 } else if (path.startsWith(STAGE_VARIABLE_PATH)) {
@@ -1665,9 +1681,33 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             }
         }
         stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
-        stageStore.put(stageKey(region, apiId, stageName), stage);
+        storeStage(region, apiId, stage, certificateBefore);
         dropResponsesOfAReplacedCache(region, apiId, stage, cacheCluster);
         return stage;
+    }
+
+    /** Stores a stage, once a client certificate it did not have before proves usable. */
+    private void storeStage(String region, String apiId, Stage stage, String certificateBefore) {
+        String key = stageKey(region, apiId, stage.getStageName());
+        String certificateId = stage.getClientCertificateId();
+        if (certificateId == null || certificateId.equals(certificateBefore)) {
+            stageStore.put(key, stage);
+        } else {
+            clientCertificates.assign(region, certificateId, () -> stageStore.put(key, stage));
+        }
+    }
+
+    /** Refuses every patch operation but {@code replace}, with AWS's message. */
+    private static void requireReplace(String op, String path) {
+        if (!"replace".equals(op)) {
+            throw new AwsException("BadRequestException", "Invalid " + op + " operation with path: " + path, 400);
+        }
+    }
+
+    /** The certificate {@code stage} presents to its HTTP backends, or null when it has none. */
+    ClientIdentity clientIdentity(String region, Stage stage) {
+        return stage.getClientCertificateId() == null ? null
+                : clientCertificates.identity(region, stage.getClientCertificateId());
     }
 
     /** A stage's cache cluster as far as its cached data goes: whether it is on, and its size. */
@@ -1784,12 +1824,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 case "/deploymentId" -> stage.getDeploymentId();
                 case "/description" -> stage.getDescription();
                 case "/tracingEnabled" -> String.valueOf(stage.isTracingEnabled());
+                case CLIENT_CERTIFICATE_PATH -> stage.getClientCertificateId();
+                case DOCUMENTATION_VERSION_PATH -> stage.getDocumentationVersion();
                 case "/accessLogSettings/destinationArn" -> logs == null ? null : logs.destinationArn();
                 case "/accessLogSettings/format" -> logs == null ? null : logs.format();
                 case "/cacheClusterEnabled" -> String.valueOf(stage.isCacheClusterEnabled());
                 case "/cacheClusterSize" -> stage.getCacheClusterSize();
-                case "/clientCertificateId" -> stage.getClientCertificateId();
-                case "/documentationVersion" -> stage.getDocumentationVersion();
                 case "/canarySettings" -> canaryJson(stage.getCanarySettings());
                 default -> throw new IllegalArgumentException("Unsupported stack stage patch path: " + path);
             };
@@ -1804,6 +1844,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         if (prior.isEmpty() && !(writesLogs && emptyStageLogs(oldLogs))) {
             return prior;
         }
+        String certificateBefore = stage.getClientCertificateId();
         long updated = stage.getLastUpdatedDate();
         try {
             prior.keySet().forEach(path -> setStagePatchField(stage, path, changes.get(path)));
@@ -1811,7 +1852,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 stage.setAccessLogSettings(null);
             }
             stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
-            stageStore.put(stageKey(region, apiId, stageName), stage);
+            // A restore puts back the certificate the stage held, also one gone since or stored before they were checked.
+            storeStage(region, apiId, stage, validate ? certificateBefore : stage.getClientCertificateId());
         } catch (RuntimeException failure) {
             // In-memory reads can return the stored object. Do not leave it changed when put throws.
             prior.forEach((path, value) -> setStagePatchField(stage, path, value));
@@ -1839,9 +1881,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             }
         }
         requireValidCacheCluster(stage, cachePatch);
-        String documentationVersion = changes.get("/documentationVersion");
+        String documentationVersion = changes.get(DOCUMENTATION_VERSION_PATH);
         if (documentationVersion != null) {
-            getDocumentationVersion(region, apiId, documentationVersionName(documentationVersion));
+            requireDocumentationVersion(region, apiId, documentationVersion);
         }
         if (changes.get("/canarySettings") != null) {
             requireValidCanary(readCanary(changes.get("/canarySettings")));
@@ -1968,6 +2010,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             stage.setDeploymentId(value);
         } else if ("/tracingEnabled".equals(path)) {
             stage.setTracingEnabled(Boolean.parseBoolean(value));
+        } else if (CLIENT_CERTIFICATE_PATH.equals(path)) {
+            stage.setClientCertificateId(value);
+        } else if (DOCUMENTATION_VERSION_PATH.equals(path)) {
+            stage.setDocumentationVersion(value);
         } else if (path.startsWith(STAGE_VARIABLE_PATH)) {
             String name = path.substring(STAGE_VARIABLE_PATH.length());
             if (value == null) {
@@ -1979,10 +2025,6 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             stage.setCacheClusterEnabled(Boolean.parseBoolean(value));
         } else if ("/cacheClusterSize".equals(path)) {
             stage.setCacheClusterSize(value);
-        } else if ("/clientCertificateId".equals(path)) {
-            stage.setClientCertificateId(value);
-        } else if ("/documentationVersion".equals(path)) {
-            stage.setDocumentationVersion(value);
         } else if ("/canarySettings".equals(path)) {
             stage.setCanarySettings(readCanary(value));
         } else if (path.startsWith(STAGE_METHOD_PATH)) {
@@ -2244,7 +2286,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
      */
     private static <T> PaginatedResult<T> pageById(List<T> items, Function<T, String> idOf, Integer limit,
                                                    String position) {
-        List<T> sorted = items.stream().sorted(Comparator.comparing(idOf)).toList();
+        return page(items.stream().sorted(Comparator.comparing(idOf)).toList(), idOf, limit, position);
+    }
+
+    /** One page of {@code sorted}, whose position is the id of the last item of the page before. */
+    private static <T> PaginatedResult<T> page(List<T> sorted, Function<T, String> idOf, Integer limit,
+                                               String position) {
         int pageSize = resolvePageSize(limit);
         int start = 0;
         if (position != null) {
@@ -3842,7 +3889,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         String id;
         do {
             id = shortId(6);
-        } while (documentationPartStore.get(documentationPartKey(region, apiId, id)).isPresent());
+        } while (!documentationPartKeys(region, id).isEmpty());
         part.setId(id);
         part.setLocation(location);
         part.setProperties(properties);
@@ -3864,13 +3911,16 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         requireDocumentationApi(region, apiId);
         String version = documentationVersionName(request.get("documentationVersion"));
         if (stageStore.hasVersion(region, apiId, version)) {
-            throw new AwsException("ConflictException", "Documentation version already exists", 409);
+            throw new AwsException("ConflictException", "Documentation version " + version + " already exists.", 409);
         }
         String stageName = request.get("stageName") == null ? null : documentationVersionName(request.get("stageName"));
-        Stage stage = stageName == null ? null : getStage(region, apiId, stageName);
+        Stage stage = stageName == null ? null : stageStore.get(stageKey(region, apiId, stageName))
+                .orElseThrow(() -> new AwsException("BadRequestException", INVALID_STAGE_IDENTIFIER, 400));
         List<DocumentationVersion.Part> parts = documentationSnapshot(region, apiId);
-        DocumentationVersion snapshot = new DocumentationVersion(version, (String) request.get("description"),
-                System.currentTimeMillis() / 1000L, apiStore.accountId(), region, apiId, parts);
+        List<DocumentationVersion> existing = documentationVersions(region, apiId);
+        DocumentationVersion snapshot = new DocumentationVersion(version, emptyToNull(request.get("description")),
+                clock.instant().getEpochSecond(), existing.isEmpty() ? 0 : existing.getLast().sequence() + 1,
+                apiStore.accountId(), region, apiId, parts);
         if (stage != null) {
             stage.setDocumentationVersion(version);
             stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
@@ -3882,7 +3932,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     public synchronized DocumentationVersion getDocumentationVersion(String region, String apiId, String version) {
         requireDocumentationApi(region, apiId);
         return stageStore.version(region, apiId, version)
-                .orElseThrow(() -> new AwsException("NotFoundException", "Invalid documentation version specified", 404));
+                .orElseThrow(ApiGatewayErrors::documentationVersionNotFound);
     }
 
     public record DocumentationVersionPage(List<DocumentationVersion> items, String position) {}
@@ -3894,33 +3944,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             throw new AwsException("BadRequestException", "Documentation version limit must be between 1 and 500", 400);
         }
         int size = limit == null ? 25 : limit;
-        String after = position == null ? null : documentationCursor.decode(
-                position, apiStore.accountId(), region, apiId, limit);
-        List<DocumentationVersion> versions = stageStore.versions(region, apiId).stream()
-                .sorted(Comparator.comparing(DocumentationVersion::version))
-                .filter(version -> after == null || version.version().compareTo(after) > 0).toList();
+        List<DocumentationVersion> versions = documentationVersions(region, apiId);
+        if (position != null) {
+            String after = documentationCursor.decode(position, apiStore.accountId(), region, apiId, limit);
+            int named = after.indexOf(':');
+            long sequence = Long.parseLong(after.substring(0, named));
+            String name = after.substring(named + 1);
+            versions = versions.stream().filter(version -> version.sequence() > sequence
+                    || version.sequence() == sequence && version.version().compareTo(name) > 0).toList();
+        }
         List<DocumentationVersion> page = versions.subList(0, Math.min(size, versions.size()));
-        String next = page.size() == versions.size() ? null : documentationCursor.encode(
-                apiStore.accountId(), region, apiId, limit, page.getLast().version());
+        String next = page.size() == versions.size() ? null : documentationCursor.encode(apiStore.accountId(), region,
+                apiId, limit, page.getLast().sequence() + ":" + page.getLast().version());
         return new DocumentationVersionPage(List.copyOf(page), next);
     }
 
     public synchronized DocumentationVersion updateDocumentationVersion(String region, String apiId, String version,
                                                                          List<Map<String, String>> operations) {
-        DocumentationVersion current = getDocumentationVersion(region, apiId, version);
-        String description = current.description();
-        if (operations != null) {
-            for (Map<String, String> operation : operations) {
-                if (operation == null || !"replace".equals(operation.get("op"))
-                        || !"/description".equals(operation.get("path")) || operation.get("value") == null) {
-                    throw new AwsException("BadRequestException",
-                            "Documentation versions support only replace /description", 400);
-                }
-                description = operation.get("value");
-            }
+        DocumentationVersion updated = getDocumentationVersion(region, apiId, version);
+        for (Map<String, String> operation : descriptionPatches(operations)) {
+            updated = updated.withDescription(emptyToNull(operation.get("value")));
         }
-        DocumentationVersion updated = new DocumentationVersion(current.version(), description, current.createdDate(),
-                current.accountId(), current.region(), current.apiId(), current.parts());
         stageStore.publish(updated, null, null);
         return updated;
     }
@@ -3940,6 +3984,19 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
             throw new AwsException("ConflictException", "Documentation version is associated with a stage", 409);
         }
         stageStore.deleteVersion(region, apiId, version);
+    }
+
+    /** The versions of an API in the order they were created, those stored before they had one by name and first. */
+    private List<DocumentationVersion> documentationVersions(String region, String apiId) {
+        return stageStore.versions(region, apiId).stream().sorted(Comparator
+                .comparingLong(DocumentationVersion::sequence).thenComparing(DocumentationVersion::version)).toList();
+    }
+
+    /** Refuses a version the API does not have for the stage that is to publish it. */
+    private void requireDocumentationVersion(String region, String apiId, String version) {
+        if (stageStore.version(region, apiId, version).isEmpty()) {
+            throw ApiGatewayErrors.invalidDocumentationVersion();
+        }
     }
 
     /** Live inherited documentation tags for IAM; never migrates even an owned legacy parent. */
@@ -4072,6 +4129,59 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
         return found.getFirst()[1];
     }
 
+    /** The operations of a patch that can only replace the description, after refusing any other. */
+    private static List<Map<String, String>> descriptionPatches(List<Map<String, String>> patchOperations) {
+        if (patchOperations == null) {
+            return List.of();
+        }
+        for (Map<String, String> operation : patchOperations) {
+            String path = operation.get("path");
+            requireReplace(operation.get("op"), path);
+            if (!DESCRIPTION_PATH.equals(path)) {
+                throw ApiGatewayErrors.invalidPatchPath(path, "replace", "[" + DESCRIPTION_PATH + "]");
+            }
+        }
+        return patchOperations;
+    }
+
+    static String emptyToNull(Object value) {
+        return value instanceof String text && !text.isEmpty() ? text : null;
+    }
+
+    // ──────────────────────────── Client Certificates ────────────────────────────
+
+    public PaginatedResult<ClientCertificate> getClientCertificates(String region, Integer limit, String position) {
+        return pageById(clientCertificates.list(region), ClientCertificate::id, limit, position);
+    }
+
+    public ClientCertificate updateClientCertificate(String region, String id,
+                                                     List<Map<String, String>> patchOperations) {
+        ClientCertificate certificate = clientCertificates.get(region, id);
+        for (Map<String, String> operation : descriptionPatches(patchOperations)) {
+            certificate = clientCertificates.setDescription(region, id, operation.get("value"));
+        }
+        return certificate;
+    }
+
+    /** Deletes a certificate no stage uses, under the monitor stages are given theirs. */
+    public synchronized void deleteClientCertificate(String region, String id) {
+        clientCertificates.get(region, id);
+        stageStore.scan(key -> key.startsWith(region + "::")).stream()
+                .filter(stage -> id.equals(stage.getClientCertificateId()))
+                .map(Stage::getStageName).sorted().findFirst().ifPresent(stageName -> {
+                    throw new AwsException("BadRequestException", "Cannot delete client certificate. Certificate ID '"
+                            + id + "', is referenced in stage " + stageName + ".", 400);
+                });
+        clientCertificates.delete(region, id);
+    }
+
+    /** The key of the part with this id, whichever API of the Region it belongs to. */
+    private Set<String> documentationPartKeys(String region, String partId) {
+        return documentationPartStore.keys().stream()
+                .filter(key -> key.startsWith(region + "::") && key.endsWith("::" + partId))
+                .collect(Collectors.toSet());
+    }
+
     private static Map<String, String> documentationPartLocation(Object value) {
         Map<?, ?> input = (Map<?, ?>) value;
         String type = (String) input.get("type");
@@ -4136,6 +4246,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                 ApiGatewayResourceType.DOMAIN_NAME.prefix() + domainName).toString();
     }
 
+    private static String stageArn(String region, String apiId, String stageName) {
+        return AwsArnUtils.Arn.of("apigateway", region, "", ApiGatewayResourceType.REST_API.prefix() + apiId
+                + ApiGatewayResourceType.STAGE.prefix() + stageName).toString();
+    }
 
     public CustomDomain createDomainName(String region, Map<String, Object> request) {
         String domainName = (String) request.get("domainName");
@@ -4354,6 +4468,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                             domainNameArn(region, domain.getDomainName())));
                 }
             });
+        }
+        for (String key : stageStore.keys()) {
+            String[] location = key.split("::", 3);
+            stageStore.get(key).map(Stage::getClientCertificateId).filter(AwsArnUtils::isArn)
+                    .ifPresent(certificateArn -> references.add(new CertificateReference(certificateArn,
+                            stageArn(location[0], location[1], location[2]))));
         }
         return references;
     }
@@ -6185,11 +6305,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
     }
 
     /**
-     * The tags API Gateway holds on the caller's REST API, stage, custom domain name, API key, usage plan or VPC link
-     * the ARN names, in the ARN's Region, the ones its tag operations read; none for an ARN of another account, of no
-     * such resource, or naming nothing this service holds. The kind is the first segment of the ARN's resource path, as
-     * its format names it. Read in place from each store, no legacy entry moved, under the monitor the REST API's and
-     * the stage's tag writes hold; the other kinds' writes replace their maps rather than change them.
+     * The tags API Gateway holds on the caller's REST API, stage, custom domain name, API key, usage plan, client
+     * certificate or VPC link the ARN names, in the ARN's Region, the ones its tag operations read; none for an ARN of
+     * another account, of no such resource, or naming nothing this service holds. The kind is the first segment of the
+     * ARN's resource path, as its format names it. Read in place from each store, no legacy entry moved, under the
+     * monitor the REST API's and the stage's tag writes hold; the other kinds' writes replace their maps rather than
+     * change them.
      */
     public synchronized Map<String, String> storedTags(String arn) {
         String account = regionResolver.getAccountId();
@@ -6220,6 +6341,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, AccountP
                     usagePlanKey(region, id)).map(UsagePlan::getTags);
             case VPC_LINK -> AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
                     .map(VpcLink::getTags);
+            case CLIENT_CERTIFICATE -> Optional.of(clientCertificates.storedTags(account, region, id));
             case null, default -> Optional.empty();
         };
     }

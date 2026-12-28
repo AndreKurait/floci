@@ -381,7 +381,7 @@ class CfnOwnRecordDeleteTest {
             }
             return stage(call.getArgument(2));
         });
-        when(stages.createStage(anyString(), anyString(), any())).thenAnswer(call -> {
+        when(stages.createStage(anyString(), anyString(), any(), any())).thenAnswer(call -> {
             String name = (String) call.<Map<String, Object>>getArgument(2).get("stageName");
             make(call.getArgument(1) + "/" + name);
             return stage(name);

@@ -58,9 +58,10 @@ class ApiGatewayServiceAccountPurgeTest {
         doAnswer(call -> account.get()).when(resolver).getAccountId();
         InMemoryStorageFactory factory = new InMemoryStorageFactory(DEFAULT, contexts);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        ManualClock clock = new ManualClock(Instant.parse("2026-11-06T10:00:00Z"));
         return new ApiGatewayService(factory, config, mock(TlsCertificateManager.class), resolver,
                 new ApiGatewayV2Service(factory, config, resolver),
-                new ManualClock(Instant.parse("2026-11-06T10:00:00Z")));
+                new ApiGatewayClientCertificateService(factory, null, clock), clock);
     }
 
     /** The account's plan, key and API in the Region, with the plan's only call used and one response cached. */

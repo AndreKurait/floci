@@ -10,6 +10,7 @@ public enum ApiGatewayResourceType implements ArnResourcePrefix {
     AUTHORIZER("authorizers"),
     ROUTE("routes"),
     API_KEY("apikeys"),
+    CLIENT_CERTIFICATE("clientcertificates"),
     USAGE_PLAN("usageplans"),
     DOMAIN_NAME("domainnames"),
     VPC_LINK("vpclinks"),

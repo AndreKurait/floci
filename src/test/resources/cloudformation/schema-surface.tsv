@@ -23,6 +23,7 @@ AWS::ApiGateway::Account	Id	CloudWatchRoleArn	iam:PassRole
 AWS::ApiGateway::ApiKey	APIKeyId	CustomerId,Description,Enabled,GenerateDistinctId,Name,StageKeys,Tags,Value
 AWS::ApiGateway::Authorizer	AuthorizerId	AuthType,AuthorizerCredentials,AuthorizerResultTtlInSeconds,AuthorizerUri,IdentitySource,IdentityValidationExpression,JwtConfiguration,Name,ProviderARNs,RestApiId,Type	iam:PassRole
 AWS::ApiGateway::BasePathMapping		BasePath,DomainName,RestApiId,Stage
+AWS::ApiGateway::ClientCertificate	ClientCertificateId	Description,Tags
 AWS::ApiGateway::Deployment	DeploymentId	DeploymentCanarySettings,Description,RestApiId,StageDescription,StageName
 AWS::ApiGateway::DocumentationPart	DocumentationPartId	Location,Properties,RestApiId
 AWS::ApiGateway::DocumentationVersion		Description,DocumentationVersion,RestApiId

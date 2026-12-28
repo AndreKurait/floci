@@ -243,14 +243,14 @@ ASSUMES = "sts:AssumeRole"
 # What the name of an action starts with that does each operation to the thing the rest of the name is.
 VERBS = {
     CREATE: ("Create", "Register", "Request", "Run", "Start", "Put", "Allocate", "Associate", "Attach", "Import",
-             "Publish", "Authorize", "Add", "Set", "Enable", "Issue", "Subscribe"),
+             "Publish", "Authorize", "Add", "Set", "Enable", "Issue", "Subscribe", "Generate"),
     UPDATE: ("Update", "Modify", "Put", "Set", "Replace", "Reimport"),
     DELETE: ("Delete", "Deregister", "Terminate", "Release", "Disassociate", "Detach", "Remove", "Revoke", "Disable",
              "Unsubscribe"),
 }
 # Those that make the thing, or end it, where a type's actions do more to it (`StartInstances` beside `RunInstances`).
 MAKERS = {
-    CREATE: ("Create", "Import", "Run", "Register", "Allocate", "Issue", "Request"),
+    CREATE: ("Create", "Import", "Run", "Register", "Allocate", "Issue", "Request", "Generate"),
     DELETE: ("Delete", "Terminate", "Release", "Deregister", "Remove"),
 }
 # What the name of an action starts with, or has after the type, that makes the thing out of another one instead.

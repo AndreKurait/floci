@@ -444,6 +444,12 @@ def test_of_several_a_create_or_a_delete_needs_the_one_named_after_the_type():
     assert actions(needed) == {"create": ["test:CreateThing"], "delete": ["test:DeleteThing"]}
 
 
+def test_a_create_of_what_the_service_generates_is_its_request():
+    needed, _ = needs({"create": ["test:GenerateThing", "test:PutThingSettings"]})
+
+    assert needed["create"] == [{"action": "test:GenerateThing", "call": "test:GenerateThing"}]
+
+
 def test_an_update_that_may_be_made_as_another_role_is_not_asked_for():
     needed, unasked = needs({"create": ["test:CreateThing", "sts:AssumeRole"],
                              "update": ["test:ModifyThing", "sts:AssumeRole"]})

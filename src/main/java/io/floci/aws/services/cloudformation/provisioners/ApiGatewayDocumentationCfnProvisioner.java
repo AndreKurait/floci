@@ -48,7 +48,7 @@ public class ApiGatewayDocumentationCfnProvisioner extends InPlaceCfnLifecycle {
         JsonNode values = values(r, props, ctx);
         switch (r.getResourceType()) {
             case PART -> part(r, values, creates, ctx);
-            case VERSION -> version(r, values, creates, ctx);
+            case VERSION -> version(r, props, values, creates, ctx);
             default -> throw new IllegalStateException("Unhandled type: " + r.getResourceType());
         }
         settle(r, Map.of(), digest);
@@ -71,7 +71,7 @@ public class ApiGatewayDocumentationCfnProvisioner extends InPlaceCfnLifecycle {
         r.getAttributes().put("DocumentationPartId", r.getPhysicalId());
     }
 
-    private void version(StackResource r, JsonNode values, boolean creates, ProvisionContext ctx) {
+    private void version(StackResource r, JsonNode props, JsonNode values, boolean creates, ProvisionContext ctx) {
         String region = ctx.region();
         String api = text(values, "RestApiId");
         String version = text(values, "DocumentationVersion");
@@ -83,14 +83,16 @@ public class ApiGatewayDocumentationCfnProvisioner extends InPlaceCfnLifecycle {
             create(VERSION, version, "ConflictException",
                     () -> apiGateway.createDocumentationVersion(region, api, request));
             r.setPhysicalId(version + "|" + api);
-        } else if (description != null) {
+        } else if (description != null || ctx.changes(VERSION, props).dropped().contains("Description")) {
             change(r, null, Map.of(), ctx, () -> apiGateway.updateDocumentationVersion(region, api, version,
                     replacing("/description", description)));
         }
     }
 
     private static List<Map<String, String>> replacing(String path, String value) {
-        return List.of(Map.of("op", "replace", "path", path, "value", value));
+        Map<String, String> patch = new HashMap<>(Map.of("op", "replace", "path", path));
+        patch.put("value", value);
+        return List.of(patch);
     }
 
     @Override

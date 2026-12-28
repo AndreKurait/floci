@@ -288,6 +288,30 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"ClientCertificateId", "DocumentationVersion"})
+    void aReferenceApiGatewayRefusesFailsTheDeploymentAndLeavesNone(String reference) {
+        String stack = "apigw-cfn-stage-refused-reference-" + Long.toString(System.nanoTime(), 36);
+        CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        try {
+            String apiId = outsideApi("stage-refused-reference")[0];
+            int deployments = deploymentCount(apiId);
+            CfnStackWaits.createStack(cf, stack, """
+                    {"Resources":{"D":{"Type":"AWS::ApiGateway::Deployment","Properties":{"RestApiId":"%s",
+                      "StageName":"inline","StageDescription":{"%s":"none"}}}}}
+                    """.formatted(apiId, reference), "ROLLBACK_COMPLETE");
+
+            assertEquals(deployments, deploymentCount(apiId));
+            given().when().get("/restapis/" + apiId + "/stages/inline").then().statusCode(404);
+        } finally {
+            try {
+                CfnStackWaits.deleteStack(cf, stack);
+            } finally {
+                cf.close();
+            }
+        }
+    }
+
     private static int deploymentCount(String apiId) {
         return given().when().get("/restapis/" + apiId + "/deployments").then().statusCode(200)
                 .extract().path("item.size()");
@@ -354,14 +378,14 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
     @Test
     void stackVariablesCacheCanaryCertificateAndTagsAreCreatedUpdatedDroppedAndRolledBackThroughTheSdk() {
         String stack = "stage-settings";
-        String settings = """
+        String declared = """
                 "Variables":{"a":"1","b":"2"},"CacheClusterEnabled":true,"CacheClusterSize":"0.5",
                 "ClientCertificateId":"cert-1",
                 "CanarySetting":{"PercentTraffic":10,"DeploymentId":{"Ref":"D2"},"UseStageCache":false,
                                  "StageVariableOverrides":{"a":"x"}},
                 "Tags":[{"Key":"env","Value":"dev"},{"Key":"team","Value":"x"}]
                 """;
-        String updated = """
+        String declaredLater = """
                 "Variables":{"a":"1b","c":"3"},"CacheClusterEnabled":true,"CacheClusterSize":"1.6",
                 "ClientCertificateId":"cert-1",
                 "CanarySetting":{"PercentTraffic":25,"DeploymentId":{"Ref":"D2"}},
@@ -370,6 +394,9 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
         try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
              ApiGatewayClient api = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
                      Apache5HttpClient.builder())) {
+            String certificate = api.generateClientCertificate(r -> r.description("stage")).clientCertificateId();
+            String settings = declared.replace("cert-1", certificate);
+            String updated = declaredLater.replace("cert-1", certificate);
             CfnStackWaits.createStack(cf, stack, inStack("D1", settings, ""), "CREATE_COMPLETE");
             try {
                 String apiId = physicalId(cf, stack, "Api");
@@ -378,7 +405,7 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
                 assertEquals(Map.of("a", "1", "b", "2"), created.variables());
                 assertTrue(created.cacheClusterEnabled());
                 assertEquals("0.5", created.cacheClusterSize());
-                assertEquals("cert-1", created.clientCertificateId());
+                assertEquals(certificate, created.clientCertificateId());
                 assertEquals(CanarySettings.builder().percentTraffic(10.0).deploymentId(d2).useStageCache(false)
                         .stageVariableOverrides(Map.of("a", "x")).build(), created.canarySettings());
                 assertEquals(Map.of("env", "dev", "team", "x"), StackTags.others(created.tags()));
@@ -411,10 +438,11 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
                 // Properties no AWS page says a drop clears stay as they were.
                 assertTrue(dropped.cacheClusterEnabled());
                 assertEquals("1.6", dropped.cacheClusterSize());
-                assertEquals("cert-1", dropped.clientCertificateId());
                 assertEquals(changed.canarySettings(), dropped.canarySettings());
+                assertNull(dropped.clientCertificateId());
             } finally {
                 CfnStackWaits.deleteStack(cf, stack);
+                api.deleteClientCertificate(r -> r.clientCertificateId(certificate));
             }
         }
     }
@@ -436,6 +464,11 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
 
                 CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"DocumentationVersion\":\"v9\"", ""),
                         "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals("v1", stage(api, apiId).documentationVersion());
+
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"ClientCertificateId\":\"absent\"", ""),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertNull(stage(api, apiId).clientCertificateId());
                 assertEquals("v1", stage(api, apiId).documentationVersion());
 
                 CfnStackWaits.updateStack(cf, stack,

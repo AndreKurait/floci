@@ -25,6 +25,7 @@
     "AWS::AmplifyUIBuilder::Component": "AWS::AmplifyUIBuilder::Component",
     "AWS::AmplifyUIBuilder::Form": "AWS::AmplifyUIBuilder::Form",
     "AWS::AmplifyUIBuilder::Theme": "AWS::AmplifyUIBuilder::Theme",
+    "AWS::ApiGateway::ClientCertificate": "AWS::ApiGateway::ClientCertificate",
     "AWS::ApiGateway::DocumentationPart": "AWS::ApiGateway::DocumentationPart",
     "AWS::ApiGateway::DocumentationVersion": "AWS::ApiGateway::DocumentationVersion",
     "AWS::ApiGateway::VpcLink": "AWS::ApiGateway::VpcLink",
@@ -3675,6 +3676,30 @@
         "Key": "String",
         "Value": "AWS::AmplifyUIBuilder::Theme/ThemeValue"
       }
+    },
+    "AWS::ApiGateway::ClientCertificate": {
+      "type": "structure",
+      "members": {
+        "ClientCertificateId": "String",
+        "Description": "String",
+        "Tags": "AWS::ApiGateway::ClientCertificate.Tags"
+      }
+    },
+    "AWS::ApiGateway::ClientCertificate.Tags": {
+      "type": "list",
+      "member": "AWS::ApiGateway::ClientCertificate/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ApiGateway::ClientCertificate/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
     },
     "AWS::ApiGateway::DocumentationPart": {
       "type": "structure",
