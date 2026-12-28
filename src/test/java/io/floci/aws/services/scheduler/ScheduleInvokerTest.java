@@ -1908,7 +1908,7 @@ class ScheduleInvokerTest {
         invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
         ArgumentCaptor<List<Map<String, Object>>> entries = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(entries.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(entries.capture(), eq("us-east-1"), isNull());
         assertEquals("d 2026-04-21T09:17:54Z", entries.getValue().getFirst().get("DetailType"));
         assertEquals("s.1", entries.getValue().getFirst().get("Source"));
     }
