@@ -642,6 +642,36 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertEquals("", CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
     }
 
+    /** These types keep no record of an update, so the stack says what is left until the next one goes through. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | ec2:ModifyVpcAttribute | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | codeartifact:PutDomainPermissionsPolicy | codeartifact /v1/tags?resourceArn=PHYSICAL {}
+            """)
+    void theStackSaysWhatASkippedUndoLeftWhereTheTypeKeepsNoRecord(
+            String type, String properties, String left, String undo, String more, String refused, String read) {
+        String before = named(properties);
+        skipTheUndo(type, before, left, undo);
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+        assertThat(read(request), containsString("red"));
+        String next = resource(type, before + ", " + named(more));
+        Map<String, String> mayNotWrite = caller(ALL, statement("Deny", refused, "*"));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            deploy("UpdateStack", mayNotWrite, next, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(read(request), containsString("red"));
+            assertEquals("The following resource(s) are still as an earlier update left them: [Resource]. "
+                    + "Only an update of Resource can undo it.",
+                    CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
+        }
+
+        deploy("UpdateStack", root, next, "UPDATE_COMPLETE");
+        deploy("UpdateStack", root, resource(type, before + ", \"Tags\": [{\"Key\": \"aws:team\", \"Value\": \"a\"}]"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("", CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
+    }
+
     /** What the skipped undo would have taken away is for the user to look after, and no reason to fail the update. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """

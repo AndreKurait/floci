@@ -3996,10 +3996,12 @@ with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can 
   rollback makes up for the skipped one where the caller may make those requests, with the values from before that
   one, also over what was changed outside the stack since. Otherwise the resource stays as it is, and the stack's
   `StackStatusReason` says `The following resource(s) are still as an earlier update left them: [<LogicalId>].` with
-  what kept the rollback from it. If that update does write the resource, its rollback undoes that update alone. Where
-  it undoes the skipped one with it, as for a state machine that one replaced, it takes the permissions of both. A log
-  filter of which a skipped rollback may have left a second one, under the name the failed update gave or took away,
-  takes no other update until that one is deleted.
+  what kept the rollback from it. For a type whose provisioner undoes a failed update itself and keeps no record of it,
+  as `AWS::EC2::VPC`, that is `Only an update of <LogicalId> can undo it.`, after every update that fails at the resource
+  until one goes through. If that update does write the resource, its rollback undoes that update alone. Where it undoes
+  the skipped one with it, as for a state machine that one replaced, it takes the permissions of both. A log filter of
+  which a skipped rollback may have left a second one, under the name the failed update gave or took away, takes no
+  other update until that one is deleted.
 
 A replacement that the rollback cannot delete does not fail it: the original is the resource again, the stack ends in
 `UPDATE_ROLLBACK_COMPLETE`, and a `DELETE_FAILED` event names the replacement and the reason. It is deleted by the next

@@ -7287,6 +7287,12 @@ public class CloudFormationService implements ResourceProvider {
                 return false;
             }
         }
+        if (!undoneEarlier && SKIPPED_RESOURCE_REASON.equals(previous.getStatusReason())
+                && (CfnRollback.WROTE_NOTHING.equals(restored)
+                        || restored != null && !dispatcher.keepsUndo(resource))) {
+            // Its type keeps no record of the update that was skipped, so all the stack can do is say what is left.
+            resource.getAttributes().putIfAbsent(CfnRollback.EARLIER_UNDO_FAILURE_ATTR, onlyAnUpdateUndoes(resource));
+        }
         if (restoredByPreviousProperties || undoneEarlier) {
             CfnStackTags.remember(resource, CfnStackTags.given(previous));
         } else {
@@ -7324,7 +7330,7 @@ public class CloudFormationService implements ResourceProvider {
                 return true;
             }
             if (dispatcher.requiresUpdateRecovery(resource)) {
-                failure = "Only an update of " + resource.getLogicalId() + " can undo it.";
+                failure = onlyAnUpdateUndoes(resource);
             }
         } catch (RuntimeException e) {
             failure = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
@@ -7334,6 +7340,10 @@ public class CloudFormationService implements ResourceProvider {
             resource.getAttributes().put(CfnRollback.EARLIER_UNDO_FAILURE_ATTR, failure);
         }
         return false;
+    }
+
+    private static String onlyAnUpdateUndoes(StackResource resource) {
+        return "Only an update of " + resource.getLogicalId() + " can undo it.";
     }
 
     /** {@code reason}, with which resources are still as an earlier update left them, and why. */
