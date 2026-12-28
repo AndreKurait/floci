@@ -1433,7 +1433,7 @@ create and update, the last two also on an entry of `GlobalSecondaryIndexes`. Wh
 back to the [Standard class](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.TableClasses.html),
 the maximum is
 [removed with the value -1](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_OnDemandThroughput.html),
-which `DescribeTable` then shows, and Contributor Insights is disabled. A setting no template declared stays as it is,
+so that `DescribeTable` shows none, and Contributor Insights is disabled. A setting no template declared stays as it is,
 and a failed update puts the earlier settings back. An update that drops only `Mode` keeps the mode. With the DynamoDB
 Local backend none of them is applied. A `GlobalTable` has them too, see
 [Settings of a DynamoDB global table](#settings-of-a-dynamodb-global-table).

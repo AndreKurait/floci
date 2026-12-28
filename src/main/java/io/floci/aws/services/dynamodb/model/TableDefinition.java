@@ -406,10 +406,15 @@ public class TableDefinition {
     public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
-    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }
+    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = onDemandMaximum(v); }
 
     public Integer getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
-    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = v; }
+    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = onDemandMaximum(v); }
+
+    /** A maximum as it is kept: the -1 that takes one away leaves none. */
+    static Integer onDemandMaximum(Integer requested) {
+        return requested != null && requested == -1 ? null : requested;
+    }
 
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }

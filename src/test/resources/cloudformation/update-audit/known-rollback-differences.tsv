@@ -54,8 +54,6 @@ Secret	both	secretsmanager-secrets	the version the update made stays as the prev
 SecretsManagerSecretTargetAttachment	both	secretsmanager-secrets	the version of the update stays
 SecurityHubConfigurationPolicy	ab	securityhub-state	a description written out as null
 Stream	both	kinesis-streams	the shards that were split or merged stay until their records expire
-TableProtected	ab	dynamodb-tables.contributorInsights	written out as the default a resource has that never named it
-TableProtected	ab	dynamodb-tables.onDemandMaxReadRequestUnits	written out as the default a resource has that never named it
-TableProtected	ab	dynamodb-tables.onDemandMaxWriteRequestUnits	written out as the default a resource has that never named it
+TableProtected	ab	dynamodb-tables.contributorInsights	the time of the last change of the status stays
 TableProtected	ab	dynamodb-tables.tableClass	written out as the default a resource has that never named it
 TopicPolicy	both	sns-topics.Attributes.Policy	the topic's default policy, written out

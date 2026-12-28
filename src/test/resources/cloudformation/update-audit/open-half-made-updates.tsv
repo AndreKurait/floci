@@ -1,5 +1,3 @@
 AWS::Batch::ComputeEnvironment	batch-compute-environments.unmanagedvCpus = 4	continued rollback	the value of the update stays where the template had none
-AWS::DynamoDB::Table	dynamodb-tables.contributorInsights	rollback, continued rollback, next operation	the time of the last change stays where there never were contributor insights
-AWS::DynamoDB::Table	dynamodb-tables.onDemandMax	rollback, continued rollback, next operation	the undo writes -1 where there was no maximum
 AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguration	rollback, continued rollback, next operation	the setting of the update stays where the default was
 AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	rollback, continued rollback, next operation	the value of the update stays where the template had none

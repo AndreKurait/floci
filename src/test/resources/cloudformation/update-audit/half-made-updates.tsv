@@ -8,6 +8,7 @@ AWS::CodePipeline::Pipeline	codepipeline-pipelines.declaration.version	each upda
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.transitions.Gate.lastChanged	a transition that is enabled again says when and by whom, https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_TransitionState.html
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.version	each update counts, the one that puts the pipeline back, too, https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_UpdatePipeline.html
 AWS::DynamoDB::GlobalTable	dynamodb-tables.ttl	the attribute and the time of a time to live that is off again
+AWS::DynamoDB::Table	dynamodb-tables.contributorInsights	the time of the last change of the status stays, https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_DescribeContributorInsights.html
 AWS::DynamoDB::Table	dynamodb-tables.stream	the ARN and the time of a stream that is off again, https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html
 AWS::DynamoDB::Table	dynamodb-tables.tableClass	written out as the default a resource has that never named it
 AWS::DynamoDB::Table	dynamodb-tables.ttl	the attribute and the time of a time to live that is off again
