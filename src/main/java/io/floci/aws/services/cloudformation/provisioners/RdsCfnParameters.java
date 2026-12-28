@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The {@code Parameters} of a {@code DBParameterGroup} or {@code DBClusterParameterGroup}. An update resets the ones
@@ -115,35 +116,62 @@ final class RdsCfnParameters {
         return values(resolved);
     }
 
+    /** The parameters an update of a kept group sets, and those it resets. */
+    record Change(Map<String, String> set, List<String> reset) {
+    }
+
     /**
-     * Moves a kept group from what the previous template declared to {@code template}, null for one without
-     * {@code Parameters}. As the AWS handlers do, a DB parameter group then keeps them all, and gets back a declared
-     * value that was changed outside the stack with every update; a DB cluster parameter group does so only when the
-     * template's parameters change, and keeps a dropped one whose value was changed outside the stack.
+     * What takes a group that holds {@code held} from the parameters of the previous template, {@code before}, to
+     * {@code template}, null for one without {@code Parameters}. As the AWS handlers do, a DB parameter group then
+     * keeps them all, and gets back a declared value that was changed outside the stack with every update; a DB cluster
+     * parameter group does so only when the template's parameters change, and keeps a dropped one whose value was
+     * changed outside the stack.
      */
-    static void update(StackResource r, Group group, String name, String region, Map<String, String> before,
-                       Map<String, String> template) {
-        boolean cluster = r.getResourceType().endsWith("::DBClusterParameterGroup");
-        Map<String, String> held = group.parameters();
+    static Change change(String resourceType, Map<String, String> held, Map<String, String> before,
+                         Map<String, String> template) {
+        boolean cluster = isCluster(resourceType);
         Map<String, String> declared = template == null ? Map.of() : template;
-        Map<String, String> changed = new LinkedHashMap<>();
-        List<String> dropped = new ArrayList<>();
-        if (!cluster || !declared.equals(before)) {
-            changed.putAll(declared);
-            changed.entrySet().removeAll(held.entrySet());
-            before.forEach((parameter, value) -> {
-                boolean keeps = cluster ? !value.equals(held.get(parameter)) : template == null;
-                if (!declared.containsKey(parameter) && !keeps) {
-                    dropped.add(parameter);
-                }
-            });
+        if (cluster && declared.equals(before)) {
+            return new Change(Map.of(), List.of());
         }
+        Map<String, String> set = new LinkedHashMap<>(declared);
+        set.entrySet().removeAll(held.entrySet());
+        List<String> reset = before.keySet().stream()
+                .filter(parameter -> !declared.containsKey(parameter) && held.containsKey(parameter))
+                .filter(parameter -> cluster ? before.get(parameter).equals(held.get(parameter)) : template != null)
+                .toList();
+        return new Change(set, reset);
+    }
+
+    /**
+     * Requires the request that sets the parameters of {@code change}, before anything is written, and has the rollback
+     * ask for what puts them back: the templates do not tell of one that was changed outside the stack.
+     */
+    static void requireSet(StackResource r, ProvisionContext ctx, Group group, String name, Change change) {
+        if (change.set().isEmpty()) {
+            return;
+        }
+        String kind = isCluster(r.getResourceType()) ? "DBClusterParameterGroup" : "DBParameterGroup";
+        ObjectNode request = MAPPER.createObjectNode().put(kind + "Name", name);
+        ctx.requireUpdateCall(r, "rds:Modify" + kind, request);
+        Set<String> held = group.parameters().keySet();
+        if (change.set().keySet().stream().anyMatch(held::contains)) {
+            ctx.undoneBy(r, "rds:Modify" + kind, request);
+        }
+        if (!held.containsAll(change.set().keySet())) {
+            ctx.undoneBy(r, "rds:Reset" + kind, request);
+        }
+    }
+
+    /** Makes {@code change} to a kept group. */
+    static void update(StackResource r, Group group, String name, String region, Change change) {
+        Map<String, String> held = group.parameters();
         ObjectNode undo = MAPPER.createObjectNode().put("name", name).put("region", region);
         ObjectNode restore = undo.putObject("restore");
         ObjectNode methods = undo.putObject("applyMethods");
         ArrayNode absent = undo.putArray("absent");
-        List<String> touched = new ArrayList<>(changed.keySet());
-        touched.addAll(dropped);
+        List<String> touched = new ArrayList<>(change.set().keySet());
+        touched.addAll(change.reset());
         for (String parameter : touched) {
             if (held.containsKey(parameter)) {
                 restore.put(parameter, held.get(parameter));
@@ -153,11 +181,11 @@ final class RdsCfnParameters {
             }
         }
         r.getAttributes().put(UNDO_ATTR, undo.toString());
-        if (!dropped.isEmpty()) {
-            group.reset(dropped);
+        if (!change.reset().isEmpty()) {
+            group.reset(change.reset());
         }
-        if (!changed.isEmpty()) {
-            group.modify(changed, null);
+        if (!change.set().isEmpty()) {
+            group.modify(change.set(), null);
         }
     }
 
@@ -203,6 +231,10 @@ final class RdsCfnParameters {
         ArrayNode absent = undo.putArray("absent");
         Ec2Tags.touchedKeys(snapshot).stream().filter(parameter -> !held.containsKey(parameter)).forEach(absent::add);
         return undo;
+    }
+
+    private static boolean isCluster(String resourceType) {
+        return resourceType.endsWith("::DBClusterParameterGroup");
     }
 
     static Map<String, String> texts(JsonNode object) {

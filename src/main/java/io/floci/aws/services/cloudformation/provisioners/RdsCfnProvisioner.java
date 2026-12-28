@@ -1047,8 +1047,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String family = resolveOptional(props, "Family", engine);
         String description = firstNonBlank(resolveOptional(props, "Description", engine),
                 "Managed by CloudFormation");
-        Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
         RdsCfnParameters.dropUndo(r);
+        Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
 
         // DBParameterGroupName, Family and Description are all immutable on real AWS (any change
         // replaces the resource), so a same-named group already on file gets its tags and parameters, not a re-create.
@@ -1093,8 +1093,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String family = resolveOptional(props, "Family", engine);
         String description = firstNonBlank(resolveOptional(props, "Description", engine),
                 "Managed by CloudFormation");
-        Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
         RdsCfnParameters.dropUndo(r);
+        Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
 
         // Same immutability rationale as provisionDbParameterGroup above.
         DbClusterParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
@@ -1125,9 +1125,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void updateGroup(StackResource r, JsonNode props, Map<String, String> parameters, ProvisionContext ctx,
                              String name, String region, String arn, Map<String, String> attributesBefore) {
         Map<String, String> declared = declaredTags(props, ctx.engine());
+        Map<String, String> before = ctx.priorProperties() == null ? Map.of()
+                : RdsCfnParameters.declared(ctx.priorProperties().get("Parameters"), ctx.priorEngine());
+        RdsCfnParameters.Group group = RdsCfnParameters.group(rdsService, r.getResourceType(), name, region);
+        RdsCfnParameters.Change change =
+                RdsCfnParameters.change(r.getResourceType(), group.parameters(), before, parameters);
+        RdsCfnParameters.requireSet(r, ctx, group, name, change);
         TagUndo undo = retag(r, ctx, attributesBefore, arn, declared);
         try {
-            updateParameters(r, parameters, ctx, name, region);
+            RdsCfnParameters.update(r, group, name, region, change);
         } catch (RuntimeException failure) {
             // The engine does not roll back the resource that failed, unless some of its undo is left to it here.
             recordTagUndo(r, undo);
@@ -1143,14 +1149,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             throw failure;
         }
         recordTags(r, ctx, attributesBefore, declared, undo);
-    }
-
-    private void updateParameters(StackResource r, Map<String, String> parameters, ProvisionContext ctx, String name,
-                                  String region) {
-        Map<String, String> before = ctx.priorProperties() == null ? Map.of()
-                : RdsCfnParameters.declared(ctx.priorProperties().get("Parameters"), ctx.priorEngine());
-        RdsCfnParameters.update(r, RdsCfnParameters.group(rdsService, r.getResourceType(), name, region),
-                name, region, before, parameters);
     }
 
     /** Sets a new group's parameters; the group goes again when RDS refuses them, as no later step names it. */

@@ -37,7 +37,9 @@ class RdsCfnParametersTest {
         StackResource r = new StackResource();
         r.setResourceType("AWS::RDS::" + kind);
 
-        RdsCfnParameters.update(r, group(held), "g", "us-east-1", FORMER_TEMPLATE, parameters(template));
+        RdsCfnParameters.Change change =
+                RdsCfnParameters.change(r.getResourceType(), held, FORMER_TEMPLATE, parameters(template));
+        RdsCfnParameters.update(r, group(held), "g", "us-east-1", change);
 
         assertEquals(parameters(after), held);
         Map<String, String> before = parameters(holds);
