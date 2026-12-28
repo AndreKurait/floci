@@ -12334,6 +12334,15 @@ def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_pat
         "fetch_a.py"]
     assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
 
+
+def test_every_fetcher_of_a_vendored_source_gives_its_pages():
+    # `--verify` alone calls it, online, so a fetcher without it would stop every later check of the file there.
+    tables = {name: value for name, value in vars(r).items() if name.endswith("_FETCHERS")}
+    assert "PERMISSION_FETCHERS" in tables
+    assert [(name, key) for name, fetchers in tables.items() for key, fetcher in fetchers.items()
+            if not callable(getattr(fetcher, "fetch_all", None))] == []
+
+
 RECORD_STATEMENTS = [
     {"page": "p", "actions": ["fn:Invoke"], "resource": "arn:aws:fn:us-east-1:111122223333:function:Shape:1",
      "calledVia": ["view.amazonaws.com"]},
