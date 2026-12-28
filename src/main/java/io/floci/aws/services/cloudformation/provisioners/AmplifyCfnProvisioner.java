@@ -133,7 +133,10 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(arn);
         r.getAttributes().put(SNAPSHOT, before.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> found(type, arn, () -> {
-            update(type, prior, body);
+            // UpdateWebhook takes no tags. The settings may have been changed outside the stack since.
+            if (!WEBHOOK.equals(type) || !ctx.changesTagsAlone(r)) {
+                update(type, prior, body);
+            }
             if (WEBHOOK.equals(type)) {
                 MovedTags.move(r, tags, ctx, arn, this::tagCalls);
             } else if (!DOMAIN.equals(type)) {
