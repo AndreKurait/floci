@@ -37,6 +37,8 @@ hold. With IAM enforcement on, they are checked on the view they name.
 | `DeleteCostCategoryDefinition` | End a cost category with the last month |
 | `ListCostCategoryDefinitions` | The cost categories in effect now or on a date, with pagination |
 | `ListCostCategoryResourceAssociations` | Always empty; nothing in Floci is associated with a cost category |
+| `ListCostAllocationTags` | List the tag keys of the account's resources with their status |
+| `UpdateCostAllocationTagsStatus` | Activate or deactivate up to 20 tag keys |
 | `CreateAnomalyMonitor` | Store a dimensional or custom monitor with optional resource tags |
 | `GetAnomalyMonitors` | List account-scoped monitors with ARN filters and pagination |
 | `UpdateAnomalyMonitor` | Update a monitor's name |
@@ -133,6 +135,12 @@ a category, and cost and usage reports have no columns for categories.
 
 A stack makes [`AWS::CE::CostCategory`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ce-costcategory.html), whose `Rules` and `SplitChargeRules` are JSON text. Another `Name` replaces the
 category. Everything else changes in place from the start of the month, and a failed update puts it back.
+
+## Cost allocation tags
+
+`ListCostAllocationTags` lists the tag keys the account's resources carry in every Region, and those whose status was
+changed before. A key is `Inactive` until `UpdateCostAllocationTagsStatus` activates it. The status is recorded only:
+`GetTags`, `Tags` filters and `TAG` groups see every tag, activated or not.
 
 ## Cost synthesis model
 

@@ -64,6 +64,7 @@ class MemoryDbCloudFormationIntegrationTest {
             assertThat(output(created, type + "Arn"), containsString(":000000000000:"));
         }
         assertEquals("available", output(created, "Status"));
+        assertTrue(memoryDb.getCluster(name, REGION).isTlsEnabled(), "TLS is on by default");
         assertEquals("6379", output(created, "Port"));
         assertFalse(output(created, "Address").isEmpty());
         assertHas(created, "one");
@@ -223,7 +224,7 @@ class MemoryDbCloudFormationIntegrationTest {
                     "ParameterGroupName": "%1$s", "Family": "%6$s", "Description": "d", "Parameters": {%7$s},
                     "Tags": [{"Key": "Step", "Value": "%2$s"}]}},
                   "Cluster": {"Type": "AWS::MemoryDB::Cluster", "Properties": {"ClusterName": "%1$s",
-                    "Description": "%2$s", "TLSEnabled": true, "SubnetGroupName": {"Ref": "Subnets"},
+                    "Description": "%2$s", "SubnetGroupName": {"Ref": "Subnets"},
                     "ParameterGroupName": {"Ref": "Parameters"}, %8$s,
                     "Tags": [{"Key": "Step", "Value": "%2$s"}]}, "DependsOn": "Acl"}%9$s},
                  "Outputs": {

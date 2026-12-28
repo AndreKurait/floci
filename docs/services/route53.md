@@ -37,13 +37,15 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `GetQueryLoggingConfig` | `GET /2013-04-01/queryloggingconfig/{Id}` |
 | `DeleteQueryLoggingConfig` | `DELETE /2013-04-01/queryloggingconfig/{Id}` |
 | `ListQueryLoggingConfigs` | `GET /2013-04-01/queryloggingconfig`. Filters by `hostedzoneid`; paginates with `maxresults` / `nexttoken`. |
-| `CreateCidrCollection` | `POST /2013-04-01/cidrcollection`. The same name and caller reference return the collection there is. See [IP-based routing](#ip-based-routing). |
-| `ListCidrCollections` | `GET /2013-04-01/cidrcollection`. Paginates with `maxresults` / `nexttoken`, as the two lists below. |
-| `ChangeCidrCollection` | `POST /2013-04-01/cidrcollection/{CidrCollectionId}` |
-| `ListCidrLocations` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}` |
-| `ListCidrBlocks` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}/cidrblocks`. Filters by `location`. |
-| `DeleteCidrCollection` | `DELETE /2013-04-01/cidrcollection/{CidrCollectionId}` |
+| `GetHealthCheckCount` | `GET /2013-04-01/healthcheckcount` |
+| `CreateCidrCollection` | `POST /2013-04-01/cidrcollection`. A repeated name and `CallerReference` answers with the existing collection. See [IP-based routing](#ip-based-routing). |
+| `ChangeCidrCollection` | `POST /2013-04-01/cidrcollection/{CidrCollectionId}`. Makes up to 100 changes or none, against `CollectionVersion` when given. |
+| `DeleteCidrCollection` | `DELETE /2013-04-01/cidrcollection/{CidrCollectionId}`. Refuses a collection that holds a location or that a record set names. |
+| `ListCidrCollections` | `GET /2013-04-01/cidrcollection`. Paginates with `maxresults` / `nexttoken`. |
+| `ListCidrLocations` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}`. Paginates with `maxresults` / `nexttoken`. |
+| `ListCidrBlocks` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}/cidrblocks`. Filters by `location`; paginates with `maxresults` / `nexttoken`. |
 | `ListTagsForResource` | `GET /2013-04-01/tags/{ResourceType}/{ResourceId}` |
+| `ListTagsForResources` | `POST /2013-04-01/tags/{ResourceType}` |
 | `ChangeTagsForResource` | `POST /2013-04-01/tags/{ResourceType}/{ResourceId}` |
 | `GetAccountLimit` | `GET /2013-04-01/accountlimit/{Type}` |
 | `GetHealthCheckStatus` | `GET /2013-04-01/healthcheck/{HealthCheckId}/status` |
@@ -69,6 +71,8 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 - Hosted zone IDs are returned with the `/hostedzone/` prefix in XML responses (e.g. `/hostedzone/Z1PA6795UKMFR9`). The AWS SDK strips this prefix client-side.
 - Health check IDs are plain UUIDs without a prefix.
 - `CreateHealthCheck` with a `CallerReference` already in use returns that health check when the settings match, so an SDK retry succeeds, and fails with `HealthCheckAlreadyExists` when they differ. A deleted health check's reference can be reused at once; AWS keeps refusing it for some days.
+- A CIDR collection takes IPv4 blocks from /1 to /24 and IPv6 blocks from /1 to /48 without host bits. A block belongs to one location, and a location exists while it holds a block. An account has at most 5 collections, each with at most 1000 blocks.
+- A record set with a `CidrRoutingConfig` must name a `SetIdentifier`, an existing collection and one of its locations, or `*` for the default location. Record sets of the same name and type are either all routed by CIDR, through the same collection, or none is, and a private hosted zone takes none. A change batch is checked against what it leaves, so one batch can take the records of a name to another collection. See [IP-based routing](#ip-based-routing) for the answers.
 - Tags are supported for both `hostedzone` and `healthcheck` resource types.
 - Query logging configurations are stored and returned, and are deleted with their hosted zone. Floci does not deliver query logs, and does not require the log group to be in `us-east-1`.
 - A hosted zone is private when `CreateHostedZone` carries a `<VPC>` element; `HostedZoneConfig.PrivateZone` is response-only.
@@ -200,14 +204,10 @@ of its locations
 the embedded DNS server, and `TestDNSAnswer`, get the record of the location with the longest CIDR block around the
 client, or else the record of the default location `*`. Without a default record the answer is NOERROR without data.
 
-- A block belongs to one location: IPv4 blocks have 1 to 24 bits, IPv6 blocks 1 to 48. `ChangeCidrCollection` makes all
-  of its changes or none, what it takes away first, and counts the version up by one. With another `CollectionVersion`
-  than the collection has it answers `CidrCollectionVersionMismatchException`.
-- An account has at most 5 collections, each with at most 1000 blocks.
+- `ChangeCidrCollection` makes all of its changes or none, what it takes away first, and counts the version up by one.
+  With another `CollectionVersion` than the collection has it answers `CidrCollectionVersionMismatchException`.
 - `DeleteCidrCollection` refuses a collection that has blocks or that a record names, with
   `CidrCollectionInUseException`.
-- `ChangeResourceRecordSets` refuses, with `InvalidChangeBatch`, IP-based records in a private hosted zone and records
-  of one name and type that name different collections. It does not check that the collection or the location exists.
 - A group with a health check, with an alias that evaluates its target's health, or with records of another routing
   policy is REFUSED.
 

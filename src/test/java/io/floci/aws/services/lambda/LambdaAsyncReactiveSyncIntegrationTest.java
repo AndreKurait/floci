@@ -2,14 +2,18 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.ContainerBackedEc2Profile;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -88,10 +92,11 @@ class LambdaAsyncReactiveSyncIntegrationTest {
 
     /**
      * A sync queued before another account updated the function from its own bucket of the same name starts once the
-     * update is made, and leaves the code that account deployed.
+     * update is made, and leaves the code that account deployed, whether or not its bucket is still there.
      */
-    @Test
-    void anUploadQueuedBeforeAnotherAccountsUpdateLeavesTheCodeItDeployed() throws Exception {
+    @ParameterizedTest(name = "bucket removed {0}")
+    @ValueSource(booleans = {false, true})
+    void anUploadQueuedBeforeAnotherAccountsUpdateLeavesTheCodeItDeployed(boolean bucketRemoved) throws Exception {
         byte[] deployed = LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'deployed';");
         String bucket = "async-reactive-sync-shared-name";
         String function = LambdaRestFixtures.createFunction(cleanup, ACCOUNT, "async-reactive-sync-shared-fn");
@@ -107,6 +112,10 @@ class LambdaAsyncReactiveSyncIntegrationTest {
             configuration(function).body("LastUpdateStatus", equalTo("InProgress"));
             RequestScopes.callAs(UPDATER, LambdaRestFixtures.REGION, () -> lambdaService.updateFunctionCode(
                     LambdaRestFixtures.REGION, function, Map.of("S3Bucket", bucket, "S3Key", KEY), null));
+            if (bucketRemoved) {
+                EnforcementFixtures.removeBucket(RestAssured.port, LambdaRestFixtures.authorization(UPDATER, "s3"),
+                        bucket);
+            }
         }
 
         await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).untilAsserted(() ->

@@ -10,11 +10,10 @@ Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duc
 ## Prepared statements
 
 `CreatePreparedStatement`, `GetPreparedStatement`, `UpdatePreparedStatement`,
-`DeletePreparedStatement`, and `BatchGetPreparedStatement` store SQL text and
-optional descriptions within an existing workgroup, including `primary`.
-Names are unique within each workgroup and at most 1000 statements may be stored.
-These operations do not execute SQL, add SQL `PREPARE` or `EXECUTE` support,
-or implement `ListPreparedStatements`.
+`DeletePreparedStatement`, `BatchGetPreparedStatement` and `ListPreparedStatements`
+store and read SQL text and optional descriptions within an existing workgroup,
+including `primary`. Names are unique within each workgroup and at most 1000
+statements may be stored.
 
 Get and batch get return `StatementName`, `WorkGroupName`, `QueryStatement`,
 optional `Description`, and numeric epoch-seconds `LastModifiedTime`. Batch get
@@ -30,6 +29,10 @@ Prepared statements use the existing workgroup storage in memory, persistent,
 hybrid, and WAL modes. Legacy workgroups start with no statements. Reads and
 writes are scoped to the caller's account and region. IAM uses each operation's
 same-named Athena action, the workgroup ARN, and its live `aws:ResourceTag` values.
+SQL needs them beside `athena:StartQueryExecution`: `PREPARE` asks for
+`athena:CreatePreparedStatement`, or `athena:UpdatePreparedStatement` where the
+statement exists, `EXECUTE` for `athena:GetPreparedStatement` and
+`DEALLOCATE PREPARE` for `athena:DeletePreparedStatement`.
 Updates atomically replace the stored statement map; hybrid durability retains
 its normal asynchronous flush behavior.
 
@@ -122,14 +125,15 @@ SQL execution, S3 authorization, result pagination or history retention.
 | `ListNamedQueries` | Lists saved query IDs in a workgroup with pagination |
 | `UpdateNamedQuery` | Updates a saved query's name, SQL text and description |
 | `DeleteNamedQuery` | Deletes a saved query |
-| `CreatePreparedStatement` | Stores SQL text and an optional description in a workgroup |
-| `GetPreparedStatement` | Returns one stored statement and its last modification time |
-| `UpdatePreparedStatement` | Replaces a stored statement's SQL text and optional description |
-| `DeletePreparedStatement` | Deletes one stored statement |
-| `BatchGetPreparedStatement` | Returns up to 256 stored statements and per-name errors for missing entries |
+| `CreatePreparedStatement` | Saves a parameterized statement in a workgroup under a name |
+| `GetPreparedStatement` | Returns a prepared statement's query, workgroup, description and last change |
+| `UpdatePreparedStatement` | Replaces a prepared statement's query and, when given, its description |
+| `DeletePreparedStatement` | Deletes a prepared statement |
+| `BatchGetPreparedStatement` | Returns several prepared statements and an entry for each name not found |
+| `ListPreparedStatements` | Lists a workgroup's prepared statements with pagination |
 | `StartQueryExecution` | Submits a SQL query; executed asynchronously via DuckDB |
 | `GetQueryExecution` | Returns query status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`), and the completion time of a query that has ended |
-| `BatchGetQueryExecution` | Returns up to 50 stored query executions and per-ID errors for absent records |
+| `BatchGetQueryExecution` | Returns up to 50 query executions and an entry for each ID not found |
 | `GetQueryResults` | Returns the result set for a completed query |
 | `ListQueryExecutions` | Returns a list of past query executions |
 | `StopQueryExecution` | Cancels a running query |
@@ -145,6 +149,7 @@ SQL execution, S3 authorization, result pagination or history retention.
 | `TagResource` | Adds tags to a workgroup or data catalog ARN |
 | `UntagResource` | Removes tags from a workgroup or data catalog ARN |
 | `ListDatabases` | - |
+| `GetDatabase` | Returns the name, description and parameters of a Glue database |
 | `ListTableMetadata` | - |
 | `GetTableMetadata` | - |
 | `ListTagsForResource` | Returns the tags on a workgroup or data catalog |
@@ -185,22 +190,38 @@ pages omit it. Tokens are scoped to the action, account, region, and workgroup,
 and remain resumable after a cursor query is deleted. Invalid sizes or tokens
 return `InvalidRequestException`.
 
+`StartQueryExecution` runs the SQL that manages the prepared statements of its workgroup:
+`PREPARE name FROM statement` creates one or replaces the query of the one there,
+`EXECUTE name USING value, ...` runs it, and `DEALLOCATE PREPARE name` deletes it.
+`EXECUTE name` without `USING` takes its values from `ExecutionParameters`. The values
+bind as `ExecutionParameters` do, and a count that does not match fails the query. The
+execution keeps the `EXECUTE` as it was written, with `SubstatementType` `EXECUTE`.
+Naming a statement the query's workgroup does not hold returns `InvalidRequestException`
+before an execution exists. AWS documents neither that answer for `DEALLOCATE PREPARE`
+nor the `StatementType` of `PREPARE` and `DEALLOCATE PREPARE`: Floci answers the first
+as it does for `EXECUTE` and reports the second as `UTILITY`.
+
+`BatchGetQueryExecution` refuses a batch that repeats an ID or finds no execution at all.
+
 `ListDataCatalogs` accepts `MaxResults` from 2 to 50. Floci uses 50 when it is
 omitted, since the API reference does not document a default. The built-in
 `AwsDataCatalog` stays first, followed by registered catalogs in name order.
-`GetDataCatalog` requires `Name`; `ListDatabases`, `ListTableMetadata` and
-`GetTableMetadata` require `CatalogName`. Name `AwsDataCatalog` explicitly to
-read the built-in catalog. Floci reads databases and tables from the account's
-Glue Data Catalog alone, so these three refuse a catalog whose metadata lives
+`GetDataCatalog` requires `Name`; `ListDatabases`, `GetDatabase`,
+`ListTableMetadata` and `GetTableMetadata` require `CatalogName`. Name
+`AwsDataCatalog` explicitly to read the built-in catalog. Floci reads databases and tables from the account's
+Glue Data Catalog alone, so these four refuse a catalog whose metadata lives
 elsewhere, a `LAMBDA`, `HIVE` or `FEDERATED` one or a `GLUE` one registered for
 another account's `catalog-id`, with `MetadataException`, and a catalog that is
 not registered with `InvalidRequestException`.
 A read Glue refuses fails with `MetadataException` and Glue's message, as on
-AWS: `Database <name> not found.` when `ListTableMetadata` names a missing
-database, and `Entity Not Found` when `GetTableMetadata` names a missing
-database or table. `ListTableMetadata` answers an empty list for `default`, the
+AWS: `Database <name> not found.` when `GetDatabase` or `ListTableMetadata`
+names a missing database, and `Entity Not Found` when `GetTableMetadata` names a
+missing database or table. `ListTableMetadata` answers an empty list for `default`, the
 database of a query that names none, while Glue has no database of that name.
-What AWS answers there was not measured.
+`GetDatabase` refuses `default` until then, as it has no database to return.
+What AWS answers for `default` was not measured on either call.
+`GetDatabase` returns the database's `Name`, and its `Description` and
+`Parameters` when Glue holds them.
 Pass the opaque `NextToken` to continue; final pages omit it. Tokens are scoped
 to the action, caller account, and request region and remain resumable after a
 cursor catalog is deleted. Malformed tokens, tokens outside the 1-to-1024
@@ -298,7 +319,7 @@ AWS it isn't sent with what the query engine writes, the rows of a query and the
 
 - The whitespace and semicolons around the statement are dropped: `GetQueryExecution` returns `SELECT 1 ;` and `;SELECT 1` as `SELECT 1`. A comment at either end stays.
 - A query holding more than one statement, meaning anything (a comment included) on both sides of a semicolon, is rejected with an `InvalidRequestException` whose `AthenaErrorCode` is `MALFORMED_QUERY`. A semicolon inside a literal, a quoted identifier (backtick-quoted included) or a comment separates nothing; as on Athena, Hive's backslash escapes are not read here. Where Trino and DuckDB end a nested block comment at different places, a second statement under either reading counts.
-- When the query runs on DuckDB (so not in mock mode, nor for Hive DDL, `CREATE DATABASE` or `VACUUM`), its `ExecutionParameters` are bound to its `?` placeholders in order. Each value is the SQL text of an expression: a string is passed quoted (`'eu'`), a number bare (`10`), and `SELECT ? * 2` with `1 + 1` gives `4`. A value that is not one expression, because it holds a semicolon, a comma outside parentheses or brackets, or ones that don't balance or pair up (`(1]`), or leaves a quote open, is bound as a string of its text with whitespace and comments dropped, as Athena binds it; so is a lone name (`x`, `"x"`), even where a column has it, while `TRUE`, `NULL`, `CURRENT_DATE` and the like stay expressions. A `?` inside a literal, a quoted identifier or a comment is not a placeholder. A query without placeholders runs whatever parameters it is given; otherwise a count that does not match, no parameters at all included, fails the query with `INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1`. `GetQueryExecution` does not return the parameters, and named prepared statements (`PREPARE` / `EXECUTE ... USING`) are not supported.
+- When the query runs on DuckDB (so not in mock mode, nor for Hive DDL, `CREATE DATABASE` or `VACUUM`), its `ExecutionParameters` are bound to its `?` placeholders in order. Each value is the SQL text of an expression: a string is passed quoted (`'eu'`), a number bare (`10`), and `SELECT ? * 2` with `1 + 1` gives `4`. A value that is not one expression, because it holds a semicolon, a comma outside parentheses or brackets, or ones that don't balance or pair up (`(1]`), or leaves a quote open, is bound as a string of its text with whitespace and comments dropped, as Athena binds it; so is a lone name (`x`, `"x"`), even where a column has it, while `TRUE`, `NULL`, `CURRENT_DATE` and the like stay expressions. A `?` inside a literal, a quoted identifier or a comment is not a placeholder. A query without placeholders runs whatever parameters it is given; otherwise a count that does not match, no parameters at all included, fails the query with `INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1`. `GetQueryExecution` does not return the parameters.
 
 ## Trino SQL on DuckDB
 

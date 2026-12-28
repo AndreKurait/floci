@@ -44,8 +44,40 @@ class OperationsCheckedOnEveryResourceTest {
      */
     private static final String DAX_MANAGEMENT = "AWS checks DAX's management actions on * alone";
 
+    /**
+     * Amplify's backend actions list several types each, {@code backend} and {@code environment} for GetBackend, and
+     * the ARN of every one of them takes the app's id alone. Which of them AWS requires is not in the vendored
+     * reference, so no rule chooses one.
+     */
+    private static final String AMPLIFY_BACKEND = "its types all take the app's id, the required ones are not vendored";
+
     private static final Map<String, String> REVIEWED = Map.ofEntries(
             entry("amplify:GetArtifactUrl", "names a test artifact by its id alone, and no job of Floci's has one"),
+            entry("amplifybackend:CreateBackendAPI", AMPLIFY_BACKEND),
+            entry("amplifybackend:CreateBackendAuth", AMPLIFY_BACKEND),
+            entry("amplifybackend:CreateBackendStorage", AMPLIFY_BACKEND),
+            entry("amplifybackend:CreateToken", AMPLIFY_BACKEND),
+            entry("amplifybackend:DeleteBackend", AMPLIFY_BACKEND),
+            entry("amplifybackend:DeleteBackendAPI", AMPLIFY_BACKEND),
+            entry("amplifybackend:DeleteBackendAuth", AMPLIFY_BACKEND),
+            entry("amplifybackend:DeleteBackendStorage", AMPLIFY_BACKEND),
+            entry("amplifybackend:DeleteToken", AMPLIFY_BACKEND),
+            entry("amplifybackend:GenerateBackendAPIModels", AMPLIFY_BACKEND),
+            entry("amplifybackend:GetBackend", AMPLIFY_BACKEND),
+            entry("amplifybackend:GetBackendAPI", AMPLIFY_BACKEND),
+            entry("amplifybackend:GetBackendAPIModels", AMPLIFY_BACKEND),
+            entry("amplifybackend:GetBackendAuth", AMPLIFY_BACKEND),
+            entry("amplifybackend:GetBackendJob", AMPLIFY_BACKEND),
+            entry("amplifybackend:GetBackendStorage", AMPLIFY_BACKEND),
+            entry("amplifybackend:GetToken", AMPLIFY_BACKEND),
+            entry("amplifybackend:ImportBackendAuth", AMPLIFY_BACKEND),
+            entry("amplifybackend:ImportBackendStorage", AMPLIFY_BACKEND),
+            entry("amplifybackend:ListBackendJobs", AMPLIFY_BACKEND),
+            entry("amplifybackend:RemoveAllBackends", AMPLIFY_BACKEND),
+            entry("amplifybackend:UpdateBackendAPI", AMPLIFY_BACKEND),
+            entry("amplifybackend:UpdateBackendAuth", AMPLIFY_BACKEND),
+            entry("amplifybackend:UpdateBackendJob", AMPLIFY_BACKEND),
+            entry("amplifybackend:UpdateBackendStorage", AMPLIFY_BACKEND),
             entry("cloudtrail:StartQuery", "not served: the handler naming it is CloudWatch Logs'"),
             entry("cloudwatch:GetMetricData", "AWS does not require its type, dataset, and a request names none"),
             entry("cloudwatch:ListAlarmMuteRules", "not served: answered as an unknown operation"),
@@ -57,6 +89,7 @@ class OperationsCheckedOnEveryResourceTest {
             entry("iotsitewise:DescribeAction", "not served: the route is FIS's, signed for fis"),
             entry("network-firewall:ListFirewallPolicies", "a list, its service's required types are not vendored yet"),
             entry("network-firewall:ListFirewalls", "a list, its service's required types are not vendored yet"),
+            entry("route53:ListTagsForResources", "its ids are a list in the XML body, which no rule reads yet"),
             entry("sdb:Select", "not served: the handler naming it is DynamoDB's, whose Select is a member"),
             entry("ses:ListReputationEntities", "lists resources of any type, AWS requires a tenant, which none names"),
             entry("sso-oauth:CreateToken", "answered without credentials, so no policy decides it"));

@@ -8,12 +8,13 @@
 config.TlsCertificateManager	no account state: the hostnames of Floci's own server certificate
 core.common.docker.BackendNetworks	no account state: the networks of the backend containers, one per service
 core.common.docker.ContainerLifecycleManager	to do: which access point volumes are set up
-services.accessanalyzer.AccessAnalyzerService	storage only
 services.account.AccountRegionService	storage only
 services.account.AccountService	storage only
 services.acmpca.AcmPcaService	storage only
 services.amazonmq.AmazonMqConfigurationService	storage only
 services.amplify.AmplifyDeploymentService	storage only
+services.amplifybackend.AmplifyBackendService	storage only
+services.amplifygen3.AmplifyGen3Service	storage only
 services.amplifyuibuilder.AmplifyUiBuilderService	storage only
 services.amplifyuibuilder.AmplifyUiCodegenService	storage only
 services.amplifyuibuilder.AmplifyUiTokenService	storage only
@@ -27,6 +28,7 @@ services.aps.CortexSidecarManager	no account state: one container that every acc
 services.aps.RcfSidecarManager	no account state: one stateless container that every account shares
 services.autoscaling.AutoScalingMetricsPublisher	to do: metric samples waiting to be published
 services.budgets.BudgetsService	storage only
+services.ce.CostAllocationTagService	storage only
 services.ce.CostAnomalyService	storage only
 services.ce.CostCategoryService	storage only
 services.cloudwatch.insights.CloudWatchInsightRulesService	storage only
