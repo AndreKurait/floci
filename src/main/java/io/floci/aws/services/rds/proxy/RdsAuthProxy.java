@@ -430,15 +430,14 @@ public class RdsAuthProxy {
             lease = backendGate.enterRuntime(backendRuntimeId);
             client.setTcpNoDelay(true);
 
-            // RDS only proxy-validates the master user; a non-master user passes through so the
-            // backend enforces its own credentials.
+            // RDS only proxy-validates the master user's password; a non-master user's passes through so the
+            // backend enforces its own credentials, unless the database takes no passwords at all.
             PasswordValidator authAdapter = (user, pass) -> {
-                if (!masterUsername.equals(user)) {
-                    return PasswordValidator.AuthResult.PASSTHROUGH;
+                if (!passwordValidator.validate(user, pass)) {
+                    return PasswordValidator.AuthResult.REJECT;
                 }
-                return passwordValidator.validate(user, pass)
-                        ? PasswordValidator.AuthResult.MASTER_EQUIVALENT
-                        : PasswordValidator.AuthResult.REJECT;
+                return masterUsername.equals(user) ? PasswordValidator.AuthResult.MASTER_EQUIVALENT
+                        : PasswordValidator.AuthResult.PASSTHROUGH;
             };
 
             PostgresProtocolHandler.BackendConnector connector = () -> {
@@ -535,6 +534,7 @@ public class RdsAuthProxy {
      */
     @FunctionalInterface
     public interface MasterPasswordCheck {
+        /** False for a user the database lets in with no password, and for the master user with a wrong one. */
         boolean validate(String username, String password);
     }
 

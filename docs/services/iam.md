@@ -3617,8 +3617,10 @@ need `rds:EnableVpcNetworking` or `rds:EnableInternetAccessGateway` on the clust
 `GetDashboardForJobRun` setting `?accessSystemProfileLogs` needs `emr-serverless:AccessSystemProfileLogs` on the job
 run. Where the reference lists the `Disable` action of such a flag and no member is named after it, setting the flag to
 false calls for that one: `ModifyDBCluster` setting `EnableInternetAccessGateway` to false needs
-`rds:DisableInternetAccessGateway` on the cluster. An action of no resource type is checked on `*` (Step Functions' `TestState` setting `revealSecrets` needs
-`states:RevealSecrets`). One whose types the operation's own action does not act on is not checked, as nothing the
+`rds:DisableInternetAccessGateway` on the cluster. RDS itself asks for what
+[an express configuration](rds.md#express-configuration-and-the-internet-access-gateway) needs besides. An action of no
+resource type is checked on `*` (Step Functions' `TestState` setting `revealSecrets` needs `states:RevealSecrets`). One
+whose types the operation's own action does not act on is not checked, as nothing the
 request names is of them: `GetLogEvents` names a log stream, and `logs:Unmask` acts on a log group. There CloudWatch
 Logs itself asks for it [on the group's streams](cloudwatch.md#data-protection). A boolean named
 after the action's plural calls for it on each thing of the action's type the operation's resource holds, as botocore

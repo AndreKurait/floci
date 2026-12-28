@@ -7,15 +7,20 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RdsFamilyQuerySupport;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.rds.RdsExpressClusters;
+import io.floci.aws.services.rds.RdsExpressConfiguration;
 import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
+import io.floci.aws.services.rds.model.DbClusterMove;
+import io.floci.aws.services.rds.model.DbClusterNetworking;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbClusterUpgrade;
@@ -29,6 +34,7 @@ import io.floci.aws.services.rds.model.DbParameterGroup;
 import io.floci.aws.services.rds.model.DbRoleAssociation;
 import io.floci.aws.services.rds.model.DbSnapshot;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.aws.services.rds.model.GatewayClusterRequest;
 import io.floci.aws.services.rds.model.LogExportChanges;
 import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
@@ -60,6 +66,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -85,6 +92,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
+     * Whether the cluster is created with express configuration, one of {@link #DB_CLUSTER_RECORDED_CREATE_ONLY}. A
+     * record without it is of a cluster made before Floci applied it, which an update doesn't replace for that.
+     */
+    private static final String DB_CLUSTER_EXPRESS = "WithExpressConfiguration";
+
+    /**
      * The createOnlyProperties of {@code AWS::RDS::DBCluster} that nothing on the cluster on file
      * records. {@code DBClusterIdentifier} is the physical id, {@code EngineMode},
      * {@code StorageEncrypted} and {@code DatabaseName} are fields of the cluster, but Floci does not
@@ -98,7 +111,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             "ClusterScalabilityType", "DBSubnetGroupName", "DBSystemId", "KmsKeyId",
             "PubliclyAccessible", "RestoreToTime", "RestoreType", "SnapshotIdentifier",
             "SourceDBClusterIdentifier", "SourceDbClusterResourceId", "SourceRegion",
-            "UseLatestRestorableTime");
+            "UseLatestRestorableTime", DB_CLUSTER_EXPRESS);
     /**
      * {@code AvailabilityZones}, which the schema makes create-only under conditions: Floci replaces
      * the cluster on any change to the list, its order included, as a change set reports it. It is
@@ -109,15 +122,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static final String DB_CLUSTER_AVAILABILITY_ZONES = "AvailabilityZones";
     /**
      * The booleans among {@link #DB_CLUSTER_RECORDED_CREATE_ONLY}, recorded as {@code true}/
-     * {@code false} however the template spelled them. {@code UseLatestRestorableTime} defaults to
-     * false, so an absent one is recorded as false. {@code PubliclyAccessible} has no fixed default
-     * (AWS documents true without a subnet group or with the default one, false with a custom one),
-     * so an absent one is recorded as absent and a template that later spells out either value is a
-     * change: the cluster may have been created public.
+     * {@code false} however the template spelled them. {@code UseLatestRestorableTime} and
+     * {@code WithExpressConfiguration} default to false, so an absent one is recorded as false.
+     * {@code PubliclyAccessible} has no fixed default (AWS documents true without a subnet group or
+     * with the default one, false with a custom one), so an absent one is recorded as absent and a
+     * template that later spells out either value is a change: the cluster may have been created public.
      */
     private static final Set<String> DB_CLUSTER_BOOLEAN_CREATE_ONLY =
-            Set.of("PubliclyAccessible", "UseLatestRestorableTime");
-    private static final Set<String> DB_CLUSTER_DEFAULT_FALSE_CREATE_ONLY = Set.of("UseLatestRestorableTime");
+            Set.of("PubliclyAccessible", "UseLatestRestorableTime", DB_CLUSTER_EXPRESS);
+    private static final Set<String> DB_CLUSTER_DEFAULT_FALSE_CREATE_ONLY =
+            Set.of("UseLatestRestorableTime", DB_CLUSTER_EXPRESS);
     /**
      * The recorded createOnly values of a DB cluster resource, a JSON object keyed by property.
      * Internal, like the other {@code __Floci} attributes. A resource provisioned before these were
@@ -197,6 +211,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     /** As {@link #CHANGED_AFTER_COPY}, where the template gives another value than 0 or false. */
     private static final List<String> SWITCHED_ON_AFTER_COPY = List.of("BackupRetentionPeriod", "MonitoringInterval",
             "DeletionProtection", "EnablePerformanceInsights");
+
+    /** What a request may need that says how clients reach a DB cluster, each of its own on the cluster. */
+    private static final List<String> NETWORKING_ACTIONS = List.of("rds:EnableVpcNetworking",
+            "rds:DisableVpcNetworking", RdsExpressClusters.ENABLE_GATEWAY, "rds:DisableInternetAccessGateway");
+    private static final String VPC_NETWORKING = "EnableVPCNetworking";
+    private static final String MODIFY_CLUSTER = "rds:ModifyDBCluster";
+    private static final String DELETE_INSTANCE = "rds:DeleteDBInstance";
 
     /** The properties that say which data a DB cluster starts with. */
     private static final List<String> DB_CLUSTER_DATA = List.of("SourceDBClusterIdentifier",
@@ -278,14 +299,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private final RdsFamilyIdentifiers familyIdentifiers;
     private final CfnDynamicReferences dynamicReferences;
     private final CfnOperationCaller operationCaller;
+    private final RdsExpressClusters expressClusters;
+    private final CfnResourceAccess access;
 
     @Inject
     public RdsCfnProvisioner(RdsService rdsService, RdsFamilyIdentifiers familyIdentifiers,
-                             CfnDynamicReferences dynamicReferences, CfnOperationCaller operationCaller) {
+                             CfnDynamicReferences dynamicReferences, CfnOperationCaller operationCaller,
+                             RdsExpressClusters expressClusters, CfnResourceAccess access) {
         this.rdsService = rdsService;
         this.familyIdentifiers = familyIdentifiers;
         this.dynamicReferences = dynamicReferences;
         this.operationCaller = operationCaller;
+        this.expressClusters = expressClusters;
+        this.access = access;
     }
 
     @Override
@@ -319,8 +345,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         switch (resourceType) {
             case "AWS::RDS::DBInstance" -> CfnDeletes.safeDelete("DB instance", physicalId,
                     () -> rdsService.deleteDbInstance(physicalId, region), "DBInstanceNotFound");
-            case "AWS::RDS::DBCluster" -> CfnDeletes.safeDelete("DB cluster", physicalId,
-                    () -> rdsService.deleteDbCluster(physicalId, region), "DBClusterNotFoundFault");
+            case "AWS::RDS::DBCluster" -> deleteCluster(physicalId, region, true);
             case "AWS::RDS::DBSubnetGroup" -> CfnDeletes.safeDelete("DB subnet group", physicalId,
                     () -> rdsService.deleteDbSubnetGroup(physicalId, region), "DBSubnetGroupNotFoundFault");
             case "AWS::RDS::DBParameterGroup" -> CfnDeletes.safeDelete("DB parameter group", physicalId,
@@ -355,7 +380,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         if ("AWS::RDS::DBCluster".equals(resource.getResourceType())
                 && "false".equals(DB_CLUSTER_DELETE_BACKUPS.read(resource.getAttributes()))) {
-            deleteClusterKeepingBackups(id, region);
+            deleteCluster(id, region, false);
             return;
         }
         delete(resource.getResourceType(), id, region);
@@ -389,15 +414,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
+        Map<String, JsonNode> requests = new LinkedHashMap<>();
         FinalSnapshot snapshot = finalSnapshot(resource, region);
-        if (snapshot == null || snapshot.impossible() != null) {
-            return Map.of();
+        if (snapshot != null && snapshot.impossible() == null) {
+            requests.putAll(snapshot.instance()
+                    ? Map.of("rds:CreateDBSnapshot", MAPPER.createObjectNode()
+                            .put("DBInstanceIdentifier", resource.getPhysicalId())
+                            .put("DBSnapshotIdentifier", snapshot.snapshot().id()))
+                    : CfnClusterSnapshots.request(resource.getPhysicalId(), snapshot.snapshot().id()));
         }
-        return snapshot.instance()
-                ? Map.of("rds:CreateDBSnapshot", MAPPER.createObjectNode()
-                        .put("DBInstanceIdentifier", resource.getPhysicalId())
-                        .put("DBSnapshotIdentifier", snapshot.snapshot().id()))
-                : CfnClusterSnapshots.request(resource.getPhysicalId(), snapshot.snapshot().id());
+        if ("AWS::RDS::DBCluster".equals(resource.getResourceType())) {
+            rdsService.onlyExpressWriter(resource.getPhysicalId(), region)
+                    .ifPresent(writer -> requests.put(DELETE_INSTANCE, instanceNamed(writer)));
+        }
+        return requests;
+    }
+
+    private static ObjectNode instanceNamed(String id) {
+        return MAPPER.createObjectNode().put("DBInstanceIdentifier", id);
     }
 
     /**
@@ -431,9 +465,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void deleteClusterKeepingBackups(String id, String region) {
-        CfnDeletes.safeDelete("DB cluster", id, () -> rdsService.deleteDbCluster(id, region, false),
-                "DBClusterNotFoundFault");
+    /**
+     * Deletes a DB cluster, with the writer that came with its express configuration: "When CloudFormation deletes the
+     * DB cluster, it also deletes the writer DB instance." Any other instance of the cluster keeps it from being
+     * deleted, and nothing is.
+     */
+    private void deleteCluster(String id, String region, boolean deleteAutomatedBackups) {
+        CfnDeletes.safeDelete("DB cluster", id, () -> {
+            if (rdsService.onlyExpressWriter(id, region).isPresent()) {
+                rdsService.deleteDbCluster(id, region, deleteAutomatedBackups, null, true);
+            } else if (deleteAutomatedBackups) {
+                rdsService.deleteDbCluster(id, region);
+            } else {
+                rdsService.deleteDbCluster(id, region, false);
+            }
+        }, "DBClusterNotFoundFault");
     }
 
     private void deleteInstanceKeepingBackups(String id, String region) {
@@ -485,7 +531,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 if (instance) {
                     deleteInstanceKeepingBackups(physicalId, region);
                 } else {
-                    deleteClusterKeepingBackups(physicalId, region);
+                    deleteCluster(physicalId, region, false);
                 }
             } else {
                 delete(resourceType, physicalId, region);
@@ -1969,15 +2015,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                          String maintenanceWindow, boolean deletionProtection,
                                          boolean httpEndpoint, String liveBackupWindow,
                                          String liveMaintenanceWindow, Boolean managed, String secretKmsKeyId,
-                                         String parameterGroup, DbClusterApiSettings settings, Set<String> unsent) {
+                                         String parameterGroup, DbClusterApiSettings settings, Set<String> unsent,
+                                         ClusterNetwork movedFrom) {
 
         private static final List<String> DECLARED_RESTORED = List.of("MasterUserPassword",
                 "EnableIAMDatabaseAuthentication", "DeletionProtection", "PreferredBackupWindow",
                 "PreferredMaintenanceWindow", "ManageMasterUserPassword", "MasterUserSecret",
                 "DBClusterParameterGroupName");
 
-        /** The state of {@code c} before an update that makes {@code changes} and leaves the {@code unsent} ones. */
-        static DbClusterInPlaceState of(DbCluster c, Set<String> unsent, DbClusterApiSettings changes) {
+        /**
+         * The state of {@code c} before an update that makes {@code changes} and leaves the {@code unsent} ones, and
+         * that {@code moves} it into a VPC or out of one.
+         */
+        static DbClusterInPlaceState of(DbCluster c, Set<String> unsent, DbClusterApiSettings changes, boolean moves) {
             boolean scales = !unsent.contains("ServerlessV2ScalingConfiguration");
             return new DbClusterInPlaceState(unsent.contains("MasterUserPassword") ? null : c.getMasterPassword(),
                     c.isIamDatabaseAuthenticationEnabled(),
@@ -1986,7 +2036,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
                     c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(),
                     c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId(), c.getParameterGroupName(),
-                    changes.undeclaredBefore(c), unsent);
+                    changes.undeclaredBefore(c), unsent, moves ? ClusterNetwork.of(c) : null);
         }
 
         /**
@@ -2006,7 +2056,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     protection != null ? protection : deletionProtection, endpoint,
                     liveBackupWindow, liveMaintenanceWindow,
                     manage != null ? manage : managed, secretKms != null ? secretKms : secretKmsKeyId,
-                    group != null ? group : parameterGroup, declaredSettings, unsent);
+                    group != null ? group : parameterGroup, declaredSettings, unsent, movedFrom);
         }
 
         ObjectNode record(String region, ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
@@ -2021,6 +2071,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
             n.put("managed", managed).put("secretKmsKeyId", secretKmsKeyId).put("parameterGroup", parameterGroup);
             settings.writeTo(n);
+            if (movedFrom != null) {
+                movedFrom.writeTo(n.putObject("movedFrom"));
+            }
             n.put("min", minCapacity).put("max", maxCapacity).put("autoPause", secondsUntilAutoPause)
                     .put("backupWindow", backupWindow).put("maintenanceWindow", maintenanceWindow)
                     .put("liveBackupWindow", liveBackupWindow).put("liveMaintenanceWindow", liveMaintenanceWindow);
@@ -2064,8 +2117,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     declared(p, "EnableIAMDatabaseAuthentication") ? JsonNodes.asBoolean(p.path("iam"), false) : null,
                     scaling ? min : null, scaling ? max : null, scaling ? autoPause : null,
                     restoredManage, restoredSecretKms, null, false, false, region, caller);
-            List<String> groups = new ArrayList<>();
-            p.path("vpcSecurityGroups").forEach(g -> groups.add(JsonNodes.asText(g)));
+            RuntimeException failure = null;
+            List<String> groups = groups(p);
+            if (p.path("movedFrom").isObject()) {
+                try {
+                    ClusterNetwork.moveBack(rds, region, id, p.path("movedFrom"), groups);
+                } catch (AwsException e) {
+                    LOG.warnv("Could not move DB cluster {0} back while undoing a failed update: {1}", id,
+                            e.getMessage());
+                    failure = e;
+                }
+                // The move brings them, and a cluster without a VPC has none.
+                groups = null;
+            }
             String backup = declared(p, "PreferredBackupWindow") ? textOrNull(p.path("backupWindow")) : null;
             String maintenance = declared(p, "PreferredMaintenanceWindow")
                     ? textOrNull(p.path("maintenanceWindow")) : null;
@@ -2089,7 +2153,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // the roles this update itself added come off and the ones it removed go back; a role
             // a third party associates or drops while a sibling resource's failure is still
             // unwinding the stack is left alone, as it was never this update's to touch
-            RuntimeException failure = null;
             for (DbRoleAssociation role : readAssociatedRoles(p.path("rolesAdded").toString())) {
                 if (containsRole(rds.getDbCluster(id, region).getAssociatedRoles(), role)) {
                     failure = undoStep(failure, () -> rds.removeRoleFromDbCluster(region, id, role.getRoleArn(),
@@ -2144,6 +2207,30 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         @Override
         public String toString() {
             return "DbClusterInPlaceState[groups=" + vpcSecurityGroups + "]";
+        }
+    }
+
+    /** Where a DB cluster was before an update moved it: in the VPC of a subnet group, or behind its gateway. */
+    private record ClusterNetwork(boolean gateway, String subnetGroup, String networkType) {
+
+        static ClusterNetwork of(DbCluster cluster) {
+            return new ClusterNetwork(cluster.usesInternetAccessGateway(), cluster.getDbSubnetGroupName(),
+                    cluster.getNetworkType());
+        }
+
+        void writeTo(ObjectNode record) {
+            record.put("gateway", gateway).put("subnetGroup", subnetGroup).put("networkType", networkType);
+        }
+
+        /** Moves the cluster to where {@code record} has it, with its former security groups, unless it is there. */
+        static void moveBack(RdsService rds, String region, String id, JsonNode record, List<String> groups) {
+            boolean gateway = JsonNodes.asBoolean(record.path("gateway"), false);
+            DbClusterMove move = rds.requireClusterMove(region, id, new DbClusterNetworking(!gateway, gateway),
+                    gateway ? null : textOrNull(record.path("subnetGroup")), gateway ? List.of() : groups,
+                    gateway ? null : textOrNull(record.path("networkType")));
+            if (move != null) {
+                rds.moveCluster(region, id, move);
+            }
         }
     }
 
@@ -2206,7 +2293,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean restores = cluster == null && restoresCluster(props, engine);
         String replicationSource = cluster != null || restores ? null
                 : blankToNull(resolveOptional(props, "ReplicationSourceIdentifier", engine));
-        if (restores || replicationSource != null
+        boolean express = cluster == null && !restores
+                && Boolean.TRUE.equals(parseOptionalStrictBoolProp(props, DB_CLUSTER_EXPRESS, engine));
+        if (express) {
+            RdsExpressConfiguration.requireExpressCreate(clusterMembers(props, engine));
+        }
+        // What the template says, with what an express configuration sets where it says nothing.
+        JsonNode asked = express ? withExpressDefaults(props, engine) : props;
+        boolean gateway = cluster != null && cluster.usesInternetAccessGateway();
+        if (restores || replicationSource != null || express
                 || cluster != null && recorded != null && recorded.keySet().containsAll(DB_CLUSTER_RESTORED)) {
             createOnly.put("DatabaseName", firstNonBlank(databaseName, ""));
             createOnly.put("EngineMode", firstNonBlank(engineMode, "provisioned"));
@@ -2238,11 +2333,30 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             familyIdentifiers.requireFreeCluster(id, region);
             if (requireDisplacedDelete(r, ctx, id, attributesBefore)) {
                 requireDisplacedClusterSnapshot(r, ctx, region);
+                rdsService.onlyExpressWriter(ctx.priorPhysicalId(), region)
+                        .ifPresent(writer -> ctx.requireUpdateCall(r, DELETE_INSTANCE, instanceNamed(writer)));
             }
             if (restores) {
                 // The right to restore a cluster is none to change it then, as its master password.
-                ctx.requireUpdateCall(r, "rds:ModifyDBCluster",
-                        MAPPER.createObjectNode().put("DBClusterIdentifier", id));
+                ctx.requireUpdateCall(r, MODIFY_CLUSTER, clusterNamed(id));
+            }
+            DbClusterNetworking networking = clusterNetworking(props, engine);
+            gateway = restores ? networking.gatewayAtRestore()
+                    : networking.gatewayAtCreate(resolveOptional(props, "Engine", engine), express);
+            if (gateway) {
+                RdsExpressConfiguration.requireGatewayCreate(clusterMembers(asked, engine), restores);
+            }
+            requireNetworkingActions(!restores ? RdsExpressClusters.CREATE_CLUSTER : namesSourceCluster(props, engine)
+                    ? "rds:RestoreDBClusterToPointInTime" : "rds:RestoreDBClusterFromSnapshot",
+                    putNetworking(clusterNamed(id), networking), region);
+            if (express) {
+                expressClusters.requireFreeWriter(id, region);
+                // A cluster in a VPC starts on the gateway, too.
+                requireNetworkingActions(RdsExpressClusters.CREATE_CLUSTER,
+                        putNetworking(clusterNamed(id), new DbClusterNetworking(null, true)), region);
+                ctx.requireUpdateCall(r, RdsExpressClusters.CREATE_WRITER, MAPPER.valueToTree(
+                        RdsExpressClusters.writerRequest(id, resolveOptional(props, "Engine", engine))));
+                ctx.undoneBy(r, DELETE_INSTANCE, instanceNamed(RdsExpressConfiguration.writerIdentifier(id)));
             }
         }
         if (!created) {
@@ -2273,12 +2387,22 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     cluster.getPreferredBackupWindow(), cluster.getPreferredMaintenanceWindow());
         }
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
+        DbClusterMove move = null;
+        if (modifies) {
+            DbClusterNetworking networking = new DbClusterNetworking(changedBoolean(props, VPC_NETWORKING, ctx),
+                    changedBoolean(props, RdsExpressClusters.GATEWAY_MEMBER, ctx));
+            gateway = networking.gatewayAfter(cluster);
+            if (gateway) {
+                RdsExpressConfiguration.requireGatewayModify(changedClusterMembers(r.getResourceType(), props,
+                        manageOnUpdate, ctx), cluster);
+            }
+            move = requireClusterMove(r, props, ctx, cluster, networking, securityGroupIds);
+        }
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
-        if (!created && !unsent.contains("VpcSecurityGroupIds")) {
+        if (!created && move == null && !unsent.contains("VpcSecurityGroupIds")) {
             rdsService.requireClusterSecurityGroups(region, id, securityGroupIds);
         }
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
-        String masterAuthentication = apiSettings.masterUserAuthenticationType();
         if (created && !restores && replicationSource == null) {
             // A new cluster has it from the start, and one that gets the data of another as a change of it.
             apiSettings = apiSettings.without(Set.of("MasterUserAuthenticationType"));
@@ -2287,6 +2411,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             apiSettings = apiSettings.orElse(
                     previousApiSettings(ctx.priorProperties(), ctx.priorEngine(), DbClusterApiSettings.NONE)
                             .leftOut(cluster)).without(unsent);
+        }
+        if (gateway || move != null) {
+            // A cluster without a VPC has no network type, and a move sets that of one that goes into a VPC.
+            apiSettings = apiSettings.withoutNetworkType();
         }
         // the port and the global cluster are set when the cluster is created; ModifyDBCluster has neither
         Integer requestedPort = parseOptionalIntProp(props, "Port", engine);
@@ -2309,7 +2437,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         boolean changesPassword = !created && !unsent.contains("MasterUserPassword");
         DbClusterInPlaceState stateBefore = cluster == null ? null
-                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, unsent, apiSettings),
+                : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster, unsent, apiSettings, move != null),
                         apiSettings.heldBy(cluster), ctx, region, modifies, changesPassword, setsHttpEndpoint);
         String passwordReference = changesPassword ? previousPasswordReference(ctx) : null;
         // the role changes the update made and has not undone, so a failed update puts them back
@@ -2320,10 +2448,16 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 if (modifies) {
                     // resolved when it is not sent, too: a reference that does not resolve fails the update
                     String masterPassword = masterPassword(props, engine, region);
+                    String newPassword = changesPassword ? masterPassword : null;
+                    if (gateway && newPassword == null && Boolean.FALSE.equals(manageOnUpdate)
+                            && cluster.getMasterUserSecretArn() != null) {
+                        // The secret goes, and the password it had with it: none signs in over the gateway.
+                        newPassword = RdsService.generatedMasterPassword();
+                    }
                     boolean scales = !unsent.contains("ServerlessV2ScalingConfiguration");
                     cluster = rdsService.modifyDbCluster(
                             id,
-                            changesPassword ? masterPassword : null,
+                            newPassword,
                             unsent.contains("EnableIAMDatabaseAuthentication") ? null
                                     : parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine),
                             scales ? parseServerlessV2Capacity(props, "MinCapacity", engine) : null,
@@ -2334,7 +2468,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 }
             } else if (restores) {
                 cluster = restoredDbCluster(r, id, props, ctx, availabilityZones, requestedPort, declaredTags,
-                        Boolean.TRUE.equals(requestedManage), secretKmsKeyId);
+                        Boolean.TRUE.equals(requestedManage), secretKmsKeyId, gateway);
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
                 Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
@@ -2343,39 +2477,48 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String engineName = resolveOptional(props, "Engine", engine);
                 RdsFamilyQuerySupport.requireEngine(engineName);
                 String engineVersion = resolveOptional(props, "EngineVersion", engine);
-                String masterUsername = masterCredential(props, "MasterUsername", engine, region, false);
+                String masterUsername = masterCredential(asked, "MasterUsername", engine, region, false);
                 String masterPassword = masterPassword(props, engine, region);
-                boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
+                String database = resolveOptional(asked, "DatabaseName", engine);
+                boolean encrypted = parseBoolProp(asked, "StorageEncrypted", engine);
+                boolean iamEnabled = parseBoolProp(asked, "EnableIAMDatabaseAuthentication", engine);
+                String signIn = resolveOptional(asked, "MasterUserAuthenticationType", engine);
                 String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
                 String subnetGroup = resolveOptional(props, "DBSubnetGroupName", engine);
                 String kmsKeyId = blankToNull(resolveOptional(props, "KmsKeyId", engine));
                 // checked before the cluster exists, so a zone outside the subnet group leaves none behind
-                List<String> zones = rdsService.requireClusterAvailabilityZones(region, subnetGroup, null,
-                        availabilityZones);
-                if (replicationSource != null) {
+                List<String> zones = gateway ? List.of()
+                        : rdsService.requireClusterAvailabilityZones(region, subnetGroup, null, availabilityZones);
+                if (gateway) {
+                    cluster = rdsService.createDbClusterWithGateway(new GatewayClusterRequest(id, engineName,
+                            engineVersion, masterUsername, database,
+                            parameterGroup, availabilityZones, serverlessV2MinCapacity, serverlessV2MaxCapacity,
+                            serverlessV2SecondsUntilAutoPause, engineMode, encrypted, requestedPort,
+                            deletionProtection, declaredTags), region);
+                } else if (replicationSource != null) {
                     cluster = rdsService.createDbClusterReadReplica(new ClusterReadReplicaRequest(id, replicationSource,
-                            engineName, engineVersion, masterUsername, masterPassword, databaseName, globalClusterId,
+                            engineName, engineVersion, masterUsername, masterPassword, database, globalClusterId,
                             iamEnabled, parameterGroup, subnetGroup, RdsService.clusterWriterZone(null, false, zones),
                             false, serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
-                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted,
+                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, encrypted,
                             kmsKeyId, requestedPort, deletionProtection, declaredTags), region,
                             operationCaller.caller(region));
                 } else if (globalClusterId == null || globalClusterId.isBlank()) {
                     cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
-                            masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
+                            masterPassword, database, iamEnabled, parameterGroup, subnetGroup,
                             RdsService.clusterWriterZone(null, false, zones), false, region,
                             serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
-                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted,
+                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, encrypted,
                             requestedPort, deletionProtection, declaredTags, operationCaller.caller(region),
-                            masterAuthentication);
+                            signIn);
                 } else {
                     cluster = rdsService.createDbClusterInGlobalCluster(globalClusterId, id, engineName,
-                            engineVersion, masterUsername, masterPassword, databaseName, iamEnabled, parameterGroup,
+                            engineVersion, masterUsername, masterPassword, database, iamEnabled, parameterGroup,
                             subnetGroup, RdsService.clusterWriterZone(null, false, zones), false, region,
                             serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
-                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted,
+                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, encrypted,
                             requestedPort, deletionProtection, declaredTags, operationCaller.caller(region),
-                            masterAuthentication);
+                            signIn);
                 }
                 if (kmsKeyId != null) {
                     cluster = rdsService.setNewDbClusterKmsKeyId(region, cluster.getDbClusterIdentifier(), kmsKeyId);
@@ -2385,7 +2528,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
-            if (unsent.contains("VpcSecurityGroupIds")) {
+            if (unsent.contains("VpcSecurityGroupIds") || gateway || move != null) {
                 securityGroupIds = null;
             } else if (securityGroupIds.isEmpty()) {
                 // A list the previous template declared and this one drops puts the cluster on its VPC's
@@ -2427,6 +2570,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
             if (upgrades) {
                 cluster = rdsService.upgradeDbCluster(region, id, upgrade);
+            }
+            if (move != null) {
+                // After the settings of who signs in, which a cluster has to have before the internet reaches it.
+                cluster = rdsService.moveCluster(region, id, move);
+            }
+            if (express) {
+                // Last, so that a create that fails before has only the cluster to take away.
+                rdsService.createExpressWriter(region, id, RdsExpressConfiguration.writerIdentifier(id));
+                cluster = rdsService.getDbCluster(id, region);
             }
             // The last change of the update, after every other one has been accepted: a refused retag
             // changes no tag, and the catch below puts the other settings back. A kept cluster's tags
@@ -2485,6 +2637,96 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
+    private static ObjectNode clusterNamed(String id) {
+        return MAPPER.createObjectNode().put("DBClusterIdentifier", id);
+    }
+
+    private static DbClusterNetworking clusterNetworking(JsonNode props, CloudFormationTemplateEngine engine) {
+        return new DbClusterNetworking(parseOptionalStrictBoolProp(props, "EnableVPCNetworking", engine),
+                parseOptionalStrictBoolProp(props, "EnableInternetAccessGateway", engine));
+    }
+
+    private static ObjectNode putNetworking(ObjectNode request, DbClusterNetworking networking) {
+        if (networking.vpcNetworking() != null) {
+            request.put(VPC_NETWORKING, networking.vpcNetworking());
+        }
+        if (networking.internetAccessGateway() != null) {
+            request.put(RdsExpressClusters.GATEWAY_MEMBER, networking.internetAccessGateway());
+        }
+        return request;
+    }
+
+    /** Asks for the {@link #NETWORKING_ACTIONS} that {@code request} needs beside {@code operation} itself. */
+    private void requireNetworkingActions(String operation, ObjectNode request, String region) {
+        NETWORKING_ACTIONS.forEach(action -> access.requireAction(action, operation, request, region));
+    }
+
+    /**
+     * Where an update that says how clients reach the cluster moves it, or null where it leaves it, once that is
+     * allowed. The rollback moves it back, and asks for that. Moving into a VPC takes the subnet group and the security
+     * groups of the template, also where the update changes neither: a cluster without a VPC has none.
+     */
+    private DbClusterMove requireClusterMove(StackResource r, JsonNode props, ProvisionContext ctx, DbCluster cluster,
+                                             DbClusterNetworking networking, List<String> securityGroupIds) {
+        if (networking.vpcNetworking() == null && networking.internetAccessGateway() == null) {
+            return null;
+        }
+        String id = cluster.getDbClusterIdentifier();
+        boolean onGateway = cluster.usesInternetAccessGateway();
+        String subnetGroup = onGateway ? blankToNull(resolveOptional(props, "DBSubnetGroupName", ctx.engine())) : null;
+        DbClusterMove move = expressClusters.requireMove(ctx.region(), id, networking, subnetGroup, securityGroupIds,
+                resolveOptional(props, "NetworkType", ctx.engine()));
+        ctx.requireUpdateCall(r, MODIFY_CLUSTER, putNetworking(movedTo(id, subnetGroup), networking));
+        if (move != null) {
+            ctx.undoneBy(r, MODIFY_CLUSTER, putNetworking(movedTo(id, cluster.getDbSubnetGroupName()),
+                    new DbClusterNetworking(!onGateway, onGateway)));
+        }
+        return move;
+    }
+
+    private static ObjectNode movedTo(String clusterId, String subnetGroup) {
+        ObjectNode request = clusterNamed(clusterId);
+        return subnetGroup == null ? request : request.put("DBSubnetGroupName", subnetGroup);
+    }
+
+    private JsonNode withExpressDefaults(JsonNode props, CloudFormationTemplateEngine engine) {
+        ObjectNode asked = (ObjectNode) props.deepCopy();
+        RdsExpressConfiguration.DEFAULTS.forEach((name, value) -> {
+            if (blankToNull(resolveOptionalWithoutDynamicReferences(props, name, engine)) == null) {
+                asked.put(name, value);
+            }
+        });
+        return asked;
+    }
+
+    /** Reads a template by the members a request to create its cluster has, a list with commas between its values. */
+    private UnaryOperator<String> clusterMembers(JsonNode props, CloudFormationTemplateEngine engine) {
+        return member -> switch (member) {
+            case "AvailabilityZones", "VpcSecurityGroupIds" ->
+                    String.join(",", resolveStringList(props, member, engine));
+            case "MasterUserSecretKmsKeyId" -> resolveOptional(props.get("MasterUserSecret"), "KmsKeyId", engine);
+            case "EnablePerformanceInsights" -> resolveOptional(props, "PerformanceInsightsEnabled", engine);
+            // Only whether there is one counts, so nothing reads what it refers to.
+            case "MasterUserPassword", "MasterUsername" ->
+                    resolveOptionalWithoutDynamicReferences(props, member, engine);
+            default -> resolveOptional(props, member, engine);
+        };
+    }
+
+    /** As {@link #clusterMembers}, without what the update leaves, as the request it makes has it. */
+    private UnaryOperator<String> changedClusterMembers(String resourceType, JsonNode props, Boolean managesPassword,
+                                                        ProvisionContext ctx) {
+        UnaryOperator<String> members = clusterMembers(props, ctx.engine());
+        return member -> switch (member) {
+            case "ManageMasterUserPassword" -> managesPassword == null ? null : managesPassword.toString();
+            // Its handler sends it with every update.
+            case "ApplyImmediately" -> "true";
+            case "MasterUserSecretKmsKeyId" -> ctx.leaves(resourceType, props, "MasterUserSecret") ? null
+                    : members.apply(member);
+            default -> ctx.leaves(resourceType, props, member) ? null : members.apply(member);
+        };
+    }
+
     /** Whether a new cluster gets the data of what the template names, a source cluster or a snapshot. */
     private boolean restoresCluster(JsonNode props, CloudFormationTemplateEngine engine) {
         return namesSourceCluster(props, engine) ? copiesToPointInTime(props, engine)
@@ -2521,7 +2763,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private DbCluster restoredDbCluster(StackResource r, String id, JsonNode props, ProvisionContext ctx, List<String> zones,
                                         Integer port, Map<String, String> tags, boolean manageMasterUserPassword,
-                                        String secretKmsKeyId) {
+                                        String secretKmsKeyId, boolean gateway) {
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
         Boolean iamAuthentication = parseOptionalStrictBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
@@ -2537,12 +2779,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     latest ? null : restoreTime("RestoreToTime", blankToNull(resolveOptional(props, "RestoreToTime",
                             engine))),
                     latest ? Boolean.TRUE : null, port, subnetGroup, parameterGroup, iamAuthentication, null, false,
-                    tags, region, kmsKeyId);
+                    tags, region, kmsKeyId, gateway);
         } else {
             rdsService.restoreDbClusterFromSnapshot(id, resolveOptional(props, "SnapshotIdentifier", engine),
                     resolveOptional(props, "Engine", engine), resolveOptional(props, "EngineVersion", engine), port,
                     resolveOptional(props, "DatabaseName", engine), subnetGroup, parameterGroup, zones,
-                    iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region, kmsKeyId);
+                    iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region, kmsKeyId,
+                    gateway);
         }
         try {
             return rdsService.modifyDbCluster(id, masterPassword(props, engine, region),
@@ -3096,7 +3339,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (recorded != null) {
             for (String property : DB_CLUSTER_RECORDED_CREATE_ONLY) {
-                if (!Objects.equals(recorded.get(property), desired.get(property))) {
+                boolean unrecorded = DB_CLUSTER_EXPRESS.equals(property) && !recorded.containsKey(property);
+                if (!unrecorded && !Objects.equals(recorded.get(property), desired.get(property))) {
                     changed.add(property + " " + recorded.get(property) + " -> " + desired.get(property));
                 }
             }

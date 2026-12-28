@@ -169,10 +169,7 @@ AWS::RAM::ResourceShare	ResourceShareConfiguration	accepted and ignored: Floci k
 AWS::RAM::ResourceShare	Sources	accepted and ignored: Floci shares nothing with service principals
 AWS::RDS::DBCluster	Domain	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
-AWS::RDS::DBCluster	EnableInternetAccessGateway	accepted and ignored
-AWS::RDS::DBCluster	EnableVPCNetworking	accepted and ignored
 AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored: the capacity is for Aurora Serverless v1, whose clusters Floci runs at one size
-AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
 AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored: Floci has no maintenance window to wait for and makes every change at once
 AWS::RDS::DBInstance	BackupTarget	accepted and ignored: Floci has no Outposts or Dedicated Local Zones to keep backups in, only the Region
 AWS::RDS::DBInstance	CertificateRotationRestart	accepted and ignored: Floci restarts no instance for another certificate, which it applies at once

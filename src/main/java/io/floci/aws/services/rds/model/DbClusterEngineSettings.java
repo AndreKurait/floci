@@ -47,6 +47,13 @@ public record DbClusterEngineSettings(String storageType,
                 backtrackWindow, allocatedStorage, iops, dbClusterInstanceClass, forwarding, globalWriteForwarding);
     }
 
+    /** The settings for a cluster whose move sets the network type itself. */
+    public DbClusterEngineSettings withoutNetworkType() {
+        return new DbClusterEngineSettings(storageType, null, engineLifecycleSupport, autoMinorVersionUpgrade,
+                backtrackWindow, allocatedStorage, iops, dbClusterInstanceClass, localWriteForwarding,
+                globalWriteForwarding);
+    }
+
     public boolean isEmpty() {
         return this.equals(NONE);
     }

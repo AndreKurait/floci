@@ -40,6 +40,8 @@ import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
+import io.floci.aws.services.rds.model.DbClusterMove;
+import io.floci.aws.services.rds.model.DbClusterNetworking;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbClusterUpgrade;
@@ -57,6 +59,7 @@ import io.floci.aws.services.rds.model.DbProxyTarget;
 import io.floci.aws.services.rds.model.DbProxyTargetGroup;
 import io.floci.aws.services.rds.model.DbSnapshot;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.aws.services.rds.model.GatewayClusterRequest;
 import io.floci.aws.services.rds.model.GlobalCluster;
 import io.floci.aws.services.rds.model.GlobalClusterMember;
 import io.floci.aws.services.rds.model.LogExportChanges;
@@ -162,6 +165,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -5222,7 +5226,7 @@ class RdsServiceTest {
                 new InMemoryStorage<>(), groups, clusterGroups, new InMemoryStorage<>());
         RdsQueryHandler handler = new RdsQueryHandler(service, mock(RdsExportTaskService.class),
                 mock(RdsIntegrationService.class), config, regionResolver, mock(DocDbQueryHandler.class),
-                mock(NeptuneQueryHandler.class));
+                mock(NeptuneQueryHandler.class), mock(RdsExpressClusters.class));
         Map<String, String> tags = Map.of("team", "data");
 
         service.createDbParameterGroup("pg-source", "mysql8.0", "source");
@@ -5264,7 +5268,7 @@ class RdsServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
         RdsQueryHandler handler = new RdsQueryHandler(service, mock(RdsExportTaskService.class),
                 mock(RdsIntegrationService.class), config, regionResolver, mock(DocDbQueryHandler.class),
-                mock(NeptuneQueryHandler.class));
+                mock(NeptuneQueryHandler.class), mock(RdsExpressClusters.class));
         String quota = "The resultant tag set must not have more than 50 user tags.";
 
         assertEquals(200, createGroup(handler, "pg-50", tags(50)).getStatus());
@@ -5316,7 +5320,7 @@ class RdsServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
         RdsQueryHandler handler = new RdsQueryHandler(service, mock(RdsExportTaskService.class),
                 mock(RdsIntegrationService.class), config, regionResolver, mock(DocDbQueryHandler.class),
-                mock(NeptuneQueryHandler.class));
+                mock(NeptuneQueryHandler.class), mock(RdsExpressClusters.class));
         String arn = service.createGlobalCluster("tagged-global", null, "aurora-mysql", null, null, null, null,
                 Map.of("k", "v"), "us-east-1").getGlobalClusterArn();
         assertTrue(arn.startsWith("arn:aws:rds::123456789012:global-cluster:"), arn);
@@ -16426,7 +16430,7 @@ class RdsServiceTest {
     void aGlobalClusterKeepsAndReportsItsEngineLifecycleSupport() {
         RdsQueryHandler handler = new RdsQueryHandler(rdsService, mock(RdsExportTaskService.class),
                 mock(RdsIntegrationService.class), config, regionResolver, mock(DocDbQueryHandler.class),
-                mock(NeptuneQueryHandler.class));
+                mock(NeptuneQueryHandler.class), mock(RdsExpressClusters.class));
         MultivaluedMap<String, String> create = new MultivaluedHashMap<>();
         create.add("GlobalClusterIdentifier", "gdb");
         create.add("Engine", "aurora-postgresql");
@@ -17522,6 +17526,85 @@ class RdsServiceTest {
         assertEquals(List.of("iam-master", "iam-cluster"), startedWithAnIamMaster());
         verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any());
+    }
+
+    private DbCluster gatewayCluster(String id) {
+        startIamMasters();
+        return rdsService.createDbClusterWithGateway(new GatewayClusterRequest(id, "aurora-postgresql", null,
+                "postgres", "postgres", null, List.of(), null, null, null, null, true, null, false, Map.of()),
+                "us-east-1");
+    }
+
+    /** The password checks of the relays started since, by the relay's key. */
+    private Map<String, RdsAuthProxy.MasterPasswordCheck> startedRelays(int relays) {
+        ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<RdsAuthProxy.MasterPasswordCheck> checks =
+                ArgumentCaptor.forClass(RdsAuthProxy.MasterPasswordCheck.class);
+        verify(proxyManager, times(relays)).startProxy(keys.capture(), any(), any(), anyBoolean(), anyInt(), any(),
+                anyInt(), any(), any(), any(), any(), checks.capture(), any());
+        Map<String, RdsAuthProxy.MasterPasswordCheck> started = new HashMap<>();
+        for (int i = 0; i < relays; i++) {
+            started.put(keys.getAllValues().get(i), checks.getAllValues().get(i));
+        }
+        assertEquals(relays, started.size());
+        return started;
+    }
+
+    /** "You can only use RDS IAM authentication with the internet access gateway" (Aurora user guide). */
+    @Test
+    void nobodySignsInWithAPasswordOverTheInternetAccessGateway() {
+        DbCluster cluster = gatewayCluster("shop");
+        DbInstance writer = rdsService.createExpressWriter("us-east-1", "shop", "shop-instance-1");
+        assertEquals(Optional.of("shop-instance-1"), rdsService.onlyExpressWriter("shop", "us-east-1"));
+        assertEquals(List.of("shop"), startedWithAnIamMaster());
+
+        startedRelays(2).forEach((relay, check) -> {
+            assertFalse(check.validate("postgres", cluster.getMasterPassword()), relay);
+            assertFalse(check.validate("postgres", writer.getMasterPassword()), relay);
+            assertFalse(check.validate("app", "password"), relay);
+        });
+
+        clearInvocations(proxyManager);
+        rdsService.moveCluster("us-east-1", "shop", rdsService.requireClusterMove("us-east-1", "shop",
+                new DbClusterNetworking(true, false), null, null, null));
+
+        assertFalse(cluster.usesInternetAccessGateway());
+        assertEquals("default", writer.getDbSubnetGroupName());
+        startedRelays(2).forEach((relay, check) -> assertTrue(check.validate("app", "password"), relay));
+    }
+
+    @Test
+    void aMoveThatFailsLeavesTheClusterOnItsGateway() {
+        DbCluster cluster = gatewayCluster("shop");
+        DbInstance writer = rdsService.createExpressWriter("us-east-1", "shop", "shop-instance-1");
+        DbClusterMove move = rdsService.requireClusterMove("us-east-1", "shop", new DbClusterNetworking(true, false),
+                null, null, null);
+        clearInvocations(proxyManager);
+        doThrow(new IllegalStateException("No port")).doNothing().when(proxyManager).startProxy(any(), any(), any(),
+                anyBoolean(), anyInt(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> rdsService.moveCluster("us-east-1", "shop", move));
+
+        assertTrue(rdsService.getDbCluster("shop").usesInternetAccessGateway());
+        assertNull(cluster.getDbSubnetGroupName());
+        assertNull(writer.getDbSubnetGroupName());
+        assertEquals(List.of(), cluster.getVpcSecurityGroupIds());
+        verify(proxyManager, atLeast(3)).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anInstanceOfTheClusterThatCameLaterIsNotItsExpressWriter() {
+        gatewayCluster("shop");
+        createWithLogin("first", "aurora-postgresql", null, "shop", DbInstanceSettings.defaults());
+        assertEquals(Optional.empty(), rdsService.onlyExpressWriter("shop", "us-east-1"));
+        gatewayCluster("express");
+        rdsService.createExpressWriter("us-east-1", "express", "express-instance-1");
+        createWithLogin("second", "aurora-postgresql", null, "express", DbInstanceSettings.defaults());
+        assertEquals(Optional.empty(), rdsService.onlyExpressWriter("express", "us-east-1"));
+        rdsService.deleteDbInstance("express-instance-1", "us-east-1");
+        assertEquals(Optional.empty(), rdsService.onlyExpressWriter("express", "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.onlyExpressWriter("none", "us-east-1"));
     }
 
     @Test

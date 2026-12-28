@@ -127,6 +127,29 @@ class RdsAuthProxyBackendResolutionTest {
                 }, DatabaseEngine.POSTGRES);
         proxy.start(proxyPort);
 
+        String error = errorOfSigningIn(proxyPort);
+        assertTrue(error.contains("C08006"));
+        assertTrue(error.contains("Mcould not connect to backend database"));
+    }
+
+    /** The check answers for every user, so a database that takes no passwords lets in no other than the master one. */
+    @Test
+    void aUserThePasswordCheckRefusesDoesNotReachTheBackend() throws Exception {
+        ServerSocket backend = backendAt(0);
+        AtomicInteger resolved = new AtomicInteger();
+        int proxyPort = FreePorts.anyInterfacePort();
+        proxy("db-a", backend.getLocalPort(), () -> {
+            resolved.incrementAndGet();
+            return endpoint(backend.getLocalPort());
+        }, DatabaseEngine.POSTGRES, RdsAuthProxy.EndpointKind.DATABASE, (user, password) -> false).start(proxyPort);
+
+        assertTrue(errorOfSigningIn(proxyPort).contains("C28P01"));
+
+        assertEquals(0, resolved.get());
+    }
+
+    /** What the proxy answers to {@code admin}, who is not its master user, and a password. */
+    private static String errorOfSigningIn(int proxyPort) throws IOException {
         try (Socket client = new Socket("127.0.0.1", proxyPort)) {
             client.setSoTimeout(5000);
             ByteArrayOutputStream startup = new ByteArrayOutputStream();
@@ -158,9 +181,7 @@ class RdsAuthProxyBackendResolutionTest {
 
             assertEquals('E', response.readUnsignedByte());
             byte[] errorFields = response.readNBytes(response.readInt() - 4);
-            String error = new String(errorFields, StandardCharsets.UTF_8);
-            assertTrue(error.contains("C08006"));
-            assertTrue(error.contains("Mcould not connect to backend database"));
+            return new String(errorFields, StandardCharsets.UTF_8);
         }
     }
 
@@ -207,11 +228,18 @@ class RdsAuthProxyBackendResolutionTest {
     private RdsAuthProxy proxy(String id, int initialBackendPort,
                                RdsAuthProxy.BackendEndpointResolver endpointResolver,
                                DatabaseEngine engine, RdsAuthProxy.EndpointKind endpointKind) {
+        return proxy(id, initialBackendPort, endpointResolver, engine, endpointKind, (user, password) -> true);
+    }
+
+    private RdsAuthProxy proxy(String id, int initialBackendPort,
+                               RdsAuthProxy.BackendEndpointResolver endpointResolver,
+                               DatabaseEngine engine, RdsAuthProxy.EndpointKind endpointKind,
+                               RdsAuthProxy.MasterPasswordCheck passwordCheck) {
         RdsAuthProxy proxy = new RdsAuthProxy(
                 id, "127.0.0.1", initialBackendPort, endpointResolver, "runtime:" + id,
                 engine, false, "sa", "Secret123", null,
                 mock(RdsSigV4Validator.class), mock(RdsProxyTlsCertificates.class),
-                (user, password) -> true, 5000, 5000, 100, null,
+                passwordCheck, 5000, 5000, 100, null,
                 username -> false, RdsBackendGate.OPEN, endpointKind);
         proxies.add(proxy);
         return proxy;

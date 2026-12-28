@@ -2564,6 +2564,19 @@ A group that does not exist fails the resource with the `DBSubnetGroupNotFoundFa
 a change of a cluster's group replaces the cluster into the new group, as the property is
 create-only.
 
+## RDS DB clusters with an internet access gateway
+
+`AWS::RDS::DBCluster` takes `WithExpressConfiguration`, `EnableVPCNetworking` and `EnableInternetAccessGateway` as
+[the API does](rds.md#express-configuration-and-the-internet-access-gateway), with the same rights.
+
+- The writer that an express configuration makes isn't a resource of the stack. It is deleted with the cluster, which
+  needs `rds:DeleteDBInstance`. While the cluster has other instances from outside the stack, deleting it fails.
+- A changed `WithExpressConfiguration` replaces the cluster. With a `SnapshotIdentifier` or a source cluster it has no
+  effect, as a restore has no such parameter.
+- An update that changes the two flags moves the cluster, into a VPC with the `DBSubnetGroupName`,
+  `VpcSecurityGroupIds` and `NetworkType` of the template. Flags that the template drops leave the cluster where it is.
+  A rollback moves it back, which needs the opposite rights.
+
 ## RDS DB instance security groups and encryption
 
 `AWS::RDS::DBInstance` creates the instance with its `VPCSecurityGroups` and `StorageEncrypted`, as

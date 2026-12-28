@@ -29,6 +29,8 @@ import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
+import io.floci.aws.services.rds.model.DbClusterMove;
+import io.floci.aws.services.rds.model.DbClusterNetworking;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbClusterUpgrade;
@@ -51,6 +53,7 @@ import io.floci.aws.services.rds.model.DbSnapshot;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.rds.model.EventSubscription;
 import io.floci.aws.services.rds.model.ExportTask;
+import io.floci.aws.services.rds.model.GatewayClusterRequest;
 import io.floci.aws.services.rds.model.GlobalCluster;
 import io.floci.aws.services.rds.model.GlobalClusterMember;
 import io.floci.aws.services.rds.model.Integration;
@@ -65,6 +68,7 @@ import io.floci.aws.services.rds.model.RequestedStorage;
 import io.floci.aws.services.rds.model.StorageVolumeChange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -81,6 +85,7 @@ import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.function.BiFunction;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -99,6 +104,7 @@ public class RdsQueryHandler {
     private final RdsService service;
     private final RdsExportTaskService exportTaskService;
     private final RdsIntegrationService integrationService;
+    private final RdsExpressClusters expressClusters;
     private final DocDbQueryHandler docDbQueryHandler;
     private final NeptuneQueryHandler neptuneQueryHandler;
     private final EmulatorConfig config;
@@ -108,7 +114,7 @@ public class RdsQueryHandler {
     public RdsQueryHandler(RdsService service, RdsExportTaskService exportTaskService,
                            RdsIntegrationService integrationService, EmulatorConfig config,
                            RegionResolver regionResolver, DocDbQueryHandler docDbQueryHandler,
-                           NeptuneQueryHandler neptuneQueryHandler) {
+                           NeptuneQueryHandler neptuneQueryHandler, RdsExpressClusters expressClusters) {
         this.exportTaskService = exportTaskService;
         this.integrationService = integrationService;
         this.docDbQueryHandler = docDbQueryHandler;
@@ -116,6 +122,7 @@ public class RdsQueryHandler {
         this.service = service;
         this.config = config;
         this.regionResolver = regionResolver;
+        this.expressClusters = expressClusters;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
@@ -1611,15 +1618,24 @@ public class RdsQueryHandler {
 
     // ── DB Clusters ───────────────────────────────────────────────────────────
 
-    private Response handleCreateDbCluster(MultivaluedMap<String, String> params, String region,
+    private Response handleCreateDbCluster(MultivaluedMap<String, String> request, String region,
                                            Caller caller) {
-        String id = params.getFirst("DBClusterIdentifier");
+        String id = request.getFirst("DBClusterIdentifier");
         if (id == null || id.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue", "DBClusterIdentifier is required.", AwsNamespaces.RDS, 400);
         }
 
-        String engine = params.getFirst("Engine");
+        String engine = request.getFirst("Engine");
         RdsFamilyQuerySupport.requireEngine(engine);
+        boolean express = Boolean.TRUE.equals(parseOptionalBoolean(request, "WithExpressConfiguration"));
+        if (express) {
+            RdsExpressConfiguration.requireExpressCreate(membersOf(request));
+        }
+        MultivaluedMap<String, String> params = express ? withExpressDefaults(request) : request;
+        boolean gateway = networkingOf(params).gatewayAtCreate(engine, express);
+        if (gateway) {
+            RdsExpressConfiguration.requireGatewayCreate(membersOf(params), false);
+        }
         String engineVersion = params.getFirst("EngineVersion");
         String masterUsername = params.getFirst("MasterUsername");
         String masterPassword = params.getFirst("MasterUserPassword");
@@ -1670,8 +1686,9 @@ public class RdsQueryHandler {
             service.requireClusterInsightsKey(region, monitoring);
             DbClusterEngineSettings engineSettings = clusterEngineSettings(params);
             engineSettings.validate(engine);
-            List<String> availabilityZones = service.requireClusterAvailabilityZones(region, dbSubnetGroupName,
-                    availabilityZone, clusterAvailabilityZones(params));
+            // A cluster outside any VPC has no subnet group to be in the zones of.
+            List<String> availabilityZones = gateway ? List.of() : service.requireClusterAvailabilityZones(region,
+                    dbSubnetGroupName, availabilityZone, clusterAvailabilityZones(params));
             availabilityZone = RdsService.clusterWriterZone(availabilityZone, multiAz, availabilityZones);
             // The request's tags go into the cluster's first write: a read between the create and the response, an
             // authorization decision on the new cluster, finds them.
@@ -1680,8 +1697,16 @@ public class RdsQueryHandler {
             String kmsKeyId = params.getFirst("KmsKeyId");
             String replicationSource = params.getFirst("ReplicationSourceIdentifier");
             boolean replica = replicationSource != null && !replicationSource.isBlank();
+            if (express) {
+                expressClusters.requireCreatable(caller, request, region);
+            }
             DbCluster cluster;
-            if (replica) {
+            if (gateway) {
+                cluster = service.createDbClusterWithGateway(new GatewayClusterRequest(id, engine, engineVersion,
+                        masterUsername, databaseName, paramGroupName, clusterAvailabilityZones(params),
+                        serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause, engineMode,
+                        storageEncrypted, requestedPort, protectedCluster, tags), region);
+            } else if (replica) {
                 RdsService.validateMasterAuthentication(masterAuthentication, engine);
                 cluster = service.createDbClusterReadReplica(new ClusterReadReplicaRequest(id, replicationSource,
                         engine, params.getFirst("EngineVersion"), masterUsername, masterPassword, databaseName,
@@ -1723,6 +1748,9 @@ public class RdsQueryHandler {
                 if (!associatedRoles.isEmpty()) {
                     cluster = service.addRolesToNewDbCluster(region, id, associatedRoles);
                 }
+                if (express) {
+                    service.createExpressWriter(region, id, RdsExpressConfiguration.writerIdentifier(id));
+                }
             } catch (AwsException e) {
                 if (protectedCluster) {
                     service.setDeletionProtection(region, id, false);
@@ -1745,6 +1773,34 @@ public class RdsQueryHandler {
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
         }
+    }
+
+    /** Reads a request by the names of its members, a list as its values with commas between. */
+    private static UnaryOperator<String> membersOf(MultivaluedMap<String, String> params) {
+        return member -> {
+            if ("AvailabilityZones".equals(member)) {
+                return String.join(",", clusterAvailabilityZones(params));
+            }
+            if ("VpcSecurityGroupIds".equals(member)) {
+                return hasMemberKeys(params, member) ? String.join(",", vpcSecurityGroupIds(params)) : null;
+            }
+            return params.getFirst(member);
+        };
+    }
+
+    private static DbClusterNetworking networkingOf(MultivaluedMap<String, String> params) {
+        return new DbClusterNetworking(parseOptionalBoolean(params, "EnableVPCNetworking"),
+                parseOptionalBoolean(params, "EnableInternetAccessGateway"));
+    }
+
+    private static MultivaluedMap<String, String> withExpressDefaults(MultivaluedMap<String, String> request) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>(request);
+        RdsExpressConfiguration.DEFAULTS.forEach((member, value) -> {
+            if (params.getFirst(member) == null || params.getFirst(member).isBlank()) {
+                params.putSingle(member, value);
+            }
+        });
+        return params;
     }
 
     private static List<String> clusterAvailabilityZones(MultivaluedMap<String, String> params) {
@@ -1923,13 +1979,30 @@ public class RdsQueryHandler {
             // parsed before any mutating call so a malformed value changes nothing
             List<String> securityGroupIds = hasMemberKeys(params, "VpcSecurityGroupIds")
                     ? vpcSecurityGroupIds(params) : null;
-            service.requireClusterSecurityGroups(region, id, securityGroupIds);
+            DbClusterNetworking networking = networkingOf(params);
+            boolean gateway = networking.gatewayAfter(current);
+            if (gateway) {
+                RdsExpressConfiguration.requireGatewayModify(membersOf(params), current);
+                if (newPassword == null && Boolean.FALSE.equals(manageMasterUserPassword)
+                        && current.getMasterUserSecretArn() != null) {
+                    // The secret goes, and the password it had with it: none signs in over the gateway.
+                    newPassword = RdsService.generatedMasterPassword();
+                }
+            }
+            DbClusterMove move = expressClusters.requireMove(region, id, networking,
+                    params.getFirst("DBSubnetGroupName"), securityGroupIds, params.getFirst("NetworkType"));
+            if (move == null) {
+                service.requireClusterSecurityGroups(region, id, securityGroupIds);
+            }
             DbClusterMonitoringSettings monitoring = clusterMonitoringSettings(params);
             if (!monitoring.isEmpty()) {
                 service.validateClusterMonitoringSettings(region, id, monitoring);
             }
             DbClusterEngineSettings engineSettings = clusterEngineSettings(params);
             RdsService.requireClusterEngineSettings(current, engineSettings);
+            if (move != null) {
+                engineSettings = engineSettings.withoutNetworkType();
+            }
             String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
             if (masterAuthentication != null) {
                 service.requireClusterMasterAuthentication(region, id, masterAuthentication);
@@ -1957,7 +2030,7 @@ public class RdsQueryHandler {
             if (copyTagsToSnapshot != null || exportChanges != null) {
                 cluster = service.setClusterSnapshotAndLogSettings(region, id, copyTagsToSnapshot, null, exportChanges);
             }
-            cluster = service.setDbClusterRequestSettings(id, region, securityGroupIds,
+            cluster = service.setDbClusterRequestSettings(id, region, move == null ? securityGroupIds : null,
                     params.getFirst("PreferredBackupWindow"), params.getFirst("PreferredMaintenanceWindow"));
             if (!monitoring.isEmpty()) {
                 cluster = service.setClusterMonitoringSettings(region, id, monitoring, false);
@@ -1967,6 +2040,10 @@ public class RdsQueryHandler {
             }
             if (upgrades) {
                 cluster = service.upgradeDbCluster(region, id, upgrade);
+            }
+            if (move != null) {
+                // After the settings of who signs in, which a cluster has to have before the internet reaches it.
+                cluster = service.moveCluster(region, id, move);
             }
             if (deletionProtection != null) {
                 cluster = service.setDeletionProtection(region, id, deletionProtection);
@@ -3509,6 +3586,7 @@ public class RdsQueryHandler {
         }
         try {
             RestoreSettings settings = RestoreSettings.parse(params);
+            boolean gateway = restoresToGateway(params);
             DbCluster cluster = service.restoreDbClusterToPointInTime(clusterId,
                     params.getFirst("SourceDBClusterIdentifier"), params.getFirst("SourceDbClusterResourceId"),
                     params.getFirst("RestoreType"),
@@ -3519,7 +3597,7 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
-                    parseTags(params), region, params.getFirst("KmsKeyId"));
+                    parseTags(params), region, params.getFirst("KmsKeyId"), gateway);
             cluster = settings.applyTo(service, clusterId, region);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterToPointInTime", AwsNamespaces.RDS,
                     dbClusterXml(cluster))).build();
@@ -3541,6 +3619,7 @@ public class RdsQueryHandler {
         }
         try {
             RestoreSettings settings = RestoreSettings.parse(params);
+            boolean gateway = restoresToGateway(params);
             service.restoreDbClusterFromSnapshot(clusterId, snapshotId, engine,
                     params.getFirst("EngineVersion"), optionalInt(params.getFirst("Port")),
                     params.getFirst("DatabaseName"), params.getFirst("DBSubnetGroupName"),
@@ -3549,13 +3628,22 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
-                    parseTags(params), region, params.getFirst("KmsKeyId"));
+                    parseTags(params), region, params.getFirst("KmsKeyId"), gateway);
             DbCluster cluster = settings.applyTo(service, clusterId, region);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBClusterFromSnapshot", AwsNamespaces.RDS,
                     dbClusterXml(cluster))).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
         }
+    }
+
+    /** Whether a cluster restore request asks for a cluster outside any VPC, refusing what such a one can't have. */
+    private static boolean restoresToGateway(MultivaluedMap<String, String> params) {
+        boolean gateway = networkingOf(params).gatewayAtRestore();
+        if (gateway) {
+            RdsExpressConfiguration.requireGatewayCreate(membersOf(params), true);
+        }
+        return gateway;
     }
 
     /** What a cluster restore request says about security groups, and backup window. */
@@ -3924,7 +4012,7 @@ public class RdsQueryHandler {
            .raw(vpcSecurityGroupsXml(i))
            .raw(dbParameterGroupsXml(i))
            .raw(optionGroupMembershipsXml(i))
-           .raw(dbSubnetGroupXml(dbSubnetGroupForInstance(i)))
+           .raw(service.usesInternetAccessGateway(i) ? "" : dbSubnetGroupXml(dbSubnetGroupForInstance(i)))
            .elem("DbiResourceId", i.getDbiResourceId())
            .elem("DBInstanceArn", i.getDbInstanceArn())
            .elem("MonitoringInterval", i.getMonitoringInterval())
@@ -4116,7 +4204,7 @@ public class RdsQueryHandler {
         if (groupIds.isEmpty()) {
             groupIds = service.defaultVpcSecurityGroupIds(i);
         }
-        if (groupIds.isEmpty()) {
+        if (groupIds.isEmpty() && !service.usesInternetAccessGateway(i)) {
             groupIds = List.of("sg-00000000");
         }
         return vpcSecurityGroupsXml(groupIds);
@@ -4314,7 +4402,14 @@ public class RdsQueryHandler {
             xml.elem("DatabaseInsightsMode", c.getDatabaseInsightsMode());
         }
         appendClusterEngineSettings(xml, c);
-        xml.elem("DBSubnetGroup", c.getDbSubnetGroupName() != null ? c.getDbSubnetGroupName() : "default");
+        boolean gateway = c.usesInternetAccessGateway();
+        xml.elem("VPCNetworkingEnabled", !gateway);
+        if ("aurora-postgresql".equalsIgnoreCase(engineStr)) {
+            xml.elem("InternetAccessGatewayEnabled", gateway);
+        }
+        if (!gateway) {
+            xml.elem("DBSubnetGroup", c.getDbSubnetGroupName() != null ? c.getDbSubnetGroupName() : "default");
+        }
         String clusterParameterGroup = dbClusterParameterGroupName(c, engineStr);
         if (clusterParameterGroup != null) {
             xml.elem("DBClusterParameterGroup", clusterParameterGroup);
