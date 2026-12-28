@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -140,6 +141,52 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH", "apigateway:DELETE", "apigateway:POST")),
                 changed, "UPDATE_COMPLETE");
         assertNotEquals(first, physicalId());
+    }
+
+    /** AWS has no update action for these types: a change puts the whole resource, or deletes it and makes it again. */
+    @ParameterizedTest
+    @MethodSource("withoutAnUpdateAction")
+    void aChangeOfAResourceWithoutAnUpdateActionNeedsWhatMakesIt(Kept kept) {
+        Names names = new Names("kept-" + suffix.toLowerCase(), account, "", "");
+        String template = names.template(kept);
+        String changed = template.replace(names.in(kept.given), names.in(kept.changed));
+        assertTrue(!changed.equals(template));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        Names made = new Names(names.name, account, "", physicalId());
+
+        List<String> allowed = new ArrayList<>(List.of("sts:GetCallerIdentity"));
+        for (String action : kept.action.split(",")) {
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(allowed.toArray(String[]::new))), changed,
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: " + action));
+            assertThat(send(kept.read, made), containsString(kept.outside));
+            allowed.add(action);
+        }
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(allowed.toArray(String[]::new))), changed, "UPDATE_COMPLETE");
+        assertThat(send(kept.read, made), not(containsString(kept.outside)));
+    }
+
+    static Stream<Kept> withoutAnUpdateAction() {
+        return Stream.of(
+                kept("AWS::Glue::SecurityConfiguration", """
+                        'Name':'{name}','EncryptionConfiguration':{'S3Encryptions':[{'S3EncryptionMode':'SSE-S3'}]}""")
+                        .read(json("glue", "AWSGlue.GetSecurityConfiguration", "{'Name':'{name}'}"), "SSE-S3")
+                        .then("SSE-S3", "DISABLED",
+                                "glue:CreateSecurityConfiguration,glue:DeleteSecurityConfiguration"),
+                kept("AWS::CloudFront::MonitoringSubscription", """
+                        'DistributionId':{'Ref':'Site'},'MonitoringSubscription':{'RealtimeMetricsSubscriptionConfig':
+                        {'RealtimeMetricsSubscriptionStatus':'Enabled'}}""")
+                        .with("""
+                                'Site':{'Type':'AWS::CloudFront::Distribution','Properties':{'DistributionConfig':{
+                                'Enabled':true,'Origins':[{'Id':'site','DomainName':'site.s3.us-east-1.amazonaws.com',
+                                'S3OriginConfig':{}}],'DefaultCacheBehavior':{'TargetOriginId':'site',
+                                'ViewerProtocolPolicy':'allow-all','ForwardedValues':{'QueryString':false}}}}}""",
+                                "${Site}")
+                        .read(rest("cloudfront", "GET", "/2020-05-31/distributions/{ref}/monitoring-subscription",
+                                null), "Status>Enabled<")
+                        .then("'Enabled'}", "'Disabled'}", "cloudfront:CreateMonitoringSubscription"));
     }
 
     /** An update puts a dashboard's body without its tags, but gives them to one that it has to make again. */
