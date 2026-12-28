@@ -163,6 +163,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         UPDATE_SNAPSHOTS.forEach(r.getAttributes()::remove);
+        DECLARED_TARGETS.clearPrior(r); // of an update whose rollback skipped the target group
         switch (r.getResourceType()) {
             case LOAD_BALANCER -> provisionLoadBalancer(r, props, ctx);
             case TARGET_GROUP -> provisionTargetGroup(r, props, ctx, Map.copyOf(r.getAttributes()));

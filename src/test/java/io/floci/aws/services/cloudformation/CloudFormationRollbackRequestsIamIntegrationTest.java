@@ -587,6 +587,28 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(read(request), not(containsString(mark)));
     }
 
+    /** The update in between leaves the targets, and its rollback leaves the record of them. */
+    @Test
+    void aTargetTheSkippedUndoLeftIsDeregisteredAfterARolledBackUpdateToo() {
+        String type = "AWS::ElasticLoadBalancingV2::TargetGroup";
+        String group = named("""
+                "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC\"""");
+        skipTheUndo(type, group, "\"Targets\": [{\"Id\": \"172.31.0.10\"}]", "elasticloadbalancing:DeregisterTargets");
+        group += ", \"HealthCheckPath\": \"/b\"";
+
+        deploy("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", resource(type, group)),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        String targets = "elasticloadbalancing Action=DescribeTargetHealth&Version=2015-12-01&TargetGroupArn="
+                + CfnRequests.physicalId(stack, "Resource", root.get("Authorization"));
+        assertThat(read(targets), containsString("172.31.0.10"));
+
+        deploy("UpdateStack", root, resource(type, group + ", \"Targets\": [{\"Id\": \"172.31.0.11\"}]"),
+                "UPDATE_COMPLETE");
+
+        assertThat(read(targets), allOf(containsString("172.31.0.11"), not(containsString("172.31.0.10"))));
+    }
+
     @Test
     void theUpdateAfterASkippedUndoLeavesTheKeyOfAUser() {
         String server = JsonPath.from(answer("transfer", "TransferService.CreateServer", "{}")).getString("ServerId");
