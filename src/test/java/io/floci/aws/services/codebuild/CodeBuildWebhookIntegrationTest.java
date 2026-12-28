@@ -151,7 +151,11 @@ class CodeBuildWebhookIntegrationTest {
                 .urlEncodingEnabled(false).post(local(payloadUrl)).then().statusCode(403);
         deliver(payloadUrl, "ping", "{}", secret).statusCode(200)
                 .body("message", equalTo("No build started: the event starts none"));
-        deliver(payloadUrl, "push", "ref=main", secret).statusCode(400);
+        for (String unreadable : List.of("ref=main", "", "[]")) {
+            deliver(payloadUrl, "push", unreadable, secret).statusCode(400);
+        }
+        given().header("X-GitHub-Event", "push").contentType("application/json").urlEncodingEnabled(false)
+                .post(local(payloadUrl)).then().statusCode(403);
         codeBuild.call("ListBuildsForProject", named(project)).statusCode(200).body("ids", equalTo(List.of()));
 
         String id = deliver(payloadUrl, "push", PUSH_PAYLOAD, secret).statusCode(200)
