@@ -1,6 +1,7 @@
 package io.floci.aws.services.batch;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Fairshare;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Quota;
 import io.floci.aws.services.batch.model.StoredSchedulingPolicy.Share;
@@ -156,7 +157,7 @@ public class BatchSchedulingPolicyReader {
     }
 
     public static Map<String, String> tags(Map<String, String> tags) {
-        if (tags == null || tags.size() > 50) {
+        if (tags == null || SystemTags.counted(tags) > 50) {
             throw invalid("A policy supports at most 50 tags.");
         }
         tags.forEach((key, value) -> {

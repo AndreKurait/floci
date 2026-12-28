@@ -16,6 +16,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -524,6 +525,16 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private synchronized Map<String, String> storedTagsOf(Object resource) {
         Map<String, String> tags = getTagsFromResource(resource);
         return tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags);
+    }
+
+    /**
+     * The tags of a service or a task definition that its tasks get: "All service tags that were added by users"
+     * (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-using-tags.html), so none that AWS gave it.
+     */
+    private Map<String, String> userTagsOf(Object resource) {
+        Map<String, String> tags = storedTagsOf(resource);
+        tags.keySet().removeIf(SystemTags::isSystem);
+        return tags;
     }
 
     private <V> Map<String, V> storageBacked(String fileName, TypeReference<Map<String, V>> typeReference) {
@@ -2001,7 +2012,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private Map<String, String> taskTags(TaskDefinition taskDef, RunTaskRequest request) {
         Map<String, String> tags = new LinkedHashMap<>();
         if (PROPAGATE_TAGS_TASK_DEFINITION.equals(request.getPropagateTags())) {
-            tags.putAll(storedTagsOf(taskDef));
+            tags.putAll(userTagsOf(taskDef));
         }
         if (request.getTags() != null) {
             tags.putAll(request.getTags());
@@ -2015,7 +2026,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * Every key counts, as the handler counts a request's own list, with the same refusal.
      */
     private void checkTaskTagCount(TaskDefinition taskDef, RunTaskRequest request) {
-        if (taskTags(taskDef, request).size() > MAX_TAGS_PER_RESOURCE) {
+        if (SystemTags.counted(taskTags(taskDef, request)) > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("InvalidParameterException",
                     "Too many tags specified. A resource takes at most " + MAX_TAGS_PER_RESOURCE + " tags.", 400);
         }
@@ -2551,7 +2562,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             request.setLaunchType(placement.launchType());
         }
         if (EcsService.PROPAGATE_TAGS_SERVICE.equals(svc.getPropagateTags())) {
-            request.setTags(storedTagsOf(svc));
+            request.setTags(userTagsOf(svc));
         }
         if (PROPAGATE_TAGS_TASK_DEFINITION.equals(svc.getPropagateTags())) {
             request.setPropagateTags(PROPAGATE_TAGS_TASK_DEFINITION);

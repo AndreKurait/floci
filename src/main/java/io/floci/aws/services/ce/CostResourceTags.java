@@ -1,6 +1,7 @@
 package io.floci.aws.services.ce;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SystemTags;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -33,7 +34,7 @@ final class CostResourceTags {
                 throw invalid("Each resource tag key must be unique.");
             }
         }
-        requireFits(tags.size());
+        requireFits(SystemTags.counted(tags));
         return tags;
     }
 

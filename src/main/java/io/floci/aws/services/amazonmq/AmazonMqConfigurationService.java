@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amazonmq.model.ConfigurationState;
@@ -380,7 +381,7 @@ public class AmazonMqConfigurationService implements Resettable {
     }
 
     private static void validateTags(Map<String, String> tags) {
-        if (tags == null || tags.size() > 50) {
+        if (tags == null || SystemTags.counted(tags) > 50) {
             throw badRequest("At most 50 tags are supported");
         }
         tags.forEach((key, value) -> {

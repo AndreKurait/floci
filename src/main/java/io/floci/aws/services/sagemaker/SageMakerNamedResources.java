@@ -10,6 +10,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.sagemaker.model.SageMakerNamedEntities.NamedResource;
 import io.floci.core.storage.StorageBackend;
 import tools.jackson.databind.JsonNode;
@@ -150,7 +151,7 @@ final class SageMakerNamedResources<T extends NamedResource> {
         T resource = taggable(request, region);
         Map<String, String> tags = new LinkedHashMap<>(resource.tags);
         tags.putAll(SageMakerService.tagsFromList(request.path("Tags")));
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw SageMakerService.validation("Resource cannot have more than " + MAX_TAGS + " tags");
         }
         return tags(retagged(resource, tags));

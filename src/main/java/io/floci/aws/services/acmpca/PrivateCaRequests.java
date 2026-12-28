@@ -2,6 +2,7 @@ package io.floci.aws.services.acmpca;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.SystemTags;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
@@ -146,7 +147,7 @@ final class PrivateCaRequests {
     /** As {@link #tags(JsonNode)}; on {@code create}, the reserved {@code floci:override-id} is admitted too. */
     static List<Tag> tags(JsonNode request, boolean create) {
         JsonNode tags = request.path("Tags");
-        if (!tags.isArray() || tags.isEmpty() || tags.size() > MAX_TAGS) {
+        if (!tags.isArray() || tags.isEmpty() || SystemTags.counted(tags) > MAX_TAGS) {
             throw tagError("Tags must contain 1 to " + MAX_TAGS + " tags");
         }
         List<Tag> result = new ArrayList<>();

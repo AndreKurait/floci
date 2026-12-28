@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rolesanywhere.model.AttributeMapping;
@@ -641,7 +642,7 @@ public class RolesAnywhereService implements Resettable {
             TaggedResource target = requireTaggedResource(resourceArn, parsed);
             Map<String, String> merged = new LinkedHashMap<>(target.tags());
             merged.putAll(incoming);
-            if (merged.size() > MAX_TAGS) {
+            if (SystemTags.counted(merged) > MAX_TAGS) {
                 throw tooManyTags();
             }
             target.save(merged);
@@ -962,7 +963,7 @@ public class RolesAnywhereService implements Resettable {
                     : "";
             result.put(tagKey, tagValue);
         }
-        if (result.size() > MAX_TAGS) {
+        if (SystemTags.counted(result) > MAX_TAGS) {
             throw tooManyTags();
         }
         return result;

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -532,7 +533,7 @@ public class RedshiftEventService {
         if (tags == null) {
             return;
         }
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("TagLimitExceededFault", "You have exceeded the number of tags allowed.", 400);
         }
         for (Map.Entry<String, String> tag : tags.entrySet()) {

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -410,7 +411,7 @@ public class RumService implements ResourceProvider {
             return null;
         }
         JsonNode tagsNode = request.get("Tags");
-        if (tagsNode == null || !tagsNode.isObject() || tagsNode.size() > 50) {
+        if (tagsNode == null || !tagsNode.isObject() || SystemTags.counted(tagsNode) > 50) {
             throw validation("Tags must be an object with at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
@@ -816,7 +817,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError",
                     "AWS::Events::EventBus Tags must be an array.", 400);
         }
-        if (resolvedTags.size() > 50) {
+        if (SystemTags.counted(resolvedTags) > 50) {
             throw new AwsException("ValidationError",
                     "AWS::Events::EventBus supports at most 50 tags.", 400);
         }

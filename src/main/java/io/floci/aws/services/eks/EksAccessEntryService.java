@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StsResourceType;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.AccessConfig;
@@ -251,7 +252,7 @@ public class EksAccessEntryService {
                 : request.kubernetesGroups() == null ? List.of() : request.kubernetesGroups();
         requireGroupNames(groups);
         Map<String, String> tags = request.tags() == null ? Map.of() : request.tags();
-        if (tags.size() > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
+        if (SystemTags.counted(tags) > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
                 || tag.getKey().isEmpty() || tag.getKey().length() > 128 || tag.getValue() == null
                 || tag.getValue().length() > 256)) {
             throw invalid("Invalid access entry tags");

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.AccountService;
@@ -170,7 +171,7 @@ public class CostCategoryService implements Resettable {
         CostCategory category = current(request.path("ResourceArn"));
         Map<String, String> tags = new LinkedHashMap<>(category.tags());
         tags.putAll(CostResourceTags.of(request, true));
-        CostResourceTags.requireFits(tags.size());
+        CostResourceTags.requireFits(SystemTags.counted(tags));
         store(categories.accountId(), category.withTags(tags));
     }
 

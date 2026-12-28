@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cognito.CognitoResourceType;
@@ -1232,7 +1233,7 @@ public class VerifiedPermissionsService implements Resettable {
     }
 
     private static void validateTags(Map<String, String> tags) {
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw validation("A resource can have at most 200 tags.");
         }
         for (Map.Entry<String, String> tag : tags.entrySet()) {

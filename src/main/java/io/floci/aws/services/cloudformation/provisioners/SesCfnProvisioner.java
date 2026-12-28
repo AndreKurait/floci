@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
@@ -516,7 +517,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         for (Tag tag : parseTags(resolved.get("Tags"))) {
             tags.put(tag.key(), tag.value());
         }
-        if (tags.size() > 50) {
+        if (SystemTags.counted(tags) > 50) {
             throw invalid("Tags must have at most 50 items.");
         }
         return new ConfigurationSetProperties(name, declared, tags, tracking, delivery, reputation, sending,

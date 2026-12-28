@@ -11,6 +11,7 @@ import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
@@ -1894,7 +1895,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             copiedTags.putAll(tags);
         }
         // CopyTags and Tags merge into one set, which RDS holds to the same quota as a create.
-        if (copiedTags.size() > MAX_USER_TAGS) {
+        if (SystemTags.counted(copiedTags) > MAX_USER_TAGS) {
             throw tooManyTags();
         }
         copy.setTags(copiedTags);
@@ -3435,7 +3436,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             copiedTags.putAll(tags);
         }
         // CopyTags and Tags merge into one set, which RDS holds to the same quota as a create.
-        if (copiedTags.size() > MAX_USER_TAGS) {
+        if (SystemTags.counted(copiedTags) > MAX_USER_TAGS) {
             throw tooManyTags();
         }
         copy.setTags(copiedTags);
@@ -4246,7 +4247,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         synchronized (recordWriteLock) {
             Map<String, String> previous = handle.tags();
             // All or nothing: a change that would leave the resource more than 50 user tags stores none of them.
-            if (updated.size() > MAX_USER_TAGS && updated.size() > previous.size()) {
+            if (SystemTags.counted(updated) > MAX_USER_TAGS && updated.size() > previous.size()) {
                 throw tooManyTags();
             }
             TagCommits.commit(() -> handle.save().accept(updated), previous, handle.restore());

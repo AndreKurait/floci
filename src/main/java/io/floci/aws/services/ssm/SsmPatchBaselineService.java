@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StarWildcard;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.PatchBaselineIdentity;
@@ -72,7 +73,7 @@ public class SsmPatchBaselineService implements Resettable {
         ObjectNode configuration = configuration(request);
         validateRules(configuration);
         ObjectNode tags = tags(request.path("Tags"));
-        if (tags.size() > 50) {
+        if (SystemTags.counted(tags) > 50) {
             throw new AwsException("TooManyTagsError", "A baseline supports at most 50 tags.", 400);
         }
         ObjectNode fingerprint = object().set("configuration", configuration.deepCopy());
@@ -313,7 +314,7 @@ public class SsmPatchBaselineService implements Resettable {
         ObjectNode tags = (ObjectNode) stored.get("tags");
         if (action.equals("AddTagsToResource")) {
             tags.setAll(tags(request.path("Tags")));
-            if (tags.size() > 50) {
+            if (SystemTags.counted(tags) > 50) {
                 throw new AwsException("TooManyTagsError", "A baseline supports at most 50 tags.", 400);
             }
             store.putAllAtomically(Map.of(key(region, "baseline", id), stored));

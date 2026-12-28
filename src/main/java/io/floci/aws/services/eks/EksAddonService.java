@@ -7,6 +7,7 @@ import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.Addon;
@@ -793,7 +794,7 @@ public class EksAddonService {
         if (tags == null) {
             return;
         }
-        if (tags.size() > 50) {
+        if (SystemTags.counted(tags) > 50) {
             throw new AwsException("InvalidParameterException", "Too many tags: maximum is 50", 400);
         }
         for (Map.Entry<String, String> entry : tags.entrySet()) {

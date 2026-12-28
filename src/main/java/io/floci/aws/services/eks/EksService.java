@@ -14,6 +14,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerVpcSource;
@@ -4125,7 +4126,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /** The TagMap limits: at most 50 tags, keys of 1 to 128 characters and values of at most 256. */
     private static void checkTagLimits(Map<String, String> tags) {
-        if (tags.size() > 50) {
+        if (SystemTags.counted(tags) > 50) {
             throw new AwsException("BadRequestException", "Too many tags: maximum is 50", 400);
         }
         for (Map.Entry<String, String> tag : tags.entrySet()) {

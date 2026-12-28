@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -627,7 +628,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         Map<String, String> updated = new LinkedHashMap<>(resourceTagOverrides.get(resourceArn)
                 .orElseGet(resource::tags));
         updated.putAll(requestedTags);
-        if (updated.size() > 75) {
+        if (SystemTags.counted(updated) > 75) {
             throw quota("A resource can have at most 75 tags.");
         }
         resourceTagOverrides.put(resourceArn, updated);

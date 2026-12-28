@@ -3,6 +3,7 @@ package io.floci.aws.services.ses;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.ses.model.Tag;
 
 import java.util.ArrayList;
@@ -109,7 +110,7 @@ final class SesTags {
     }
 
     private static void requireCountAndCharset(List<Tag> tags) {
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags.stream().map(tag -> tag == null ? null : tag.key()).toList()) > MAX_TAGS) {
             throw new AwsException("BadRequestException", MAX_TAGS_MESSAGE, 400);
         }
         // Character set is checked before length, and value before key within a tag (probe-confirmed).

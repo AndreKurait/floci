@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.organizations.OrganizationsService;
@@ -1097,14 +1098,14 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         if (tags == null || tags.isNull()) {
             return;
         }
-        if (!tags.isObject() || tags.size() > 50) {
+        if (!tags.isObject() || SystemTags.counted(tags) > 50) {
             throw invalid("Tags must be an object with at most 50 entries.");
         }
         tags.properties().iterator().forEachRemaining(entry -> validateTag(entry.getKey(), entry.getValue()));
     }
 
     private static void validateTags(Map<String, String> tags) {
-        if (tags.size() > 50) {
+        if (SystemTags.counted(tags) > 50) {
             throw invalid("Tags must contain at most 50 entries.");
         }
         tags.forEach((key, value) -> validateTag(

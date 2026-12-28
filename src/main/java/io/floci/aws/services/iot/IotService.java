@@ -13,6 +13,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -1987,7 +1988,7 @@ public class IotService {
     }
 
     private static void requireTagLimit(Map<String, String> tags) {
-        if (tags.size() > MAX_TAGS_PER_RESOURCE) {
+        if (SystemTags.counted(tags) > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("InvalidRequestException",
                     "A resource can have at most " + MAX_TAGS_PER_RESOURCE + " tags, not " + tags.size() + ".", 400);
         }

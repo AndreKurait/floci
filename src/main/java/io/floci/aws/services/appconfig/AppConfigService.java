@@ -9,6 +9,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
@@ -1910,7 +1911,7 @@ public class AppConfigService implements Resettable {
     }
 
     private static Map<String, String> validatedTags(Object value) {
-        if (!(value instanceof Map<?, ?> supplied) || supplied.size() > 50) {
+        if (!(value instanceof Map<?, ?> supplied) || SystemTags.counted(supplied) > 50) {
             throw invalidTags();
         }
         Map<String, String> tags = new HashMap<>();
