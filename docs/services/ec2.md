@@ -2885,7 +2885,8 @@ lower case (`GP3A`), fails with `UnknownVolumeType`, though `CreateVolume` takes
 launches); gp3 and gp3a take `Iops` or not. IOPS outside a type's range are refused as `CreateVolume`
 refuses them, by a dry run too, though a dry run on AWS doesn't check the range (measured). The `Iops` check reads the
 request's entries and the template's each on their own: a request entry naming no type for a device the
-template maps takes the template's type unchecked. The launches of `CreateFleet`, Auto Scaling and stacks
+template maps takes the template's type unchecked, and one naming the template's type without `Iops` takes the
+template's `Iops`. The launches of `CreateFleet`, Auto Scaling and stacks
 don't get the `Iops` check yet. A mapping with `NoDevice` set creates no device, so it is not checked.
 Template versions are not checked when they are stored, so a template with such a mapping is accepted by
 `CreateLaunchTemplate` and fails at launch, as on AWS.

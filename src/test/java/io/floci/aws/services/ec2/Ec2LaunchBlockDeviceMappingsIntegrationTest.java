@@ -686,6 +686,78 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                 .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo("200"));
     }
 
+    /** The template's Iops go with its type: an entry that changes the type to one that needs Iops names its own. */
+    @ParameterizedTest(name = "{0} over {2} Iops {3}")
+    @CsvSource(nullValues = "-", value = {
+        "io1,  /dev/sdh, io1, 100",
+        "io1,  sdh,      io1, 100",
+        "io2,  /dev/sdh, io2, 100",
+        "io2a, /dev/sdh, io2a, 100",
+        "io2,  /dev/sdh, io1, 100",
+        "io1,  /dev/sdh, gp3, 4000",
+        "io1,  /dev/sdh, io1, -"
+    })
+    void aRequestEntryNamingTheTemplatesTypeTakesItsIops(String type, String device, String templateType,
+                                                         String templateIops) {
+        String account = account();
+        List<String> templated = new ArrayList<>(List.of("LaunchTemplateName", "same-type-" + account,
+                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890",
+                "LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeType", templateType));
+        if (templateIops != null) {
+            templated.addAll(List.of("LaunchTemplateData.BlockDeviceMapping.1.Ebs.Iops", templateIops));
+        }
+        String template = ec2(account, "CreateLaunchTemplate", templated.toArray(String[]::new))
+                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        String[] launch = {"LaunchTemplate.LaunchTemplateId", template, "BlockDeviceMapping.1.DeviceName", device,
+            "BlockDeviceMapping.1.Ebs.VolumeSize", "20", "BlockDeviceMapping.1.Ebs.VolumeType", type};
+
+        boolean launches = type.equals(templateType) && templateIops != null;
+        launchRequest(account, null, launch).formParam("DryRun", "true").post("/").then()
+                .body("Response.Errors.Error.Code",
+                        equalTo(launches ? "DryRunOperation" : "InvalidParameterCombination"));
+        if (launches) {
+            volume(account, deviceVolume(account,
+                    launch(account, null, "LaunchTemplate.LaunchTemplateId", template), "/dev/sdh"))
+                    .body("DescribeVolumesResponse.volumeSet.item.size", equalTo("10"))
+                    .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo(templateIops));
+            volume(account, deviceVolume(account, launch(account, null, launch), "/dev/sdh"))
+                    .body("DescribeVolumesResponse.volumeSet.item.volumeType", equalTo(type))
+                    .body("DescribeVolumesResponse.volumeSet.item.size", equalTo("20"))
+                    .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo(templateIops));
+        } else {
+            refused(account, null, launch)
+                    .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+                    .body("Response.Errors.Error.Message",
+                            equalTo("The parameter iops must be specified for " + type + " volumes."));
+            assertNothingLaunched(account);
+        }
+    }
+
+    /** AWS reads a request entry's Iops without the image's own mapping (measured with one naming no type). */
+    @Test
+    void aRequestEntryNamingTheImagesTypeNeedsIopsOfItsOwn() {
+        String account = account();
+        String image = ec2(account, "RegisterImage", "Name", "io1-" + account,
+                "RootDeviceName", "/dev/xvda",
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "BlockDeviceMapping.1.Ebs.VolumeType", "io1",
+                "BlockDeviceMapping.1.Ebs.Iops", "100")
+                .getString("RegisterImageResponse.imageId");
+        String[] entry = {"BlockDeviceMapping.1.DeviceName", "/dev/sdh",
+            "BlockDeviceMapping.1.Ebs.VolumeSize", "20", "BlockDeviceMapping.1.Ebs.VolumeType", "io1"};
+
+        refused(account, image, entry)
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+                .body("Response.Errors.Error.Message",
+                        equalTo("The parameter iops must be specified for io1 volumes."));
+        assertNothingLaunched(account);
+        volume(account, deviceVolume(account, launch(account, image), "/dev/sdh"))
+                .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo("100"));
+    }
+
     @Test
     void aRequestEntryNamingNoTypeForADeviceTheTemplateDoesNotMapIsRefusedItsIops() {
         String account = account();
