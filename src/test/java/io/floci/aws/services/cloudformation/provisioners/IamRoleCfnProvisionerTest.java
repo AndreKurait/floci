@@ -641,7 +641,7 @@ class IamRoleCfnProvisionerTest {
         doThrow(new AwsException("LimitExceeded", "restore refused", 409)).doCallRealMethod()
                 .when(realIam).restoreRolePolicy("app-role", "app", original);
         assertThrows(AwsException.class, () -> owner.provision(r, props(template.formatted(
-                MANAGED_POLICY.replace("s3:GetObject", "s3:PutObject"),
+                MANAGED_POLICY.replace("s3:GetObject", action),
                 ", {\"PolicyName\": \"second\", \"PolicyDocument\": " + MANAGED_POLICY + "}")), ctx()));
         assertEquals(stays ? List.of("app") : List.of(), realIam.listRolePolicies("app-role"));
 
