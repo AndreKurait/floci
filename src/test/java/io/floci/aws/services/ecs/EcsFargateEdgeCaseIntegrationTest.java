@@ -479,9 +479,9 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("TagResource", "{\"resourceArn\":\"" + task
                 + "\",\"tags\":[{\"key\":\"aws:ecs:clusterName\",\"value\":\"other\"}]}", 400)
-                .then().body("message", containsString("reserved for AWS use"));
+                .then().body("message", equalTo("Tag key must not start with aws:"));
         call("UntagResource", "{\"resourceArn\":\"" + task + "\",\"tagKeys\":[\"AWS:ecs:clusterName\"]}", 400)
-                .then().body("message", containsString("reserved for AWS use"));
+                .then().body("message", equalTo("Tag key must not start with aws:"));
 
         call("ListTagsForResource", "{\"resourceArn\":\"" + task + "\"}", 200)
                 .then()
