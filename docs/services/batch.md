@@ -144,7 +144,7 @@ as ECS gives them to a task's container:
 
 `repositoryCredentials` and `logConfiguration`, with its `secretOptions`, are returned but not applied.
 
-What reaches the Docker host fails the job, with the reason in its `statusReason`, unless you allow it:
+What reaches the Docker host fails the job, with the reason in its container's `reason`, unless you allow it:
 
 - A `host.sourcePath` or the `hostPath` of a device has to be under a directory of
   `FLOCI_SERVICES_BATCH_HOST_VOLUME_ROOTS`, or `FLOCI_SERVICES_BATCH_ALLOW_UNSAFE_HOST_VOLUMES` has to be `true`. The
@@ -192,7 +192,7 @@ Supported `SubmitJob` fields:
 - `arrayProperties.size` (array jobs)
 - `nodeOverrides.numNodes`, `nodeOverrides.nodePropertyOverrides` (multi-node parallel jobs)
 - `timeout.attemptDurationSeconds`
-- `retryStrategy.attempts`
+- `retryStrategy.attempts`, [`retryStrategy.evaluateOnExit`](#retries)
 - `consumableResourcePropertiesOverride`
 - `tags`
 
@@ -205,6 +205,23 @@ SUBMITTED -> PENDING -> RUNNABLE -> STARTING -> RUNNING -> SUCCEEDED|FAILED
 ```
 
 Driving every immediate-mode job through `PENDING` is a local simplification for tests. AWS may skip that state when there are no dependency or capacity waits.
+
+### Retries
+
+A failed attempt is followed by another until `retryStrategy.attempts` is reached, except after a timeout or
+`TerminateJob`. With `evaluateOnExit`, the first condition that matches the attempt decides: `RETRY` or `EXIT`. When
+none matches, the job is retried,
+[as on AWS](https://docs.aws.amazon.com/batch/latest/userguide/job_retries.html). A pattern matches the whole value, or
+its start when it ends with `*`. In `docker` mode the conditions see:
+
+| The attempt | `onStatusReason` | `onReason` | `onExitCode` |
+|---|---|---|---|
+| Its container exited | `Essential container in task exited` | none, or `OutOfMemoryError: Container killed due to memory usage` | the exit code |
+| Its image could not be pulled | `Task failed to start` | `CannotPullContainerError: ...` | `1` |
+| Its container could not start for another reason | `Task failed to start` | the reason | `1` |
+| A secret could not be read, or its log stream could not be opened | `ResourceInitializationError: ...` | the same | `1` |
+
+`onReason` `*` also matches an attempt without a reason. `DescribeJobs` returns the same values for each attempt.
 
 ## Job Control
 

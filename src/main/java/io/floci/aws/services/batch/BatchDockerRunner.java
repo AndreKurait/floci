@@ -50,6 +50,12 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     private static final Logger LOG = Logger.getLogger(BatchDockerRunner.class);
     private static final String LOG_GROUP = "/aws/batch/job";
     private static final String SERVICE = "batch";
+    /** Why the ECS task of an attempt stops whose container ran, and of one whose container did not start. */
+    private static final String CONTAINER_EXITED = "Essential container in task exited";
+    private static final String NOT_STARTED = "Task failed to start";
+    private static final String OUT_OF_MEMORY = "OutOfMemoryError: Container killed due to memory usage";
+    private static final String CANNOT_PULL = "CannotPullContainerError: ";
+    private static final String INITIALIZATION_ERROR = "ResourceInitializationError";
 
     // Containers of jobs currently inside run(); drained on emulator shutdown so a
     // SIGTERM mid-job does not orphan the container.
@@ -200,6 +206,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         long startedAt = timer.currentTimeMillis();
         Closeable logHandle = null;
         String containerId = null;
+        boolean started = false;
 
         try {
             // Recorded before the purge is read, so a purge that runs between the two finds this run, and one that ran
@@ -249,6 +256,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             vpcLeases.join(job.getAccountId(), job.getRegion(), null, subnet.id(), containerId, job.getJobId());
             ContainerLogStreamer jobLogs = openLogStream(job, executionRoleArn, logStreamName);
             lifecycleManager.startCreated(containerId, spec);
+            started = true;
             if (stopRequestedJobs.contains(job.getJobId())) {
                 releaseAndStop(inFlightKey, containerId, null);
                 return stopped(startedAt, logStreamName);
@@ -260,20 +268,23 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
                 return stopped(startedAt, logStreamName);
             }
 
-            Integer exitCode = waitForExit(containerId, timeout(job));
+            Exit exit = waitForExit(containerId, timeout(job));
             long stoppedAt = timer.currentTimeMillis();
             releaseAndStop(inFlightKey, containerId, logHandle);
-            if (exitCode == null) {
+            if (exit == null) {
                 return new BatchRunResult(137, "Job timed out", logStreamName, startedAt, stoppedAt, true);
             }
-            return new BatchRunResult(exitCode, exitCode == 0 ? null : "Container exited with code " + exitCode,
-                    logStreamName, startedAt, stoppedAt, false);
+            return new BatchRunResult(exit.code(), exit.code() != 0 && exit.outOfMemory() ? OUT_OF_MEMORY : null,
+                    logStreamName, startedAt, stoppedAt, false, exit.code() == 0 ? null : CONTAINER_EXITED);
         } catch (Exception e) {
             LOG.warnv("Batch Docker job {0} failed: {1}", job.getJobId(), e.getMessage());
             if (containerId != null) {
                 releaseAndStop(inFlightKey, containerId, logHandle);
             }
-            return failed(startedAt, logStreamName, e.getMessage());
+            return started || e instanceof AwsException refused
+                    && INITIALIZATION_ERROR.equals(refused.getErrorCode())
+                    ? failed(startedAt, logStreamName, e.getMessage())
+                    : notStarted(startedAt, logStreamName, e.getMessage());
         } finally {
             activeRuns.remove(inFlightKey);
         }
@@ -284,11 +295,19 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
      * enforcement is on; any other image is created as before.
      */
     private String createContainer(BatchJob job, String executionRoleArn, ContainerSpec spec) {
-        if (imagePulls == null) {
-            return lifecycleManager.create(spec);
+        try {
+            if (imagePulls == null) {
+                return lifecycleManager.create(spec);
+            }
+            return imagePulls.pull(job, executionRoleArn, spec.image(), credentials -> credentials == null
+                    ? lifecycleManager.create(spec) : lifecycleManager.createWithCredentials(spec, null, credentials));
+        } catch (RuntimeException e) {
+            boolean refused = e instanceof AwsException denied && "AccessDeniedException".equals(denied.getErrorCode());
+            if (refused || lifecycleManager.needsImagePull(spec.image())) {
+                throw new IllegalStateException(CANNOT_PULL + e.getMessage(), e);
+            }
+            throw e;
         }
-        return imagePulls.pull(job, executionRoleArn, spec.image(), credentials -> credentials == null
-                ? lifecycleManager.create(spec) : lifecycleManager.createWithCredentials(spec, null, credentials));
     }
 
     /** The variables of the secrets the container names, read as it starts; one that cannot be read fails the job. */
@@ -297,7 +316,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             return List.of();
         }
         if (jobSecrets == null) {
-            throw new AwsException("ResourceInitializationError", "ResourceInitializationError: unable to pull "
+            throw new AwsException(INITIALIZATION_ERROR, INITIALIZATION_ERROR + ": unable to pull "
                     + "secrets or registry auth: The secrets reader is unavailable.", 400);
         }
         return jobSecrets.environment(job, container.getSecrets(), executionRoleArn);
@@ -449,6 +468,11 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         return new BatchRunResult(1, reason, logStreamName, startedAt, timer.currentTimeMillis(), false);
     }
 
+    /** An attempt whose container did not start, which its container's reason says why. */
+    private BatchRunResult notStarted(long startedAt, String logStreamName, String reason) {
+        return new BatchRunResult(1, reason, logStreamName, startedAt, timer.currentTimeMillis(), false, NOT_STARTED);
+    }
+
     private BatchRunResult stopped(long startedAt, String logStreamName) {
         return new BatchRunResult(137, "Job terminated", logStreamName,
                 startedAt, timer.currentTimeMillis(), false);
@@ -507,29 +531,33 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         return Duration.ofSeconds(job.getTimeout().getAttemptDurationSeconds());
     }
 
-    private Integer waitForExit(String containerId, Duration timeout) throws InterruptedException {
+    /** How a container's process ended. */
+    private record Exit(int code, boolean outOfMemory) { }
+
+    private Exit waitForExit(String containerId, Duration timeout) throws InterruptedException {
         // Measured on the monotonic timer, so setting the host's clock cannot end or extend an attempt.
         long started = timer.nanoTime();
         while (timeout.isZero() || timer.nanoTime() - started <= timeout.toNanos()) {
-            Integer exitCode = getExitCodeIfStopped(containerId);
-            if (exitCode != null) {
-                return exitCode;
+            Exit exit = exitIfStopped(containerId);
+            if (exit != null) {
+                return exit;
             }
             timer.sleepMillis(250);
         }
         return null;
     }
 
-    private Integer getExitCodeIfStopped(String containerId) {
+    private Exit exitIfStopped(String containerId) {
         try {
             InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
             if (Boolean.TRUE.equals(inspect.getState().getRunning())) {
                 return null;
             }
             Long exitCode = inspect.getState().getExitCodeLong();
-            return exitCode != null ? exitCode.intValue() : 0;
+            return new Exit(exitCode != null ? exitCode.intValue() : 0,
+                    Boolean.TRUE.equals(inspect.getState().getOOMKilled()));
         } catch (NotFoundException e) {
-            return 1;
+            return new Exit(1, false);
         }
     }
 }

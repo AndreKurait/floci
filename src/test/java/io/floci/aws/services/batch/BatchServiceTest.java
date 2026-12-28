@@ -455,6 +455,81 @@ class BatchServiceTest {
     }
 
     @Test
+    void aFailedAttemptIsTheLastWhereTheFirstConditionThatMatchesSaysExit() throws Exception {
+        BatchDockerRunner runner = mock(BatchDockerRunner.class);
+        when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class)))
+                .thenReturn(new BatchRunResult(1, "no image", "log-1", 1L, 2L, false, "Task failed to start"))
+                .thenReturn(new BatchRunResult(42, null, "log-2", 3L, 4L, false, "Essential container in task exited"));
+        BatchService service = dockerService(runner);
+        String queueArn = arrayReadyQueue(service);
+        String definitionArn = service.registerJobDefinition(json("""
+                {
+                  "jobDefinitionName":"conditional-job",
+                  "type":"container",
+                  "containerProperties":{"image":"job:latest"},
+                  "retryStrategy":{"attempts":5,"evaluateOnExit":[
+                    {"onStatusReason":"Task failed to start","action":"RETRY"},
+                    {"onReason":"*","action":"EXIT"}]}
+                }
+                """), REGION).path("jobDefinitionArn").asString();
+
+        String jobId = service.submitJob(json("""
+                {"jobName":"conditional","jobQueue":"%s","jobDefinition":"%s"}
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
+
+        JsonNode job = waitForJobStatus(service, jobId, "FAILED");
+        assertNotNull(job);
+        assertEquals("Essential container in task exited", job.path("statusReason").asString());
+        assertEquals(2, job.path("attempts").size());
+        assertEquals("Task failed to start", job.path("attempts").get(0).path("statusReason").asString());
+        assertEquals("no image", job.path("attempts").get(0).path("container").path("reason").asString());
+        assertFalse(job.path("container").has("reason"));
+        verify(runner, times(2)).run(any(BatchJob.class), anyInt(), any(JobSubnet.class));
+    }
+
+    @Test
+    void theMainNodeDecidesWhetherAMultiNodeJobIsRetried() throws Exception {
+        BatchDockerRunner runner = mock(BatchDockerRunner.class);
+        when(runner.run(any(BatchJob.class), anyInt(), any(BatchNodeExecution.class), any(JobSubnet.class)))
+                .thenAnswer(invocation -> {
+                    int exitCode = invocation.<BatchNodeExecution>getArgument(2).isMainNode() ? 42 : 1;
+                    return new BatchRunResult(exitCode, null, "log", 1L, 2L, false);
+                });
+        BatchService service = dockerService(runner);
+        String queueArn = arrayReadyQueue(service);
+        String definitionArn = service.registerJobDefinition(json("""
+                {"jobDefinitionName":"conditional-nodes","type":"multinode",
+                 "retryStrategy":{"attempts":3,"evaluateOnExit":[{"onExitCode":"42","action":"EXIT"}]},
+                 "nodeProperties":{"numNodes":2,"mainNode":1,"nodeRangeProperties":[
+                  {"targetNodes":"0:1","container":{"image":"job:latest"}}]}}
+                """), REGION).path("jobDefinitionArn").asString();
+
+        String jobId = service.submitJob(json("""
+                {"jobName":"nodes","jobQueue":"%s","jobDefinition":"%s"}
+                """.formatted(queueArn, definitionArn)), REGION).path("jobId").asString();
+
+        JsonNode job = waitForJobStatus(service, jobId, "FAILED");
+        assertNotNull(job);
+        assertEquals(1, job.path("attempts").size());
+    }
+
+    @Test
+    void aJobsOwnRetryConditionsAreCheckedAsThoseOfItsDefinition() throws Exception {
+        BatchService service = dockerService(mock(BatchDockerRunner.class));
+        String queueArn = arrayReadyQueue(service);
+        String definitionArn = service.registerJobDefinition(json("""
+                {"jobDefinitionName":"plain-job","type":"container","containerProperties":{"image":"job:latest"}}
+                """), REGION).path("jobDefinitionArn").asString();
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.submitJob(json("""
+                {"jobName":"conditional","jobQueue":"%s","jobDefinition":"%s",
+                 "retryStrategy":{"evaluateOnExit":[{"onReason":"*","action":"EXIT"}]}}
+                """.formatted(queueArn, definitionArn)), REGION));
+
+        assertEquals("retryStrategy.attempts is required with evaluateOnExit.", refused.getMessage());
+    }
+
+    @Test
     void dockerRetryExhaustionFailsJobAndKeepsAttempts() throws Exception {
         BatchDockerRunner runner = mock(BatchDockerRunner.class);
         when(runner.run(any(BatchJob.class), anyInt(), any(JobSubnet.class)))

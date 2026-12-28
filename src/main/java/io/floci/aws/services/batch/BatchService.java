@@ -1996,7 +1996,7 @@ public class BatchService {
         BatchAttempt attempt = new BatchAttempt();
         attempt.setStartedAt(result.startedAt());
         attempt.setStoppedAt(result.stoppedAt());
-        attempt.setStatusReason(result.reason());
+        attempt.setStatusReason(result.statusReason());
         attempt.setContainer(container);
 
         job.getAttempts().add(attempt);
@@ -2013,11 +2013,11 @@ public class BatchService {
             putJobForAccount(accountId, job);
             return true;
         }
-        if (result.timedOut() || finalAttempt) {
+        if (result.timedOut() || finalAttempt || !BatchRetryRules.retries(job.getRetryStrategy(), result)) {
             releaseResources(job);
             job.setStoppedAt(result.stoppedAt());
             job.setStatus(BatchStatus.FAILED.name());
-            job.setStatusReason(result.reason());
+            job.setStatusReason(result.statusReason());
             putJobForAccount(accountId, job);
             return true;
         }
@@ -2121,7 +2121,7 @@ public class BatchService {
         BatchAttempt attempt = new BatchAttempt();
         attempt.setStartedAt(mainResult.startedAt());
         attempt.setStoppedAt(mainResult.stoppedAt());
-        attempt.setStatusReason(mainResult.reason());
+        attempt.setStatusReason(mainResult.statusReason());
         job.getAttempts().add(attempt);
 
         if (controlledTerminal) {
@@ -2137,11 +2137,12 @@ public class BatchService {
             putJobForAccount(accountId, job);
             return true;
         }
-        if (mainResult.timedOut() || finalAttempt) {
+        if (mainResult.timedOut() || finalAttempt
+                || !BatchRetryRules.retries(job.getRetryStrategy(), mainResult)) {
             releaseResources(job);
             job.setStoppedAt(mainResult.stoppedAt());
             job.setStatus(BatchStatus.FAILED.name());
-            job.setStatusReason(mainResult.reason());
+            job.setStatusReason(mainResult.statusReason());
             putJobForAccount(accountId, job);
             return true;
         }
@@ -2477,6 +2478,9 @@ public class BatchService {
         if (retryStrategy != null && retryStrategy.getAttempts() != null
                 && (retryStrategy.getAttempts() < 1 || retryStrategy.getAttempts() > 10)) {
             throw client("retryStrategy.attempts must be between 1 and 10");
+        }
+        if (retryStrategy != null) {
+            BatchRetryRules.validate(retryStrategy);
         }
     }
 

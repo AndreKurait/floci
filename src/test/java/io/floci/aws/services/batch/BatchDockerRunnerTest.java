@@ -529,10 +529,48 @@ class BatchDockerRunnerTest {
         BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, JobSubnet.NONE);
 
         assertEquals(1, result.exitCode());
-        assertTrue(result.reason().contains("execution role is unavailable"), result.reason());
+        assertEquals("CannotPullContainerError: Unable to pull job image: The job's execution role is unavailable",
+                result.reason());
+        assertEquals("Task failed to start", result.statusReason());
         verify(lifecycleManager, never()).create(any());
         verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
         verify(lifecycleManager, never()).startCreated(anyString(), any());
+    }
+
+    @Test
+    void anImageThatCannotBePulledIsToldFromAContainerThatCannotBeCreated() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.create(spec)).thenThrow(new IllegalStateException("it failed"));
+        BatchDockerRunner runner = pullingRunner(lifecycleManager, spec, null);
+
+        BatchRunResult notCreated = runner.run(job(), 1, JobSubnet.NONE);
+        when(lifecycleManager.needsImagePull("test-image")).thenReturn(true);
+        BatchRunResult notPulled = runner.run(job(), 1, JobSubnet.NONE);
+
+        assertEquals("it failed", notCreated.reason());
+        assertEquals("CannotPullContainerError: it failed", notPulled.reason());
+        assertEquals("Task failed to start", notCreated.statusReason());
+        assertEquals("Task failed to start", notPulled.statusReason());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aContainerThatFailsSaysWhetherItRanOutOfMemory(boolean outOfMemory) {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.create(spec)).thenReturn("container-id");
+        InspectContainerResponse exited = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(exited.getState().getRunning()).thenReturn(false);
+        when(exited.getState().getExitCodeLong()).thenReturn(137L);
+        when(exited.getState().getOOMKilled()).thenReturn(outOfMemory);
+        when(lifecycleManager.getDockerClient().inspectContainerCmd("container-id").exec()).thenReturn(exited);
+
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, null).run(job(), 1, JobSubnet.NONE);
+
+        assertEquals(137, result.exitCode());
+        assertEquals("Essential container in task exited", result.statusReason());
+        assertEquals(outOfMemory ? "OutOfMemoryError: Container killed due to memory usage" : null, result.reason());
     }
 
     @Test
@@ -598,7 +636,7 @@ class BatchDockerRunnerTest {
         BatchRunResult result = enforcedRun(lifecycleManager, mock(ContainerLogStreamer.class), jobLogs);
 
         assertEquals("ResourceInitializationError: failed to initialize logging driver: failed to create Cloudwatch "
-                + "log stream: AccessDeniedException: not authorized", result.reason());
+                + "log stream: AccessDeniedException: not authorized", result.statusReason());
         verify(lifecycleManager, never()).startCreated(anyString(), any());
         verify(lifecycleManager).stopAndRemove("container-id", null);
     }
@@ -792,7 +830,7 @@ class BatchDockerRunnerTest {
 
         assertEquals(1, result.exitCode());
         assertEquals("ResourceInitializationError: unable to pull secrets or registry auth: token: refused",
-                result.reason());
+                result.statusReason());
         verify(lifecycleManager, never()).create(any());
     }
 
