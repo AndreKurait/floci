@@ -200,6 +200,10 @@ public class AwsQueryController {
             response = xmlErrorResponse("InternalFailure",
                     "Unexpected error: " + AwsErrorMessages.describe(e), 500, "Receiver");
         }
+        if (response.getMediaType() == null) {
+            // Else the caller's Accept header would name the type of an XML answer.
+            response = Response.fromResponse(response).type(MediaType.APPLICATION_XML).build();
+        }
         if ("sts".equals(service)) {
             // Recorded here rather than in the handler: STS answers some refusals by throwing,
             // and the record names the answer the caller got.
@@ -576,7 +580,8 @@ public class AwsQueryController {
 
     @GET
     @Path(QUERY_GET_PATH)
-    @Produces({MediaType.APPLICATION_XML, MediaType.TEXT_HTML})
+    // JSON as well: cfn-init accepts nothing else, and an action without a JSON answer gives its XML.
+    @Produces({MediaType.APPLICATION_XML, MediaType.TEXT_HTML, MediaType.APPLICATION_JSON})
     @RunOnVirtualThread
     public Response dispatchQueryGet(@HeaderParam("Authorization") String authorization,
                                                @Context UriInfo uriInfo,
