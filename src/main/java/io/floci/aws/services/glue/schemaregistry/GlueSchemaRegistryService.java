@@ -278,16 +278,14 @@ public class GlueSchemaRegistryService {
         return resolveSchema(schemaId, region);
     }
 
+    /** The schemas of the registry {@code registryId} names, or of every one in {@code region} when it names none. */
     public List<Schema> listSchemas(RegistryId registryId, String region) {
-        Registry registry = getRegistry(registryId, region);
-        String prefix = registryKey(region, registry.getRegistryName()) + ":";
-        return sortedSchemas(prefix);
+        return sortedSchemas(namesNoRegistry(registryId) ? region + KEY_SEPARATOR
+                : registryKey(region, getRegistry(registryId, region).getRegistryName()) + ":");
     }
 
     public Page<Schema> listSchemas(RegistryId registryId, String region, Integer maxResults, String nextToken) {
-        Registry registry = getRegistry(registryId, region);
-        String prefix = registryKey(region, registry.getRegistryName()) + ":";
-        return paginate(sortedSchemas(prefix), maxResults, nextToken);
+        return paginate(listSchemas(registryId, region), maxResults, nextToken);
     }
 
     public synchronized Schema updateSchema(SchemaId schemaId,
@@ -980,8 +978,9 @@ public class GlueSchemaRegistryService {
 
     private List<Schema> sortedSchemas(String prefix) {
         List<Schema> schemas = new ArrayList<>(schemaStore.scan(k -> k.startsWith(prefix)));
-        schemas.sort(Comparator.comparing(Schema::getSchemaName,
-                Comparator.nullsLast(String::compareTo)));
+        Comparator<String> byName = Comparator.nullsLast(String::compareTo);
+        schemas.sort(Comparator.comparing(Schema::getSchemaName, byName)
+                .thenComparing(Schema::getRegistryName, byName));
         return schemas;
     }
 

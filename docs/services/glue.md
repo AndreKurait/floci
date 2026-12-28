@@ -480,7 +480,7 @@ ARN `arn:aws:glue:<region>:<account>:dataQualityRuleset/<name>`.
 |--------|-------------|
 | CreateSchema | Creates a schema in a registry with the supplied data format and compatibility mode. |
 | GetSchema | Returns a stored schema. |
-| ListSchemas | Lists schemas in a registry. |
+| ListSchemas | Lists the schemas in a registry, or in every registry of the Region when the request names none. |
 | UpdateSchema | Updates schema metadata or compatibility settings. |
 | DeleteSchema | Deletes a schema from a registry. |
 
@@ -512,9 +512,9 @@ account, Region or partition, or with one left out, is an `EntityNotFoundExcepti
 `UntagResource` refuse another Region's ARN of a job, table or other catalog resource with
 `InvalidInputException`.
 
-`CreateSchema` puts a schema whose request names no registry into `default-registry`. Everywhere else a registry id
-gives a name or an ARN, and a schema id an ARN or the names of both the registry and the schema: one that gives less is
-an `InvalidInputException`.
+`CreateSchema` puts a schema whose request names no registry into `default-registry`, and `ListSchemas` then lists the
+schemas of every registry. In every other request a registry id gives a name or an ARN, and a schema id an ARN or the
+names of both the registry and the schema: one that gives less is an `InvalidInputException`.
 
 Supported schema formats are `AVRO`, `JSON`, and `PROTOBUF`. Compatibility modes are `NONE`, `DISABLED`, `BACKWARD`, `BACKWARD_ALL`, `FORWARD`, `FORWARD_ALL`, `FULL`, and `FULL_ALL`.
 

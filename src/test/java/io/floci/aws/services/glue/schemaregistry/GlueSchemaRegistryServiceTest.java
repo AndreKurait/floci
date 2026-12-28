@@ -986,6 +986,25 @@ class GlueSchemaRegistryServiceTest {
     }
 
     @Test
+    void listSchemasNamingNoRegistryReturnsThoseOfEveryOneInTheRegion() {
+        assertEquals(List.of(), service.listSchemas(null, REGION));
+        assertEquals(List.of(), service.listRegistries(REGION));
+        preCreateRegistry();
+        service.createRegistry("other", null, null, REGION);
+        service.createSchema(new RegistryId("reg", null), "b", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+        service.createSchema(new RegistryId("reg", null), "a", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+        service.createSchema(new RegistryId("other", null), "b", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+        service.createSchema(null, "c", "AVRO", "BACKWARD", null, AVRO_V1, null, "eu-central-1");
+
+        assertEquals(List.of("reg/a", "other/b", "reg/b"), service.listSchemas(null, REGION).stream()
+                .map(schema -> schema.getRegistryName() + "/" + schema.getSchemaName()).toList());
+        GlueSchemaRegistryService.Page<Schema> first = service.listSchemas(new RegistryId(), REGION, 2, null);
+        assertEquals(2, first.items().size());
+        assertEquals(List.of("b"), service.listSchemas(new RegistryId(), REGION, 2, first.nextToken()).items().stream()
+                .map(Schema::getSchemaName).toList());
+    }
+
+    @Test
     void listSchemasPaginatesWithinRegistry() {
         preCreateRegistry();
         service.createSchema(new RegistryId("reg", null), "a", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
