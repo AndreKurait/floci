@@ -278,6 +278,10 @@ duration or a path, and a managed policy, an inline policy or a group that was t
 `ManagedPolicyArns`, `Policies` or `Groups` writes the whole list. The boundary a stack gives its roles for a
 temporary delegation is the exception: every update of the role sets it.
 
+The same holds for what a failed update gave the role, user or group when its rollback was skipped with
+`ResourcesToSkip` after the resource's own update had succeeded. A policy or group given then stays until an update
+changes that list, which takes it off, or until it is taken off with IAM.
+
 ## IAM managed policy updates
 
 `AWS::IAM::ManagedPolicy` applies a change to `PolicyDocument`, `Roles`, `Users` or `Groups` in place,

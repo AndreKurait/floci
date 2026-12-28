@@ -184,6 +184,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         // What the update leaves as the template had it stays as the user has it, also where it was changed outside
         // the stack.
         Predicate<String> left = property -> existed && ctx.leaves("AWS::IAM::User", props, property);
+        boolean leavesGroups = left.test("Groups");
+        boolean leavesManaged = left.test("ManagedPolicyArns");
+        boolean leavesInline = left.test("Policies");
 
         try {
             // createUser() only applies PermissionsBoundary on first create. On adoption, set a
@@ -193,7 +196,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 changeBoundary(snapshot, resolvedUserName, permissionsBoundary, userId);
             }
 
-            for (String groupName : left.test("Groups") ? List.<String>of() : groups) {
+            for (String groupName : leavesGroups ? List.<String>of() : groups) {
                 iam.withVerifiedUser(resolvedUserName, userId, current -> {
                     if (!current.getGroupNames().contains(groupName)) {
                         iam.addUserToGroup(groupName, resolvedUserName);
@@ -203,7 +206,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 });
             }
 
-            boolean leavesManaged = left.test("ManagedPolicyArns");
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iam.canonicalPolicyArn(policyArn);
                 iam.withVerifiedUser(resolvedUserName, userId, current -> {
@@ -235,7 +237,6 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            boolean leavesInline = left.test("Policies");
             for (String stale : previousInlineNames) {
                 if (!leavesInline && originalInlinePolicies.containsKey(stale)
                         && !originalInlinePolicies.get(stale).equals(desiredInlinePolicies.get(stale))) {
@@ -252,7 +253,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 inlineOfTheTemplate.add(policy.getKey());
             }
             for (String stale : previousManagedArns) {
-                if (!canonicalPolicyArns.contains(stale)) {
+                if (!leavesManaged && !canonicalPolicyArns.contains(stale)) {
                     iam.withVerifiedUser(resolvedUserName, userId, current -> {
                         if (current.getAttachedPolicyArns().contains(stale)) {
                             reattach.put(stale, iam.detachUserPolicyWithRollback(resolvedUserName, stale));
@@ -263,7 +264,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             for (String stale : previousGroups) {
-                if (!groups.contains(stale)) {
+                if (!leavesGroups && !groups.contains(stale)) {
                     iam.withVerifiedUser(resolvedUserName, userId, current -> {
                         if (current.getGroupNames().contains(stale)) {
                             iam.removeUserFromGroup(stale, resolvedUserName);
@@ -308,9 +309,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             throw failure;
         }
 
-        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineOfTheTemplate);
-        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, canonicalPolicyArns);
-        CfnTrackedSets.write(r, GROUPS_ATTR, groups);
+        CfnTrackedSets.write(r, INLINE_NAMES_ATTR,
+                CfnTrackedSets.after(leavesInline, previousInlineNames, inlineOfTheTemplate));
+        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR,
+                CfnTrackedSets.after(leavesManaged, previousManagedArns, canonicalPolicyArns));
+        CfnTrackedSets.write(r, GROUPS_ATTR, CfnTrackedSets.after(leavesGroups, previousGroups, groups));
         if (ctx.isUpdate()) {
             recordChanges(snapshot, inlineChanges, attachedByThisAttempt, detachedByThisAttempt,
                     groupsAddedByThisAttempt, groupsRemovedByThisAttempt, tagsBefore, tagChanges);

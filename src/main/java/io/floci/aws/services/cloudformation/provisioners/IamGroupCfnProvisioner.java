@@ -90,12 +90,11 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         IamGroup current = ctx.isUpdate() && !change.replaces() && !stub ? find(groupName).orElse(null) : null;
         if (current == null) {
             create(r, groupName, desired, ctx);
+            recordPolicies(r, desired.managedArns(), desired.inlinePolicies().keySet());
         } else {
             update(r, current, desired, props, ctx);
         }
         r.getAttributes().put("Arn", iam.getGroup(groupName).getArn());
-        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, desired.managedArns());
-        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, desired.inlinePolicies().keySet());
     }
 
     private void create(StackResource r, String groupName, Settings desired, ProvisionContext ctx) {
@@ -138,6 +137,14 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
                 () -> settle(current.getGroupName(), desired, touchedArns, touchedNames, iam::putGroupPolicy));
+        recordPolicies(r, CfnTrackedSets.after(leavesManaged, ownedArns, template.managedArns()),
+                CfnTrackedSets.after(leavesInline, ownedNames, template.inlinePolicies().keySet()));
+    }
+
+    /** Records the policies that the stack gave the group. */
+    private static void recordPolicies(StackResource r, Collection<String> managedArns, Collection<String> inlineNames) {
+        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, managedArns);
+        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineNames);
     }
 
     private void restore(StackResource r, JsonNode snapshot) {
@@ -149,8 +156,7 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         settle(r.getPhysicalId(), earlier, texts(snapshot, "touchedArns"), texts(snapshot, "touchedNames"),
                 iam::restoreGroupPolicy);
         r.getAttributes().put("Arn", iam.getGroup(r.getPhysicalId()).getArn());
-        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, texts(snapshot, "ownedArns"));
-        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, texts(snapshot, "ownedNames"));
+        recordPolicies(r, texts(snapshot, "ownedArns"), texts(snapshot, "ownedNames"));
     }
 
     /** Gives the group these settings; of its other policies, the ones named in {@code arns} and {@code names} go. */

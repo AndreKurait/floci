@@ -229,6 +229,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> inlineChanges = new LinkedHashMap<>();
         Set<String> ownedTags = ownedTagKeys;
         boolean boundaryChangedByThisAttempt = false;
+        boolean leavesManaged = !createdRole && left.test("ManagedPolicyArns");
+        boolean leavesInline = !createdRole && left.test("Policies");
         try {
             if (!createdRole && updatedDescription != null && !left.test("Description")) {
                 updateDescription(snapshot, resolvedRoleName, updatedDescription, roleId);
@@ -257,7 +259,6 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 changeRole(resolvedRoleName, roleId, () -> reconcileTags(resolvedRoleName, ownedTags, tags));
             }
 
-            boolean leavesManaged = !createdRole && left.test("ManagedPolicyArns");
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iam.canonicalPolicyArn(policyArn);
                 if (!leavesManaged) {
@@ -308,14 +309,13 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // calls raise NoSuchEntity on an absent target, which would fail an update whose desired
             // end state, the policy not being on the role, already holds.
             for (String stale : previousInlineNames) {
-                if (!desiredInlinePolicies.containsKey(stale)
+                if (!leavesInline && !desiredInlinePolicies.containsKey(stale)
                         && originalInlinePolicies.containsKey(stale)) {
                     changeRole(resolvedRoleName, roleId, () -> iam.deleteRolePolicy(resolvedRoleName, stale));
                     inlineChanges.put(stale, null);
                 }
             }
             // Free the quota held by renamed policies before writing their replacements.
-            boolean leavesInline = !createdRole && left.test("Policies");
             for (Map.Entry<String, String> policy : desiredInlinePolicies.entrySet()) {
                 if (!leavesInline) {
                     changeRole(resolvedRoleName, roleId,
@@ -327,7 +327,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             for (String stale : previousManagedArns) {
-                if (!canonicalPolicyArns.contains(stale) && originalPolicyArns.contains(stale)) {
+                if (!leavesManaged && !canonicalPolicyArns.contains(stale) && originalPolicyArns.contains(stale)) {
                     changeRole(resolvedRoleName, roleId, () -> detachedByThisAttempt.put(stale,
                             iam.detachRolePolicyWithRollback(resolvedRoleName, stale)));
                 }
@@ -372,8 +372,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         }
 
         // What the next execution compares its template against.
-        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineOfTheTemplate);
-        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, canonicalPolicyArns);
+        CfnTrackedSets.write(r, INLINE_NAMES_ATTR,
+                CfnTrackedSets.after(leavesInline, previousInlineNames, inlineOfTheTemplate));
+        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR,
+                CfnTrackedSets.after(leavesManaged, previousManagedArns, canonicalPolicyArns));
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
     }
 

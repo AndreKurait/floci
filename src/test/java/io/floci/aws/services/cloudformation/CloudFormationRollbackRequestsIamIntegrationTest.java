@@ -522,6 +522,39 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")))), containsString(mark));
     }
 
+    /** A policy or group that the skipped undo left stays until an update changes the list, which takes it off. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess"] | iam:DetachRolePolicy | "Description": "b" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"] | policy/ReadOnlyAccess | iam Action=ListAttachedRolePolicies&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteRolePolicy | "Description": "b" | "Policies": [{"PolicyName": "blue", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | red | iam Action=ListRolePolicies&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::User | "UserName": "NAME" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess"] | iam:DetachUserPolicy | "Path": "/b/" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"] | policy/ReadOnlyAccess | iam Action=ListAttachedUserPolicies&UserName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::User | "UserName": "NAME" | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteUserPolicy | "Path": "/b/" | "Policies": [{"PolicyName": "blue", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | red | iam Action=ListUserPolicies&UserName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::Group | "GroupName": "NAME" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess"] | iam:DetachGroupPolicy | "Path": "/b/" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"] | policy/ReadOnlyAccess | iam Action=ListAttachedGroupPolicies&GroupName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::Group | "GroupName": "NAME" | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteGroupPolicy | "Path": "/b/" | "Policies": [{"PolicyName": "blue", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | red | iam Action=ListGroupPolicies&GroupName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::User | "UserName": "NAME" | "Groups": ["NAME-red"] | iam:RemoveUserFromGroup | "Path": "/b/" | "Groups": ["NAME-blue"] | NAME-red | iam Action=ListGroupsForUser&UserName=PHYSICAL&Version=2010-05-08
+            """)
+    void anUpdateOfTheListTakesOffWhatTheSkippedUndoLeft(String type, String properties, String left, String undo,
+                                                         String more, String then, String mark, String read) {
+        for (String group : new String[] {stack + "-red", stack + "-blue"}) {
+            read("iam Action=CreateGroup&Version=2010-05-08&GroupName=" + group);
+            cleanup.register(() -> read("iam Action=DeleteGroup&Version=2010-05-08&GroupName=" + group));
+        }
+        String before = named(properties);
+        skipTheUndo(type, before, named(left), undo);
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", undo, "*")), resource(type, before + ", " + more),
+                "UPDATE_COMPLETE");
+
+        assertThat(read(request), containsString(named(mark)));
+
+        deploy("UpdateStack", root, resource(type, before + ", " + more + ", " + named(then)), "UPDATE_COMPLETE");
+
+        assertThat(read(request), not(containsString(named(mark))));
+        deleteStack(root);
+    }
+
     /**
      * The next update changes something else and is rolled back. That takes nothing of what the skipped undo left from
      * who may not undo it, whether the stack then says so or leaves it.
