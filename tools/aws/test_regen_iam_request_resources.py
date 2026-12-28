@@ -327,6 +327,19 @@ def test_types_of_one_format_are_one_resource_whatever_each_names_its_variable()
     assert r.resources_for("svc:DeleteKey", list(other), other, members("thingId", "id")) == []
 
 
+def test_what_a_create_makes_is_no_alternative_to_what_its_one_member_gives_the_id_of():
+    # FSx's CreateSnapshot makes a snapshot of the volume its VolumeId names, neither of which that names in full.
+    formats = {"snapshot": "arn:${Partition}:fsx:${Region}:${Account}:snapshot/${VolumeId}/${SnapshotId}",
+               "volume": "arn:${Partition}:fsx:${Region}:${Account}:volume/${FileSystemId}/${VolumeId}",
+               "share": "arn:${Partition}:fsx:${Region}:${Account}:share/${VolumeId}/${ShareId}"}
+    volume = {"VolumeId": "VolumeId"}
+    assert r.resources_for("fsx:CreateSnapshot", ["snapshot", "volume"], formats, members("VolumeId")) == [
+        {"type": "snapshot", "fill": volume}, {"type": "volume", "fill": volume}]
+    # A type whose own id the member does not give stays unnamed, and so do both where nothing is made.
+    assert r.resources_for("fsx:CreateSnapshot", ["snapshot", "share"], formats, members("VolumeId")) == []
+    assert r.resources_for("fsx:DescribeSnapshot", ["snapshot", "volume"], formats, members("VolumeId")) == []
+
+
 def test_a_type_is_filled_from_one_list_at_most():
     formats = {"pair": "arn:${Partition}:svc:${Region}:${Account}:pair/${LeftName}/${RightName}"}
     assert r.resources_for("svc:GetPair", ["pair"], formats, members("LeftNames[]", "RightNames[]")) == []
@@ -664,6 +677,25 @@ def test_a_bare_path_label_names_the_type_the_segment_before_it_names():
     named = lever_model("/safetyLevers/{leverId}", label="leverId")
     named["shapes"]["In"]["members"]["leverId"] = named["shapes"]["In"]["members"].pop("id")
     assert r.path_labels({"fis": named}, "UpdateSafetyLeverState") == {}
+
+
+def test_the_word_its_format_begins_with_names_a_type_of_one_variable():
+    # CloudWatch RUM's `AppMonitorResource` is an `appmonitor/${Name}`: `/appmonitor/{Name}/policy` names one by its
+    # path, and `/rummetrics/{AppMonitorName}/metricsdestination` by its member.
+    formats = {"AppMonitorResource": "arn:${Partition}:rum:${Region}:${Account}:appmonitor/${Name}",
+               "MetricResource": "arn:${Partition}:rum:${Region}:${Account}:appmonitor/${Name}/metric/${MetricName}"}
+    monitor = ["AppMonitorResource"]
+    assert r.resources_for("rum:DeleteResourcePolicy", monitor, formats, members("Name", "PolicyRevisionId"),
+                           labels={"Name": "appmonitor"}) == [{"type": monitor[0], "fill": {"Name": "Name"}}]
+    assert r.resources_for("rum:ListRumMetricsDestinations", monitor, formats,
+                           members("AppMonitorName", "NextToken")) == [
+        {"type": monitor[0], "fill": {"Name": "AppMonitorName"}}]
+    # A word that only ends as the format's does names another thing, and one of two variables is no name of a type.
+    assert r.resources_for("rum:DeleteResourcePolicy", monitor, formats, members("Name"),
+                           labels={"Name": "webappmonitor"}) == []
+    assert r.resources_for("rum:ListRumMetricsDestinations", monitor, formats, members("WebAppMonitorName")) == []
+    assert r.resources_for("rum:ListRumMetricsDestinations", ["MetricResource"], formats,
+                           members("AppMonitorName")) == []
 
 
 def test_a_resource_member_taking_only_an_arn_holds_the_resource_the_action_acts_on():
@@ -5042,6 +5074,51 @@ def test_an_enum_value_picks_a_type_ignoring_case_and_hyphens_and_the_resource_i
          "when": {"ResourceType": ["Parameter"]}}]
 
 
+def test_a_member_named_as_the_one_picking_a_type_gives_its_id():
+    # IoT SiteWise's ListActions, of the asset or the computation model its targetResourceType picks.
+    formats = {"asset": "arn:${Partition}:iotsitewise:${Region}:${Account}:asset/${AssetId}",
+               "computation-model": "arn:${Partition}:iotsitewise:${Region}:${Account}:computation-model/"
+                                    "${ComputationModelId}"}
+    enums = {"targetResourceType": {"ASSET", "COMPUTATION_MODEL"}}
+    named = members("targetResourceType", "targetResourceId", "nextToken")
+    assert r.picked_by_enum("iotsitewise:ListActions", list(formats), formats, named, enums) == [
+        {"type": "asset", "fill": {"AssetId": "targetResourceId"}, "when": {"targetResourceType": ["ASSET"]}},
+        {"type": "computation-model", "fill": {"ComputationModelId": "targetResourceId"},
+         "when": {"targetResourceType": ["COMPUTATION_MODEL"]}}]
+    # The id of another resource than the one picked is none of them.
+    assert r.picked_by_enum("iotsitewise:ListActions", list(formats), formats,
+                            members("targetResourceType", "resolveToResourceId"), enums) is None
+
+
+PUBLIC_REPOSITORIES = {
+    kind: "arn:${Partition}:ecr-public::${Account}:" + kind + "/${RepositoryName}"
+    for kind in ("premium-repository", "repository")}
+REPOSITORY_TYPE = ("<p>The type of the repository. If you don't specify a type, Amazon ECR uses <code>FREE</code>. "
+                   "Valid values:</p> <ul> <li> <p> <code>FREE</code>: A free repository.</p> </li> <li> <p> "
+                   "<code>PREMIUM</code>: A premium repository that holds paid content.</p> </li> </ul>")
+
+
+def test_a_value_documented_as_a_type_picks_it():
+    def picked(*pickers: str, documentation: str = REPOSITORY_TYPE) -> list[dict] | None:
+        fields = {"repositoryName": ("String", "The repository that contains the image to delete.")}
+        models = {"ecr-public": documented("BatchDeleteImage", {
+            **fields, **{picker: ("String", documentation) for picker in pickers}})}
+        return r.picked_by_enum("ecr-public:BatchDeleteImage", list(PUBLIC_REPOSITORIES), PUBLIC_REPOSITORIES,
+                                members("repositoryName", *pickers),
+                                {picker: {"FREE", "PREMIUM"} for picker in pickers}, models)
+
+    name = {"RepositoryName": "repositoryName"}
+    assert picked("repositoryType") == [
+        {"type": "premium-repository", "fill": name, "when": {"repositoryType": ["PREMIUM"]}},
+        {"type": "repository", "fill": name, "when": {"repositoryType": ["FREE", None]}}]
+    # With no default documented, a request leaving the type out names neither.
+    undefaulted = REPOSITORY_TYPE.replace("If you don't specify a type, Amazon ECR uses <code>FREE</code>. ", "")
+    assert picked("repositoryType", documentation=undefaulted)[1]["when"] == {"repositoryType": ["FREE"]}
+    # AssociateRepositories gives the types of two repositories, and values documented as something else none.
+    assert picked("associatedRepositoryType", "repositoryType") is None
+    assert picked("repositoryType", documentation=REPOSITORY_TYPE.replace("repository", "registry")) is None
+
+
 def test_a_member_whose_shape_is_named_after_the_type_names_it():
     assert r.resources_for("svc:GetThingsByPath", ["thing"], FORMATS, members("Path"),
                            shapes={"Path": "ThingName"}) == [{"type": "thing", "fill": {"ThingName": "Path"}}]
@@ -6837,6 +6914,19 @@ def test_being_ends_a_types_name_in_documentation():
     assert r.doc_names("name of the workflow being run", "workflow", formats)
     assert r.doc_names("the name for this workflow configuration", "workflow-config", {})
     assert not r.doc_names("name of the workflowrun being run", "workflow", formats)
+
+
+def test_an_identifier_spelled_with_its_short_form_is_an_id():
+    # Directory Service's tag calls: "Identifier (ID) for the directory to which to add the tag."
+    formats = {"directory": "arn:${Partition}:ds:${Region}:${Account}:directory/${DirectoryId}"}
+    for lead in ("identifier (id) for the directory to which to add the tag",
+                 "identifier (id) of the directory for which you want to retrieve tags"):
+        assert r.doc_names(lead, "directory", formats)
+        assert r.doc_kind(lead) == "id"
+    models = {"ds": documented("AddTagsToResource", {
+        "ResourceId": ("String", "Identifier (ID) for the directory to which to add the tag.")})}
+    assert r.with_documented("ds:AddTagsToResource", ["directory"], formats, models, []) == [
+        {"type": "directory", "fill": {"DirectoryId": "ResourceId"}}]
 
 
 def test_a_url_of_the_type_is_found_by_its_service():
@@ -12008,6 +12098,21 @@ def test_a_list_of_what_an_account_has_acts_on_every_one_of_the_type_its_action_
     named = [{"type": "budget", "fill": {"BudgetName": "BudgetName"}}]
     assert listed("budgets:DescribeBudgets", resources=named) == named
     assert r.with_every_required([], "budgets:DescribeBudgets", formats, set(), ["AccountId"], []) == []
+
+
+def test_an_answer_of_each_one_an_account_has_acts_on_every_one_of_the_type_its_action_requires():
+    formats = {"budget": "arn:${Partition}:budgets::${Account}:budget/${BudgetName}"}
+
+    def answered(documentation: str) -> list[dict]:
+        models = {"budgets": {"operations": {"DescribeBudgetSpendForPrincipal": {"documentation": documentation}}}}
+        return r.with_every_required([], "budgets:DescribeBudgetSpendForPrincipal", formats, {"budget"}, ["AccountId"],
+                                     [], models)
+
+    assert answered("<p>Describes one principal's spend in each user-based budget in the account, for each budget's "
+                    "current period.</p>") == [{"type": "budget", "fill": {}, "account": "AccountId"}]
+    # Of each one of something else, or of the budgets of something narrower, is not of every budget of the account.
+    assert answered("<p>Describes one principal's spend in each month in the account.</p>") == []
+    assert answered("<p>Describes one principal's spend in each budget in the group.</p>") == []
 
 
 def test_a_list_under_the_labels_of_its_path_acts_on_every_one_they_name():

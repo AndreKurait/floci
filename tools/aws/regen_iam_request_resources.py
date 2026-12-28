@@ -3006,7 +3006,7 @@ DOC_STOP = {"to", "that", "you", "for", "where", "which", "created", "from", "in
             "should", "can", ""}
 # "The name of the pipeline", "Specifies the name or the CloudTrail ARN of the trail", "The ID of the delivery", "The URL of
 # the queue".
-DOC_NAMES_RE = re.compile(r"^(?:specifies )?(?:the |a |an )?(?:unique )?(?:name|id|identifier|url)"
+DOC_NAMES_RE = re.compile(r"^(?:specifies )?(?:the |a |an )?(?:unique )?(?:name|id|identifier(?: \(id\))?|url)"
                           r"(?: or (?:the )?(?:[a-z]+ )?arn)? (?:of|for) (?:the |a |an |this )?(?P<phrase>.+)$")
 # "A list of service-generated unique DB Instance Ids belonging to the DB Cluster".
 DOC_LIST_RE = re.compile(r"^(?:a |the )?(?:list of )?(?:service-generated |unique )*(?P<phrase>[a-z][a-z0-9 -]*?) "
@@ -3042,7 +3042,7 @@ def doc_kind(lead: str) -> str | None:
     head, _ = doc_head(lead)
     if re.search(r"\bname(?: or (?:the )?(?:\w+ )?arn)?$", head):
         return "name"
-    if re.search(r"\b(?:id|identifier|ids|identifiers)(?: or (?:the )?(?:\w+ )?arn)?$", head):
+    if re.search(r"\b(?:id|identifier|ids|identifiers)(?: \(id\))?(?: or (?:the )?(?:\w+ )?arn)?$", head):
         return "id"
     if re.search(r"\burl$", head):
         return "url"
@@ -4129,11 +4129,13 @@ def picked_by_enum(operation: str, types: list[str], formats: dict[str, str], me
     types, a value naming a type when it matches it ignoring case and hyphens (Route 53's tag calls name a
     `ResourceType` of `healthcheck` or `hostedzone`, SSM's a `Document` or a `ManagedInstance`), or when the word that
     sets those types' formats apart abbreviates it, its letters in order from the first (Elastic Load Balancing v2's
-    `Type` of `application`, `network` or `gateway`, for `loadbalancer/app/`, `/net/` and `/gwy/`). A type is picked
+    `Type` of `application`, `network` or `gateway`, for `loadbalancer/app/`, `/net/` and `/gwy/`), or when its
+    documentation lists it as one (`_documented_values`). A type is picked
     too by a request leaving the member out when its documentation gives that value as the default ("The default is
     application."). Each type is filled from the member naming whatever the action acts on (`ResourceId`), whatever
-    kind of value the type's one variable is, or as the rule fills it; None when no member picks a type, or no member
-    names the resource."""
+    kind of value the type's one variable is, the picking member's own word before it or not (IoT SiteWise's
+    `targetResourceId` beside its `targetResourceType`), or as the rule fills it; None when no member picks a type, or
+    no member names the resource."""
     def abbreviates(word: str, value: str) -> bool:
         if len(word) < 3 or not value.lower().startswith(word[0]):
             return False
@@ -4142,12 +4144,15 @@ def picked_by_enum(operation: str, types: list[str], formats: dict[str, str], me
     def word(kind: str) -> str | None:
         parts = _resource(formats[kind]).split("/")
         return parts[1] if len(parts) > 2 and "$" not in parts[1] else None
+    said = _documented_values(models or {}, operation.split(":", 1)[1], sorted(enums),
+                              {_enum_key(kind) for kind in types})
     for picker, values in sorted(enums.items()):
         picks: dict[str, list] = {}
         for kind in types:
             if kind not in formats:
                 continue
-            matched = [value for value in sorted(values) if _enum_key(value) == _enum_key(kind)]
+            matched = [value for value in sorted(values) if _enum_key(value) == _enum_key(kind)
+                       or said.get((picker, value.lower())) == _enum_key(kind)]
             if not matched and word(kind):
                 matched = [value for value in sorted(values) if abbreviates(word(kind), value)]
                 matched = matched if len(matched) == 1 else []
@@ -4159,8 +4164,9 @@ def picked_by_enum(operation: str, types: list[str], formats: dict[str, str], me
         picked = []
         for kind, picked_values in picks.items():
             variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
-            named = [member for member in members if member != picker and stem(member) == "resource"
-                     and len(variables) == 1]
+            named = [member for member in members if member != picker and len(variables) == 1
+                     and (stem(member) == "resource" or kind_of(member) == "id"
+                          and picker.lower() == stem(member) + "type" and stem(member).endswith("resource"))]
             if named:
                 member = min(named, key=lambda m: (members[m].endswith("[]"), len(m), m))
                 fill = {variables[0]: members[member]}
@@ -4178,19 +4184,50 @@ def picked_by_enum(operation: str, types: list[str], formats: dict[str, str], me
 
 
 def _enum_key(value: str) -> str:
-    """An enum value or a resource type as the two are compared: lowercased, without hyphens."""
-    return value.lower().replace("-", "")
+    """An enum value or a resource type as the two are compared: lowercased, without hyphens and underscores."""
+    return value.lower().replace("-", "").replace("_", "")
+
+
+# A value a member's documentation lists with what it is: "FREE: A free repository. PREMIUM: A premium repository that
+# holds paid content."
+DOC_VALUE_RE = re.compile(r"(?:^|\s)(?P<value>[a-z0-9_-]+): an? (?P<phrase>[a-z][a-z -]*?)(?: that [^.]*)?\.")
+
+
+def _documented_values(models: dict[str, dict], operation: str, members: list[str],
+                       kinds: set[str]) -> dict[tuple[str, str], str]:
+    """The type of `kinds`, compared as `_enum_key` gives it, that the documentation of the one member listing its
+    values as types lists each value as: ECR Public's `repositoryType` of `PREMIUM`, "A premium repository that holds
+    paid content", is a `premium-repository`, and one of `FREE`, "A free repository", a `repository`, its first word
+    being the value's own. Of two members doing so (AssociateRepositories' `associatedRepositoryType` beside its
+    `repositoryType`), each says the type of another resource, so none picks."""
+    found: dict[tuple[str, str], str] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec:
+            continue
+        given = model["shapes"][spec["input"]["shape"]].get("members", {})
+        for member in members:
+            for match in DOC_VALUE_RE.finditer(_lead_text(given.get(member, {}).get("documentation"))):
+                first, *rest = match.group("phrase").split()
+                named = [phrase for phrase in (_enum_key(first + "".join(rest)),
+                                               _enum_key("".join(rest)) if first == match.group("value") else None)
+                         if phrase in kinds]
+                if named:
+                    found[member, match.group("value")] = named[0]
+    return found if len({member for member, _ in found}) == 1 else {}
 
 
 def _documented_default(models: dict[str, dict], operation: str, member: str) -> str | None:
-    """The value a member's documentation gives as its default: "The default is application." gives `application`."""
+    """The value a member's documentation gives as its default: "The default is application." gives `application`, and
+    "If you don't specify a type, Amazon ECR uses FREE." `free`."""
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec:
             continue
         found = model["shapes"][spec["input"]["shape"]].get("members", {}).get(member)
         if found:
-            match = re.search(r"the default is ([a-z0-9_-]+)", _lead_text(found.get("documentation")))
+            match = re.search(r"(?:the default is|if you don't specify a type, [a-z ]+ uses) ([a-z0-9_-]+)",
+                              _lead_text(found.get("documentation")))
             if match:
                 return match.group(1)
     return None
@@ -5890,6 +5927,7 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
     finding: dict[str, str] = {}
     used: dict[str, str] = {}
     complete: dict[str, bool] = {}
+    made: set[str] = set()
     alternates: dict[str, list[tuple[str, str]]] = {}
     # A type named exactly as what the operation makes is the one it makes, so another only ending with that name is
     # not: PutObject makes an `object`, not an `accesspointobject`.
@@ -5920,9 +5958,12 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
         # `${ResourcePath}`, which RAM mints, takes no name.
         naming = holding if all(kind_of(v) for v in variables) else held
         # A bare `Name` or `Id` names the type the operation is about, or the one the path segment before it
-        # names: `UpdateSafetyLeverState`'s `id`, in `/safetyLevers/{id}/state`, is the lever's.
+        # names, as the type or as its format's leading word: `UpdateSafetyLeverState`'s `id`, in
+        # `/safetyLevers/{id}/state`, is the lever's, and RUM's `Name`, in `/appmonitor/{Name}/policy`, that of an
+        # `AppMonitorResource`, `appmonitor/${Name}`.
         bare = set() if naming else set(names) if related(subject, kind_stem) or related(subject, word_stem) \
-            else {member for member, segment in (labels or {}).items() if related(segment, kind_stem)}
+            else {member for member, segment in (labels or {}).items()
+                  if related(segment, kind_stem) or segment == word_stem}
         # A member fills the resource's own variables before the account its ARN is in, which a request gives
         # through an account member alone: Account Management's `AccountId` is the member account an
         # `account/o-${OrganizationId}/${MemberAccountId}` names, not its management account.
@@ -5994,6 +6035,8 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
         if fill or (not holding and (not variables or creates_it)):
             filled[kind] = fill
             complete[kind] = len(fill) == len(variables)
+            if creates_it:
+                made.add(kind)
     # Types named only through the same members are alternatives the request picks one of: the one it names in
     # full, or none when that is not one type, rather than checking every one. Types of one format are not
     # alternatives but one resource, the ARN being the same whichever it is: AppConfig's `hostedconfigurationversion`
@@ -6011,7 +6054,12 @@ def resources_for(operation: str, types: list[str], formats: dict[str, str], mem
             # variables (AppSync's `apis/${ApiId}` and `apis/${GraphQLAPIId}`); none otherwise.
             readings = {VARIABLE_RE.sub(lambda v: f"{{{filled[kind].get(v.group(1), v.group(1))}}}", formats[kind])
                         for kind in full}
-            kept += kinds if len(kinds) == 1 else (full if len(readings) == 1 else [])
+            # Nor is what a create makes an alternative to the one it makes it of, where the member names neither in
+            # full but gives that one's own id: FSx's CreateSnapshot makes a `snapshot/${VolumeId}/${SnapshotId}` of
+            # the `volume/${FileSystemId}/${VolumeId}` its `VolumeId` names.
+            of_one = not full and len(kinds) == 2 and len(made & set(kinds)) == 1 and all(
+                VARIABLE_RE.findall(formats[kind])[-1] in filled[kind] for kind in kinds if kind not in made)
+            kept += kinds if len(kinds) == 1 or of_one else (full if len(readings) == 1 else [])
         else:
             # A type of no variables of its own is the account's one, which every request names, never an
             # alternative to a create's own type: Glue's `catalog` beside the database `CreateDatabase` makes.
@@ -6822,8 +6870,9 @@ def _filling(variable: str, kind_stem: str, variables: int, names: dict[str, str
              aliased: set[str] | None = None, word_stem: str | None = None,
              shapes: dict[str, str] | None = None) -> str | None:
     """The member that fills the variable: one of a compatible kind whose stem relates to the variable's,
-    or, for the variable named after the type or a type's only one, a member named after the type, or a
-    bare `Name` or `Id` among those `bare` gives, of a compatible kind, or else a string or list member whose
+    or, for the variable named after the type or a type's only one, a member named after the type, or, for a type's only
+    one, after its format's leading word (RUM's `AppMonitorName` for an `AppMonitorResource`, `appmonitor/${Name}`), or
+    a bare `Name` or `Id` among those `bare` gives, of a compatible kind, or else a string or list member whose
     botocore shape is named after the type, of a compatible kind (Parameter Store's `Path` and
     `GetParameterHistory`'s `Name` hold a `PSParameterName`, Glue's `TablesToDelete` a `BatchDeleteTableNameList`, S3's
     `Key` an `ObjectKey`, a shape named as the type and `Key`);
@@ -6850,6 +6899,7 @@ def _filling(variable: str, kind_stem: str, variables: int, names: dict[str, str
         candidates = [member for member in names if compatible(member, variable)
                       and ((member in bare and member.lower() in BARE)
                            or (stem(member) and (related(stem(member), kind_stem)
+                                                 or (variables == 1 and stem(member) == word_stem)
                                                  or (member in (aliased or set())
                                                      and names_type(member, kind_stem)))))]
     elif not candidates and word_stem and related(variable_stem, word_stem):
@@ -7520,7 +7570,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     recorded = resources != read
     resources = with_every_required(resources, operation, formats, required,
                                     account_members(models, operation.split(":", 1)[1]),
-                                    uri_labels(models, operation.split(":", 1)[1]))
+                                    uri_labels(models, operation.split(":", 1)[1]), models)
     resources = with_required_container(resources, formats, required)
     resources = with_required_held(resources, operation, formats, required)
     resources = with_required_source(resources, operation, formats, required, models)
@@ -7759,27 +7809,40 @@ LISTING_RE = re.compile(r"^(?:Describe|List|Search)(?:All|Available)?(?P<things>
 REQUIRED_BY_LISTS_ALONE = {"bedrock", "bedrock-agentcore", "glue", "redshift-serverless", "route53resolver"}
 
 
-def lists_every(name: str, kind: str) -> bool:
+# An operation documented as answering of each resource the account has: Budgets' DescribeBudgetSpendForPrincipal,
+# "Describes one principal's spend in each user-based budget in the account".
+OF_EACH_RE = re.compile(r"\bin each (?:[a-z]+-based )?(?P<thing>[a-z][a-z -]*?) in the account\b")
+
+
+def of_each(models: dict[str, dict], name: str) -> set[str]:
+    """What the operation's documentation says it answers of each of (`OF_EACH_RE`), as a type's name is compared."""
+    return {re.sub(r"[^a-z0-9]", "", said.group("thing")) for model in models.values()
+            for said in OF_EACH_RE.finditer(_lead_text(model["operations"].get(name, {}).get("documentation")))}
+
+
+def lists_every(name: str, kind: str, each: set[str] | None = None) -> bool:
     """Whether the operation is named as listing every resource of the type, in the plural (`ListWebhooks` a `webhook`,
     `ListEndpointAccess` an `endpointAccess`), or as answering for the whole account
-    (`DescribeBudgetNotificationsForAccount`). One naming other things of a
-    resource is not: QuickSight's `ListUserGroups` lists the groups of the one `user` its request names."""
-    if name.endswith("ForAccount"):
+    (`DescribeBudgetNotificationsForAccount`), or documented as answering of each one of it (`each`, `of_each`). One
+    naming other things of a resource is not: QuickSight's `ListUserGroups` lists the groups of the one `user` its
+    request names."""
+    thing = re.sub(r"[^a-z0-9]", "", kind.lower())
+    if name.endswith("ForAccount") or thing in (each or set()):
         return True
     listed = LISTING_RE.match(name)
-    thing = re.sub(r"[^a-z0-9]", "", kind.lower())
     plural = thing[:-1] + "ies" if thing.endswith("y") else thing[:-3] + "ses" if thing.endswith("sis") \
         else thing if thing.endswith("ss") else thing + "s"
     return listed is not None and listed.group("things").lower() == plural
 
 
 def with_every_required(resources: list[dict], operation: str, formats: dict[str, str], required: set[str],
-                        accounts: list[str], labels: list[str]) -> list[dict]:
+                        accounts: list[str], labels: list[str], models: dict[str, dict] | None = None) -> list[dict]:
     """The resources, or, for a request naming none that lists what the account has (`lists_every`), every one of each
     type the vendored Service Authorization Reference marks its action as requiring (`required_types`), in the account
     the request names. The reference: "If you specify a resource-level permission ARN in a statement using this action,
     then it must be of this type", so such a grant covers the list too, and AWS refuses Budgets' DescribeBudgets on
-    `budget/*`. A type it lists without the asterisk is not one a list is checked on: AWS's refusals of CloudWatch's
+    `budget/*`. One documented as answering of each resource the account has lists them too (`of_each`). A type it lists
+    without the asterisk is not one a list is checked on: AWS's refusals of CloudWatch's
     ListMetrics, with its `dataset`, name no resource, and SES checks a ListRecommendations naming no `identity` on
     `*`.
 
@@ -7800,7 +7863,8 @@ def with_every_required(resources: list[dict], operation: str, formats: dict[str
     if resources or not required <= set(formats):
         return resources
     name = operation.split(":", 1)[1]
-    listed = {kind for kind in required if lists_every(name, kind)}
+    each = of_each(models or {}, name)
+    listed = {kind for kind in required if lists_every(name, kind, each)}
     listed |= {kind for kind in required if any(kind.endswith("-" + other)
                                                 or formats[other].startswith(formats[kind] + "/") for other in listed)}
     if listed != required:

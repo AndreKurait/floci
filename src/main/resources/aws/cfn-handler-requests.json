@@ -30853,7 +30853,10 @@
           },
           {
             "action": "rum:DeleteResourcePolicy",
-            "call": "rum:DeleteResourcePolicy"
+            "call": "rum:DeleteResourcePolicy",
+            "members": {
+              "Name": "Name"
+            }
           }
         ],
         "delete": [
@@ -30917,7 +30920,10 @@
           "take": [
             {
               "action": "rum:DeleteResourcePolicy",
-              "call": "rum:DeleteResourcePolicy"
+              "call": "rum:DeleteResourcePolicy",
+              "members": {
+                "Name": "Name"
+              }
             }
           ]
         }

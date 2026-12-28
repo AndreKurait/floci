@@ -3596,6 +3596,42 @@ class IamRestRouteEnforcementIntegrationTest {
         cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + tagged));
     }
 
+    /**
+     * Deleting an app monitor's resource policy and listing where it sends its metrics are checked on that monitor, as
+     * writing and reading them are: a grant on it alone or on every resource lets them through, one on another monitor
+     * does not, and a deny on it applies.
+     */
+    @Test
+    void aRumPolicyAndMetricsDestinationsAreCheckedOnTheirAppMonitor() {
+        String user = user("route-rum-parts");
+        String data = rumAppMonitor("route-rum-parts-data-" + suffix(), "data");
+        String web = rumAppMonitor("route-rum-parts-web-" + suffix(), "web");
+        String arn = "arn:aws:rum:us-east-1:" + ACCOUNT + ":appmonitor/";
+        String metrics = "/rummetrics/%s/metricsdestination";
+
+        policy(user, allow("rum:ListRumMetricsDestinations", arn + data));
+        as(user, "rum").get(metrics.formatted(data)).then().statusCode(200);
+        refused(as(user, "rum").get(metrics.formatted(web)).then(), "rum:ListRumMetricsDestinations");
+        policy(user, allow("rum:ListRumMetricsDestinations", "*") + ","
+                + deny("rum:ListRumMetricsDestinations", arn + data));
+        refused(as(user, "rum").get(metrics.formatted(data)).then(), "rum:ListRumMetricsDestinations");
+        as(user, "rum").get(metrics.formatted(web)).then().statusCode(200);
+
+        for (String name : List.of(data, web)) {
+            String document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
+                    + "\"Action\":\"rum:PutRumEvents\",\"Resource\":\"" + arn + name + "\"}]}";
+            adminOf("rum").body("{\"PolicyDocument\":\"" + document.replace("\"", "\\\"") + "\"}")
+                    .put("/appmonitor/" + name + "/policy").then().statusCode(200);
+        }
+        policy(user, allow("rum:DeleteResourcePolicy", arn + data));
+        refused(as(user, "rum").delete("/appmonitor/" + web + "/policy").then(), "rum:DeleteResourcePolicy");
+        as(user, "rum").delete("/appmonitor/" + data + "/policy").then().statusCode(200);
+        policy(user, allow("rum:DeleteResourcePolicy", "*") + "," + deny("rum:DeleteResourcePolicy", arn + web));
+        refused(as(user, "rum").delete("/appmonitor/" + web + "/policy").then(), "rum:DeleteResourcePolicy");
+        policy(user, allow("rum:DeleteResourcePolicy", "*"));
+        as(user, "rum").delete("/appmonitor/" + web + "/policy").then().statusCode(200);
+    }
+
     /** Creates a RUM app monitor tagged with the team as the admin, removed afterwards, and returns its name. */
     private String rumAppMonitor(String name, String team) {
         adminOf("rum").body("{\"Name\":\"" + name + "\",\"Domain\":\"localhost\",\"Tags\":{\"team\":\"" + team

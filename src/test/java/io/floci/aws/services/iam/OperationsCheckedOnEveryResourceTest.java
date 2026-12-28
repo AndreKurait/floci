@@ -36,11 +36,25 @@ import static org.mockito.Mockito.mock;
  */
 class OperationsCheckedOnEveryResourceTest {
 
+    /**
+     * DAX's management actions, its tag calls among them, "can't scope API actions to a specific resource. The
+     * {@code Resource} element must be set to {@code "*"}"
+     * (<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.cluster-management.html">DynamoDB
+     * Developer Guide</a>).
+     */
+    private static final String DAX_MANAGEMENT = "AWS checks DAX's management actions on * alone";
+
     private static final Map<String, String> REVIEWED = Map.ofEntries(
+            entry("amplify:GetArtifactUrl", "names a test artifact by its id alone, and no job of Floci's has one"),
             entry("cloudtrail:StartQuery", "not served: the handler naming it is CloudWatch Logs'"),
             entry("cloudwatch:GetMetricData", "AWS does not require its type, dataset, and a request names none"),
             entry("cloudwatch:ListAlarmMuteRules", "not served: answered as an unknown operation"),
             entry("cloudwatch:ListMetrics", "AWS does not require its type, dataset, and a request names none"),
+            entry("continuum:ListEnvironments", "not served: the route is MWAA's, signed for airflow"),
+            entry("dax:ListTags", DAX_MANAGEMENT),
+            entry("dax:TagResource", DAX_MANAGEMENT),
+            entry("dax:UntagResource", DAX_MANAGEMENT),
+            entry("iotsitewise:DescribeAction", "not served: the route is FIS's, signed for fis"),
             entry("network-firewall:ListFirewallPolicies", "a list, its service's required types are not vendored yet"),
             entry("network-firewall:ListFirewalls", "a list, its service's required types are not vendored yet"),
             entry("ses:ListReputationEntities", "lists resources of any type, AWS requires a tenant, which none names"),
@@ -63,9 +77,10 @@ class OperationsCheckedOnEveryResourceTest {
 
     /**
      * The namespaces Floci serves no request of, though another service's handlers spell the names of their operations:
-     * S3 Object Lambda's are S3's, asked through an Object Lambda access point, and Floci stores none.
+     * S3 Object Lambda's are S3's, asked through an Object Lambda access point, and Floci stores none. CodeConnections'
+     * ListConnections is EventBridge's, and SimpleDB's Select a word of DynamoDB's.
      */
-    private static final Set<String> NOT_SERVED = Set.of("s3-object-lambda");
+    private static final Set<String> NOT_SERVED = Set.of("codeconnections", "s3-object-lambda", "sdb");
 
     /** An operation's name as a handler that dispatches by it spells it. */
     private static final Pattern NAME = Pattern.compile("\"([A-Z]\\w+)\"");

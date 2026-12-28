@@ -4400,21 +4400,30 @@ class IamRequestResourceEnforcementIntegrationTest {
                 action + " on resource: " + every);
     }
 
-    /** A list of the account's budgets, or of their notifications, is checked on every budget, {@code budget/*}. */
+    /**
+     * A list of the account's budgets, of their notifications or of what a principal spent in each is checked on every
+     * budget, {@code budget/*}.
+     */
     @Test
     void aListOfBudgetsIsCheckedOnEveryBudget() {
         String arn = createdBudget("res-budget-listed-" + suffix(), null);
         String every = "arn:aws:budgets::" + ACCOUNT + ":budget/*";
         String account = "{\"AccountId\":\"" + ACCOUNT + "\"}";
+        String spend = "{\"AccountId\":\"" + ACCOUNT + "\",\"Principal\":{\"Type\":\"IAM_PRINCIPAL\","
+                + "\"Id\":\"arn:aws:iam::" + ACCOUNT + ":role/builder\"}}";
         User user = user("res-budget-list");
 
-        for (String operation : List.of("DescribeBudgets", "DescribeBudgetNotificationsForAccount")) {
+        for (String operation : List.of("DescribeBudgets", "DescribeBudgetNotificationsForAccount",
+                "DescribeBudgetSpendForPrincipal")) {
+            String request = operation.endsWith("ForPrincipal") ? spend : account;
             user.policy(allowOn("budgets:ViewBudget", every));
-            budgets(user, operation, account).statusCode(200);
+            budgets(user, operation, request).statusCode(200);
+            user.policy(allowOn("budgets:ViewBudget", "*"));
+            budgets(user, operation, request).statusCode(200);
             user.policy(allowOn("budgets:ViewBudget", arn));
-            refusedJson(budgets(user, operation, account), "budgets:ViewBudget on resource: " + every);
+            refusedJson(budgets(user, operation, request), "budgets:ViewBudget on resource: " + every);
             user.policy(allowOn("budgets:ViewBudget", "*") + "," + denyOn("budgets:ViewBudget", every));
-            refusedJson(budgets(user, operation, account), "budgets:ViewBudget on resource: " + every);
+            refusedJson(budgets(user, operation, request), "budgets:ViewBudget on resource: " + every);
         }
     }
 
