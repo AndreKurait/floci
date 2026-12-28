@@ -1,6 +1,9 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -19,18 +22,26 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An update asks a service only for what its template changes. What the service was told outside the stack about
@@ -42,8 +53,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * it takes for each of its properties to be one of the others once.
  *
  * <p>{@code update-audit/not-changed-alone.tsv} has the properties that need another one to change with them, and
- * {@code update-audit/written-beside-a-change.tsv} what an update does change besides, each with the reason. What is
- * not found any more has to leave that file.
+ * {@code update-audit/written-beside-a-change.tsv} what an update does change besides, each with the reason. For the
+ * rollback of an update of the tags that is {@code update-audit/written-by-an-undo-of-tags.tsv}, and
+ * {@code update-audit/made-by-an-undo.tsv} has what a rollback makes again. What is not found any more has to leave
+ * these files.
  */
 @QuarkusTest
 @TestProfile(CloudFormationUpdateBesideOutsideChangeTest.Profile.class)
@@ -55,6 +68,8 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     private static final String TAGS = "the tags";
     /** An update of it is not refused for a tag that only AWS gives. */
     private static final String TAKES_ANY_TAG = "AWS::Glue::CustomEntityType";
+    private static final String NOT_DEPLOYED = "not deployed: ";
+    private static final Pattern TIME = Pattern.compile("\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(Z|[+-]\\d\\d:?\\d\\d)?");
 
     private static final Map<String, String> BLUE = Map.of("team", "blue", "gone", "after");
 
@@ -65,13 +80,26 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     @Inject
     CloudFormationService stacks;
 
+    @Inject
+    WaitConditionSignals signals;
+
+    @Inject
+    CfnResourceDispatcher dispatcher;
+
     @ConfigProperty(name = "floci.storage.persistent-path")
     String storage;
 
     private final CloudFormationUpdateAuditTest services = new CloudFormationUpdateAuditTest();
 
     /** A Floci of its own, as the common stack has the same name in each class that deploys it. */
-    public static class Profile extends CloudFormationUpdateAuditTest.Profile { }
+    public static class Profile extends CloudFormationUpdateAuditTest.Profile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            Map<String, String> overrides = new HashMap<>(super.getConfigOverrides());
+            overrides.put("floci.services.cloudformation.wait-condition-handle-transport", "http");
+            return overrides;
+        }
+    }
 
     /**
      * An update of {@code property} alone after one of all that {@code changed} has.
@@ -86,7 +114,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
         }
     }
 
-    /** A line of {@code written-beside-a-change.tsv}: a type, how what was found begins, and the reason. */
+    /** A line of a file of what is written besides: a type, how what was found begins, and the reason. */
     private record Known(String type, String found, String reason) {
 
         static Known of(String line) {
@@ -126,12 +154,231 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 }
             }
         }
-        List<Known> known = known().stream().filter(row -> types.indexOf(row.type) % PARTS == part).toList();
-        assertEquals(List.of(), found.stream().filter(gap -> known.stream().noneMatch(row -> row.covers(gap)))
-                .map(gap -> String.join("\t", gap.type, gap.found, gap.reason)).toList(),
+        compare(found, "written-beside-a-change.tsv", types, part,
                 "An update wrote a property that its template does not change");
+    }
+
+    /**
+     * The rollback of an update that changed the tags alone puts back the tags alone, as nobody was asked for more. An
+     * undo works from what the update recorded. Here it gets the record of an earlier update of the same tags, made
+     * before the other properties were changed, as if they had been changed between the update and its rollback.
+     */
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void anUndoOfTheTagsLeavesTheRest(int part) throws IOException {
+        services.storage = storage;
+        deployTheCommonStackOnce();
+        List<Step> tagged = steps(cases, Set.of(TAGS)::equals);
+        List<String> types = tagged.stream().map(Step::type).distinct().toList();
+        List<Known> found = new ArrayList<>();
+        for (int number = 0; number < tagged.size(); number++) {
+            Step step = tagged.get(number);
+            if (types.indexOf(step.type()) % PARTS == part) {
+                for (String difference : differencesAfterAnUndo(step, "undo" + number)) {
+                    found.add(new Known(step.type(), difference, "Undo of " + step.property));
+                }
+            }
+        }
+        compare(found, "written-by-an-undo-of-tags.tsv", types, part,
+                "The rollback of an update of the tags wrote another property");
+    }
+
+    /**
+     * The rollback of an update makes nothing again that was deleted since, as nobody was asked for the right to make
+     * it. On AWS it fails then, see "Continue rolling back an update" in the CloudFormation user guide:
+     * https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html
+     *
+     * <p>An update that needs all the actions that a create needs is left out, and a type whose previous properties are
+     * provisioned again, as that asks for the right to make what is gone.
+     */
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void anUndoMakesNothingThatWasDeletedSince(int part) throws IOException {
+        services.storage = storage;
+        deployTheCommonStackOnce();
+        List<Step> undone = undoneByThemselves();
+        List<String> types = undone.stream().map(Step::type).distinct().toList();
+        List<Known> found = new ArrayList<>();
+        for (int number = 0; number < undone.size(); number++) {
+            Step step = undone.get(number);
+            if (types.indexOf(step.type()) % PARTS == part) {
+                Collection<String> made = madeByAnUndo(step, List.of(step.property), "gone" + number);
+                if (made.stream().anyMatch(difference -> difference.startsWith(NOT_DEPLOYED))) {
+                    // The property does not change alone.
+                    made = madeByAnUndo(step, List.copyOf(step.changed.keySet()), "goneall" + number);
+                }
+                made.forEach(difference -> found.add(new Known(step.type(), difference, "Undo of " + step.property)));
+            }
+        }
+        compare(found, "made-by-an-undo.tsv", types, part, "The rollback of an update made what was deleted since");
+    }
+
+    /** A step for each set of requests that changes a type with an undo of its own, but not for one that creates it. */
+    private static List<Step> undoneByThemselves() throws IOException {
+        Map<String, String> policies = CloudFormationTagUpdateTest.rollbackPolicies();
+        Map<String, Set<Set<String>>> seen = new HashMap<>();
+        List<Step> undone = new ArrayList<>();
+        for (JsonNode one : cases) {
+            String type = one.get("type").asString();
+            Set<String> creates = actions(type, CfnHandlerRequests.Work.CREATE);
+            Set<String> updates = actions(type, CfnHandlerRequests.Work.UPDATE);
+            ObjectNode first = first(one);
+            Map<String, JsonNode> changed = changed(one, first, Map.of());
+            for (String property : changed.keySet()) {
+                Set<String> requests = requests(type, property);
+                Set<String> needed = requests.isEmpty() ? updates : requests;
+                if ("own".equals(policies.get(type)) && (creates.isEmpty() || !needed.containsAll(creates))
+                        && seen.computeIfAbsent(type, ignored -> new HashSet<>()).add(requests)) {
+                    undone.add(new Step(one, first, changed, property, List.of()));
+                }
+            }
+        }
+        return undone;
+    }
+
+    private static Set<String> actions(String type, CfnHandlerRequests.Work work) {
+        Set<String> actions = new TreeSet<>();
+        CfnHandlerRequests.needs(type, work).forEach(need -> actions.add(need.action()));
+        return actions;
+    }
+
+    /**
+     * What the rollback of an update makes once its resource was deleted: records, and entries of a list that another
+     * resource has. One that cannot be deleted has none, and one that leaves a record of itself has that changed back.
+     */
+    private Collection<String> madeByAnUndo(Step step, List<String> changes, String stack) throws IOException {
+        try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(step.one)) {
+            services.cloudFormation = client;
+            String id = null;
+            try {
+                id = CfnStackWaits.createStack(client, stack, template(step, stack, List.of()), "CREATE_COMPLETE")
+                        .stackId();
+                Map<String, StackResource> resources = updateAndWait(client, step, stack,
+                        waiting(template(step, stack, changes)));
+                StackResource deleted = MAPPER.treeToValue(MAPPER.valueToTree(resources.get("R")), StackResource.class);
+                try {
+                    dispatcher.delete(deleted, step.one.path("region").asString("us-east-1"));
+                } catch (RuntimeException kept) {
+                    return List.of();
+                }
+                Map<String, String> without = services.stored(CloudFormationUpdateAuditTest.OTHER_FILES);
+                fail(resources.get("Handle"));
+                CfnStackWaits.awaitTerminal(client, id);
+                return differences(without, services.stored(CloudFormationUpdateAuditTest.OTHER_FILES), stack).stream()
+                        .filter(difference -> difference.contains(CloudFormationUpdateAuditTest.ADDED)
+                                || difference.contains("[] >")).toList();
+            } catch (RuntimeException | AssertionError failure) {
+                return List.of(NOT_DEPLOYED + reason(client, stack, failure));
+            } finally {
+                delete(client, id);
+            }
+        }
+    }
+
+    /** What is {@code found} is what {@code file} has of the types that {@code part} looks at. */
+    private static void compare(List<Known> found, String file, List<String> types, int part, String message)
+            throws IOException {
+        List<Known> known = rows(file).stream().map(Known::of).filter(row -> types.indexOf(row.type) % PARTS == part)
+                .toList();
+        assertEquals(List.of(), found.stream().filter(gap -> known.stream().noneMatch(row -> row.covers(gap)))
+                .map(gap -> String.join("\t", gap.type, gap.found, gap.reason)).toList(), message);
         assertEquals(List.of(), known.stream().filter(row -> found.stream().noneMatch(row::covers)).toList(),
-                "This is not so any more, so its rows go from written-beside-a-change.tsv");
+                "This is not so any more, so its rows go from " + file);
+    }
+
+    private Collection<String> differencesAfterAnUndo(Step step, String stack) throws IOException {
+        try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(step.one)) {
+            services.cloudFormation = client;
+            String id = null;
+            try {
+                String base = template(step, stack, List.of());
+                String waiting = waiting(template(step, stack, List.of(step.property)));
+                id = CfnStackWaits.createStack(client, stack, base, "CREATE_COMPLETE").stackId();
+                String resource = resource(client, stack);
+                Pattern others = otherFiles(step.type());
+                Map<String, String> first = services.stored(others);
+                Map<String, String> record = new HashMap<>();
+                StackResource created = deployed(step, stack).getResources().get("R");
+                Set<String> settled = Set.copyOf(created.getAttributes().keySet());
+                rollBackAfter(client, step, stack, waiting, record::putAll);
+                record.keySet().removeAll(settled);
+                CfnStackWaits.updateStack(client, stack, template(step, stack, step.others), "UPDATE_COMPLETE");
+                if (!resource.equals(resource(client, stack))) {
+                    return List.of("replaced");
+                }
+                CloudFormationTagUpdateTest.deployedFrom(stacks, base, stack, step.one);
+                Map<String, String> before = services.stored(others);
+                if (differences(first, before).isEmpty()) {
+                    return List.of("not seen");
+                }
+                rollBackAfter(client, step, stack, waiting, attributes ->
+                        attributes.replaceAll((name, value) -> record.getOrDefault(name, value)));
+                return differences(before, services.stored(others));
+            } catch (RuntimeException | AssertionError failure) {
+                return List.of(NOT_DEPLOYED + reason(client, stack, failure));
+            } finally {
+                delete(client, id);
+            }
+        }
+    }
+
+    /** The files that say nothing about a resource of {@code type}. An alarm has a state besides, that changes. */
+    private static Pattern otherFiles(String type) {
+        String others = CloudFormationUpdateAuditTest.OTHER_FILES.pattern();
+        for (Map.Entry<String, String> own : Map.of("AWS::CloudWatch::", "cwalarms|", "AWS::Config::",
+                "(?<![a-z-])config-|", "AWS::ResourceExplorer2::", "resourceexplorer2|").entrySet()) {
+            if (type.startsWith(own.getKey())) {
+                others = others.replace(own.getValue(), "");
+            }
+        }
+        return Pattern.compile(others);
+    }
+
+    /**
+     * Updates the resource and has the stack roll that back. In between, {@code meanwhile} gets the attributes that the
+     * stack keeps of the resource, as they are and not a copy.
+     */
+    private void rollBackAfter(CloudFormationClient client, Step step, String stack, String waiting,
+                               Consumer<Map<String, String>> meanwhile) throws IOException {
+        Map<String, StackResource> resources = updateAndWait(client, step, stack, waiting);
+        meanwhile.accept(resources.get("R").getAttributes());
+        fail(resources.get("Handle"));
+        CfnStackWaits.awaitStatus(client, stack, "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    /** The resources of the stack once the update of the case's own is done and another one waits. */
+    private Map<String, StackResource> updateAndWait(CloudFormationClient client, Step step, String stack,
+                                                     String waiting) {
+        client.updateStack(request -> request.stackName(stack).templateBody(waiting));
+        await().atMost(Duration.ofMinutes(1)).until(() -> isWaiting(step, stack)
+                || !"UPDATE_IN_PROGRESS".equals(deployed(step, stack).getStatus()));
+        assertTrue(isWaiting(step, stack), "The update of " + step.property + " failed");
+        return deployed(step, stack).getResources();
+    }
+
+    private void fail(StackResource handle) throws IOException {
+        signals.signal(WaitConditionSignals.tokenOf(handle.getPhysicalId()).orElseThrow(),
+                MAPPER.readTree("{\"Status\": \"FAILURE\", \"UniqueId\": \"later\", \"Reason\": \"Roll back\"}"));
+    }
+
+    private boolean isWaiting(Step step, String stack) {
+        StackResource later = deployed(step, stack).getResources().get("Later");
+        return later != null && "CREATE_IN_PROGRESS".equals(later.getStatus());
+    }
+
+    private Stack deployed(Step step, String stack) {
+        return stacks.describeStacks(stack, step.one.path("region").asString("us-east-1"),
+                step.one.path("account").asString("000000000000")).getFirst();
+    }
+
+    /** {@code template} with a resource that waits for a signal once the update of the other one is done. */
+    private static String waiting(String template) throws IOException {
+        ObjectNode waiting = (ObjectNode) MAPPER.readTree(template);
+        ((ObjectNode) waiting.get("Resources")).setAll((ObjectNode) MAPPER.readTree("""
+                {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"},
+                 "Later": {"Type": "AWS::CloudFormation::WaitCondition", "DependsOn": "R",
+                           "Properties": {"Handle": {"Ref": "Handle"}, "Timeout": "120"}}}"""));
+        return waiting.toString();
     }
 
     /**
@@ -208,7 +455,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 }
                 return found;
             } catch (RuntimeException | AssertionError failure) {
-                return List.of("not deployed: " + reason(client, stack, failure));
+                return List.of(NOT_DEPLOYED + reason(client, stack, failure));
             } finally {
                 delete(client, id);
             }
@@ -271,7 +518,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 rollBack(client, stack, template(step, stack, step.others));
                 return differences(before, services.stored(CloudFormationUpdateAuditTest.OTHER_FILES), stack);
             } catch (RuntimeException | AssertionError failure) {
-                return List.of("not deployed: " + reason(client, stack, failure));
+                return List.of(NOT_DEPLOYED + reason(client, stack, failure));
             } finally {
                 delete(client, id);
             }
@@ -279,10 +526,15 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     }
 
     private static void rollBack(CloudFormationClient client, String stack, String template) throws IOException {
+        CfnStackWaits.updateStack(client, stack, failing(template), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    /** {@code template} with a resource that fails once the case's own is done. */
+    private static String failing(String template) throws IOException {
         ObjectNode failing = (ObjectNode) MAPPER.readTree(template);
         ((ObjectNode) failing.get("Resources")).setAll((ObjectNode) MAPPER.readTree(
                 "{" + CfnStackWaits.failingResourceAfter("R").strip().substring(1) + "}"));
-        CfnStackWaits.updateStack(client, stack, failing.toString(), "UPDATE_ROLLBACK_COMPLETE");
+        return failing.toString();
     }
 
     /** The first failure of the stack's last operation that names its reason, or else {@code failure} itself. */
@@ -304,6 +556,15 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 services.held(before, after, stack)).stream().map(text -> text.replace('\t', ' ')).toList());
     }
 
+    /** What one stack changed, with each value as it is but for the times. */
+    private static Collection<String> differences(Map<String, String> before, Map<String, String> after) {
+        UnaryOperator<String> plain = value -> TIME.matcher(value).replaceAll("<time>");
+        return new TreeSet<>(CloudFormationUpdateAuditTest.differences(
+                CloudFormationUpdateAuditTest.held(after, before, plain),
+                CloudFormationUpdateAuditTest.held(before, after, plain)).stream()
+                .map(text -> text.replace('\t', ' ')).toList());
+    }
+
     /** An account has only so many of some resources. One that is protected from its deletion may stay. */
     private static void delete(CloudFormationClient client, String id) {
         if (id != null) {
@@ -316,7 +577,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
         if (cases == null) {
             cases = MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/cases.json",
                     CloudFormationUpdateAuditTest.deployTheCommonStack()));
-            steps = steps(cases);
+            steps = steps(cases, requests -> true);
         }
     }
 
@@ -340,7 +601,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                         "UPDATE_COMPLETE");
                 return differences(before, services.stored(CloudFormationUpdateAuditTest.OTHER_FILES), stack);
             } catch (RuntimeException | AssertionError failure) {
-                return List.of("not deployed: " + reason(client, stack, failure));
+                return List.of(NOT_DEPLOYED + reason(client, stack, failure));
             } finally {
                 delete(client, id);
             }
@@ -364,8 +625,11 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 .stackResourceDetail().physicalResourceId();
     }
 
-    /** The steps of all types, each of which leaves a property that no earlier one of its type left. */
-    private static List<Step> steps(JsonNode cases) throws IOException {
+    /**
+     * The steps of all types, each of which leaves a property that no earlier one of its type left, for the properties
+     * that {@code wanted} takes by their requests.
+     */
+    private static List<Step> steps(JsonNode cases, Predicate<Set<String>> wanted) throws IOException {
         Set<String> together = new TreeSet<>(rows("not-changed-alone.tsv").stream()
                 .map(row -> row.substring(0, row.lastIndexOf('\t'))).toList());
         Map<String, Set<String>> left = new HashMap<>();
@@ -378,7 +642,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 Set<String> requests = requests(type, property);
                 List<String> others = changed.keySet().stream().filter(other -> !other.equals(property)
                         && isOther(requests(type, other), requests)).toList();
-                if (!together.contains(type + "\t" + property)
+                if (wanted.test(requests) && !together.contains(type + "\t" + property)
                         && left.computeIfAbsent(type, ignored -> new TreeSet<>()).addAll(others)) {
                     steps.add(new Step(one, first, changed, property, others));
                 }
@@ -449,10 +713,6 @@ class CloudFormationUpdateBesideOutsideChangeTest {
             CfnHandlerRequests.needs(type, property, grant).forEach(need -> actions.add(need.action()));
         }
         return actions;
-    }
-
-    private static List<Known> known() throws IOException {
-        return rows("written-beside-a-change.tsv").stream().map(Known::of).toList();
     }
 
     private static List<String> rows(String file) throws IOException {

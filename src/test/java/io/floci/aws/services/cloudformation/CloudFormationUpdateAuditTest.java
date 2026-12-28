@@ -118,7 +118,8 @@ class CloudFormationUpdateAuditTest {
             + "lightsail-operations");
     /** Fields that differ between any two resources, or tell only when and how often one was changed. */
     private static final Pattern OTHER_FIELDS = Pattern.compile("(?i)associationid|iam-policies\\.attachmentcount|"
-            + "ssm-parameters\\.version|revision|lastmodified|lastupdate|updated|modified|created|createdat|creationdate|"
+            + "ssm-parameters\\.version|^(?!amazonmq-).*revision|lastmodified|lastupdate|updated|modified|created|"
+            + "createdat|creationdate|"
             + "starttime|timestamp|etag|sequence|nonce|expiration|codesha|versionid|clienttoken|clientrequesttoken|"
             + "settledat|launchtime|attachtime|histor(y|ies)|macaddress|privatednsname|resourcerecordsetcount|"
             + "servicescount|"
@@ -227,7 +228,8 @@ class CloudFormationUpdateAuditTest {
             // S3 objects, metric data points and log events are journaled, and their file changes only when the journal
             // is compacted, a minute after the store opened in a test. A run that takes longer than that would have the
             // compaction put everything written since the start into whichever case it falls in.
-            return Map.of("floci.storage.mode", "persistent", "floci.services.rds.mock", "true",
+            return Map.of("floci.storage.mode", "persistent",
+                    "floci.storage.services.resourceexplorer2.mode", "persistent", "floci.services.rds.mock", "true",
                     "floci.services.docdb.mock", "true", "floci.services.neptune.mock", "true",
                     "floci.storage.wal.compaction-interval-ms", String.valueOf(Duration.ofHours(1).toMillis()),
                     "floci.storage.persistent-path", "target/update-audit-" + UUID.randomUUID());
@@ -666,7 +668,12 @@ class CloudFormationUpdateAuditTest {
                 }
             }
         }
-        UnaryOperator<String> plain = value -> plain(value, stack, names);
+        return held(before, after, value -> plain(value, stack, names));
+    }
+
+    /** The same with each value as {@code plain} gives it. */
+    static Map<String, List<Held>> held(Map<String, String> before, Map<String, String> after,
+                                        UnaryOperator<String> plain) {
         Map<String, List<Held>> held = new TreeMap<>();
         after.forEach((key, text) -> {
             String old = before.get(key);
