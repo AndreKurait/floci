@@ -55,6 +55,19 @@ public final class SystemTags {
         return given != null && key != null && given.contains(key);
     }
 
+    /** How many of {@code tags}, an object with the keys for members or a list with an entry for each, it gives. */
+    public static int givenIn(JsonNode tags) {
+        if (GIVEN.get() == null) {
+            return 0;
+        }
+        return (int) (tags.isObject() ? tags.propertyNames().stream().filter(SystemTags::given)
+                : tags.valueStream().filter(SystemTags::isGiven)).count();
+    }
+
+    private static boolean isGiven(JsonNode tag) {
+        return given(JsonNodes.asText(tag.path("Key"), null)) || given(JsonNodes.asText(tag.path("key"), null));
+    }
+
     /**
      * {@code request} without the tags CloudFormation gives, an entry with the key in a list or a member called so, and
      * without what they leave empty: with what somebody has to be allowed to give. The node itself is not changed.
@@ -96,7 +109,7 @@ public final class SystemTags {
         if (node instanceof ArrayNode list) {
             ArrayNode others = list.arrayNode();
             list.forEach(item -> {
-                if (!given(JsonNodes.asText(item.path("Key"), null)) && !given(JsonNodes.asText(item.path("key"), null))) {
+                if (!isGiven(item)) {
                     others.add(others(item));
                 }
             });

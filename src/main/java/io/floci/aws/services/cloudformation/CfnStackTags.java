@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.TagForm;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Tags;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -99,6 +100,26 @@ public final class CfnStackTags {
     /** The keys of those an undo may write to a resource of {@code type}, or take from it. */
     public static Set<String> ownKeys(String type) {
         return hasOwn(type) ? OWN_KEYS : Set.of();
+    }
+
+    /** The {@code properties} of a resource of {@code type} without the tags CloudFormation is giving it itself. */
+    public static JsonNode withoutOwn(String type, JsonNode properties) {
+        String holder = holder(type);
+        JsonNode tags = holder == null || properties == null || !properties.isObject() ? null : properties.get(holder);
+        if (tags == null) {
+            return properties;
+        }
+        JsonNode others = SystemTags.without(JsonNodeFactory.instance.objectNode().set(holder, tags)).get(holder);
+        if (tags.equals(others)) {
+            return properties;
+        }
+        ObjectNode without = copy(properties);
+        if (others == null) {
+            without.remove(holder);
+        } else {
+            without.set(holder, others);
+        }
+        return without;
     }
 
     static boolean hasOwn(String type) {
@@ -240,7 +261,7 @@ public final class CfnStackTags {
      */
     static PropertyChanges withMoved(PropertyChanges changes, String type, Map<String, String> before,
                                      Map<String, String> now) {
-        String holder = property(type).map(property -> property.property().split("/")[2]).orElse(null);
+        String holder = holder(type);
         return holder == null || before.equals(now) ? changes
                 : changes.withMoved(change -> holder.equals(change.name())
                         && !Objects.equals(change.prior(), change.current()));
@@ -331,6 +352,11 @@ public final class CfnStackTags {
 
     private static boolean calls(String member) {
         return "Ref".equals(member) || member.startsWith("Fn::");
+    }
+
+    /** The property that holds the tags of a resource of {@code type}, or null when it is given none of its stack. */
+    private static String holder(String type) {
+        return property(type).map(property -> property.property().split("/")[2]).orElse(null);
     }
 
     /** How a resource of {@code type} is given the tags of its stack, or empty when it is given none. */

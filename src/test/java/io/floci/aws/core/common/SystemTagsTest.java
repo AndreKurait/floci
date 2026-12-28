@@ -89,4 +89,18 @@ class SystemTagsTest {
         assertEquals(3, SystemTags.counted(MAPPER.readTree("[{\"Key\": \"" + STACK_NAME
                 + "\"}, {\"key\": \"a\"}, {\"Key\": \"awsome\"}, {}]")));
     }
+
+    @Test
+    void theGivenOnesAreCountedOnlyWhileTheyAre() {
+        JsonNode list = MAPPER.readTree("[{\"Key\": \"" + STACK_NAME + "\"}, {\"key\": \"" + STACK_NAME
+                + "\"}, {\"Key\": \"aws:other\"}, {\"Key\": \"a\"}, \"" + STACK_NAME + "\"]");
+        JsonNode map = MAPPER.readTree("{\"" + STACK_NAME + "\": \"s\", \"a\": \"b\"}");
+
+        SystemTags.during(Set.of(STACK_NAME), () -> {
+            assertEquals(2, SystemTags.givenIn(list));
+            assertEquals(1, SystemTags.givenIn(map));
+        });
+        assertEquals(0, SystemTags.givenIn(list));
+        assertEquals(0, SystemTags.givenIn(map));
+    }
 }

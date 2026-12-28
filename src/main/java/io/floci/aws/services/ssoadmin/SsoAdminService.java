@@ -2787,7 +2787,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
         if (node == null || node.isNull()) {
             return tags;
         }
-        if (!node.isArray() || node.size() > 75) {
+        if (!node.isArray() || SystemTags.counted(node) > 75) {
             throw validation("Tags must contain at most 75 entries.");
         }
         for (JsonNode tag : node) {

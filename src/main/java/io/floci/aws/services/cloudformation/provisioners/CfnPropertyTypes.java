@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -500,7 +501,11 @@ final class CfnPropertyTypes {
             super(engine, model);
         }
 
-        /** The properties {@code props} of a {@code resourceType}, resolved and converted as its handler reads them. */
+        /**
+         * The properties {@code props} of a {@code resourceType}, resolved and converted as its handler reads them. The
+         * tags CloudFormation gives the resource itself are read too, but the schema's constraints are for the others:
+         * it refuses a key that begins with {@code aws:} for several types, and counts at most 50 tags.
+         */
         JsonNode read(String resourceType, JsonNode props) {
             String shape = model.operations().get(resourceType);
             if (shape == null) {
@@ -509,13 +514,22 @@ final class CfnPropertyTypes {
             // ECS forwards unmodeled members and uses presence-only required checks in its API path.
             preserveEcsHandlerSemantics = "AWS::ECS::TaskDefinition".equals(resourceType);
             JsonNode raw = props == null || props.isNull() ? JsonNodeFactory.instance.objectNode() : props;
-            JsonNode read = read("", "", engine.omitNoValue(raw), shape);
+            JsonNode all = engine.omitNoValue(raw);
+            JsonNode checked = CfnStackTags.withoutOwn(resourceType, all);
+            JsonNode read = read("", "", checked, shape);
             if (unconverted) {
                 throw modelValidation(String.join("\n", violations.stream().map(Violation::text).toList()) + ")");
             }
             List<Violation> groupedViolations = violations.stream().filter(Violation::grouped).toList();
             if (!groupedViolations.isEmpty()) {
                 throw modelValidation(grouped(groupedViolations));
+            }
+            if (checked != all) {
+                Map<String, String> members = model.shapes().get(shape).members();
+                all.properties().stream().filter(property -> !property.getValue().equals(checked.get(property.getKey())))
+                        .map(Map.Entry::getKey)
+                        .forEach(name -> ((ObjectNode) read).set(name, read(name, name, all.get(name), members.get(name))));
+                violations.clear();
             }
             return read;
         }
