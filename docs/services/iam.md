@@ -3615,7 +3615,9 @@ the operation's own resource of the action's types: CloudWatch Logs' `FilterLogE
 `logs:Unmask` on its log group, RDS's cluster operations setting `EnableVPCNetworking` or `EnableInternetAccessGateway`
 need `rds:EnableVpcNetworking` or `rds:EnableInternetAccessGateway` on the cluster, and EMR Serverless's
 `GetDashboardForJobRun` setting `?accessSystemProfileLogs` needs `emr-serverless:AccessSystemProfileLogs` on the job
-run. An action of no resource type is checked on `*` (Step Functions' `TestState` setting `revealSecrets` needs
+run. Where the reference lists the `Disable` action of such a flag and no member is named after it, setting the flag to
+false calls for that one: `ModifyDBCluster` setting `EnableInternetAccessGateway` to false needs
+`rds:DisableInternetAccessGateway` on the cluster. An action of no resource type is checked on `*` (Step Functions' `TestState` setting `revealSecrets` needs
 `states:RevealSecrets`). One whose types the operation's own action does not act on is not checked, as nothing the
 request names is of them: `GetLogEvents` names a log stream, and `logs:Unmask` acts on a log group. There CloudWatch
 Logs itself asks for it [on the group's streams](cloudwatch.md#data-protection). A boolean named

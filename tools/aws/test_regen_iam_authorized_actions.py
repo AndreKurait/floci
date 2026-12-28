@@ -7011,6 +7011,25 @@ def test_a_flag_named_after_an_actions_plural_asks_for_it_on_each_such_thing_the
         assert not r._companion_source_holds("rds", {**companion, **broken}), broken
 
 
+def test_a_flag_set_to_false_asks_for_the_action_that_disables_what_it_enables():
+    document = flag_document("rds", "ModifyDBCluster", "DisableInternetAccessGateway", "rds", ["cluster"])
+    models = {"rds": flag_model("ModifyDBCluster", "EnableInternetAccessGateway")}
+    found = r.member_flag_companions([document], models)
+    assert found == {"rds": {"ModifyDBCluster": [
+        {"action": "rds:DisableInternetAccessGateway", "member": "EnableInternetAccessGateway", "values": ["false"],
+         "types": ["cluster"], "callerPolicyWhenChained": False}]}}
+    anchor = anchored()
+    anchor["companions"] = found
+    assert r.validate(anchor, []) == []
+    # A flag named after the action itself is the one that asks for it, and what is no flag asks for nothing.
+    own = flag_model("ModifyDBCluster", "DisableInternetAccessGateway")
+    own["shapes"]["ModifyDBClusterRequest"]["members"]["EnableInternetAccessGateway"] = {"shape": "Boolean"}
+    companion = r.member_flag_companions([document], {"rds": own})["rds"]["ModifyDBCluster"][0]
+    assert (companion["member"], companion["values"]) == ("DisableInternetAccessGateway", ["true"])
+    text = flag_model("ModifyDBCluster", "EnableInternetAccessGateway", "String")
+    assert r.member_flag_companions([document], {"rds": text}) == {}
+
+
 def test_a_member_one_client_of_the_operation_holds_as_no_flag_gives_none():
     document = flag_document("rds", "CreateDBCluster", "EnableVpcNetworking", "rds", ["cluster"])
     document["Operations"][0]["SDK"].append({"Name": "neptune"})

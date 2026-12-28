@@ -6705,6 +6705,17 @@
     "rds": {
       "CreateDBCluster": [
         {
+          "action": "rds:DisableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "false"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "rds:EnableInternetAccessGateway",
           "member": "EnableInternetAccessGateway",
           "values": [
@@ -6743,6 +6754,28 @@
       ],
       "ModifyDBCluster": [
         {
+          "action": "rds:DisableInternetAccessGateway",
+          "member": "EnableInternetAccessGateway",
+          "values": [
+            "false"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:DisableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "false"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "rds:EnableInternetAccessGateway",
           "member": "EnableInternetAccessGateway",
           "values": [
@@ -6767,6 +6800,17 @@
       ],
       "RestoreDBClusterFromSnapshot": [
         {
+          "action": "rds:DisableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "false"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "rds:EnableInternetAccessGateway",
           "member": "EnableInternetAccessGateway",
           "values": [
@@ -6790,6 +6834,17 @@
         }
       ],
       "RestoreDBClusterToPointInTime": [
+        {
+          "action": "rds:DisableVpcNetworking",
+          "member": "EnableVPCNetworking",
+          "values": [
+            "false"
+          ],
+          "types": [
+            "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
         {
           "action": "rds:EnableInternetAccessGateway",
           "member": "EnableInternetAccessGateway",

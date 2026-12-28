@@ -10,7 +10,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
 
@@ -24,8 +24,9 @@ import static org.hamcrest.Matchers.containsString;
 /**
  * A ModifyDBCluster setting {@code EnableVPCNetworking} needs rds:EnableVpcNetworking on the cluster beside
  * rds:ModifyDBCluster, as the Service Reference lists the action for the operation and botocore names the flag after
- * it; one leaving it unset or false needs only its own action. The checks run before the cluster lookup, so a caller
- * they allow gets {@code DBClusterNotFoundFault} for a cluster that does not exist, and the tests need no Docker.
+ * it; one setting it to false needs rds:DisableVpcNetworking, and one leaving it unset only its own action. The checks
+ * run before the cluster lookup, so a caller they allow gets {@code DBClusterNotFoundFault} for a cluster that does not
+ * exist, and the tests need no Docker.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -42,37 +43,45 @@ class RdsClusterFlagIamEnforcementIntegrationTest {
 
     /** The handler reads the flag letter case aside, so {@code TRUE} needs the action as {@code true} does. */
     @ParameterizedTest
-    @ValueSource(strings = {"true", "TRUE"})
-    void settingTheFlagWithoutItsActionIsDenied(String flag) {
+    @CsvSource({"EnableVPCNetworking, true, rds:DisableVpcNetworking",
+            "EnableVPCNetworking, TRUE, rds:DisableVpcNetworking",
+            "EnableVPCNetworking, false, rds:EnableVpcNetworking",
+            "EnableVPCNetworking, False, rds:EnableVpcNetworking",
+            "EnableInternetAccessGateway, true, rds:DisableInternetAccessGateway",
+            "EnableInternetAccessGateway, false, rds:EnableInternetAccessGateway"})
+    void settingTheFlagWithoutItsActionIsDenied(String flag, String value, String other) {
         String cluster = uniqueName("flag-denied");
         String user = uniqueName("flag-denied");
         String accessKeyId = createUser(user);
-        userPolicy(user, statement("Allow", "rds:ModifyDBCluster", "*"));
+        userPolicy(user, statement("Allow", "rds:ModifyDBCluster", "*") + "," + statement("Allow", other, "*"));
 
-        modify(accessKeyId, cluster).formParam("EnableVPCNetworking", flag).when().post("/").then()
+        modify(accessKeyId, cluster).formParam(flag, value).when().post("/").then()
                 .statusCode(403).body(containsString("AccessDenied"));
     }
 
-    @Test
-    void settingTheFlagWithItsActionOnTheClusterPassesTheIamCheck() {
+    @ParameterizedTest
+    @CsvSource({"EnableVPCNetworking, true, rds:EnableVpcNetworking",
+            "EnableVPCNetworking, false, rds:DisableVpcNetworking",
+            "EnableInternetAccessGateway, true, rds:EnableInternetAccessGateway",
+            "EnableInternetAccessGateway, false, rds:DisableInternetAccessGateway"})
+    void settingTheFlagWithItsActionOnTheClusterPassesTheIamCheck(String flag, String value, String needed) {
         String cluster = uniqueName("flag-allowed");
         String user = uniqueName("flag-allowed");
         String accessKeyId = createUser(user);
         userPolicy(user, statement("Allow", "rds:ModifyDBCluster", "*") + ","
-                + statement("Allow", "rds:EnableVpcNetworking", CLUSTER_PREFIX + cluster));
+                + statement("Allow", needed, CLUSTER_PREFIX + cluster));
 
-        assertClusterNotFound(modify(accessKeyId, cluster).formParam("EnableVPCNetworking", "true"));
+        assertClusterNotFound(modify(accessKeyId, cluster).formParam(flag, value));
     }
 
     @Test
-    void leavingTheFlagUnsetOrFalseNeedsOnlyTheOperationsAction() {
+    void leavingTheFlagUnsetNeedsOnlyTheOperationsAction() {
         String cluster = uniqueName("flag-unset");
         String user = uniqueName("flag-unset");
         String accessKeyId = createUser(user);
         userPolicy(user, statement("Allow", "rds:ModifyDBCluster", "*"));
 
         assertClusterNotFound(modify(accessKeyId, cluster));
-        assertClusterNotFound(modify(accessKeyId, cluster).formParam("EnableVPCNetworking", "false"));
     }
 
     private static RequestSpecification modify(String accessKeyId, String cluster) {
