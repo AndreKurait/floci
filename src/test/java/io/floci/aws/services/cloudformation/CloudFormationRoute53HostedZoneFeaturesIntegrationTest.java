@@ -42,6 +42,7 @@ class CloudFormationRoute53HostedZoneFeaturesIntegrationTest extends CloudFormat
     private static final String DELETE = "route53:DeleteHostedZone";
     private static final String ADVANCED = "\"HostedZoneTier\":\"ADVANCED\"";
     private static final String RECOVERY = "\"EnableAcceleratedRecovery\":true";
+    private static final String TAGS = "\"HostedZoneTags\":[{\"Key\":\"team\",\"Value\":\"dns\"}]";
     private static final Set<String> ALWAYS_ON = Set.of("NS_FORMAT_CHECK", "NS_DELEGATION_AUTHORITY_CHECK");
 
     private Route53Client route53;
@@ -133,13 +134,13 @@ class CloudFormationRoute53HostedZoneFeaturesIntegrationTest extends CloudFormat
         route53.updateHostedZoneTier(request -> request.hostedZoneId(id).hostedZoneTier("STANDARD"));
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow("route53:ChangeTagsForResource")), zone(ADVANCED, "",
-                "\"HostedZoneTags\":[{\"Key\":\"team\",\"Value\":\"dns\"}]"), "UPDATE_COMPLETE");
+                TAGS), "UPDATE_COMPLETE");
         deploy("UpdateStack", caller(STACKS_ONLY, allow(COMMENT)), zone(ADVANCED + ",\"Comment\":\"ours\"", "",
-                "\"HostedZoneTags\":[{\"Key\":\"team\",\"Value\":\"dns\"}]"), "UPDATE_COMPLETE");
+                TAGS), "UPDATE_COMPLETE");
         assertEquals("STANDARD", zone().config().hostedZoneTierAsString());
 
-        deploy("UpdateStack", caller(STACKS_ONLY, allow(FEATURES)), zone(ADVANCED, guardrails("ALIAS_TARGET_CHECK")),
-                "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(FEATURES)), zone(ADVANCED + ",\"Comment\":\"ours\"",
+                guardrails("ALIAS_TARGET_CHECK"), TAGS), "UPDATE_ROLLBACK_COMPLETE");
         assertThat(stackEvents(), containsString("is not authorized to perform: " + TIER));
         assertEquals("STANDARD", zone().config().hostedZoneTierAsString());
 
