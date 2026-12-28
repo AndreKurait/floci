@@ -181,7 +181,8 @@ A stack makes `AWS::MemoryDB::Cluster`, `User`, `ACL`, `SubnetGroup` and `Parame
 - A setting, user list, password or parameter that a template drops keeps its value.
 - A user's passwords stay in memory while its stack updates it. The stored stack holds only their digests.
 - A cluster's `Port`, `KmsKeyId`, `DataTiering`, `NetworkType`, `IpDiscovery`, `SnapshotArns`, `SnapshotName`,
-  `FinalSnapshotName` and `MultiRegionClusterName` are ignored.
+  `FinalSnapshotName` and `MultiRegionClusterName` are ignored. Floci takes no MemoryDB snapshots, so a direct
+  `DeleteCluster` with `FinalSnapshotName` is refused with `InvalidParameterValueException` and keeps the cluster.
 - `AWS::MemoryDB::MultiRegionCluster` makes nothing.
 
 ## Request bodies

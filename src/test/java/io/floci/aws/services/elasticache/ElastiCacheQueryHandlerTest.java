@@ -1320,14 +1320,42 @@ class ElastiCacheQueryHandlerTest {
     void deleteCacheCluster_routesToTheServiceThatHoldsTheCluster() {
         CacheCluster cluster = redisCacheCluster("tf-redis");
         when(service.findCacheClusters("tf-redis")).thenReturn(List.of(cluster));
-        when(service.deleteCacheCluster("tf-redis")).thenReturn(cluster);
+        when(service.deleteCacheCluster("tf-redis", "last")).thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
         p.add("CacheClusterId", "tf-redis");
+        p.add("FinalSnapshotIdentifier", "last");
 
         assertEquals(200, handler.handle("DeleteCacheCluster", p, "us-east-1").getStatus());
-        verify(service).deleteCacheCluster("tf-redis");
+        verify(service).deleteCacheCluster("tf-redis", "last");
         verify(memcachedService, never()).deleteCacheCluster(anyString());
+    }
+
+    /** What a delete is asked to keep and Floci cannot keep refuses the delete. */
+    @Test
+    void aDeleteThatCannotKeepWhatItIsAskedToKeepIsRefused() {
+        when(service.findCacheClusters("sessions")).thenReturn(List.of());
+        MultivaluedMap<String, String> memcached = params();
+        memcached.add("CacheClusterId", "sessions");
+        memcached.add("FinalSnapshotIdentifier", "last");
+        when(service.getReplicationGroup("carts")).thenReturn(group("carts"));
+        MultivaluedMap<String, String> primary = params();
+        primary.add("ReplicationGroupId", "carts");
+        primary.add("RetainPrimaryCluster", "true");
+
+        Response snapshot = handler.handle("DeleteCacheCluster", memcached, "us-east-1");
+        Response retained = handler.handle("DeleteReplicationGroup", primary, "us-east-1");
+
+        assertEquals(400, snapshot.getStatus());
+        assertTrue(((String) snapshot.getEntity()).contains("<Code>SnapshotFeatureNotSupportedFault</Code>"));
+        assertEquals(400, retained.getStatus());
+        assertTrue(((String) retained.getEntity()).contains("RetainPrimaryCluster=true would delete its data"));
+        verify(memcachedService, never()).deleteCacheCluster(anyString());
+        verify(service, never()).deleteReplicationGroup(any(), any());
+
+        primary.putSingle("RetainPrimaryCluster", "false");
+        assertEquals(200, handler.handle("DeleteReplicationGroup", primary, "us-east-1").getStatus());
+        verify(service).deleteReplicationGroup("carts", null);
     }
 
     @Test

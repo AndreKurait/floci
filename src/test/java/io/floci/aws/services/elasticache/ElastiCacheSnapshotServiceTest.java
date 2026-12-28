@@ -11,6 +11,8 @@ import io.floci.aws.services.elasticache.model.ElastiCacheSnapshot;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
 import java.nio.charset.StandardCharsets;
@@ -22,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -33,6 +36,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -524,6 +528,65 @@ class ElastiCacheSnapshotServiceTest {
         assertEquals("InvalidParameterValue", fault(() -> service.describeSnapshots(null, null, null, null, 51, null)));
         assertEquals("InvalidParameterValue",
                 fault(() -> service.describeSnapshots(null, null, null, null, null, "not-a-marker")));
+    }
+
+    /** A delete that asks for a final snapshot takes it before anything of the cache changes. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aDeleteTakesItsFinalSnapshotFirstAndOnce(boolean standalone) {
+        if (standalone) {
+            service.createCacheCluster(clusterRequest("source", null, null));
+        } else {
+            group("source");
+        }
+        Runnable delete = () -> {
+            if (standalone) {
+                service.deleteCacheCluster("source", "last");
+            } else {
+                service.deleteReplicationGroup("source", "last");
+            }
+        };
+        when(containerManager.snapshot(eq("container-source"), any()))
+                .thenThrow(new IllegalStateException("SAVE exited 1")).thenReturn(RDB);
+
+        assertEquals(standalone ? "InvalidCacheClusterState" : "InvalidReplicationGroupState", fault(delete));
+
+        verify(containerManager, never()).stop(any());
+        assertEquals("available", standalone
+                ? service.findCacheClusters("source").getFirst().getCacheClusterStatus().wireName()
+                : service.getReplicationGroup("source").getStatus().wireName());
+
+        IllegalStateException failure = new IllegalStateException("the container cannot be stopped");
+        doThrow(failure).doNothing().when(containerManager).stop(any());
+        assertSame(failure, assertThrows(IllegalStateException.class, delete::run));
+        assertEquals("available", service.getSnapshot("last").getSnapshotStatus());
+
+        delete.run();
+
+        verify(containerManager, times(2)).snapshot(eq("container-source"), any());
+        assertEquals(List.of("last"), service.describeSnapshots(null, null, null, null).stream()
+                .map(ElastiCacheSnapshot::getSnapshotName).toList());
+        assertEquals(standalone ? "CacheClusterNotFound" : "ReplicationGroupNotFoundFault",
+                fault(() -> {
+                    if (standalone) {
+                        service.deleteCacheCluster("source");
+                    } else {
+                        service.getReplicationGroup("source");
+                    }
+                }));
+    }
+
+    @Test
+    void aFinalSnapshotThatCannotBeTakenKeepsTheCache() {
+        group("source");
+        service.createSnapshot("taken", "source", null);
+        service.createReplicationGroup(request("sharded", "enabled"));
+
+        assertEquals("SnapshotAlreadyExistsFault", fault(() -> service.deleteReplicationGroup("source", "taken")));
+        assertEquals("InvalidParameterValue", fault(() -> service.deleteReplicationGroup("sharded", "last")));
+
+        assertEquals("source", service.getReplicationGroup("source").getReplicationGroupId());
+        assertEquals("sharded", service.getReplicationGroup("sharded").getReplicationGroupId());
     }
 
     private void group(String id) {
