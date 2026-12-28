@@ -244,8 +244,8 @@ and vector data, including removing tags dropped from the template. A vector buc
 `LoggingConfiguration` and an index's `TextSearchConfigurations` are applied, changed and
 removed in place too. The logging is set as `PutVectorBucketLogging` sets it, with the permissions of whoever the
 stack acts as; [removing the property](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-s3vectors-vectorbucket.html)
-turns it off. Other property
-changes replace the resource; a custom-named resource needs a different name when
+turns it off. An update of the tags alone leaves the logging and the text search as they were set outside the stack.
+Other property changes replace the resource; a custom-named resource needs a different name when
 replacement would otherwise reuse its existing identity. Replacement cleanup and
 rollback use the normal CloudFormation lifecycle and honor `UpdateReplacePolicy`.
 Stack deletion removes indexes before their bucket. A bucket containing indexes

@@ -50,6 +50,7 @@ class CodePipelineRoleIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String OTHER = "444455556666";
     private static final String REGION = "us-east-1";
+    private static final String OTHER_REGION = "us-west-2";
     private static final String OWN = REGION + ":" + ACCOUNT + ":";
 
     /**
@@ -298,6 +299,58 @@ class CodePipelineRoleIntegrationTest {
         S3Object written = s3.headObject(target, "out.zip");
         assertEquals("aws:kms", written.getServerSideEncryption());
         assertEquals(key, written.getSseKmsKeyId());
+    }
+
+    /** An action's role needs its permission on what is in the Region the action names, and finds what is there. */
+    @ParameterizedTest
+    @CsvSource({"LAMBDA, Function not found", "CODEBUILD, pipeline-role-", "CODEDEPLOY, No Deployment Group found",
+            "CODEPIPELINE,"})
+    void anActionOfAnotherRegionUsesTheResourcesOfThatRegion(Action action, String answer) {
+        String resource = action.resource.formatted(target);
+        deployments.createApplication(OTHER_REGION, target, "Server", List.of());
+        pipelines.handle("CreatePipeline", mapper.readTree(pipeline(target + "-nested", "", "Approval", "Manual", "")),
+                OTHER_REGION, ACCOUNT);
+        call("CreatePipeline", pipeline(target, "", action.category, action.provider,
+                action.configuration.formatted(target))
+                .replace("{\"name\":\"Next\",\"roleArn\"",
+                        "{\"name\":\"Next\",\"region\":\"" + OTHER_REGION + "\",\"roleArn\""));
+        try {
+            allow(target, action.permission, resource);
+            String refusal = failureOf("Next");
+            assertTrue(refusal.contains("is not authorized to perform: " + action.permission + " on resource: "
+                    + resource.replace(REGION, OTHER_REGION)), refusal);
+
+            allow(target, action.permission, resource.replace(REGION, OTHER_REGION));
+            String failure = failureOf("Next");
+            assertTrue(answer == null ? failure.isEmpty()
+                    : !failure.contains("not authorized") && failure.contains(answer), failure);
+        } finally {
+            pipelines.handle("DeletePipeline", mapper.readTree("{\"name\":\"" + target + "-nested\"}"), OTHER_REGION,
+                    ACCOUNT);
+            deployments.deleteApplication(OTHER_REGION, target);
+        }
+    }
+
+    /** "s3:PutObjectAcl" is among what the S3 deploy action's page has a role need. */
+    @Test
+    void anObjectGetsTheAclAndTheCacheControlOfItsActionOnlyByARoleThatMaySetAnAcl() {
+        s3.deletePublicAccessBlock(target);
+        s3.putBucketOwnershipControls(target, "<OwnershipControls><Rule><ObjectOwnership>ObjectWriter"
+                + "</ObjectOwnership></Rule></OwnershipControls>");
+        createPipeline("Deploy", "S3", Action.S3.configuration.formatted(target)
+                + ",\"CannedACL\":\"public-read\",\"CacheControl\":\"public, max-age=0, no-transform\"");
+        String written = "arn:aws:s3:::" + target + "/out.zip";
+        String put = statement("s3:PutObject", written);
+
+        allowStatements(target, put);
+        String refusal = failureOf("Next");
+        assertTrue(refusal.contains("is not authorized to perform: s3:PutObjectAcl"), refusal);
+
+        allowStatements(target, put, statement("s3:PutObjectAcl", written));
+        assertEquals("", failureOf("Next"));
+        assertEquals("public, max-age=0, no-transform", s3.headObject(target, "out.zip").getCacheControl());
+        String acl = s3.getObjectAcl(target, "out.zip", null);
+        assertTrue(acl.contains("http://acs.amazonaws.com/groups/global/AllUsers"), acl);
     }
 
     @Test

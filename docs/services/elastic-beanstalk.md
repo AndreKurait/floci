@@ -52,7 +52,8 @@ The rules of `ResourceLifecycleConfig` are applied each time a version is create
 [developer guide](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/applications-lifecycle.html) describes: the new
 version is not counted, up to 100 of the oldest go at once, and a version an environment uses, or used until less than
 ten weeks ago, stays. `DeleteSourceFromS3` deletes the source bundle too; a bundle that cannot be deleted is logged and
-stays.
+stays. A bundle that several of the account's versions were created from is deleted with the last of them. The guide
+does not describe that case: Floci keeps the bundle, so that no version is left without its source.
 
 With IAM enforcement on:
 
@@ -134,8 +135,8 @@ configuration templates are generated.
   keep their value. Another `TemplateName` replaces the options with the new template's.
 - An environment that drops its `OperationsRole` loses it.
 - With IAM enforcement on, the stack's caller needs `iam:PassRole` for an environment's `OperationsRole` and for the
-  `ServiceRole` of an application's `ResourceLifecycleConfig`. A role that an option names, as `ServiceRole` of
-  `aws:elasticbeanstalk:environment`, is not checked.
+  `ServiceRole` of an application's `ResourceLifecycleConfig`. An update that leaves the property as it was needs none.
+  A role that an option names, as `ServiceRole` of `aws:elasticbeanstalk:environment`, is not checked.
 - `BuildConfiguration`, `ImageConfiguration` and `Process` of an application version are ignored.
 
 ## Configuration

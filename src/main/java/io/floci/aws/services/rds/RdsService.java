@@ -46,6 +46,8 @@ import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMonitoringSettings;
+import io.floci.aws.services.rds.model.DbClusterMove;
+import io.floci.aws.services.rds.model.DbClusterNetworking;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbClusterUpgrade;
@@ -68,6 +70,7 @@ import io.floci.aws.services.rds.model.DbRoleAssociation;
 import io.floci.aws.services.rds.model.DbSnapshot;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.services.rds.model.EventSubscription;
+import io.floci.aws.services.rds.model.GatewayClusterRequest;
 import io.floci.aws.services.rds.model.GlobalCluster;
 import io.floci.aws.services.rds.model.GlobalClusterMember;
 import io.floci.aws.services.rds.model.LogExportChanges;
@@ -1096,6 +1099,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 engineVersion = memberCluster.getEngineVersion();
             }
         }
+        boolean gatewayMember = memberCluster != null && memberCluster.usesInternetAccessGateway();
         validateInstanceParameterGroup(
                 paramGroupName, engineParam, engineVersion, effectiveRegion);
         validateInstanceOptionGroup(optionGroupName, engineParam, engineVersion, effectiveRegion);
@@ -1189,7 +1193,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instanceStorageResourceId = resolvedClusterStorageResourceId(cluster);
             if (!isBlank(availabilityZone)) {
                 try {
-                    if (!getDbSubnetGroup(cluster.getDbSubnetGroupName(), effectiveRegion)
+                    if (gatewayMember) {
+                        requireRegionAvailabilityZones(effectiveRegion, List.of(availabilityZone));
+                    } else if (!getDbSubnetGroup(cluster.getDbSubnetGroupName(), effectiveRegion)
                             .getSubnetAvailabilityZones().containsValue(availabilityZone)) {
                         throw new AwsException("InvalidVPCNetworkStateFault",
                                 "Availability Zone " + availabilityZone + " is not valid for DB subnet group "
@@ -1269,9 +1275,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setEngineIdentifier(engineIdentifier);
             resolvedSettings.applyTo(instance);
             instance.setEngineState(engineState);
-            instance.setPubliclyAccessible(publiclyAccessible != null
+            // Public access is of an instance in a VPC: one behind a gateway has none to keep for a later VPC.
+            instance.setPubliclyAccessible(!gatewayMember && (publiclyAccessible != null
                     ? publiclyAccessible
-                    : defaultPubliclyAccessible(engineParam, dbSubnetGroupName));
+                    : defaultPubliclyAccessible(engineParam, dbSubnetGroupName)));
             instance.setDeletionProtection(Boolean.TRUE.equals(deletionProtection));
             instance.setDbiResourceId(dbiResourceId);
             instance.setDbInstanceArn(dbInstanceArn);
@@ -1306,7 +1313,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             DbCluster currentCluster = null;
             if (dbClusterIdentifier != null && !dbClusterIdentifier.isBlank()) {
                 currentCluster = findClusterForScope(accountId, effectiveRegion, dbClusterIdentifier);
-                if (currentCluster != publicationCluster) {
+                if (currentCluster != publicationCluster || currentCluster != null
+                        && !Objects.equals(currentCluster.getDbSubnetGroupName(), placement.dbSubnetGroupName())) {
                     releaseProxyPort(proxyPort);
                     throw new AwsException("InvalidDBClusterStateFault",
                             "DB cluster changed during member creation.", 400);
@@ -3168,7 +3176,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 request.multiAz(), effectiveRegion, request.serverlessV2MinCapacity(),
                 request.serverlessV2MaxCapacity(), request.serverlessV2SecondsUntilAutoPause(), false, null,
                 request.engineMode(), request.storageEncrypted(), request.port(), request.deletionProtection(),
-                request.tags(), null, source.getEngineState().masterUserAuthenticationType());
+                request.tags(), null, source.getEngineState().masterUserAuthenticationType(), false);
         try {
             linkClusterReplica(replica, sourceArn, firstNonBlank(request.kmsKeyId(),
                     sameRegion && source.isStorageEncrypted() ? source.getKmsKeyId() : null));
@@ -3245,6 +3253,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private void requireReplicableCluster(DbCluster source) {
         String sourceId = source.getDbClusterIdentifier();
         requireAvailableCluster(source, sourceId);
+        requireVpcNetworking(source, "a read replica");
         if (!isAuroraEngine(engineName(source)) || source.getEngine() != DatabaseEngine.MYSQL) {
             return;
         }
@@ -3891,6 +3900,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                   List<String> availabilityZones, Boolean iamEnabled, String engineMode,
                                                   boolean deletionProtection, Map<String, String> tags,
                                                   String region, String kmsKeyId) {
+        return restoreDbClusterFromSnapshot(clusterId, snapshotId, engine, engineVersion, port, databaseName,
+                dbSubnetGroupName, parameterGroupName, availabilityZones, iamEnabled, engineMode, deletionProtection,
+                tags, region, kmsKeyId, false);
+    }
+
+    /** As above; {@code gateway} is a cluster outside any VPC, reached over its internet access gateway. */
+    public DbCluster restoreDbClusterFromSnapshot(String clusterId, String snapshotId, String engine,
+                                                  String engineVersion, Integer port, String databaseName,
+                                                  String dbSubnetGroupName, String parameterGroupName,
+                                                  List<String> availabilityZones, Boolean iamEnabled, String engineMode,
+                                                  boolean deletionProtection, Map<String, String> tags,
+                                                  String region, String kmsKeyId, boolean gateway) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         // SnapshotIdentifier takes the snapshot's name or its ARN (API reference).
@@ -3905,14 +3926,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String sqlDump = requireClusterSnapshotData(effectiveRegion, snapshot.getDbClusterSnapshotIdentifier());
         List<String> zones = requireRegionAvailabilityZones(effectiveRegion, availabilityZones);
-        Collection<String> groupZones = zones.isEmpty() ? List.of()
+        Collection<String> groupZones = zones.isEmpty() || gateway ? zones
                 : resolvePlacement(dbSubnetGroupName, null, false, effectiveRegion).subnetAvailabilityZones().values();
         String writerZone = zones.stream().filter(groupZones::contains).findFirst().orElse(null);
 
         String restoredMode = engineMode != null && !engineMode.isBlank() ? engineMode : snapshot.getEngineMode();
         // Where its instances serve the port in its VPC, the API reference's default: "The same port as the original
         // DB cluster". A cluster on the proxy endpoint keeps a free proxy port, as the original may still hold its own.
-        Integer restoredPort = namesResolveToInstances(engine, restoredMode)
+        Integer restoredPort = !gateway && namesResolveToInstances(engine, restoredMode)
                 ? portFromSource(port, snapshot.getPort()) : port;
         DbCluster cluster = createDbClusterWithPort(clusterId, engine,
                 engineVersion != null && !engineVersion.isBlank() ? engineVersion : snapshot.getEngineVersion(),
@@ -3922,7 +3943,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 parameterGroupName, dbSubnetGroupName, writerZone, false,
                 effectiveRegion, null, null, null, false, null, restoredMode,
                 snapshot.isStorageEncrypted() || !isBlank(kmsKeyId), restoredPort, deletionProtection, tags, null,
-                snapshot.getMasterUserAuthenticationType());
+                snapshot.getMasterUserAuthenticationType(), gateway);
         if (!zones.isEmpty()) {
             cluster.setAvailabilityZones(zones);
         }
@@ -3962,6 +3983,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                    Integer port, String dbSubnetGroupName, String parameterGroupName,
                                                    Boolean iamEnabled, String engineMode, boolean deletionProtection,
                                                    Map<String, String> tags, String region, String kmsKeyId) {
+        return restoreDbClusterToPointInTime(clusterId, sourceClusterRef, sourceClusterResourceId, restoreType,
+                restoreToTime, useLatestRestorableTime, port, dbSubnetGroupName, parameterGroupName, iamEnabled,
+                engineMode, deletionProtection, tags, region, kmsKeyId, false);
+    }
+
+    /** As above; {@code gateway} is a cluster outside any VPC, reached over its internet access gateway. */
+    public DbCluster restoreDbClusterToPointInTime(String clusterId, String sourceClusterRef,
+                                                   String sourceClusterResourceId, String restoreType,
+                                                   Instant restoreToTime, Boolean useLatestRestorableTime,
+                                                   Integer port, String dbSubnetGroupName, String parameterGroupName,
+                                                   Boolean iamEnabled, String engineMode, boolean deletionProtection,
+                                                   Map<String, String> tags, String region, String kmsKeyId,
+                                                   boolean gateway) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
         if (isBlank(clusterId)) {
@@ -4033,7 +4067,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 null, null, null, false, null,
                 !isBlank(engineMode) ? engineMode : source.getEngineMode(),
                 source.isStorageEncrypted(), port, deletionProtection, tags, null,
-                source.getMasterUserAuthenticationType());
+                source.getMasterUserAuthenticationType(), gateway);
         cluster.setKmsKeyId(firstNonBlank(kmsKeyId, source.getKmsKeyId()));
         putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         if (!config.services().rds().mock()) {
@@ -5413,7 +5447,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    private static String generatedMasterPassword() {
+    public static String generatedMasterPassword() {
         return "floci-" + UUID.randomUUID().toString().replace("-", "");
     }
 
@@ -5759,7 +5793,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     instance.getEngineVersion(), effectiveRegion);
         }
         // A new subnet group can move the instance to another VPC, so the groups are checked against that VPC.
-        DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName)
+        boolean gatewayMember = usesInternetAccessGateway(instance);
+        DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName) || gatewayMember
                 ? null : getDbSubnetGroup(dbSubnetGroupName, effectiveRegion);
         // A cluster places its members, so the member of a request that names one is not applied, as on create.
         if (isClusterMember(instance)) {
@@ -5853,7 +5888,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (portChanges) {
             advertiseRequestedPort(instance);
         }
-        if (publiclyAccessible != null) {
+        if (publiclyAccessible != null && !gatewayMember) {
             instance.setPubliclyAccessible(publiclyAccessible);
         }
         if (deletionProtection != null) {
@@ -7688,6 +7723,291 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    // ── VPC networking and the internet access gateway ──────────
+
+    /** The settings of a DB cluster parameter group with which AWS doesn't move a cluster from its network. */
+    private static final Map<String, String> PARAMETERS_THAT_HOLD_A_CLUSTER = Map.of(
+            "aurora.enhanced_logical_replication", "1",
+            "aurora_enhanced_binlog", "1",
+            "rds.babelfish_status", "on");
+
+    /** Whether the instance is in a DB cluster that clients reach over its internet access gateway. */
+    public boolean usesInternetAccessGateway(DbInstance instance) {
+        if (isBlank(instance.getDbClusterIdentifier())) {
+            return false;
+        }
+        DbCluster cluster = findClusterForScope(accountIdFromArn(instance.getDbInstanceArn()),
+                regionResolver.regionOf(instance.getDbInstanceArn()), instance.getDbClusterIdentifier());
+        return cluster != null && cluster.usesInternetAccessGateway();
+    }
+
+    /**
+     * Refuses {@code what} for a cluster without VPC networking: "The following features are not supported with
+     * clusters that don't use VPC networking. To use them, move the cluster into a VPC first" (Aurora user guide).
+     */
+    public static void requireVpcNetworking(DbCluster cluster, String what) {
+        if (cluster.usesInternetAccessGateway()) {
+            throw new AwsException("InvalidDBClusterStateFault", "DB cluster " + cluster.getDbClusterIdentifier()
+                    + " doesn't use VPC networking, so it can't have " + what
+                    + ". Move the cluster into a VPC first.", 400);
+        }
+    }
+
+    /**
+     * The writer that CreateDBCluster makes with {@code WithExpressConfiguration}: an Aurora serverless instance with
+     * the default settings.
+     */
+    public DbInstance createExpressWriter(String region, String clusterId, String writerId) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
+        DbInstance writer = createDbInstance(writerId, cluster.getEngineIdentifier(), null, null, null, null,
+                RdsExpressConfiguration.WRITER_CLASS, MIN_INSTANCE_STORAGE,
+                cluster.isIamDatabaseAuthenticationEnabled(), null, null, clusterId, null, false, false, null,
+                Map.of(), effectiveRegion);
+        withClusterPublication(clusterId, effectiveRegion, () -> {
+            DbCluster current = getDbCluster(clusterId, effectiveRegion);
+            current.setExpressWriterResourceId(writer.getDbiResourceId());
+            putClusterForScope(accountIdFromArn(current.getDbClusterArn()), effectiveRegion, clusterId, current);
+            return current;
+        });
+        return writer;
+    }
+
+    /**
+     * The identifier of the DB instance that came with the express configuration of the cluster {@code clusterId},
+     * where it is the only one the cluster has.
+     */
+    public Optional<String> onlyExpressWriter(String clusterId, String region) {
+        DbCluster cluster = findClusterForScope(currentAccountId(), effectiveRegion(region), clusterId);
+        if (cluster == null || cluster.getExpressWriterResourceId() == null
+                || cluster.getDbClusterMembers().size() != 1) {
+            return Optional.empty();
+        }
+        return membersOf(cluster).stream()
+                .filter(member -> cluster.getExpressWriterResourceId().equals(member.getDbiResourceId()))
+                .map(DbInstance::getDbInstanceIdentifier).findFirst();
+    }
+
+    /**
+     * Where a ModifyDBCluster request moves the cluster, or null where it leaves it, refusing what can't be moved
+     * before the request changes anything
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html).
+     *
+     * @param dbSubnetGroupName the group the request names, whose VPC the cluster moves into
+     * @param securityGroupIds  the groups it is to have there, the VPC's default one unless given
+     * @param networkType       IPV4 unless given
+     */
+    public DbClusterMove requireClusterMove(String region, String id, DbClusterNetworking networking,
+                                            String dbSubnetGroupName, List<String> securityGroupIds,
+                                            String networkType) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(id, effectiveRegion);
+        boolean toGateway = networking.gatewayAfter(cluster);
+        if (toGateway) {
+            if (cluster.usesInternetAccessGateway()) {
+                return null;
+            }
+            requireMovable(cluster);
+            requireFitForGateway(cluster);
+            return DbClusterMove.TO_GATEWAY;
+        }
+        if (!isAuroraEngine(engineName(cluster))) {
+            return null;
+        }
+        String groupName = isBlank(dbSubnetGroupName) ? "default" : subnetGroupName(dbSubnetGroupName);
+        if (!cluster.usesInternetAccessGateway() && (isBlank(dbSubnetGroupName)
+                || groupName.equals(firstNonBlank(cluster.getDbSubnetGroupName(), "default")))) {
+            return null;
+        }
+        DbSubnetGroup group = getInstanceSubnetGroup(groupName, effectiveRegion);
+        RdsSecurityGroups.requireInVpc(ec2Service, effectiveRegion, securityGroupIds, group.getVpcId());
+        requireInstanceNetworkType(networkType, null, groupName, effectiveRegion);
+        requireMovable(cluster);
+        requireZonesOfMembers(cluster, group);
+        return new DbClusterMove(group, RdsSecurityGroups.orVpcDefault(ec2Service, effectiveRegion, securityGroupIds,
+                group.getVpcId()), firstNonBlank(networkType, "IPV4"));
+    }
+
+    /**
+     * Moves the cluster and its instances as {@code move} says. It is moved at once, also where AWS would wait for the
+     * maintenance window. Clients can't connect meanwhile, and a move that fails leaves the cluster where it was.
+     */
+    public DbCluster moveCluster(String region, String id, DbClusterMove move) {
+        String effectiveRegion = effectiveRegion(region);
+        return withClusterPublication(id, effectiveRegion, () -> {
+            DbCluster cluster = getDbCluster(id, effectiveRegion);
+            requireMovable(cluster);
+            if (move.toGateway()) {
+                requireFitForGateway(cluster);
+            } else {
+                requireZonesOfMembers(cluster, move.subnetGroup());
+            }
+            doMoveCluster(cluster, ClusterPlacement.of(cluster).after(move));
+            LOG.infov("DB cluster {0} moved to {1}", id, move.toGateway() ? "its internet access gateway"
+                    : "DB subnet group " + move.subnetGroup().getDbSubnetGroupName());
+            return cluster;
+        });
+    }
+
+    private void doMoveCluster(DbCluster cluster, ClusterPlacement placement) {
+        List<DbInstance> members = membersOf(cluster);
+        boolean serves = !config.services().rds().mock()
+                && hasBackend(cluster.getContainerHost(), cluster.getContainerPort());
+        Runnable stopRelays = () -> stopClusterRelays(cluster, members);
+        Runnable startRelays = () -> {
+            applyAutoPause(cluster);
+            startClusterRelay(cluster);
+            members.forEach(member -> {
+                startInstanceRelay(member);
+                serveInVpc(member);
+            });
+        };
+        ClusterPlacement former = ClusterPlacement.of(cluster);
+        RenameRollback.run(rollback -> {
+            if (serves) {
+                rollback.onFailure(startRelays);
+                stopRelays.run();
+            }
+            rollback.onFailure(() -> placeCluster(cluster, members, former));
+            placeCluster(cluster, members, placement);
+            for (DbInstance member : members) {
+                if (member.getNetworkType() != null) {
+                    rollback.change(member::setNetworkType, member.getNetworkType(), placement.networkType(),
+                            () -> putInstance(member));
+                }
+            }
+            if (serves) {
+                rollback.onFailure(stopRelays);
+                startRelays.run();
+            }
+        });
+    }
+
+    /** Stores the cluster and its instances as placed there, with the endpoints they have there, none served yet. */
+    private void placeCluster(DbCluster cluster, List<DbInstance> members, ClusterPlacement placement) {
+        boolean endpointsMove = clusterInVpc(cluster);
+        for (DbInstance member : members) {
+            if (endpointAddresses != null && RdsEndpointAddresses.inVpc(member)) {
+                endpointAddresses.unassign(member);
+            }
+        }
+        placement.applyTo(cluster);
+        endpointsMove |= clusterInVpc(cluster);
+        if (endpointsMove) {
+            setClusterEndpoints(cluster, cluster.getProxyPort());
+        }
+        putClusterForScope(accountIdFromArn(cluster.getDbClusterArn()),
+                regionResolver.regionOf(cluster.getDbClusterArn()), cluster.getDbClusterIdentifier(), cluster);
+        for (DbInstance member : members) {
+            member.setDbSubnetGroupName(placement.dbSubnetGroupName());
+            member.setVpcId(placement.vpcId());
+            member.setSubnetAvailabilityZones(placement.subnetAvailabilityZones());
+            if (endpointsMove) {
+                member.setEndpoint(instanceEndpoint(member, member.getProxyPort()));
+                placeMemberEndpoint(member, cluster, member.getProxyPort());
+            }
+            putInstance(member);
+        }
+        routeClusterNames(cluster);
+    }
+
+    /** Where a cluster is: in the VPC of its subnet group, or in none behind its internet access gateway. */
+    private record ClusterPlacement(boolean gateway, String dbSubnetGroupName, String vpcId, String availabilityZone,
+                                    List<String> vpcSecurityGroupIds, String networkType,
+                                    Map<String, String> subnetAvailabilityZones) {
+
+        static ClusterPlacement of(DbCluster cluster) {
+            return new ClusterPlacement(cluster.usesInternetAccessGateway(), cluster.getDbSubnetGroupName(),
+                    cluster.getVpcId(), cluster.getAvailabilityZone(), cluster.getVpcSecurityGroupIds(),
+                    cluster.getNetworkType(), cluster.getSubnetAvailabilityZones());
+        }
+
+        ClusterPlacement after(DbClusterMove move) {
+            if (move.toGateway()) {
+                return new ClusterPlacement(true, null, null, availabilityZone, List.of(), null, Map.of());
+            }
+            DbSubnetGroup group = move.subnetGroup();
+            Map<String, String> zones = group.getSubnetAvailabilityZones();
+            String zone = zones.containsValue(availabilityZone) ? availabilityZone
+                    : zones.values().stream().filter(Objects::nonNull).findFirst().orElse(availabilityZone);
+            return new ClusterPlacement(false, group.getDbSubnetGroupName(), group.getVpcId(), zone,
+                    move.vpcSecurityGroupIds(), move.networkType(), zones);
+        }
+
+        void applyTo(DbCluster cluster) {
+            cluster.setInternetAccessGateway(gateway ? true : null);
+            cluster.setDbSubnetGroupName(dbSubnetGroupName);
+            cluster.setVpcId(vpcId);
+            cluster.setAvailabilityZone(availabilityZone);
+            cluster.setVpcSecurityGroupIds(vpcSecurityGroupIds);
+            cluster.setNetworkType(networkType);
+            cluster.setSubnetAvailabilityZones(subnetAvailabilityZones);
+        }
+    }
+
+    /** Refuses to move a cluster that is not available or that has one of the features a move doesn't support. */
+    private void requireMovable(DbCluster cluster) {
+        String id = cluster.getDbClusterIdentifier();
+        List<DbInstance> members = membersOf(cluster);
+        requireAvailableCluster(cluster, id);
+        for (DbInstance member : members) {
+            if (member.getStatus() != null && member.getStatus() != DbInstanceStatus.AVAILABLE) {
+                throw unmovable(id, "its DB instance " + member.getDbInstanceIdentifier() + " isn't available");
+            }
+        }
+        if (!isBlank(cluster.getGlobalClusterIdentifier())) {
+            throw unmovable(id, "it is in global cluster " + cluster.getGlobalClusterIdentifier());
+        }
+        if (!isBlank(cluster.getReplicationSourceIdentifier()) || !readReplicaIdentifiers(cluster).isEmpty()) {
+            throw unmovable(id, "it is the source of a read replica or a read replica itself");
+        }
+        String region = regionResolver.regionOf(cluster.getDbClusterArn());
+        if (isRegisteredProxyTarget("TRACKED_CLUSTER", id, region) || members.stream().anyMatch(member ->
+                isRegisteredProxyTarget("RDS_INSTANCE", member.getDbInstanceIdentifier(), region))) {
+            throw unmovable(id, "it is registered with a DB proxy target group");
+        }
+        Map<String, String> parameters = clusterEngineParameters(cluster);
+        for (Map.Entry<String, String> feature : PARAMETERS_THAT_HOLD_A_CLUSTER.entrySet()) {
+            if (feature.getValue().equalsIgnoreCase(parameters.get(feature.getKey()))) {
+                throw unmovable(id, "its DB cluster parameter group sets " + feature.getKey() + " to "
+                        + feature.getValue());
+            }
+        }
+    }
+
+    /** What a cluster needs besides to do without a VPC: only port 5432, IPv4 and no publicly accessible instance. */
+    private void requireFitForGateway(DbCluster cluster) {
+        String id = cluster.getDbClusterIdentifier();
+        if (cluster.getNetworkType() != null && !"IPV4".equals(cluster.getNetworkType())) {
+            throw unmovable(id, "its network type is " + cluster.getNetworkType() + " and has to be IPV4");
+        }
+        if (cluster.getRequestedPort() != null && cluster.getRequestedPort() != RdsExpressConfiguration.PORT) {
+            throw unmovable(id, "its port is " + cluster.getRequestedPort() + " and has to be "
+                    + RdsExpressConfiguration.PORT);
+        }
+        for (DbInstance member : membersOf(cluster)) {
+            if (member.isPubliclyAccessible()) {
+                throw unmovable(id, "its DB instance " + member.getDbInstanceIdentifier() + " is publicly accessible");
+            }
+        }
+    }
+
+    private void requireZonesOfMembers(DbCluster cluster, DbSubnetGroup group) {
+        for (DbInstance member : membersOf(cluster)) {
+            String zone = member.getAvailabilityZone();
+            if (zone != null && !group.getSubnetAvailabilityZones().containsValue(zone)) {
+                throw new AwsException("InvalidVPCNetworkStateFault", "DB subnet group "
+                        + group.getDbSubnetGroupName() + " doesn't cover Availability Zone " + zone
+                        + " of DB instance " + member.getDbInstanceIdentifier() + ".", 400);
+            }
+        }
+    }
+
+    private static AwsException unmovable(String clusterId, String why) {
+        return new AwsException("InvalidDBClusterStateFault", "DB cluster " + clusterId + " can't be moved: " + why
+                + ".", 400);
+    }
+
     // ── Renames ───────────────────────────────────────────────────────────────
 
     /** Refuses a rename of the DB instance {@code id} that cannot be made now. */
@@ -8789,7 +9109,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                 serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
                 engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller,
-                masterUserAuthenticationType);
+                masterUserAuthenticationType, false);
+    }
+
+    /**
+     * Creates a DB cluster outside any VPC, which clients reach over its internet access gateway. Only IAM signs in
+     * there, so its master user gets a password that nobody is told.
+     */
+    public DbCluster createDbClusterWithGateway(GatewayClusterRequest request, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        List<String> zones = requireRegionAvailabilityZones(effectiveRegion, request.availabilityZones());
+        DbCluster cluster = createDbClusterWithPort(request.dbClusterIdentifier(), request.engine(),
+                request.engineVersion(), request.masterUsername(), null, request.databaseName(), true,
+                request.dbClusterParameterGroupName(), null, zones.isEmpty() ? null : zones.getFirst(), false,
+                effectiveRegion, request.serverlessV2MinCapacity(), request.serverlessV2MaxCapacity(),
+                request.serverlessV2SecondsUntilAutoPause(), false, null, request.engineMode(),
+                request.storageEncrypted(), request.port(), request.deletionProtection(), request.tags(), null,
+                RdsMasterAuthentication.IAM, true);
+        return zones.isEmpty() ? cluster
+                : setClusterAvailabilityZones(effectiveRegion, request.dbClusterIdentifier(), zones);
     }
 
     private DbCluster createDbClusterWithPort(String id, String engineParam, String engineVersion,
@@ -8802,7 +9140,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                               boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                               String engineMode, boolean storageEncrypted, Integer requestedPort,
                                               boolean deletionProtection, Map<String, String> tags, Caller caller,
-                                              String masterUserAuthenticationType) {
+                                              String masterUserAuthenticationType, boolean gateway) {
         String provisioningKey = clusterProvisioningKey(effectiveRegion(region), id);
         if (!provisioningIds.add(provisioningKey)) {
             throw new AwsException("DBClusterAlreadyExistsFault",
@@ -8814,7 +9152,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     multiAz, region, serverlessV2MinCapacity, serverlessV2MaxCapacity,
                     serverlessV2SecondsUntilAutoPause, manageMasterUserPassword, masterUserSecretKmsKeyId,
                     engineMode, storageEncrypted, requestedPort, deletionProtection, tags, caller,
-                    masterUserAuthenticationType);
+                    masterUserAuthenticationType, gateway);
         } finally {
             provisioningIds.remove(provisioningKey);
         }
@@ -8830,7 +9168,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                         boolean manageMasterUserPassword, String masterUserSecretKmsKeyId,
                                         String engineMode, boolean storageEncrypted, Integer requestedPort,
                                         boolean deletionProtection, Map<String, String> tags, Caller caller,
-                                        String masterUserAuthenticationType) {
+                                        String masterUserAuthenticationType, boolean gateway) {
         validatePasswordNotManaged(manageMasterUserPassword, masterPassword);
         validateSecretKeyNeedsManagement(manageMasterUserPassword, masterUserSecretKmsKeyId, false);
         String effectiveRegion = effectiveRegion(region);
@@ -8842,6 +9180,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("DBClusterAlreadyExistsFault",
                     "DB cluster " + id + " already exists.", 400);
         }
+        if (gateway) {
+            DbClusterNetworking.requireGatewayEngine(engineParam);
+        }
         DatabaseEngine engine = resolveEngine(engineParam);
         String masterAuthentication = RdsMasterAuthentication.requested(masterUserAuthenticationType,
                 effectiveEngineName(engineParam).toLowerCase(Locale.ROOT));
@@ -8852,7 +9193,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause);
         validateClusterParameterGroup(
                 paramGroupName, engineParam, engineVersion, effectiveRegion);
-        PlacementResolution placement = resolvePlacement(dbSubnetGroupName, availabilityZone, multiAz, effectiveRegion);
+        PlacementResolution placement = gateway
+                ? PlacementResolution.outsideVpc(firstNonBlank(availabilityZone,
+                        AvailabilityZones.defaultFor(effectiveRegion, config)))
+                : resolvePlacement(dbSubnetGroupName, availabilityZone, multiAz, effectiveRegion);
 
         boolean mock = config.services().rds().mock();
         String effectiveSecretKmsKeyId = manageMasterUserPassword
@@ -8865,7 +9209,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // is consistent; mock mode only skips starting the container and auth proxy. With endpoints in
         // their VPC, a cluster's instances serve its Port at their own addresses, so its proxy port is
         // any free one, as an instance's is.
-        boolean endpointsInVpc = endpointAddresses != null && endpointAddresses.enabled()
+        boolean endpointsInVpc = !gateway && endpointAddresses != null && endpointAddresses.enabled()
                 && namesResolveToInstances(effectiveEngineName(engineParam), engineMode);
         int proxyPort = endpointsInVpc ? reserveProxyPortBehindVpcEndpoint(requestedPort)
                 : reserveProxyPort(requestedPort);
@@ -8884,6 +9228,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setStorageEncrypted(storageEncrypted);
         cluster.setDeletionProtection(deletionProtection);
         cluster.setMasterUserAuthenticationType(masterAuthentication);
+        cluster.setInternetAccessGateway(gateway ? true : null);
         cluster.setContainerStorageResourceId(clusterResourceId);
         if (tags != null && !tags.isEmpty()) {
             // Before the first write, so the stored cluster, and every read of it, has them from the start.
@@ -9900,6 +10245,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         + "values of the source DB cluster.", 400);
             }
             DbCluster source = resolveClusterReference(sourceDbClusterIdentifier, region);
+            requireVpcNetworking(source, "a global cluster");
             requireGlobalClusterEngine(source.getEngineIdentifier(), source.getDbClusterIdentifier());
             if (source.getGlobalClusterIdentifier() != null) {
                 throw new AwsException("InvalidDBClusterStateFault",
@@ -10852,6 +11198,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             validateProxyTargetScope(cluster.getDbClusterArn(), proxyAccountId,
                     effectiveRegion, "DB cluster", clusterId);
+            requireVpcNetworking(cluster, "a DB proxy");
             backendHost = cluster.getContainerHost();
             backendPort = cluster.getContainerPort();
             backendRuntimeId = cluster.getDbClusterArn();
@@ -10873,6 +11220,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             validateProxyTargetScope(instance.getDbInstanceArn(), proxyAccountId,
                     effectiveRegion, "DB instance", instanceId);
+            if (usesInternetAccessGateway(instance)) {
+                requireVpcNetworking(getDbCluster(instance.getDbClusterIdentifier(), effectiveRegion), "a DB proxy");
+            }
             backendHost = instance.getContainerHost();
             backendPort = instance.getContainerPort();
             backendRuntimeId = instanceBackendIdentity(instance).runtimeId();
@@ -12711,7 +13061,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             String accountId, String region, String instanceId,
             String clientUser, String password) {
         DbInstance instance = findInstanceForScope(accountId, effectiveRegion(region), instanceId);
-        if (instance == null) {
+        if (instance == null || usesInternetAccessGateway(instance)) {
             return false;
         }
         if (!instance.getMasterUsername().equals(clientUser)) {
@@ -12729,7 +13079,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             String accountId, String region, String clusterId,
             String clientUser, String password) {
         DbCluster cluster = findClusterForScope(accountId, effectiveRegion(region), clusterId);
-        if (cluster == null) {
+        // "You can only use RDS IAM authentication with the internet access gateway" (Aurora user guide).
+        if (cluster == null || cluster.usesInternetAccessGateway()) {
             return false;
         }
         if (!cluster.getMasterUsername().equals(clientUser)) {
@@ -15445,7 +15796,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /**
      * Where a relay's resource is in its VPC, for the relay's admission: null when it is publicly accessible, which
-     * any VPC reaches, as a DB cluster is while its writer is.
+     * any VPC reaches, as a DB cluster is while its writer is, and as its internet access gateway makes it.
      */
     private VpcResource relayVpc(String relayKey) {
         boolean dbProxy = relayKey.startsWith(RdsResourceType.DB_PROXY.prefix());
@@ -15466,6 +15817,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             if (cluster == null) {
                 return VpcResource.UNKNOWN;
             }
+            if (cluster.usesInternetAccessGateway()) {
+                return null;
+            }
             DbInstance writer = cluster.resolveWriterIdentifier() == null ? null
                     : findInstanceForScope(accountId, region, cluster.resolveWriterIdentifier());
             return writer != null && writer.isPubliclyAccessible() ? null
@@ -15476,8 +15830,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (instance == null) {
             return VpcResource.UNKNOWN;
         }
-        return instance.isPubliclyAccessible() ? null : vpcResources.in(accountId, region, instance.getVpcId(),
-                instance.getSubnetAvailabilityZones().keySet());
+        return instance.isPubliclyAccessible() || usesInternetAccessGateway(instance) ? null
+                : vpcResources.in(accountId, region, instance.getVpcId(),
+                        instance.getSubnetAvailabilityZones().keySet());
     }
 
     /** A DB proxy's own VPC and that of each of its endpoints, which share its port; it is never public. */
@@ -16082,6 +16437,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private record PlacementResolution(String dbSubnetGroupName, String vpcId, String availabilityZone,
                                        boolean multiAz, Map<String, String> subnetAvailabilityZones) {
+        private static PlacementResolution outsideVpc(String availabilityZone) {
+            return new PlacementResolution(null, null, availabilityZone, false, new LinkedHashMap<>());
+        }
+
         private static PlacementResolution fromCluster(DbCluster cluster, String availabilityZone) {
             return new PlacementResolution(
                     cluster.getDbSubnetGroupName(),

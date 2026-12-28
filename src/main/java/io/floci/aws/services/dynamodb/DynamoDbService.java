@@ -4131,14 +4131,15 @@ public class DynamoDbService implements AccountPurgeable {
         validateReplicaRegions(removeRegions, region);
         validateReplicaRegions(updateRegions, region);
         synchronized (tableControlLock(tableName, region)) {
-            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, consistency,
+            return applyReplicaUpdatesLocked(tableName, addRegions, removeRegions, updateRegions, consistency, false,
                     region);
         }
     }
 
     private TableDefinition applyReplicaUpdatesLocked(String tableName, List<String> addRegions,
                                                       List<String> removeRegions, List<String> updateRegions,
-                                                      DynamoDbConsistencyChange consistency, String region) {
+                                                      DynamoDbConsistencyChange consistency, boolean staysGlobal,
+                                                      String region) {
         TableDefinition table = validateReplicaUpdatesAndGetTable(
                 tableName, addRegions, removeRegions, updateRegions, consistency, region);
         List<String> replicas = new ArrayList<>(table.getReplicaRegions());
@@ -4152,6 +4153,7 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
         }
+        boolean lastReplicaRemoved = replicas.isEmpty() && !table.getReplicaRegions().isEmpty();
         table.setReplicaRegions(replicas);
         if (removeRegions != null) {
             for (String removed : removeRegions) {
@@ -4162,9 +4164,11 @@ public class DynamoDbService implements AccountPurgeable {
         }
         consistency.applyTo(table);
         // Adding a replica turns the table into a global table, whose home region is the one the
-        // update runs in. Removing the last replica keeps it, only a disassociation clears it. This is
-        // what lets DescribeTable list the home region as an ACTIVE replica alongside the others.
-        if (table.getGlobalTableHomeRegion() == null && !replicas.isEmpty()) {
+        // update runs in. This is what lets DescribeTable list the home region as an ACTIVE replica
+        // alongside the others. Removing the last one leaves a regional table, but not in the 2017 API.
+        if (lastReplicaRemoved && !staysGlobal) {
+            leaveGlobalTable(table);
+        } else if (table.getGlobalTableHomeRegion() == null && !replicas.isEmpty()) {
             table.setGlobalTableHomeRegion(region);
         }
         String canonicalTableName = canonicalTableName(region, tableName);
@@ -4174,11 +4178,10 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     /**
-     * Marks a table as a global table homed in {@code region} even when it has no other replica yet,
-     * so DescribeTable lists its home region as an ACTIVE replica. Used for a single-region
-     * {@code AWS::DynamoDB::GlobalTable}, which AWS still reports as a global table. Idempotent.
+     * Marks a table as a global table homed in {@code region} even when it has no other replica, which
+     * the 2017.11.29 API allows. Idempotent.
      */
-    public TableDefinition ensureGlobalTable(String tableName, String region) {
+    TableDefinition ensureGlobalTable(String tableName, String region) {
         synchronized (tableControlLock(tableName, region)) {
             return ensureGlobalTableLocked(tableName, region);
         }
@@ -4229,15 +4232,19 @@ public class DynamoDbService implements AccountPurgeable {
                         + " in region " + region + " because it has disassociate protection enabled. "
                         + "Disable disassociate protection first.", 400);
             }
-            table.setGlobalTableHomeRegion(null);
-            table.setDisassociationProtectionEnabled(true);
-            table.setReplicaRegions(new ArrayList<>());
-            table.getReplicaReadCapacity().clear();
-            table.getReplicaIndexReadCapacity().clear();
-            table.getReplicaTableClasses().clear();
+            leaveGlobalTable(table);
             persistTable(tableName, table, region);
             return table;
         }
+    }
+
+    private static void leaveGlobalTable(TableDefinition table) {
+        table.setGlobalTableHomeRegion(null);
+        table.setDisassociationProtectionEnabled(true);
+        table.setReplicaRegions(new ArrayList<>());
+        table.getReplicaReadCapacity().clear();
+        table.getReplicaIndexReadCapacity().clear();
+        table.getReplicaTableClasses().clear();
     }
 
     /**
@@ -4335,7 +4342,8 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
         }
-        return applyReplicaUpdates(globalTableName, addRegions, removeRegions, region);
+        return applyReplicaUpdatesLocked(globalTableName, addRegions, removeRegions, List.of(),
+                DynamoDbConsistencyChange.NONE, true, region);
     }
 
     /** The tracked replicas plus the home region, which is a replica of its own global table. */

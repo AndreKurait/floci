@@ -2380,6 +2380,16 @@ public class CodePipelineService implements StoredResourceArns {
             request.put("ServerSideEncryption", "aws:kms").put("SSEKMSKeyId", kmsKey);
             options.withServerSideEncryption("aws:kms").withSseKmsKeyId(kmsKey);
         }
+        String cannedAcl = JsonNodes.asText(config.path("CannedACL"), "");
+        if (!cannedAcl.isBlank()) {
+            request.put("ACL", cannedAcl);
+            options.withAcl(cannedAcl);
+        }
+        String cacheControl = JsonNodes.asText(config.path("CacheControl"), "");
+        if (!cacheControl.isBlank()) {
+            request.put("CacheControl", cacheControl);
+            options.withCacheControl(cacheControl);
+        }
         callAsRole(pipeline, action, "s3:PutObject", request, () ->
                 s3Service.putObject(bucket, objectKey, data, "application/zip", Map.of(), options));
         state.setExternalExecutionId("s3://" + bucket + "/" + objectKey);
@@ -2387,13 +2397,13 @@ public class CodePipelineService implements StoredResourceArns {
 
     /**
      * Makes {@code call}, the one sending {@code request} for {@code operation}, for {@code declared}, an action or a
-     * rule of {@code pipeline}: in the pipeline's Region and the account {@link #accountCalled} gives, and only when
-     * the role it is made as may make it.
+     * rule of {@code pipeline}: in the Region {@link CodePipelineRoleAccess#regionOf} and the account
+     * {@link #accountCalled} give, and only when the role it is made as may make it.
      */
     private <T> T callAsRole(CodePipelinePipeline pipeline, JsonNode declared, String operation, ObjectNode request,
                              Supplier<T> call) {
         String account = accountCalled(pipeline, declared, JsonNodes.asText(request.path("Bucket"), null));
-        return RequestScopes.callAsService(account, pipeline.getRegion(), () -> {
+        return RequestScopes.callAsService(account, CodePipelineRoleAccess.regionOf(pipeline, declared), () -> {
             roleAccess.require(pipeline, declared, operation, request);
             return call.get();
         });
@@ -2409,7 +2419,7 @@ public class CodePipelineService implements StoredResourceArns {
         if (bucket == null || account.equals(pipeline.getAccountId())) {
             return account;
         }
-        boolean held = RequestScopes.callAsService(account, pipeline.getRegion(), () ->
+        boolean held = RequestScopes.callAsService(account, CodePipelineRoleAccess.regionOf(pipeline, declared), () ->
                 s3Service.bucketExists(bucket));
         return held ? account : pipeline.getAccountId();
     }
@@ -2418,7 +2428,7 @@ public class CodePipelineService implements StoredResourceArns {
                                 ObjectNode event) {
         ObjectNode request = mapper.createObjectNode().put("FunctionName", functionName);
         return callAsRole(pipeline, declared, "lambda:Invoke", request, () ->
-                lambdaService.invoke(pipeline.getRegion(), functionName,
+                lambdaService.invoke(CodePipelineRoleAccess.regionOf(pipeline, declared), functionName,
                         event.toString().getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse));
     }
 
@@ -2706,7 +2716,7 @@ public class CodePipelineService implements StoredResourceArns {
         String account = CodePipelineRoleAccess.accountOf(pipeline, action);
         ObjectNode start = mapper.createObjectNode().put("projectName", projectName);
         Build build = callAsRole(pipeline, action, "codebuild:StartBuild", start, () ->
-                codeBuildService.startBuild(pipeline.getRegion(), account, projectName,
+                codeBuildService.startBuild(CodePipelineRoleAccess.regionOf(pipeline, action), account, projectName,
                         null, null, null, null, null, null, null));
         state.setExternalExecutionId(build.getId());
         while (!Boolean.TRUE.equals(build.getBuildComplete())) {
@@ -2732,8 +2742,8 @@ public class CodePipelineService implements StoredResourceArns {
         ObjectNode request = mapper.createObjectNode();
         request.putArray("ids").add(buildId);
         return callAsRole(pipeline, action, "codebuild:BatchGetBuilds", request, () ->
-                codeBuildService.getBuild(pipeline.getRegion(), CodePipelineRoleAccess.accountOf(pipeline, action),
-                        buildId));
+                codeBuildService.getBuild(CodePipelineRoleAccess.regionOf(pipeline, action),
+                        CodePipelineRoleAccess.accountOf(pipeline, action), buildId));
     }
 
     private void executeCodeDeploy(CodePipelinePipeline pipeline, CodePipelineExecution execution, JsonNode action,
@@ -2750,8 +2760,8 @@ public class CodePipelineService implements StoredResourceArns {
             create.set("revision", mapper.valueToTree(revision));
         }
         String deploymentId = callAsRole(pipeline, action, "codedeploy:CreateDeployment", create, () ->
-                codeDeployService.createDeployment(pipeline.getRegion(), application, group, null, revision,
-                        "CodePipeline execution"));
+                codeDeployService.createDeployment(CodePipelineRoleAccess.regionOf(pipeline, action), application,
+                        group, null, revision, "CodePipeline execution"));
         state.setExternalExecutionId(deploymentId);
         Deployment deployment = getDeployment(pipeline, action, deploymentId);
         while (!List.of("Succeeded", "Failed", "Stopped").contains(deployment.getStatus())) {
@@ -2776,7 +2786,7 @@ public class CodePipelineService implements StoredResourceArns {
     private Deployment getDeployment(CodePipelinePipeline pipeline, JsonNode action, String deploymentId) {
         ObjectNode request = mapper.createObjectNode().put("deploymentId", deploymentId);
         return callAsRole(pipeline, action, "codedeploy:GetDeployment", request, () ->
-                codeDeployService.getDeployment(pipeline.getRegion(), deploymentId));
+                codeDeployService.getDeployment(CodePipelineRoleAccess.regionOf(pipeline, action), deploymentId));
     }
 
     private boolean abandonExternalActionIfRequested(CodePipelineExecution execution, ActionExecution state) {
@@ -2827,7 +2837,7 @@ public class CodePipelineService implements StoredResourceArns {
         String pipelineName = JsonNodes.asText(action.path("configuration").path("PipelineName"), null);
         ObjectNode request = mapper.createObjectNode().put("name", pipelineName);
         ObjectNode result = callAsRole(pipeline, action, "codepipeline:StartPipelineExecution", request, () ->
-                startPipelineExecution(request, pipeline.getRegion(),
+                startPipelineExecution(request, CodePipelineRoleAccess.regionOf(pipeline, action),
                         CodePipelineRoleAccess.accountOf(pipeline, action)));
         state.setExternalExecutionId(JsonNodes.asText(result.path("pipelineExecutionId")));
     }

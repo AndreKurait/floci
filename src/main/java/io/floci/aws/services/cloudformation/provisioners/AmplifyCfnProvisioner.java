@@ -129,6 +129,15 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
         String type = r.getResourceType();
         String arn = ctx.priorPhysicalId();
         Named prior = Named.of(arn);
+        if (ctx.changesTagsAlone(r)) {
+            // The handler of the type sends the whole update for the tags too, which the right to tag does not allow.
+            ObjectNode named = MAPPER.createObjectNode().put("appId", prior.appId());
+            if (APP.equals(type)) {
+                ctx.requireCall(r, "amplify:UpdateApp", named);
+            } else if (BRANCH.equals(type)) {
+                ctx.requireCall(r, "amplify:UpdateBranch", named.put("branchName", prior.name()));
+            }
+        }
         JsonNode before = MAPPER.valueToTree(found(type, arn, () -> stored(type, prior)));
         r.setPhysicalId(arn);
         r.getAttributes().put(SNAPSHOT, before.toString());

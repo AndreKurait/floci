@@ -2601,6 +2601,15 @@ public final class RequestResources {
         return new Api(claim.protocol() == WireProtocol.AWS_QUERY ? "query" : "rest", version);
     }
 
+    /**
+     * The REST API of the botocore model {@code model}: the one a request is run as whose service takes it by its
+     * {@code X-Amz-Target} beside its route, though its wire protocol does not tell it. Null for a model without one.
+     */
+    static Api restApi(String model) {
+        String version = IamActionRegistry.restApiVersion(model);
+        return version == null ? null : new Api("rest", version);
+    }
+
     /** Whether the request reached its service in Query's wire protocol, which names its API by a Version alone. */
     static boolean queryWire(ContainerRequestContext ctx) {
         return ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim

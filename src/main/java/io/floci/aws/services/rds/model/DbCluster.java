@@ -99,6 +99,12 @@ public class DbCluster {
     /** Whether the cluster forwards writes to the primary cluster of its global cluster, while it is a secondary. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean globalWriteForwarding;
+    /** Whether clients reach the cluster through an internet access gateway, as it is in no VPC; null for false. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean internetAccessGateway;
+    /** The resource ID of the DB instance that came with the cluster's express configuration, null without one. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String expressWriterResourceId;
 
     private String dockerVolumeName;
     private String volumeId;
@@ -202,6 +208,18 @@ public class DbCluster {
     public Boolean getLocalWriteForwarding() { return localWriteForwarding; }
     public void setLocalWriteForwarding(Boolean localWriteForwarding) {
         this.localWriteForwarding = localWriteForwarding;
+    }
+
+    public Boolean getInternetAccessGateway() { return internetAccessGateway; }
+    public void setInternetAccessGateway(Boolean internetAccessGateway) {
+        this.internetAccessGateway = internetAccessGateway;
+    }
+
+    public boolean usesInternetAccessGateway() { return Boolean.TRUE.equals(internetAccessGateway); }
+
+    public String getExpressWriterResourceId() { return expressWriterResourceId; }
+    public void setExpressWriterResourceId(String expressWriterResourceId) {
+        this.expressWriterResourceId = expressWriterResourceId;
     }
 
     public Boolean getGlobalWriteForwarding() { return globalWriteForwarding; }

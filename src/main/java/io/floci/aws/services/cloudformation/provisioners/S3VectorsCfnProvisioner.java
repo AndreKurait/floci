@@ -40,6 +40,8 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static final String METADATA = "MetadataConfiguration";
     private static final String TEXT_SEARCH = "TextSearchConfigurations";
     private static final String TEXT_SEARCH_SNAPSHOT = "__FlociS3VectorsTextSearchBeforeUpdate";
+    /** In the place of a snapshot: the update left the setting, so its rollback leaves it, too. */
+    private static final String LEFT = "";
     private static final Pattern KMS_KEY_ARN = Pattern.compile(
             "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:"
                     + KmsResourceType.KEY.prefix() + ".+");
@@ -90,12 +92,14 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         if (reuse) {
             String name = arnParts(ctx.priorPhysicalId(), false)[1];
             bucket = service.getVectorBucket(name, ctx.region());
-            boolean changesLogging = changesLogging(desiredLogging, bucket.getLogging(), ctx);
+            boolean changesLogging = changesLogging(resource, props, desiredLogging, bucket.getLogging(), ctx);
             if (changesLogging) {
+                requireLeft(resource, props, LOGGING, "s3vectors:PutVectorBucketLogging", "vectorBucketArn", ctx);
                 // Before anything is changed, so that a refused target leaves all as it was.
                 accessLogs.requireTarget(desiredLogging, ctx.region());
             }
-            resource.getAttributes().put(LOGGING_SNAPSHOT, MAPPER.valueToTree(bucket.getLogging()).toString());
+            resource.getAttributes().put(LOGGING_SNAPSHOT,
+                    changesLogging ? MAPPER.valueToTree(bucket.getLogging()).toString() : LEFT);
             CfnRollback.guarded(resource, ctx, false, () -> { }, () -> undoInPlace(resource), () -> {
                 if (changesLogging) {
                     logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
@@ -144,16 +148,28 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Whether an update of a bucket calls PutVectorBucketLogging, which asks the caller four permissions on the target
-     * bucket for any configuration it sets. A bucket already logging as the template says needs no call, so an update
-     * of its tags asks the target nothing; one the template stopped declaring logging for is turned off, and one an
-     * older Floci stored without the logging its template declared gets it.
+     * bucket for any configuration it sets. A bucket already logging as the template says needs no call, and one whose
+     * logging the update leaves keeps what was set outside the stack; one the template stopped declaring logging for is
+     * turned off, and one an older Floci stored without the logging its template declared gets it.
      */
-    private static boolean changesLogging(VectorBucketLogging desired, VectorBucketLogging current,
-                                          ProvisionContext ctx) {
+    private static boolean changesLogging(StackResource resource, JsonNode props, VectorBucketLogging desired,
+                                          VectorBucketLogging current, ProvisionContext ctx) {
         if (desired == null) {
             return current != null && ctx.previouslyDeclared(LOGGING);
         }
-        return !desired.equals(current);
+        return !desired.equals(current) && (!ctx.leaves(resource.getResourceType(), props, LOGGING)
+                || storedProperties(resource).has(LOGGING));
+    }
+
+    /**
+     * Requires {@code operation} of an update that leaves {@code property}, which was asked for its tags alone: it
+     * applies what an older Floci only stored.
+     */
+    private static void requireLeft(StackResource resource, JsonNode props, String property, String operation,
+                                    String arnMember, ProvisionContext ctx) {
+        if (ctx.leaves(resource.getResourceType(), props, property)) {
+            ctx.requireCall(resource, operation, MAPPER.createObjectNode().put(arnMember, ctx.priorPhysicalId()));
+        }
     }
 
     private void provisionIndex(StackResource resource, JsonNode props, Map<String, String> tags,
@@ -172,11 +188,16 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         if (reuse) {
             String name = arnParts(ctx.priorPhysicalId(), true)[3];
             index = service.getIndex(bucketName, name, ctx.region());
-            // Before anything is changed, so that refused keys leave all as it was.
-            service.requireTextSearch(index, textSearch);
-            resource.getAttributes().put(TEXT_SEARCH_SNAPSHOT,
-                    MAPPER.valueToTree(index.getTextSearchConfigurations()).toString());
-            boolean changesTextSearch = !textSearch.equals(index.getTextSearchConfigurations());
+            boolean changesTextSearch = !textSearch.equals(index.getTextSearchConfigurations())
+                    && (!ctx.leaves(resource.getResourceType(), props, METADATA)
+                    || storedProperties(resource).path(METADATA).has(TEXT_SEARCH));
+            if (changesTextSearch) {
+                // Before anything is changed, so that refused keys leave all as it was.
+                requireLeft(resource, props, METADATA, "s3vectors:UpdateMetadataConfiguration", "indexArn", ctx);
+                service.requireTextSearch(index, textSearch);
+            }
+            resource.getAttributes().put(TEXT_SEARCH_SNAPSHOT, changesTextSearch
+                    ? MAPPER.valueToTree(index.getTextSearchConfigurations()).toString() : LEFT);
             CfnRollback.guarded(resource, ctx, false, () -> { }, () -> undoInPlace(resource), () -> {
                 if (changesTextSearch) {
                     service.replaceTextSearch(bucketName, name, textSearch, ctx.region());
@@ -315,10 +336,16 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static JsonNode readProperties(StackResource resource) {
-        // A stack from before logging or text search was applied kept it with the rest; a change of either
-        // replaces nothing.
-        return readJson(resource.getAttributes().getOrDefault(PROPERTIES, "{}")) instanceof ObjectNode properties
+        return storedProperties(resource) instanceof ObjectNode properties
                 ? immutable(properties) : MAPPER.createObjectNode();
+    }
+
+    /**
+     * What the last provision stored. A stack from before logging or text search was applied kept it with the rest; a
+     * change of either replaces nothing.
+     */
+    private static JsonNode storedProperties(StackResource resource) {
+        return readJson(resource.getAttributes().getOrDefault(PROPERTIES, "{}"));
     }
 
     private static JsonNode readJson(String json) {
@@ -380,20 +407,20 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
-    /** Puts back what an update in place found: an index's text search or a bucket's logging, and the tags. */
+    /** Puts back what an update in place changed: an index's text search or a bucket's logging, and the tags. */
     private void undoInPlace(StackResource resource) {
         String region = AwsArnUtils.parse(resource.getPhysicalId()).region();
         boolean index = "AWS::S3Vectors::Index".equals(resource.getResourceType());
         String[] parts = arnParts(resource.getPhysicalId(), index);
         if (index) {
             String textSearch = resource.getAttributes().remove(TEXT_SEARCH_SNAPSHOT);
-            if (textSearch != null) {
+            if (textSearch != null && !LEFT.equals(textSearch)) {
                 service.replaceTextSearch(parts[1], parts[3], List.of(MAPPER.treeToValue(readJson(textSearch),
                         TextSearchConfiguration[].class)), region);
             }
         } else {
             String logged = resource.getAttributes().remove(LOGGING_SNAPSHOT);
-            if (logged != null) {
+            if (logged != null && !LEFT.equals(logged)) {
                 service.putLogging(parts[1], MAPPER.treeToValue(readJson(logged), VectorBucketLogging.class), region);
             }
         }

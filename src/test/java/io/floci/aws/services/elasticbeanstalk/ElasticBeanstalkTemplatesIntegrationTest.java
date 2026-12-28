@@ -189,6 +189,37 @@ class ElasticBeanstalkTemplatesIntegrationTest {
     }
 
     @Test
+    void aSourceOfSeveralVersionsIsDeletedWithTheLastOfThem() {
+        application();
+        ok("CreateApplication", "ApplicationName", "stock");
+        cleanup.register(() -> ok("DeleteApplication", "ApplicationName", "stock"));
+        String rule = "ResourceLifecycleConfig.VersionLifecycleConfig.MaxCountRule.";
+        ok("UpdateApplicationResourceLifecycle", "ApplicationName", "shop", "ResourceLifecycleConfig.ServiceRole", ROLE,
+                rule + "Enabled", "true", rule + "MaxCount", "1", rule + "DeleteSourceFromS3", "true");
+        String bucket = text(ok("CreateStorageLocation"), "S3Bucket");
+        cleanup.register(() -> s3(204, "DELETE", "/" + bucket));
+        for (String source : List.of("twice", "stock", "last")) {
+            s3(200, "PUT", "/" + bucket + "/" + source);
+            cleanup.register(() -> s3(204, "DELETE", "/" + bucket + "/" + source));
+        }
+
+        version("stock", "v1", bucket, "stock");
+        version("shop", "v1", bucket, "twice");
+        version("shop", "v2", bucket, "twice");
+        version("shop", "v3", bucket, "stock");
+        assertEquals(List.of("v2", "v3"), versions("shop"));
+        s3(200, "HEAD", "/" + bucket + "/twice");
+
+        version("shop", "v4", bucket, "last");
+        assertEquals(List.of("v3", "v4"), versions("shop"));
+        s3(404, "HEAD", "/" + bucket + "/twice");
+
+        version("shop", "v5", bucket, "last");
+        assertEquals(List.of("v4", "v5"), versions("shop"));
+        s3(200, "HEAD", "/" + bucket + "/stock");
+    }
+
+    @Test
     void theStorageBucketIsMadeOnce() {
         String bucket = "elasticbeanstalk-us-east-1-" + account;
         assertEquals(bucket, text(ok("CreateStorageLocation"), "S3Bucket"));
@@ -278,6 +309,15 @@ class ElasticBeanstalkTemplatesIntegrationTest {
     private void application() {
         ok("CreateApplication", "ApplicationName", "shop");
         cleanup.register(() -> ok("DeleteApplication", "ApplicationName", "shop", "TerminateEnvByForce", "true"));
+    }
+
+    private void version(String application, String label, String bucket, String key) {
+        ok("CreateApplicationVersion", "ApplicationName", application, "VersionLabel", label,
+                "SourceBundle.S3Bucket", bucket, "SourceBundle.S3Key", key);
+    }
+
+    private List<String> versions(String application) {
+        return all(ok("DescribeApplicationVersions", "ApplicationName", application), "VersionLabel");
     }
 
     private void template(String name, String stage, String source, String value) {

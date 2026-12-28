@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.ApiGatewayV2Exception;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,9 +43,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * {@code disableExecuteApiEndpoint}, v1's PutMethod and v2's CreateRoute {@code apiKeyRequired}, and both APIs'
  * CreateDeployment {@code stageName}. On an operation both APIs serve, a member only one API's request carries is read
  * in a request of that API alone (v2's CreateAuthorizer {@code authorizerType} and v1's {@code type}), as the
- * request's route tells the API. A v1 update gives the values its patch operations leave, and an import those of what
- * its definition makes. And those on what an updated or deleted resource is before the call
- * ({@code apigateway:Resource/...}). The request condition key table gives each from the vendored tables and botocore.
+ * request's route tells the API, or its {@code X-Amz-Target}, which only v2 is served by. A v1 update gives the values
+ * its patch operations leave, and an import those of what its definition makes. And those on what an updated or
+ * deleted resource is before the call ({@code apigateway:Resource/...}). The request condition key table gives each
+ * from the vendored tables and botocore.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -564,6 +566,145 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 .delete("/domainnames/" + domain));
     }
 
+    /** v1's update names the type the domain name has in the patch path, and the one it is to get in the value. */
+    @Test
+    void aDomainNameIsMovedToAnEndpointTypeOnlyByWhoMayGiveItThat() {
+        String domain = name() + ".example.com";
+        admin("POST", "/domainnames", "{\"domainName\":\"" + domain + "\",\"certificateArn\":"
+                + "\"arn:aws:acm:us-east-1:000000000000:certificate/apigw-keys\","
+                + "\"endpointConfiguration\":{\"types\":[\"EDGE\"]}}").statusCode(201);
+        cleanup.register(() -> admin("DELETE", "/domainnames/" + domain, ""));
+        String user = user("apigw-keys-endpoint-move");
+        String toRegional = patch(replace("/endpointConfiguration/types/EDGE", "REGIONAL"));
+
+        policy(user, allow("apigateway:PATCH") + "," + denyWhen("apigateway:PATCH", "ForAnyValue:StringEquals",
+                "apigateway:Request/EndpointType", "REGIONAL"));
+        refused(send(user, "PATCH", "/domainnames/" + domain, toRegional));
+        policy(user, allow("apigateway:PATCH") + "," + denyWhen("apigateway:PATCH", "ForAnyValue:StringEquals",
+                "apigateway:Request/EndpointType", "EDGE"));
+        send(user, "PATCH", "/domainnames/" + domain, toRegional).statusCode(200)
+                .body("endpointConfiguration.types", equalTo(List.of("REGIONAL")));
+    }
+
+    /** v2's operations are served as JSON 1.1 too, whose members are spelled as botocore names them. */
+    @Test
+    void aV2RouteSentAsJsonIsCheckedWithItsAuthorizationTypeAndApiKeyRequired() {
+        String apiId = createHttpApi();
+        String user = user("apigw-keys-json-route");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEqualsIgnoreCase",
+                "apigateway:Request/RouteAuthorizationType", "NONE") + "," + denyWhen("apigateway:*",
+                "ForAnyValue:Bool", "apigateway:Request/ApiKeyRequired", "true"));
+
+        String create = "{\"ApiId\":\"" + apiId + "\",\"RouteKey\":\"GET /%s\"%s}";
+        refusedJson(json(user, "CreateRoute", create.formatted("a", ",\"AuthorizationType\":\"NONE\"")));
+        refusedJson(json(user, "CreateRoute", create.formatted("a", "")));
+        refusedJson(json(user, "CreateRoute", create.formatted("a",
+                ",\"AuthorizationType\":\"AWS_IAM\",\"ApiKeyRequired\":true")));
+        String routeId = json(user, "CreateRoute", create.formatted("a", ",\"AuthorizationType\":\"AWS_IAM\""))
+                .statusCode(201).body("AuthorizationType", equalTo("AWS_IAM")).extract().path("RouteId");
+
+        String update = "{\"ApiId\":\"" + apiId + "\",\"RouteId\":\"" + routeId + "\",%s}";
+        refusedJson(json(user, "UpdateRoute", update.formatted("\"AuthorizationType\":\"NONE\"")));
+        refusedJson(json(user, "UpdateRoute", update.formatted("\"ApiKeyRequired\":true")));
+        json(user, "UpdateRoute", update.formatted("\"RouteKey\":\"GET /b\"")).statusCode(200)
+                .body("AuthorizationType", equalTo("AWS_IAM"));
+    }
+
+    /** What is checked is what is run: the last value a member is given in either spelling, a null being none. */
+    @Test
+    void aV2MemberSentAsJsonInBothSpellingsIsCheckedWithTheValueItGets() {
+        String apiId = createHttpApi();
+        String user = user("apigw-keys-json-twice");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEqualsIgnoreCase",
+                "apigateway:Request/RouteAuthorizationType", "NONE"));
+
+        String create = "{\"ApiId\":\"" + apiId + "\",\"RouteKey\":\"GET /%s\",%s}";
+        refusedJson(json(user, "CreateRoute", create.formatted("a",
+                "\"AuthorizationType\":\"AWS_IAM\",\"authorizationType\":\"NONE\"")));
+        json(user, "CreateRoute", create.formatted("a",
+                "\"AuthorizationType\":\"NONE\",\"authorizationType\":\"AWS_IAM\""))
+                .statusCode(201).body("AuthorizationType", equalTo("AWS_IAM"));
+        json(user, "CreateRoute", create.formatted("b",
+                "\"AuthorizationType\":\"AWS_IAM\",\"authorizationType\":null"))
+                .statusCode(201).body("AuthorizationType", equalTo("AWS_IAM"));
+        json(user, "CreateRoute", create.formatted("c",
+                "\"authorizationType\":null,\"AuthorizationType\":\"AWS_IAM\""))
+                .statusCode(201).body("AuthorizationType", equalTo("AWS_IAM"));
+    }
+
+    @Test
+    void aV2ApiSentAsJsonIsCheckedWithItsNameAndDefaultEndpoint() {
+        String user = user("apigw-keys-json-api");
+        policy(user, allowWhen("apigateway:*", "Bool", "apigateway:Request/DisableExecuteApiEndpoint", "true") + ","
+                + denyWhen("apigateway:*", "StringLike", "apigateway:Request/ApiName", "other-*"));
+
+        String create = "{\"Name\":\"%s\",\"ProtocolType\":\"HTTP\"%s}";
+        refusedJson(json(user, "CreateApi", create.formatted(name(), "")));
+        refusedJson(json(user, "CreateApi", create.formatted(name(), ",\"DisableExecuteApiEndpoint\":false")));
+        refusedJson(json(user, "CreateApi", create.formatted("other-" + name(),
+                ",\"DisableExecuteApiEndpoint\":true")));
+        String apiId = created(json(user, "CreateApi", create.formatted(name(),
+                ",\"DisableExecuteApiEndpoint\":true")), "/v2/apis/", "ApiId");
+
+        String update = "{\"ApiId\":\"" + apiId + "\",\"DisableExecuteApiEndpoint\":%s,\"Name\":\"%s\"}";
+        refusedJson(json(user, "UpdateApi", update.formatted("false", name())));
+        refusedJson(json(user, "UpdateApi", update.formatted("true", "other-" + name())));
+        json(user, "UpdateApi", update.formatted("true", name())).statusCode(200);
+    }
+
+    @Test
+    void aV2AuthorizerStageOrDeploymentSentAsJsonIsCheckedWithWhatItCarries() {
+        String apiId = createHttpApi();
+        String user = user("apigw-keys-json-parts");
+        String logs = "arn:aws:logs:us-east-1:000000000000:log-group:";
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEquals",
+                "apigateway:Request/AuthorizerType", "JWT") + "," + denyWhen("apigateway:*", "ForAnyValue:StringLike",
+                "apigateway:Request/AuthorizerUri", "*:other/*") + "," + denyWhen("apigateway:*", "StringLike",
+                "apigateway:Request/AccessLoggingDestination", "*:other") + "," + denyWhen("apigateway:*",
+                "StringEquals", "apigateway:Request/StageName", "live"));
+
+        String authorizer = "{\"ApiId\":\"" + apiId + "\",\"Name\":\"a\",\"AuthorizerType\":\"%s\","
+                + "\"AuthorizerUri\":\"%s\",\"AuthorizerPayloadFormatVersion\":\"2.0\","
+                + "\"IdentitySource\":[\"$request.header.Authorization\"]}";
+        refusedJson(json(user, "CreateAuthorizer", authorizer.formatted("JWT", AUTHORIZER_URI)));
+        refusedJson(json(user, "CreateAuthorizer", authorizer.formatted("REQUEST",
+                AUTHORIZER_URI.replace(":authorizer/", ":other/"))));
+        // A type under v1's name for it is no member of a v2 call.
+        String authorizerId = json(user, "CreateAuthorizer", authorizer.formatted("REQUEST", AUTHORIZER_URI)
+                .replace("\"Name\"", "\"Type\":\"JWT\",\"Name\"")).statusCode(201).extract().path("AuthorizerId");
+        refusedJson(json(user, "UpdateAuthorizer", "{\"ApiId\":\"" + apiId + "\",\"AuthorizerId\":\""
+                + authorizerId + "\",\"AuthorizerType\":\"JWT\"}"));
+
+        String stage = "{\"ApiId\":\"" + apiId + "\",\"StageName\":\"dev\",\"AccessLogSettings\":{"
+                + "\"DestinationArn\":\"" + logs + "%s\",\"Format\":\"$context.requestId\"}}";
+        refusedJson(json(user, "CreateStage", stage.formatted("other")));
+        json(user, "CreateStage", stage.formatted("mine")).statusCode(201);
+        refusedJson(json(user, "UpdateStage", stage.formatted("other")));
+        json(user, "UpdateStage", stage.formatted("mine")).statusCode(200);
+
+        String deployment = "{\"ApiId\":\"" + apiId + "\",\"StageName\":\"%s\"}";
+        refusedJson(json(user, "CreateDeployment", deployment.formatted("live")));
+    }
+
+    /** The keys on what a resource is before the call are its own, however the call names it. */
+    @Test
+    void aV2ResourceIsChangedByAJsonCallOnlyByWhoMayActOnTheOneItIs() {
+        String apiId = createHttpApi();
+        String api = "/v2/apis/" + apiId;
+        String signed = admin("POST", api + "/routes", "{\"routeKey\":\"GET /a\",\"authorizationType\":\"AWS_IAM\"}")
+                .statusCode(201).extract().path("routeId");
+        String open = admin("POST", api + "/routes", "{\"routeKey\":\"GET /b\"}").statusCode(201).extract()
+                .path("routeId");
+        String user = user("apigw-held-json");
+        policy(user, allow("apigateway:*") + "," + denyWhen("apigateway:*", "ForAnyValue:StringEquals",
+                "apigateway:Resource/RouteAuthorizationType", "AWS_IAM"));
+
+        String route = "{\"ApiId\":\"" + apiId + "\",\"RouteId\":\"%s\"%s}";
+        refusedJson(json(user, "UpdateRoute", route.formatted(signed, ",\"AuthorizationType\":\"NONE\"")));
+        refusedJson(json(user, "DeleteRoute", route.formatted(signed, "")));
+        json(user, "DeleteRoute", route.formatted(open, "")).statusCode(204);
+    }
+
     /** A name is the API's own: what is below it, whose record has a name too, is not checked with it. */
     @Test
     void anApiIsChangedOrDeletedOnlyByWhoMayActOnTheOneOfItsName() {
@@ -757,6 +898,15 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 .request(method, path).then();
     }
 
+    /** A v2 operation the user sends as JSON 1.1, as Floci also serves v2. */
+    private ValidatableResponse json(String user, String operation, String body) {
+        return given().header("Authorization", auth(keys.get(user).accessKeyId(), "apigateway"))
+                .header("X-Amz-Target", "AmazonApiGatewayV2." + operation)
+                .contentType("application/x-amz-json-1.1")
+                .body(body.getBytes(StandardCharsets.UTF_8))
+                .post("/").then();
+    }
+
     private static String replace(String path, String value) {
         return "{\"op\":\"replace\",\"path\":\"" + path + "\",\"value\":\"" + value + "\"}";
     }
@@ -767,6 +917,11 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
 
     private static void refused(ValidatableResponse response) {
         response.statusCode(403).body(containsString("AccessDeniedException"));
+    }
+
+    /** A refusal sent as JSON 1.1, whose protocol answers an {@code AccessDeniedException} with a 400. */
+    private static void refusedJson(ValidatableResponse response) {
+        response.statusCode(400).body(containsString("AccessDeniedException"));
     }
 
     private static String allow(String action) {

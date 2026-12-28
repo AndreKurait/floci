@@ -120,6 +120,113 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 stackSet("[\"us-east-1\"]"), stackSet("[\"us-east-1\", \"eu-west-1\"]"));
     }
 
+    /** The instances alone are put back without an update of the stack set, and its tags are not. */
+    @Test
+    void aStackSetIsPutBackOnlyByWhoMayUpdateIt() {
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
+                policyOf(ALL));
+        String update = "cloudformation:UpdateStackSet";
+        String untag = "cloudformation:UntagResource";
+        String one = stackSet("[\"us-east-1\"]");
+        deploy("CreateStack", root, one, "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", "cloudformation:DeleteStackInstances", "*")),
+                stackSet("[\"us-east-1\", \"eu-west-1\"]"), "cloudformation:DeleteStackInstances");
+        continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), one.replace("\"PermissionModel\"",
+                "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}], \"PermissionModel\""), untag);
+        continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** The handler of the type puts the tags back with the whole update. */
+    @Test
+    void theTagsOfAnAmplifyAppArePutBackOnlyByWhoMayUpdateIt() {
+        String app = "\"Name\": \"" + stack + "\"";
+        String update = "amplify:UpdateApp";
+        String untag = "amplify:UntagResource";
+        deploy("CreateStack", root, resource("AWS::Amplify::App", app), "CREATE_COMPLETE");
+
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), resource("AWS::Amplify::App", app
+                + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"), untag);
+        continueRollback(caller(ALL, statement("Deny", update, "*")), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + update));
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    /** A sampling rule stands for the types that {@code InPlaceCfnLifecycle} changes. */
+    @Test
+    void aSamplingRuleStaysWhereItsTagsArePutBack() {
+        changeBeforeTheTagsArePutBack("AWS::XRay::SamplingRule", """
+                "SamplingRule": {"RuleName": "undo-%s", "Priority": 10, "FixedRate": 0.1, "ReservoirSize": 1,
+                 "ServiceName": "*", "ServiceType": "*", "Host": "*", "HTTPMethod": "*", "URLPath": "*",
+                 "ResourceARN": "*", "Version": 1}""".formatted(suffix), "xray", "UpdateSamplingRule",
+                "{\"SamplingRuleUpdate\": {\"RuleName\": \"undo-" + suffix + "\", \"FixedRate\": 0.5}}");
+
+        assertThat(call("xray", "GetSamplingRules", "{}"), containsString("\"FixedRate\":0.5"));
+        deleteStack(root);
+    }
+
+    @Test
+    void theLoggingOfAVectorBucketStaysWhereItsTagsArePutBack() {
+        String target = "target-" + suffix;
+        EnforcementFixtures.createVersionedBucket(cleanup, port(), auth(account, "s3"), target);
+
+        changeBeforeTheTagsArePutBack("AWS::S3Vectors::VectorBucket", """
+                "VectorBucketName": "undo-%s", "LoggingConfiguration": {"TargetBucket": "%s", "TargetPrefix": "first/",
+                 "TargetObjectKeyFormat": {"PartitionedPrefix": {"PartitionDateSource": "EventTime"}}}"""
+                .formatted(suffix, target), "s3vectors", "PutVectorBucketLogging", """
+                {"vectorBucketName": "undo-%s", "vectorBucketLoggingStatus": {"loggingEnabled": {
+                 "targetBucket": "%s", "targetPrefix": "by-hand/", "targetObjectKeyFormat":
+                 {"partitionedPrefix": {"partitionDateSource": "EventTime"}}}}}""".formatted(suffix, target));
+
+        assertThat(call("s3vectors", "GetVectorBucketLogging", "{\"vectorBucketName\": \"undo-" + suffix + "\"}"),
+                containsString("by-hand/"));
+        deleteStack(root);
+    }
+
+    @Test
+    void theTextSearchOfAVectorIndexStaysWhereItsTagsArePutBack() {
+        String bucket = "\"vectorBucketName\": \"undo-" + suffix + "\"";
+        call("s3vectors", "CreateVectorBucket", "{" + bucket + "}");
+        String index = "{" + bucket + ", \"indexName\": \"index\"";
+
+        changeBeforeTheTagsArePutBack("AWS::S3Vectors::Index", """
+                "VectorBucketName": "undo-%s", "IndexName": "index", "DataType": "float32", "Dimension": 3,
+                "DistanceMetric": "cosine",
+                "MetadataConfiguration": {"TextSearchConfigurations": [{"MetadataKey": "title"}]}""".formatted(suffix),
+                "s3vectors", "UpdateMetadataConfiguration",
+                index + ", \"add\": {\"textSearchConfigurations\": [{\"metadataKey\": \"by-hand\"}]}}");
+
+        assertThat(call("s3vectors", "GetIndex", index + "}"), containsString("by-hand"));
+        deleteStack(root);
+        call("s3vectors", "DeleteVectorBucket", "{" + bucket + "}");
+    }
+
+    /**
+     * An update of the tags alone could not be undone, and {@code change} is made by {@code operation} before that is
+     * continued by somebody without the right to it, who only puts the tags back.
+     */
+    private void changeBeforeTheTagsArePutBack(String type, String properties, String service, String operation,
+                                               String change) {
+        String untag = service + ":UntagResource";
+        deploy("CreateStack", root, resource(type, properties), "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), resource(type, properties
+                + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"), untag);
+        call(service, operation, change);
+
+        continueRollback(caller(ALL, statement("Deny", service + ":" + operation, "*")), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    private String call(String service, String operation, String body) {
+        return given().header("Authorization", auth(account, service)).contentType("application/json").body(body)
+                .post("/" + operation).then().statusCode(200).extract().asString();
+    }
+
     private String stackSet(String regions) {
         return resource("AWS::CloudFormation::StackSet", """
                 "StackSetName": "set-%s", "PermissionModel": "SELF_MANAGED",
@@ -585,6 +692,28 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", root, last, "UPDATE_COMPLETE");
 
         assertThat(read(request), not(containsString(mark)));
+    }
+
+    /** The update in between leaves the targets, and its rollback leaves the record of them. */
+    @Test
+    void aTargetTheSkippedUndoLeftIsDeregisteredAfterARolledBackUpdateToo() {
+        String type = "AWS::ElasticLoadBalancingV2::TargetGroup";
+        String group = named("""
+                "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC\"""");
+        skipTheUndo(type, group, "\"Targets\": [{\"Id\": \"172.31.0.10\"}]", "elasticloadbalancing:DeregisterTargets");
+        group += ", \"HealthCheckPath\": \"/b\"";
+
+        deploy("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", resource(type, group)),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        String targets = "elasticloadbalancing Action=DescribeTargetHealth&Version=2015-12-01&TargetGroupArn="
+                + CfnRequests.physicalId(stack, "Resource", root.get("Authorization"));
+        assertThat(read(targets), containsString("172.31.0.10"));
+
+        deploy("UpdateStack", root, resource(type, group + ", \"Targets\": [{\"Id\": \"172.31.0.11\"}]"),
+                "UPDATE_COMPLETE");
+
+        assertThat(read(targets), allOf(containsString("172.31.0.11"), not(containsString("172.31.0.10"))));
     }
 
     @Test

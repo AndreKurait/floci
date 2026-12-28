@@ -9223,8 +9223,8 @@ def companions(documents: list[dict], page: dict | None,
     `published_flag_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
-    boolean member named after them, where it sets it to true (`member_flag_companions`), or by naming the resource
-    they pass (`passed_name_companions`), and those its documentation needs for the kind of thing a member's value says
+    boolean member named after them, where it sets it to true, or one named after their opposite, where it sets it to
+    false (`member_flag_companions`), or by naming the resource they pass (`passed_name_companions`), and those its documentation needs for the kind of thing a member's value says
     it acts on (`kind_companions`) and for the options of the request it lists (`option_companions`), and those its
     documentation of a request member says a request giving the member needs (`documented_member_companions`). Each
     request is read in botocore's model of its client (`models` by client, botocore's own unless given)."""
@@ -9398,7 +9398,10 @@ def member_flag_companions(documents: list[dict], models: dict[str, dict] | None
     `?accessSystemProfileLogs`); one in a header is none. A flag named after the action's plural asks for it on each
     thing of the action's one type the operation's own resource holds, read from botocore's description of that
     resource in the operation's response (`_held_path`, step 3.4): RDS's DeleteDBCluster setting `DeleteDBInstances`
-    needs rds:DeleteDBInstance on each DB instance its cluster's `DBClusterMembers` name. A tagging action, a member
+    needs rds:DeleteDBInstance on each DB instance its cluster's `DBClusterMembers` name. A `Disable` action no member
+    is named after is asked for by the flag its `Enable` action would be named by, where the request sets it to false:
+    RDS's ModifyDBCluster setting `EnableInternetAccessGateway` to false needs rds:DisableInternetAccessGateway, as the
+    Aurora user guide's list of what moving a cluster into a VPC needs has it. A tagging action, a member
     some client's request holds otherwise, and an action another reading already gives the operation (`given`) give
     none."""
     found: dict[str, dict[str, list[dict]]] = {}
@@ -9409,6 +9412,12 @@ def member_flag_companions(documents: list[dict], models: dict[str, dict] | None
                 continue
             singular = {each.lower()} | ({each[len(name):].lower()} if each.startswith(name) else set())
             names = singular | {word + "s" for word in singular}
+            value = "true"
+            if each.startswith("Disable") and not any(
+                    member.lower() in names for shapes, spec in requests
+                    for member in shapes[spec["input"]["shape"]].get("members", {})):
+                singular = names = {"enable" + each[len("Disable"):].lower()}
+                value = "false"
             # Each client's request holding a member of that name holds it as such a flag (RDS's CreateDBCluster,
             # listed for the clients of Neptune and DocumentDB too, whose requests have no EnableVPCNetworking).
             # A flag in the URI's query is read as a request condition key reads one (`?name`); one in a header
@@ -9443,7 +9452,7 @@ def member_flag_companions(documents: list[dict], models: dict[str, dict] | None
             if types and not own:
                 continue
             found.setdefault(namespace, {}).setdefault(name, []).append(
-                {"action": f"{namespace}:{each}", "member": flags[0], "values": ["true"],
+                {"action": f"{namespace}:{each}", "member": flags[0], "values": [value],
                  **({"types": own} if types else {"anyResource": True, "keys": {}}),
                  "callerPolicyWhenChained": False})
     return found

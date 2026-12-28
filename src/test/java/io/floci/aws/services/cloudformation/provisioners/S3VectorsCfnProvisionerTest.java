@@ -512,10 +512,8 @@ class S3VectorsCfnProvisionerTest {
     @Test
     void aBucketUpdateLeavingItsLoggingAsItIsAsksNothingOfTheTarget() throws Exception {
         StackResource resource = storedBucket(new VectorBucketLogging("target", "", "EventTime"));
-        ObjectNode props = props(LOGGED);
-        props.set("Tags", MAPPER.readTree("[{\"Key\":\"new\",\"Value\":\"value\"}]"));
 
-        provisioner.provision(resource, props, context(BUCKET_ARN, props(LOGGED)));
+        provisioner.provision(resource, tagged(props(LOGGED)), context(BUCKET_ARN, props(LOGGED)));
 
         verify(service).tagResource(BUCKET_ARN, Map.of("new", "value"), REGION);
         verifyNoInteractions(logging);
@@ -524,11 +522,39 @@ class S3VectorsCfnProvisionerTest {
     @Test
     void aBucketUpdateChangingItsLoggingAsksTheTarget() throws Exception {
         StackResource resource = storedBucket(new VectorBucketLogging("target", "old/", "EventTime"));
+        ObjectNode prior = props(LOGGED);
+        ((ObjectNode) prior.path("LoggingConfiguration")).put("TargetPrefix", "old/");
 
-        provisioner.provision(resource, props(LOGGED), context(BUCKET_ARN, props(LOGGED)));
+        provisioner.provision(resource, props(LOGGED), context(BUCKET_ARN, prior));
 
         verify(logging).put(any(), eq("my-bucket"), eq(new VectorBucketLogging("target", "", "EventTime")),
                 eq(REGION));
+    }
+
+    // Catches: an update of the tags alone putting back the logging that was changed outside the stack.
+    @Test
+    void aBucketUpdateOfTheTagsLeavesTheLoggingChangedOutsideTheStack() throws Exception {
+        StackResource resource = storedBucket(new VectorBucketLogging("target", "by-hand/", "EventTime"));
+        resource.getAttributes().put("__FlociS3VectorsProperties", "{\"VectorBucketName\":\"my-bucket\"}");
+
+        provisioner.provision(resource, tagged(props(LOGGED)), context(BUCKET_ARN, props(LOGGED)));
+
+        verify(service).tagResource(BUCKET_ARN, Map.of("new", "value"), REGION);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(service, never()).putLogging(anyString(), any(), anyString());
+        verifyNoInteractions(logging, accessLogs);
+    }
+
+    @Test
+    void aBucketUpdateOfTheTagsAppliesTheLoggingAnOlderFlociIgnored() throws Exception {
+        StackResource resource = storedBucket(null);
+
+        provisioner.provision(resource, tagged(props(LOGGED)), context(BUCKET_ARN, props(LOGGED)));
+
+        verify(logging).put(any(), eq("my-bucket"), eq(new VectorBucketLogging("target", "", "EventTime")),
+                eq(REGION));
+        assertEquals("{\"VectorBucketName\":\"my-bucket\"}",
+                resource.getAttributes().get("__FlociS3VectorsProperties"));
     }
 
     @Test
@@ -548,6 +574,11 @@ class S3VectorsCfnProvisionerTest {
         provisioner.provision(resource, props("{\"VectorBucketName\":\"my-bucket\"}"), context(BUCKET_ARN));
 
         verifyNoInteractions(logging);
+    }
+
+    private static ObjectNode tagged(ObjectNode props) {
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "value");
+        return props;
     }
 
     private StackResource storedBucket(VectorBucketLogging current) {
@@ -641,6 +672,34 @@ class S3VectorsCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(resource));
         verify(service).replaceTextSearch("my-bucket", "my-index", title, REGION);
+    }
+
+    // Catches: an update of the tags alone putting back the text search that was changed outside the stack.
+    @Test
+    void anIndexUpdateOfTheTagsLeavesTheTextSearchChangedOutsideTheStack() throws Exception {
+        stubCreates();
+        StackResource resource = resource("Index");
+        ObjectNode original = indexProps();
+        original.set("MetadataConfiguration", MAPPER.readTree("""
+                {"TextSearchConfigurations":[{"MetadataKey":"title"}]}"""));
+        provisioner.provision(resource, original, context(null));
+        VectorIndex stored = new VectorIndex("my-index", INDEX_ARN, "my-bucket", 3, "float32", "cosine");
+        stored.setCreationTime(CREATION_TIME);
+        stored.setTextSearchConfigurations(List.of(new TextSearchConfiguration("body", null)));
+        when(service.getIndex("my-bucket", "my-index", REGION)).thenReturn(stored);
+
+        provisioner.provision(resource, tagged(original.deepCopy()), context(INDEX_ARN, original));
+
+        verify(service).tagResource(INDEX_ARN, Map.of("new", "value"), REGION);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(service, never()).replaceTextSearch(anyString(), anyString(), any(), anyString());
+
+        // An older Floci only stored it with the other properties, so that the index still is to get it.
+        resource.getAttributes().put("__FlociS3VectorsProperties", original.toString());
+        provisioner.provision(resource, tagged(original.deepCopy()), context(INDEX_ARN, original));
+
+        verify(service).replaceTextSearch("my-bucket", "my-index",
+                List.of(new TextSearchConfiguration("title", null)), REGION);
     }
 
     @Test

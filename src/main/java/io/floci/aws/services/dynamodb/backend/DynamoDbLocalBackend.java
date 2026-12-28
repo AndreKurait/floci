@@ -838,12 +838,6 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return applyReplicaUpdates(scope, tableName, addRegions, removeRegions);
     }
 
-    // ponytail: a single-region global table has no replicas, so it is the table itself.
-    @Override
-    public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
-        return describeTable(scope, tableName);
-    }
-
     // ponytail: Local cannot list its namespaces, so regions come from the tag store: a region Floci
     // has no table record for (made directly on Local, or lost with memory storage) is not listed.
     @Override

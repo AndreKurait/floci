@@ -794,6 +794,39 @@ instance has, and its rollback goes back to that. An update that
 compares such a value of `AvailabilityZone` or of the source the instance was copied from fails before it changes
 anything, since Floci can't tell whether it replaces the instance.
 
+## Express configuration and the internet access gateway
+
+An Aurora PostgreSQL cluster is either in a VPC or uses an
+[internet access gateway](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_GettingStartedAurora.AuroraPostgreSQL.ExpressConfig.html):
+exactly one of `EnableVPCNetworking` and `EnableInternetAccessGateway` is on. `DescribeDBClusters` reports them as
+`VPCNetworkingEnabled` and `InternetAccessGatewayEnabled`. `CreateDBCluster`, `RestoreDBClusterFromSnapshot`,
+`RestoreDBClusterToPointInTime` and `ModifyDBCluster` take both, and leave a cluster in a VPC unless told otherwise.
+
+`CreateDBCluster` with `WithExpressConfiguration` creates a cluster with a `db.serverless` writer named
+`<cluster>-instance-1`, a name Floci chose, as AWS documents none. The cluster uses the gateway unless
+`EnableVPCNetworking` is `true`. Its master user and database are `postgres` unless given, it is encrypted, and its
+master user signs in with IAM. A setting the user guide doesn't let one choose, such as `EngineVersion` or
+`MasterUserPassword`, is refused.
+
+A cluster that uses the gateway:
+
+- is in no subnet group and has no security groups, and network rules of a VPC don't apply to it
+- lets users in by [IAM database authentication](#authentication) only. A password is refused, whoever the user is, and
+  so is a request that turns IAM authentication off or gives the master user a password
+- can't be in a global cluster, be or have a read replica, be a target of a DB proxy or have a zero-ETL integration
+
+`ModifyDBCluster` moves a cluster: `EnableVPCNetworking=true` with `EnableInternetAccessGateway=false` into the VPC of
+its `DBSubnetGroupName` (the default group unless given) and `VpcSecurityGroupIds`, the opposite values out of its VPC,
+and another `DBSubnetGroupName` alone from one VPC to another. The instances move with it, at once also without
+`ApplyImmediately`. New connections wait for the move, and a move that fails leaves the cluster where it was. A cluster
+isn't moved while it or an instance isn't available, or with a global cluster, a read replica, a DB proxy target, a
+zero-ETL integration, enhanced logical replication, enhanced binlog or Babelfish.
+
+With [IAM enforcement](iam.md) on, a request that sets the flags needs `rds:EnableVpcNetworking`,
+`rds:DisableVpcNetworking` or `rds:EnableInternetAccessGateway` on the cluster, and `ModifyDBCluster`
+`rds:DisableInternetAccessGateway` to turn the gateway off. An express configuration needs `rds:EnableInternetAccessGateway` and,
+for its writer, `rds:CreateDBInstance` in any case.
+
 ## Endpoints in a VPC
 
 With `FLOCI_SERVICES_RDS_ENDPOINTS_IN_VPC=true`, a DB instance gets its own address in its VPC, as on RDS, instead of

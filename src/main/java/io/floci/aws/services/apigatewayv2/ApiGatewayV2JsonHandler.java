@@ -923,11 +923,23 @@ public class ApiGatewayV2JsonHandler {
     }
 
     /**
+     * {@code request} with its members under the names it is run by, those of the REST API's requests, for a reader of
+     * the request before it runs.
+     */
+    @SuppressWarnings("unchecked")
+    public static JsonNode restNamed(ObjectMapper mapper, JsonNode request) {
+        return request.isObject()
+                ? mapper.valueToTree(toLowerCamelCase(mapper.convertValue(request, Map.class))) : request;
+    }
+
+    /**
      * Converts PascalCase map keys to lowerCamelCase so the service layer's
      * field lookups work regardless of whether the request arrived via the
      * REST path (lowerCamelCase body) or JSON 1.1 path (PascalCase body).
+     * Of a member given in both spellings the last value stays, a null giving
+     * way to a value: a JSON null is a member left out.
      */
-    private Map<String, Object> toLowerCamelCase(Map<String, Object> map) {
+    private static Map<String, Object> toLowerCamelCase(Map<String, Object> map) {
         Map<String, Object> result = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : map.entrySet()) {
             String key = entry.getKey();
@@ -935,18 +947,20 @@ public class ApiGatewayV2JsonHandler {
                 key = Character.toLowerCase(key.charAt(0)) + key.substring(1);
             }
             Object value = "tags".equals(key) ? entry.getValue() : normalizeValue(entry.getValue());
-            result.put(key, value);
+            if (value != null || result.get(key) == null) {
+                result.put(key, value);
+            }
         }
         return result;
     }
 
     @SuppressWarnings("unchecked")
-    private Object normalizeValue(Object value) {
+    private static Object normalizeValue(Object value) {
         if (value instanceof Map) {
             return toLowerCamelCase((Map<String, Object>) value);
         }
         if (value instanceof List<?> list) {
-            return list.stream().map(this::normalizeValue).toList();
+            return list.stream().map(ApiGatewayV2JsonHandler::normalizeValue).toList();
         }
         return value;
     }

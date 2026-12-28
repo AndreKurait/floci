@@ -136,6 +136,13 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                 unsent.contains("MasterUserAuthenticationType") ? null : masterUserAuthenticationType);
     }
 
+    DbClusterApiSettings withoutNetworkType() {
+        return new DbClusterApiSettings(backupRetentionPeriod, copyTagsToSnapshot, logExports,
+                performanceInsightsEnabled, performanceInsightsRetentionPeriod, databaseInsightsMode,
+                engineSettings.withoutNetworkType(), monitoringInterval, monitoringRoleArn,
+                performanceInsightsKmsKeyId, masterUserAuthenticationType);
+    }
+
     DbClusterMonitoringSettings monitoring() {
         return new DbClusterMonitoringSettings(monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
                 performanceInsightsRetentionPeriod, databaseInsightsMode, performanceInsightsKmsKeyId);

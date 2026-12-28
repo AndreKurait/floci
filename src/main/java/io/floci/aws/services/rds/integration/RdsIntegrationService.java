@@ -641,6 +641,7 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
         if (!AURORA_POSTGRESQL.equals(engine)) {
             throw unsupportedSource("DB cluster " + cluster.getDbClusterIdentifier(), engine);
         }
+        RdsService.requireVpcNetworking(cluster, "a zero-ETL integration");
     }
 
     private static void requireInstanceSource(DbInstance instance) {

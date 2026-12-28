@@ -494,6 +494,7 @@ import io.floci.aws.services.paymentcryptography.PaymentCryptographyJsonHandler;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.ram.RamService;
+import io.floci.aws.services.rds.RdsExpressClusters;
 import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
@@ -1197,7 +1198,8 @@ final class CfnProvisionerFixture {
             }
             if (rdsService != null) {
                 discovered.add(new RdsCfnProvisioner(rdsService, mock(RdsFamilyIdentifiers.class), dynamicReferences,
-                        rdsOperationCaller));
+                        rdsOperationCaller, mock(RdsExpressClusters.class),
+                        CfnResourceAccesses.unchecked()));
                 discovered.add(new RdsDbClusterEndpointCfnProvisioner(rdsService));
                 discovered.add(new RdsFamilyGroupCfnProvisioner(rdsService));
                 discovered.add(new RdsDbProxyCfnProvisioner(rdsService));

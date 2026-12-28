@@ -24,7 +24,7 @@ class CloudFormationDynamoDbStrongConsistencyIntegrationTest {
     private static final String TTL =
             "\"TimeToLiveSpecification\": {\"AttributeName\": \"expires\", \"Enabled\": true},";
     private static final String WITH_WITNESS = "STRONG [us-east-1, us-east-2] witness us-west-2 ttl DISABLED";
-    private static final String SINGLE = "EVENTUAL [us-east-1] witness null ttl ENABLED";
+    private static final String SINGLE = "null [] witness null ttl ENABLED";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-mrsc");
@@ -77,7 +77,7 @@ class CloudFormationDynamoDbStrongConsistencyIntegrationTest {
 
     private String table() {
         JsonPath table = call("DescribeTable");
-        List<String> replicas = table.getList("Table.Replicas.RegionName", String.class).stream().sorted().toList();
+        List<String> replicas = table.getList("Table.Replicas?.RegionName?.sort()", String.class);
         return table.getString("Table.MultiRegionConsistency") + " " + replicas + " witness "
                 + table.getString("Table.GlobalTableWitnesses?.getAt(0)?.RegionName") + " ttl "
                 + call("DescribeTimeToLive").getString("TimeToLiveDescription.TimeToLiveStatus");

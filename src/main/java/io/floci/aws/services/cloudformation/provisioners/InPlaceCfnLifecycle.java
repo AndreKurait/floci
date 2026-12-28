@@ -24,6 +24,8 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static final String SNAPSHOT_ATTR = "__FlociDefinitionUpdateSnapshot";
+    /** In the snapshot of an update that changed the tags alone, whose undo leaves the definition, too. */
+    private static final String TAGS_ALONE = "tagsAlone";
     static final String TAG_KEYS_ATTR = "__FlociDefinitionTagKeys";
 
     /** As {@link #left}, for what writes every property: a create and a rollback. */
@@ -155,7 +157,7 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
      * Runs {@code write}, which changes the resource where it is, and gives it {@code tags}. A failure puts back the
      * definition and the tags it had. A null {@code arn} is for a type without tags. An update that leaves the tags
      * does not write them, and one that changes nothing else does not run {@code write}: the caller was asked for
-     * neither, so what was changed outside the stack stays.
+     * neither, so what was changed outside the stack stays, also where the update is undone.
      */
     void change(StackResource r, String arn, Map<String, String> tags, ProvisionContext ctx, Runnable write) {
         String region = ctx.region();
@@ -190,6 +192,9 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         snapshot.set("held", MAPPER.valueToTree(heldOf(r, region)));
         if (arn != null) {
             snapshot.put("arn", arn);
+            if (ctx.changesTagsAlone(r)) {
+                snapshot.put(TAGS_ALONE, true);
+            }
             CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), heldTags(arn, region));
             owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         }
@@ -259,14 +264,19 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         SettledValues.record(r, digest);
     }
 
-    /** Puts back what the update found, for a failure of the update itself as for a rollback. */
+    /**
+     * Puts back what the update found, for a failure of the update itself as for a rollback. After an update of the
+     * tags alone, whoever undoes it is asked for the tags alone, so the definition stays as it is by then.
+     */
     void undo(StackResource r) {
         JsonNode snapshot = CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
         if (snapshot == null) {
             return;
         }
         String region = CfnRollback.snapshotText(snapshot, "region");
-        restore(r.getResourceType(), r.getPhysicalId(), snapshot.path("held"), region);
+        if (!snapshot.has(TAGS_ALONE)) {
+            restore(r.getResourceType(), r.getPhysicalId(), snapshot.path("held"), region);
+        }
         String arn = CfnRollback.snapshotText(snapshot, "arn");
         if (arn != null) {
             retag(arn, region, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));

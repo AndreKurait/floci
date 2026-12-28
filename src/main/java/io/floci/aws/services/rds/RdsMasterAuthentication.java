@@ -5,8 +5,9 @@ import io.floci.aws.core.common.AwsException;
 /** How the master user of a PostgreSQL database signs in: what {@code MasterUserAuthenticationType} says. */
 final class RdsMasterAuthentication {
 
+    static final String IAM = "iam-db-auth";
+
     private static final String PASSWORD = "password";
-    private static final String IAM = "iam-db-auth";
 
     private RdsMasterAuthentication() {
     }

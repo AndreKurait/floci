@@ -1440,6 +1440,8 @@ Reference lists the keys.
 On an operation both APIs have, a member only one API's request carries, or a key only one API's
 page names, is read in a call of that API alone, as the call's route tells it: a v1
 `CreateAuthorizer` is checked with its `type`, whatever `authorizerType` is added to its body.
+A v2 call sent as JSON 1.1 (`X-Amz-Target: AmazonApiGatewayV2.<Operation>`) is checked with the
+keys its REST call is, from the members it spells as botocore names them (`ApiKeyRequired`).
 
 The keys on what a resource is before a call changes or deletes it, `apigateway:Resource/<Name>`, are
 read from the resource Floci holds, of either API, in the operations the same pages say each key is
@@ -1471,9 +1473,6 @@ Not evaluated:
   `ApiKeyRequired` on the import of an HTTP API, whose routes take no API key.
 - A key the Service Reference lists on no type the operation's action acts on: `RoutingMode`
   on `CreateDomainName`.
-- A v2 call sent as JSON 1.1 (`X-Amz-Target: AmazonApiGatewayV2.<Operation>`), whose members
-  are spelled as botocore's names (`ApiKeyRequired`), not as the REST call sends them, and
-  whose API no route tells.
 - The `apigateway:Resource/` keys of a reimport that hold a value of each method, route or authorizer
   of the API, and those of routing rules and portals.
 

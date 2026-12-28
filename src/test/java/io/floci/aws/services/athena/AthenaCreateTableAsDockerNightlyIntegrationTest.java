@@ -180,7 +180,7 @@ class AthenaCreateTableAsDockerNightlyIntegrationTest {
                 new AthenaHiveDdlExecutor(glue, s3, null));
         List<String> checked = new ArrayList<>();
         AthenaCreateTableAsExecutor.Target target = new AthenaCreateTableAsExecutor.Target("q", DATABASE,
-                "s3://" + bucket + "/checked/q", false, (name, key) -> checked.add(key));
+                "s3://" + bucket + "/checked/q", false, false, (name, key) -> checked.add(key));
         String create = "CREATE TABLE checked WITH (format = 'JSON', partitioned_by = ARRAY['p']) AS SELECT * FROM ";
 
         asCaller(() -> {
@@ -197,7 +197,7 @@ class AthenaCreateTableAsDockerNightlyIntegrationTest {
             executor.execute(AthenaCreateTableAs.parse(create + "(SELECT i AS id, "
                     + "CAST(random() * 1000000000 AS integer) AS p FROM range(50) AS r (i))",
                     AthenaService.DEFAULT_CATALOG), new AthenaCreateTableAsExecutor.Target("r", DATABASE,
-                    "s3://" + bucket + "/random/r", false, (name, key) -> { }), "",
+                    "s3://" + bucket + "/random/r", false, false, (name, key) -> { }), "",
                     QueryCredentials.ofAccount(AthenaSidecarQueryRunner.ACCOUNT));
             return null;
         }));

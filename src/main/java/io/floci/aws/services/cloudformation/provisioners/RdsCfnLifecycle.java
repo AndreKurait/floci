@@ -22,6 +22,8 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
 
     static final String SNAPSHOT_ATTR = "__FlociRdsUpdateSnapshot";
     static final String TAG_KEYS_ATTR = "__FlociRdsTagKeys";
+    /** The ARN, in the snapshot of an update that changed the tags alone, whose undo leaves the settings, too. */
+    private static final String TAGGED_ALONE = "taggedAlone";
     static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     abstract RdsService rds();
@@ -80,10 +82,14 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
         snapshot.put("region", ctx.region());
         snapshot.put("name", name);
         record.accept(snapshot);
+        boolean tagsAlone = ctx.changesTagsAlone(r);
+        if (tagsAlone) {
+            snapshot.put(TAGGED_ALONE, arn);
+        }
         Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
-            if (!ctx.changesTagsAlone(r)) {
+            if (!tagsAlone) {
                 change.run();
             }
             if (!ctx.leavesTags(r)) {
@@ -93,8 +99,9 @@ abstract class RdsCfnLifecycle implements CfnResourceProvisioner {
     }
 
     private void restore(JsonNode snapshot) {
-        String arn = restoreSettings(JsonNodes.asText(snapshot.path("name")), JsonNodes.asText(snapshot.path("region")),
-                snapshot);
+        String tagged = CfnRollback.snapshotText(snapshot, TAGGED_ALONE);
+        String arn = tagged != null ? tagged : restoreSettings(JsonNodes.asText(snapshot.path("name")),
+                JsonNodes.asText(snapshot.path("region")), snapshot);
         Map<String, String> tags = CfnRollback.snapshotTags(snapshot);
         retag(arn, MovedTags.dropped(texts(snapshot.path("touched")), tags), tags);
     }
