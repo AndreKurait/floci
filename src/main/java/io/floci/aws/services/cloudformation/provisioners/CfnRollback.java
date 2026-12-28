@@ -463,15 +463,17 @@ public final class CfnRollback {
     /**
      * Drops {@link #CREATE_UNDO_SNAPSHOT_ATTR} once the create it undoes is committed: a stack
      * create or update that completed, or a Cloud Control create that succeeded. A delete after
-     * that is a delete, not the rollback of the create. {@link #STABLE_BUCKET_POLICY_ATTR} goes with it, as the
-     * stack is stable again. Answers whether there was one to drop.
+     * that is a delete, not the rollback of the create. Answers whether there was one to drop.
      */
     public static boolean commitCreate(StackResource resource) {
-        if (resource == null || resource.getAttributes() == null) {
-            return false;
-        }
-        boolean undoesCreate = resource.getAttributes().remove(CREATE_UNDO_SNAPSHOT_ATTR) != null;
-        return resource.getAttributes().remove(STABLE_BUCKET_POLICY_ATTR) != null || undoesCreate;
+        return resource != null && resource.getAttributes() != null
+                && resource.getAttributes().remove(CREATE_UNDO_SNAPSHOT_ATTR) != null;
+    }
+
+    /** Drops {@link #STABLE_BUCKET_POLICY_ATTR} once the stack is stable again. Answers whether there was one. */
+    public static boolean forgetStableState(StackResource resource) {
+        return resource != null && resource.getAttributes() != null
+                && resource.getAttributes().remove(STABLE_BUCKET_POLICY_ATTR) != null;
     }
 
     /**

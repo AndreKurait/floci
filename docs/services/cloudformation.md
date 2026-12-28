@@ -3960,8 +3960,7 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
 - a type whose identifier AWS generates, such as the queue URL of `AWS::SQS::Queue` or the ARN of
   `AWS::SNS::Topic` and `AWS::Events::Rule`, even when the template names the entity
 - `AWS::Scheduler::Schedule` and `AWS::Batch::JobDefinition`
-- `AWS::S3::BucketPolicy` in a stack that is not nested, of which
-  [a bucket can have several](#several-policies-for-one-bucket)
+- `AWS::S3::BucketPolicy`, of which [a bucket can have several](#several-policies-for-one-bucket)
 - an identifier property that is omitted or does not resolve, except `EventBusName` of
   `AWS::Events::EventBusPolicy`, which then means the `default` bus
 - an identifier behind a `{{resolve:secretsmanager:...}}` reference whose value changed since the last
@@ -3971,7 +3970,7 @@ Floci compares the type's primary identifier in AWS's resource schema. It does n
 
 ### Several policies for one bucket
 
-In Floci a stack that is not nested in another can have several `AWS::S3::BucketPolicy` for one bucket, and the bucket
+In Floci a stack can have several `AWS::S3::BucketPolicy` for one bucket, and the bucket
 has the one written last. Give that one a `DependsOn` on the others: without it any of them can be the last. AWS
 describes [several policies on one resource](https://repost.aws/knowledge-center/cloudformation-delete-policy-error),
 of which "the second policy becomes the last applied policy", but does not say whether one stack can have two for a
@@ -3989,8 +3988,6 @@ newer one.
   by hand, or none where it had been deleted. When a policy cannot be written and `ResourcesToSkip` skips its resource,
   the bucket keeps the policy of the failed update. With one policy for the bucket, the rollback of an update that
   changed it writes the policy of the previous template, also over one put by hand.
-- A nested stack can have one policy for a bucket. A second one fails with
-  `<bucket name> already exists in stack <stack ARN>`. This is a limit of Floci.
 
 A policy that a bucket has from outside the stack, or from another stack, fails an `AWS::S3::BucketPolicy` with
 `The bucket policy already exists on bucket <name>.` and stays as it is, also after the rollback. That goes for a

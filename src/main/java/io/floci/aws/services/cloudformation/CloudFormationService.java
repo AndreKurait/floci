@@ -5084,6 +5084,7 @@ public class CloudFormationService implements ResourceProvider {
 
             Map<String, String> stableParameters = stableSsmReferenceValues(stack);
             Map<String, String> stableIds = stablePhysicalIds(stack);
+            boolean goesBack = goesBack(stack);
             UnaryOperator<String> dynamicReferenceValue =
                     value -> dynamicReferences.resolveAsDeployed(value, region, false, stableParameters);
             BiFunction<Map<String, String>, Map<String, Map<String, String>>, CloudFormationTemplateEngine> engineFor =
@@ -5092,6 +5093,7 @@ public class CloudFormationService implements ResourceProvider {
                             isCreate && stack.isDisableRollback(), dynamicReferenceValue)
                             .withDeployedReferences(stableParameters)
                             .withStablePhysicalIds(stableIds)
+                            .withGoesBack(goesBack)
                             .withStackTagKeys(operationTags.keySet());
             // What the previous template resolved to under the deployment it ran in, over the state
             // the update started from; null when that deployment is not known.
@@ -5104,7 +5106,7 @@ public class CloudFormationService implements ResourceProvider {
 
             List<StackResource> failedResources = List.of();
             if (resources.isObject()) {
-                CfnResourceClaims claims = new CfnResourceClaims(stack.getParentId() != null);
+                CfnResourceClaims claims = new CfnResourceClaims();
                 if (!isCreate) {
                     claims.seed(previousState.resources(), previousResources, previousEngine);
                 }
@@ -5117,7 +5119,7 @@ public class CloudFormationService implements ResourceProvider {
                         StackResource existing = stack.getResources().get(logicalId);
                         if (existing != null && (dispatcher.requiresUpdateRecovery(existing)
                                 || "UPDATE_FAILED".equals(existing.getStatus())
-                                || isRollingBack(stack) && dispatcher.keepsStableState(existing))) {
+                                || goesBack && dispatcher.keepsStableState(existing))) {
                             changedResourceIds.add(logicalId);
                         }
                     }
@@ -5232,7 +5234,7 @@ public class CloudFormationService implements ResourceProvider {
                         boolean declaredBefore = type.equals(JsonNodes.asText(previousDefinition.path("Type")));
                         JsonNode deployedProps = declaredBefore && previousDefinition.path("Properties").isObject()
                                 ? previousDefinition.path("Properties") : null;
-                        String conflictingId = claims.claim(claims.identity(type, logicalId, props, engine),
+                        String conflictingId = claims.claim(CfnResourceClaims.identity(type, logicalId, props, engine),
                                 logicalId, priorId, stack.getResources());
                         JsonNode left = previous.left().path(logicalId);
                         String notUndone = conflictingId == null ? null
@@ -5600,7 +5602,7 @@ public class CloudFormationService implements ResourceProvider {
             }
 
             if (stack.getParentId() == null) {
-                commitCreates(stack, region);
+                commitCreates(stack, region, false);
             }
             // Recorded before the status, as the failed paths do: once the status is terminal another
             // operation may take the stack and its token, and this event carries this operation's.
@@ -5654,8 +5656,9 @@ public class CloudFormationService implements ResourceProvider {
         stack.setDeployedTemplateBody(null);
         stack.setLastStableState(null);
         boolean rollingBack = isRollingBack(stack);
+        boolean goesBack = goesBack(stack);
         if (!rollingBack) {
-            commitCreates(stack, region);
+            commitCreates(stack, region, goesBack);
         }
         refreshTemplateUses(stack, resources, conditions, physicalIds);
         // The committed template and new physical IDs must be durable before old
@@ -5689,8 +5692,8 @@ public class CloudFormationService implements ResourceProvider {
         }
         cleanupFailures.addAll(displacedFailures);
         cleanupFailures.addAll(deleteUndeleted(stack, undeleted, region));
-        if (rollingBack) {
-            commitCreates(stack, region);
+        if (goesBack) {
+            commitCreates(stack, region, false);
         }
         finishCommittedStackUpdate(stack, cleanupFailures, completionReason);
     }
@@ -5752,15 +5755,36 @@ public class CloudFormationService implements ResourceProvider {
         return stack.getStatus() != null && stack.getStatus().startsWith("UPDATE_ROLLBACK_");
     }
 
-    /** Forgets how to undo the creates of an operation that is done, those of the nested stacks it made included. */
-    private void commitCreates(Stack stack, String region) {
+    /** As {@link #isRollingBack}, true too for a stack nested in one that is going back now. */
+    private boolean goesBack(Stack stack) {
+        if (isRollingBack(stack)) {
+            return true;
+        }
+        Stack parent = stack.getParentId() == null ? null
+                : resolveStack(stack.getParentId(), stack.getRegion(), ownerAccount(stack));
+        // One that went back earlier has that status until its next operation, also while a nested stack is updated.
+        return parent != null && parent.getStatus() != null && parent.getStatus().endsWith("_IN_PROGRESS")
+                && goesBack(parent);
+    }
+
+    /** Whether the delete of a resource that the template does not have undoes its create, by a failed update. */
+    private boolean undoesCreate(Stack stack, StackResource resource) {
+        return isRollingBack(stack) || dispatcher.keepsStableState(resource) && goesBack(stack);
+    }
+
+    /**
+     * Forgets how to undo the creates of an operation that is done, those of the nested stacks it made included, and
+     * what the resources keep of the last stable state, unless the clean-up still {@code needsStableState}.
+     */
+    private void commitCreates(Stack stack, String region, boolean needsStableState) {
         boolean forgot = false;
         for (StackResource resource : stack.getResources().values()) {
             forgot |= CfnRollback.commitCreate(resource);
+            forgot |= !needsStableState && CfnRollback.forgetStableState(resource);
             Stack nested = STACK_TYPE.equals(resource.getResourceType()) && resource.getPhysicalId() != null
                     ? resolveStack(resource.getPhysicalId(), region, ownerAccount(stack)) : null;
             if (nested != null && "CREATE_COMPLETE".equals(nested.getStatus())) {
-                commitCreates(nested, region);
+                commitCreates(nested, region, needsStableState);
             }
         }
         if (forgot && stack.getParentId() != null) {
@@ -7953,7 +7977,7 @@ public class CloudFormationService implements ResourceProvider {
 
         List<StackResource> failed = new ArrayList<>();
         for (StackResource resource : removedOrConditionFalseResources(stack, resources, conditions, region)) {
-            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, isRollingBack(stack))
+            if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, undoesCreate(stack, resource))
                     || skipTakenOverResource(stack, resource)) {
                 stack.getResources().remove(resource.getLogicalId());
                 continue;
@@ -8001,7 +8025,7 @@ public class CloudFormationService implements ResourceProvider {
                 stack.getResources().remove(resource.getLogicalId());
                 return null;
             }
-            boolean undoesCreate = isRollingBack(stack);
+            boolean undoesCreate = undoesCreate(stack, resource);
             if (undoesCreate) {
                 dispatcher.requireDelete(resource, region);
             }

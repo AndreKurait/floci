@@ -23,16 +23,11 @@ final class CfnResourceClaims {
             "cloudformation/primary-identifiers.json", new TypeReference<>() {});
     private static final Set<String> EXEMPT_TYPES = Set.of(
             "AWS::Scheduler::Schedule", // Schedules live per group, but the identifier names only Name.
-            "AWS::Batch::JobDefinition"); // Registering the same name creates a separate revision.
-    /**
-     * This entry alone decides that a stack can have several bucket policies for one bucket. AWS's pages do not settle
-     * that. One describes several policies on one resource and names this type; its example is a queue:
-     * https://repost.aws/knowledge-center/cloudformation-delete-policy-error
-     *
-     * <p>A nested stack can have one. It does not know that its root goes back to the last stable state, so it could
-     * leave the bucket with a policy of a failed update.
-     */
-    private static final Set<String> SEVERAL_IN_A_ROOT_STACK = Set.of("AWS::S3::BucketPolicy");
+            "AWS::Batch::JobDefinition", // Registering the same name creates a separate revision.
+            // This entry alone decides that a stack can have several for one bucket. AWS's pages do not settle that.
+            // One describes several policies on one resource and names this type; its example is a queue:
+            // https://repost.aws/knowledge-center/cloudformation-delete-policy-error
+            "AWS::S3::BucketPolicy");
     /** What an omitted identifier member stands for, where that is one fixed entity and not a generated name. */
     private static final Map<String, Map<String, String>> OMITTED_MEANS = Map.of(
             "AWS::Events::EventBusPolicy", Map.of("EventBusName", "default"));
@@ -43,12 +38,6 @@ final class CfnResourceClaims {
     private static final Identity UNRESOLVED = new Identity("", List.of());
     private final ConcurrentHashMap<Identity, Claim> claims = new ConcurrentHashMap<>();
     private final Map<String, Identity> previousIdentities = new HashMap<>();
-    private final boolean nested;
-
-    /** @param nested whether the stack is part of another one */
-    CfnResourceClaims(boolean nested) {
-        this.nested = nested;
-    }
 
     void seed(Map<String, StackResource> previous, JsonNode definitions, CloudFormationTemplateEngine engine) {
         if (engine == null) {
@@ -93,9 +82,9 @@ final class CfnResourceClaims {
         return physicalId == null || physicalId.isBlank() ? String.join("|", identity.values()) : physicalId;
     }
 
-    Identity identity(String type, String logicalId, JsonNode template, CloudFormationTemplateEngine engine) {
+    static Identity identity(String type, String logicalId, JsonNode template, CloudFormationTemplateEngine engine) {
         List<String> pointers = IDENTIFIERS.get(type);
-        if (pointers == null || EXEMPT_TYPES.contains(type) || !nested && SEVERAL_IN_A_ROOT_STACK.contains(type)) {
+        if (pointers == null || EXEMPT_TYPES.contains(type)) {
             return null;
         }
         List<String> values = new ArrayList<>();

@@ -4,6 +4,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.NestedTemplates;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -22,8 +23,11 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -35,7 +39,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>That page names {@code AWS::S3::BucketPolicy}, but no page of AWS says what happens to two for one bucket within
  * one stack. That Floci takes them, and that the stack's delete and an update that removes both end well, is a choice.
- * So is that a nested stack can have one policy for a bucket.
  */
 @QuarkusTest
 class CloudFormationPoliciesOfOneTargetIntegrationTest {
@@ -61,9 +64,16 @@ class CloudFormationPoliciesOfOneTargetIntegrationTest {
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-shared-policy");
 
+    private final List<String> hosted = new ArrayList<>();
+
     @BeforeEach
     void createTheBucket() {
         owner.create(BUCKET.formatted(bucket()));
+    }
+
+    @AfterEach
+    void deleteTheTemplates() {
+        hosted.forEach(NestedTemplates::delete);
     }
 
     // Catches: a second policy that fails with "already exists in stack", and a stack that cannot be deleted with two.
@@ -103,71 +113,113 @@ class CloudFormationPoliciesOfOneTargetIntegrationTest {
         assertEquals(NONE, policy());
     }
 
-    // Catches: a second policy for a bucket taken in a nested stack.
+    // Catches: a bucket of a nested stack that keeps a policy of a failed update once its root went back. Each of the
+    // templates is the Sids of First, Second and New, the last also of the update after that one.
+    @ParameterizedTest
+    @CsvSource({
+        "a - -, a - n, '',    true,  a",
+        "a - -, a - n, a - m, true,  a",
+        "a - -, b - -, '',    true,  a",
+        "a s -, b s -, '',    true,  s",
+        "a s -, b s -, a s -, true,  s",
+        "a s -, a s n, a s m, true,  s",
+        "a - -, a - n, '',    false, a",
+        "a s -, b s n, '',    false, s"})
+    void aBucketOfANestedStackHasItsPolicyAgainOnceTheRootWentBack(String stable, String failed, String failedNext,
+                                                                   boolean disableRollback, String expected) {
+        List<String> updates = Stream.of(failed, failedNext).filter(sids -> !sids.isEmpty()).toList();
+        stack.create(root(nested("Child", template(policies(stable)))));
+        for (String sids : updates) {
+            fail(root(nested("Child", template(policies(sids))), failing("Child")), disableRollback);
+        }
+        if (disableRollback) {
+            stack.rollBack();
+        }
+
+        assertEquals(expected, policy());
+        assertEquals(policies(stable).length + 1, stack.resources(nestedStack()).size());
+    }
+
+    // Catches: the same where the nested stack is in another one, where its own update failed, and where the failed
+    // update made it.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aBucketOfAStackFurtherDownHasItsPolicyAgainOnceTheRootWentBack(boolean disableRollback) {
+        stack.create(root(nested("Child", root(nested("Inner", template(policies("a s -")))))));
+
+        fail(root(nested("Child", root(nested("Inner", template(policies("b s n"))))), failing("Child")),
+                disableRollback);
+        if (disableRollback) {
+            assertEquals("n", policy());
+            stack.rollBack();
+        }
+
+        assertEquals("s", policy());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aBucketOfANestedStackWhoseOwnUpdateFailedHasItsPolicyAgain(boolean disableRollback) {
+        stack.create(root(nested("Child", template(policies("a s -")))));
+
+        fail(root(nested("Child", template(String.join(",", policies("b s n")), failing("New")))), disableRollback);
+        if (disableRollback) {
+            stack.rollBack();
+        }
+
+        assertEquals("s", policy());
+        assertEquals(Set.of("Kept", "First", "Second"), stack.resources(nestedStack()).keySet());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aBucketOfANestedStackThatTheFailedUpdateMadeHasNoPolicy(boolean disableRollback) {
+        stack.create(template());
+
+        fail(template(nested("Child", template(policies("a s -"))), failing("Child")), disableRollback);
+        if (disableRollback) {
+            assertEquals("s", policy());
+            stack.rollBack();
+        }
+
+        assertEquals(NONE, policy());
+        assertEquals(Set.of("Kept"), stack.resources(stack.name()).keySet());
+    }
+
+    // Catches: a nested stack without a bucket policy that is not what it was once its root went back.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aNestedStackWithoutABucketPolicyIsAsItWasOnceTheRootWentBack(boolean disableRollback) {
+        String queue = """
+                "%s": {"Type": "AWS::SQS::Queue", "Properties": {"DelaySeconds": %d}}""";
+        stack.create(root(nested("Child", root(queue.formatted("Queue", 5)))));
+
+        fail(root(nested("Child", root(queue.formatted("Queue", 10), queue.formatted("Added", 1))), failing("Child")),
+                disableRollback);
+        if (disableRollback) {
+            stack.rollBack();
+        }
+
+        Map<String, String> nested = stack.resources(nestedStack());
+        assertEquals(Set.of("Queue"), nested.keySet());
+        assertEquals("5", sqs().getQueueAttributes(request -> request.queueUrl(nested.get("Queue"))
+                .attributeNames(QueueAttributeName.DELAY_SECONDS)).attributes().get(QueueAttributeName.DELAY_SECONDS));
+    }
+
+    // Catches: a nested stack taken for one that goes back as its root did so before, so that an update of the nested
+    // stack alone puts back the policy the bucket had before the one that failed.
     @Test
-    void aNestedStackIsNotMadeWithTwoPoliciesForABucket() {
-        try {
-            stack.create(root("before", "", policy("First", "", "First"), policy("Second", after("First"), "Second")),
-                    "ROLLBACK_COMPLETE");
+    void anUpdateOfANestedStackAloneAfterItsRootWentBackWritesWhatItsTemplateHas() {
+        stack.create(root(nested("Child", template(policies("a s -")))));
+        fail(root(nested("Child", template(policies("b s -"))), failing("Child")), true);
+        stack.rollBack();
+        assertEquals("s", policy());
 
-            assertSecondIsRefusedInTheNestedStack(ResourceStatus.CREATE_FAILED);
-            assertEquals(NONE, policy());
-        } finally {
-            NestedTemplates.delete(templates("before"));
-        }
-    }
+        updateNestedStack(template(String.join(",", policies("b s -")), failing("Second")), "UPDATE_FAILED");
+        assertEquals("b", policy());
+        updateNestedStack(template(policies("a s -")), "UPDATE_COMPLETE");
 
-    // Catches: a bucket of a nested stack that has the policy a failed update added after the root went back.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void anUpdateOfANestedStackAddsNoSecondPolicyForABucket(boolean disableRollback) {
-        String one = root("before", "", policy("First", "", "First"));
-        String failing = POLICY.formatted("Failing", after("Child"), stack.name() + "-missing", "Failing");
-        String both = root("after", "," + failing, policy("First", "", "First"),
-                policy("Second", after("First"), "Second"));
-        try {
-            stack.create(one);
-            if (disableRollback) {
-                stack.updateWithoutRollback(both, "UPDATE_FAILED");
-                assertEquals("First", policy());
-                stack.rollBack();
-            } else {
-                stack.update(both, "UPDATE_ROLLBACK_COMPLETE");
-            }
-
-            assertSecondIsRefusedInTheNestedStack(ResourceStatus.CREATE_FAILED);
-            assertEquals("First", policy());
-        } finally {
-            NestedTemplates.delete(templates("before"));
-            NestedTemplates.delete(templates("after"));
-        }
-    }
-
-    // Catches: a second policy taken where the update is sent to the nested stack itself, where the one policy only
-    // gets another logical ID, or where that of another bucket moves.
-    @ParameterizedTest
-    @ValueSource(strings = {"added", "renamed", "moved"})
-    void anUpdateSentToANestedStackGivesABucketNoSecondPolicy(String change) {
-        String other = "\"Other\": {\"Type\": \"AWS::S3::Bucket\"}";
-        String first = policy("First", "", "First");
-        String second = policy("Second", after("First"), "Second");
-        String before = "moved".equals(change)
-                ? root("before", "", other, first, onOther(second)) : root("before", "", first);
-        try {
-            stack.create(before);
-            CloudFormationClient client = stack.client(CloudFormationClient.builder());
-            String nested = stack.resources(stack.name()).get("Child");
-            String template = "renamed".equals(change) ? template(policy("Second", "", "Second"))
-                    : "moved".equals(change) ? template(other, first, second) : template(first, second);
-            client.updateStack(request -> request.stackName(nested).templateBody(template));
-            CfnStackWaits.awaitStatus(client, nested, "UPDATE_ROLLBACK_COMPLETE");
-
-            assertSecondIsRefusedInTheNestedStack("moved".equals(change) ? ResourceStatus.UPDATE_FAILED
-                    : ResourceStatus.CREATE_FAILED);
-            assertEquals("First", policy());
-        } finally {
-            NestedTemplates.delete(templates("before"));
-        }
+        assertEquals("a", policy());
     }
 
     // Catches: a removal that takes the other policy off, and one that keeps the removed resource.
@@ -203,7 +255,8 @@ class CloudFormationPoliciesOfOneTargetIntegrationTest {
         String moved = policy("Moved", after("Third"), "Moved");
         stack.create(template(other, policy("First", "", "First"), policy("Third", after("First"), "Third"), moved));
         assertEquals("Moved", policy());
-        String elsewhere = onOther(moved);
+        String elsewhere = moved.replace("\"Bucket\": \"" + bucket() + "\"", "\"Bucket\": {\"Ref\": \"Other\"}")
+                .replace("\"arn:aws:s3:::" + bucket() + "/*\"", "{\"Fn::Sub\": \"${Other.Arn}/*\"}");
 
         stack.update(template(other, policy("First", "", "First"), policy("Third", after("First"), "Third"), elsewhere),
                 "UPDATE_COMPLETE");
@@ -365,12 +418,6 @@ class CloudFormationPoliciesOfOneTargetIntegrationTest {
         return POLICY.formatted(logicalId, attributes, bucket(), sid);
     }
 
-    /** {@code policy} for the bucket Other of the stack. */
-    private String onOther(String policy) {
-        return policy.replace("\"Bucket\": \"" + bucket() + "\"", "\"Bucket\": {\"Ref\": \"Other\"}")
-                .replace("\"arn:aws:s3:::" + bucket() + "/*\"", "{\"Fn::Sub\": \"${Other.Arn}/*\"}");
-    }
-
     private static String after(String logicalId) {
         return logicalId.isEmpty() ? "" : "\"DependsOn\": \"" + logicalId + "\",";
     }
@@ -407,29 +454,54 @@ class CloudFormationPoliciesOfOneTargetIntegrationTest {
                 .map(StackEvent::resourceStatusReason).toList();
     }
 
-    /**
-     * The template of a stack with one nested in it, Child, that has the {@code policies}. Each {@code version} has a
-     * URL of its own, as the stack reads the one of the version it goes back to again.
-     */
-    private String root(String version, String more, String... policies) {
+    private static String root(String... resources) {
+        return "{\"Resources\": {" + String.join(",", resources) + "}}";
+    }
+
+    /** A stack with this template. Each has a URL of its own, as the stack reads the one it goes back to again. */
+    private String nested(String logicalId, String template) {
+        String bucket = stack.name() + "-" + hosted.size();
+        hosted.add(bucket);
         return """
-                {"Resources": {"Child": {"Type": "AWS::CloudFormation::Stack",
-                  "Properties": {"TemplateURL": "%s"}}%s}}"""
-                .formatted(NestedTemplates.host(templates(version), template(policies)), more);
+                "%s": {"Type": "AWS::CloudFormation::Stack", "Properties": {"TemplateURL": "%s"}}""".formatted(
+                logicalId, NestedTemplates.host(bucket, template));
     }
 
-    private String templates(String version) {
-        return stack.name() + "-" + version;
+    private void fail(String template, boolean disableRollback) {
+        if (disableRollback) {
+            stack.updateWithoutRollback(template, "UPDATE_FAILED");
+        } else {
+            stack.update(template, "UPDATE_ROLLBACK_COMPLETE");
+        }
     }
 
-    private void assertSecondIsRefusedInTheNestedStack(ResourceStatus failed) {
-        String nested = stack.client(CloudFormationClient.builder())
-                .describeStackEvents(request -> request.stackName(stack.name())).stackEvents().stream()
-                .filter(event -> "Child".equals(event.logicalResourceId()))
-                .map(StackEvent::physicalResourceId).filter(id -> id != null && id.startsWith("arn:"))
-                .findFirst().orElseThrow();
-        assertEquals(List.of(bucket() + " already exists in stack " + nested),
-                reasonsOf(nested, "Second", failed));
+    /** The policies with the Sids of First, Second and New, each after the one before it, and none for a dash. */
+    private String[] policies(String sids) {
+        List<String> policies = new ArrayList<>();
+        String before = "";
+        for (String logicalId : List.of("First", "Second", "New")) {
+            String sid = sids.split(" ")[List.of("First", "Second", "New").indexOf(logicalId)];
+            if (!"-".equals(sid)) {
+                policies.add(policy(logicalId, after(before), sid));
+                before = logicalId;
+            }
+        }
+        return policies.toArray(String[]::new);
+    }
+
+    /** A resource that fails after {@code logicalId}, as its bucket is missing. */
+    private String failing(String logicalId) {
+        return POLICY.formatted("Failing", after(logicalId), stack.name() + "-missing", "Failing");
+    }
+
+    private String nestedStack() {
+        return stack.resources(stack.name()).get("Child");
+    }
+
+    private void updateNestedStack(String template, String expectedStatus) {
+        CloudFormationClient client = stack.client(CloudFormationClient.builder());
+        client.updateStack(request -> request.stackName(nestedStack()).templateBody(template).disableRollback(true));
+        CfnStackWaits.awaitStatus(client, nestedStack(), expectedStatus);
     }
 
     private String queueUrl() {

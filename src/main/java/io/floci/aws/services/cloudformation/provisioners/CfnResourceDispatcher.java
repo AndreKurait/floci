@@ -396,7 +396,7 @@ public class CfnResourceDispatcher {
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
                 boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource)
-                        || engine.goesBackWith(resource) && keepsStableState(resource);
+                        || engine.goesBack() && keepsStableState(resource);
                 CfnHandlerWork.beginOwedUndo(resource, restores);
                 boolean recovers = (asksForWork || asksItself) && owed;
                 if (unfinished || owed) {

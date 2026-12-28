@@ -1435,7 +1435,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         String policy = ctx.engine().resolveJsonAttribute(document);
         boolean unchanged = keepsBucket && CfnWrittenPolicy.holdsClaimed(
                 CfnWrittenPolicy.claimed(List.of(before), bucketKey(bucketName)), policy);
-        boolean goesBack = keepsBucket && ctx.engine().goesBackWith(r);
+        boolean goesBack = keepsBucket && ctx.engine().goesBack();
         JsonNode stable = goesBack ? stableOfSeveral(r, bucketName, peers, ctx) : null;
         if (stable != null) {
             String found = CfnRollback.snapshotText(stable, "policy");
