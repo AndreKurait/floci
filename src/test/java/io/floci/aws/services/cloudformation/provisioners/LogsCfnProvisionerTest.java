@@ -671,7 +671,8 @@ class LogsCfnProvisionerTest {
     // Catches: tags the update changed, added or removed staying that way after the rollback.
     @Test
     void aFailedUpdatePutsBackTheTagsItChangedAndRemovesTheOnesItAdded() {
-        when(logs.listTagsLogGroup("g", REGION)).thenReturn(Map.of("env", "prod", "owner", "ops"));
+        when(logs.listTagsLogGroup("g", REGION)).thenReturn(
+                Map.of("env", "prod", "owner", "ops"), Map.of("env", "dev", "team", "x"));
         StackResource r = updateOf("{\"LogGroupName\": \"g\", \"Tags\": [{\"Key\": \"env\", \"Value\": \"dev\"},"
                 + " {\"Key\": \"team\", \"Value\": \"x\"}]}", WITHOUT_POLICY);
 
@@ -766,7 +767,7 @@ class LogsCfnProvisionerTest {
         when(logs.logGroupExists("g", REGION)).thenReturn(true);
         when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(group(30, false)));
         when(logs.logGroupKey("g", REGION)).thenReturn("first-arn");
-        when(logs.listTagsLogGroup("g", REGION)).thenReturn(Map.of("env", "prod"));
+        when(logs.listTagsLogGroup("g", REGION)).thenReturn(Map.of("env", "prod"), Map.of("env", "dev"));
         when(keys.requireDeclared("second", "first-arn", GROUP_ARN)).thenReturn("second-arn");
         when(logs.describeResourcePolicies(true, GROUP_ARN, REGION)).thenReturn(List.of(held(OLD_POLICY, "rev-1")));
         StackResource r = updateOf("{\"LogGroupName\": \"g\", \"RetentionInDays\": \"7\", \"KmsKeyId\": \"second\","

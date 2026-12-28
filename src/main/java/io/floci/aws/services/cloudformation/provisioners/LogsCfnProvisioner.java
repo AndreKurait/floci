@@ -19,7 +19,6 @@ import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -163,9 +162,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             JsonNode retention = snapshot.get(RETENTION);
             reconcileRetention(name, retention.isNumber() ? retention.intValue() : null, region);
         }
-        CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot),
-                dropped -> logsService.untagLogGroup(name, dropped, region),
-                desired -> logsService.tagLogGroup(name, desired, region));
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(SNAPSHOT);
         return true;
     }
@@ -261,8 +258,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             String heldKey = setsKey || keyDropped ? logsService.logGroupKey(name, ctx.region()) : null;
             String key = setsKey
                     ? keys.requireDeclared(kmsKeyId, heldKey, logsService.buildArn(name, ctx.region())) : null;
-            Map<String, String> writtenTags = ctx.leavesTags(r) ? null : tags;
-            r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey, writtenTags,
+            r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey,
                     new Writes(retains, setsKey || keyDropped, protects || protectionDropped,
                             writtenPolicy != null || policyDropped,
                             indexes && fieldIndexPolicy != null || indexDropped, protectsData),
@@ -282,9 +278,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             if (retains) {
                 reconcileRetention(name, retentionInDays, ctx.region());
             }
-            if (writtenTags != null) {
-                reconcileTags(name, writtenTags, ctx.region());
-            }
+            MovedTags.moveAll(r, tags, ctx, name, this::tagCalls);
             // A removed DeletionProtectionEnabled is the schema default, false.
             if (protects) {
                 logsService.putLogGroupDeletionProtection(name, deletionProtection, ctx.region());
@@ -496,12 +490,11 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                           boolean dataProtection) { }
 
     /**
-     * What an in-place update is about to change: every tag key it manages with the value the group holds, and, only
-     * when the update writes or drops them, the retention, the KMS key, the deletion protection and the policies the
-     * group holds (JSON null for none), so a setting the update never touches is not put back.
+     * What an in-place update is about to change beside the tags: only when it writes or drops them, the retention,
+     * the KMS key, the deletion protection and the policies the group holds (JSON null for none), so a setting the
+     * update never touches is not put back.
      */
-    private ObjectNode snapshot(String name, LogGroup held, String heldKey, Map<String, String> desiredTags,
-                                Writes writes, String region) {
+    private ObjectNode snapshot(String name, LogGroup held, String heldKey, Writes writes, String region) {
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("logGroupName", name);
         if (writes.retention()) {
             if (held == null || held.getRetentionInDays() == null) {
@@ -510,13 +503,6 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 snapshot.put(RETENTION, held.getRetentionInDays());
             }
         }
-        Map<String, String> current = logsService.listTagsLogGroup(name, region);
-        Set<String> managed = new HashSet<>();
-        if (desiredTags != null) {
-            managed.addAll(current.keySet());
-            managed.addAll(desiredTags.keySet());
-        }
-        CfnRollback.putTagSnapshot(snapshot, managed, current);
         if (writes.key()) {
             putText(snapshot, KMS_KEY, heldKey);
         }
@@ -576,17 +562,10 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileTags(String name, Map<String, String> tags, String region) {
-        Map<String, String> existingTags = logsService.listTagsLogGroup(name, region);
-        List<String> tagsToRemove = existingTags.keySet().stream()
-                .filter(key -> !tags.containsKey(key))
-                .toList();
-        if (!tagsToRemove.isEmpty()) {
-            logsService.untagLogGroup(name, tagsToRemove, region);
-        }
-        if (!tags.isEmpty()) {
-            logsService.tagLogGroup(name, tags, region);
-        }
+    private MovedTags.Calls tagCalls(String name, String region) {
+        return new MovedTags.Calls(() -> logsService.listTagsLogGroup(name, region),
+                dropped -> logsService.untagLogGroup(name, dropped, region),
+                given -> logsService.tagLogGroup(name, given, region));
     }
 
     @Override

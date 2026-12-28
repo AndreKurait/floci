@@ -898,6 +898,30 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(read(named(read).replace("PHYSICAL", physicalId)), containsString("outside"));
     }
 
+    /** AWS's handler takes every tag of a log group that the template does not have, once an update changes them. */
+    @Test
+    void aTagGivenALogGroupOutsideTheStackIsTakenOnlyByWhoMay() {
+        String target = "logs Logs_20140328.";
+        String arn = named("{\"resourceArn\": \"arn:aws:logs:us-east-1:ACCOUNT:log-group:NAME\"");
+        String template = resource("AWS::Logs::LogGroup", named("\"LogGroupName\": \"NAME\", ")
+                + "\"Tags\": [{\"Key\": \"team\", \"Value\": \"%s\"}]");
+        deploy("CreateStack", root, template.formatted("red"), "CREATE_COMPLETE");
+        read(target + "TagResource " + arn + ", \"tags\": {\"owner\": \"outside\"}}");
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", "logs:UntagResource", "*")), template.formatted("blue"),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(stackEvents(), containsString("is not authorized to perform: logs:UntagResource"));
+        String list = target + "ListTagsForResource " + arn + "}";
+        assertThat(read(list), allOf(containsString("outside"), containsString("red")));
+        deploy("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", template.formatted("blue")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(read(list), allOf(containsString("outside"), containsString("red")));
+        deploy("UpdateStack", root, template.formatted("blue"), "UPDATE_COMPLETE");
+        assertThat(read(list), allOf(not(containsString("outside")), containsString("blue")));
+        deleteStack(root);
+    }
+
     /** What was changed outside the stack since the skipped undo is left, as in any other update. */
     @Test
     void theUpdateAfterASkippedUndoLeavesTheNamespaceItsAdministrator() {
