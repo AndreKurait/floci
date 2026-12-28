@@ -79,6 +79,23 @@ class CloudFormationS3VectorsLoggingIntegrationTest extends CloudFormationEnforc
         logged().statusCode(200).body(ENABLED + ".targetPrefix", equalTo("first/"));
     }
 
+    // Catches: an update of the tags alone putting the template's logging back, for a caller without the right to.
+    @Test
+    void anUpdateOfTheTagsLeavesTheLoggingChangedOutsideTheStack() {
+        deploy("CreateStack", root, template(logging("first/"), ""), "CREATE_COMPLETE");
+        given().port(port()).header("Authorization", auth(account, "s3vectors")).contentType("application/json")
+                .body(Map.of("vectorBucketName", "vectors-" + suffix, "vectorBucketLoggingStatus",
+                        Map.of("loggingEnabled", Map.of("targetBucket", target, "targetPrefix", "by-hand/",
+                                "targetObjectKeyFormat", Map.of("partitionedPrefix",
+                                        Map.of("partitionDateSource", "DeliveryTime"))))))
+                .when().post("/PutVectorBucketLogging").then().statusCode(200);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("s3vectors:TagResource")),
+                template(logging("first/") + TAGGED, ""), "UPDATE_COMPLETE");
+
+        logged().statusCode(200).body(ENABLED + ".targetPrefix", equalTo("by-hand/"));
+    }
+
     @Test
     void anUpdateChangingTheLoggingAsksItsCallerForTheTargetsSettings() {
         deploy("CreateStack", root, template(logging("first/"), ""), "CREATE_COMPLETE");

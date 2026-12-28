@@ -158,6 +158,62 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    @Test
+    void theLoggingOfAVectorBucketStaysWhereItsTagsArePutBack() {
+        String target = "target-" + suffix;
+        EnforcementFixtures.createVersionedBucket(cleanup, port(), auth(account, "s3"), target);
+
+        changeBeforeTheTagsArePutBack("AWS::S3Vectors::VectorBucket", """
+                "VectorBucketName": "undo-%s", "LoggingConfiguration": {"TargetBucket": "%s", "TargetPrefix": "first/",
+                 "TargetObjectKeyFormat": {"PartitionedPrefix": {"PartitionDateSource": "EventTime"}}}"""
+                .formatted(suffix, target), "s3vectors", "PutVectorBucketLogging", """
+                {"vectorBucketName": "undo-%s", "vectorBucketLoggingStatus": {"loggingEnabled": {
+                 "targetBucket": "%s", "targetPrefix": "by-hand/", "targetObjectKeyFormat":
+                 {"partitionedPrefix": {"partitionDateSource": "EventTime"}}}}}""".formatted(suffix, target));
+
+        assertThat(call("s3vectors", "GetVectorBucketLogging", "{\"vectorBucketName\": \"undo-" + suffix + "\"}"),
+                containsString("by-hand/"));
+        deleteStack(root);
+    }
+
+    @Test
+    void theTextSearchOfAVectorIndexStaysWhereItsTagsArePutBack() {
+        String bucket = "\"vectorBucketName\": \"undo-" + suffix + "\"";
+        call("s3vectors", "CreateVectorBucket", "{" + bucket + "}");
+        String index = "{" + bucket + ", \"indexName\": \"index\"";
+
+        changeBeforeTheTagsArePutBack("AWS::S3Vectors::Index", """
+                "VectorBucketName": "undo-%s", "IndexName": "index", "DataType": "float32", "Dimension": 3,
+                "DistanceMetric": "cosine",
+                "MetadataConfiguration": {"TextSearchConfigurations": [{"MetadataKey": "title"}]}""".formatted(suffix),
+                "s3vectors", "UpdateMetadataConfiguration",
+                index + ", \"add\": {\"textSearchConfigurations\": [{\"metadataKey\": \"by-hand\"}]}}");
+
+        assertThat(call("s3vectors", "GetIndex", index + "}"), containsString("by-hand"));
+        deleteStack(root);
+        call("s3vectors", "DeleteVectorBucket", "{" + bucket + "}");
+    }
+
+    /**
+     * An update of the tags alone could not be undone, and {@code change} is made by {@code operation} before that is
+     * continued by somebody without the right to it, who only puts the tags back.
+     */
+    private void changeBeforeTheTagsArePutBack(String type, String properties, String service, String operation,
+                                               String change) {
+        String untag = service + ":UntagResource";
+        deploy("CreateStack", root, resource(type, properties), "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", untag, "*")), resource(type, properties
+                + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"), untag);
+        call(service, operation, change);
+
+        continueRollback(caller(ALL, statement("Deny", service + ":" + operation, "*")), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    private String call(String service, String operation, String body) {
+        return given().header("Authorization", auth(account, service)).contentType("application/json").body(body)
+                .post("/" + operation).then().statusCode(200).extract().asString();
+    }
+
     private String stackSet(String regions) {
         return resource("AWS::CloudFormation::StackSet", """
                 "StackSetName": "set-%s", "PermissionModel": "SELF_MANAGED",
