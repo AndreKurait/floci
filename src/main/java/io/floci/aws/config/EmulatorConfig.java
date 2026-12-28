@@ -1146,6 +1146,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface AmplifyGen3ServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /** The image builds from source run in. AWS builds on Node.js 24, and publishes no copy of its own image. */
+        @WithDefault("node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f")
+        String buildImage();
     }
 
     interface AmplifyUiBuilderServiceConfig {
