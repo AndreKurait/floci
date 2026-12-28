@@ -20,7 +20,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * The check a function URL makes before it invokes its function, as the Lambda developer guide gives it for each auth
@@ -29,7 +28,7 @@ import java.util.Optional;
  * signing caller's policies and the function's decide together, both having to allow across accounts; under
  * {@code NONE} "Lambda doesn't use IAM to authenticate requests", and the function's policy alone has to allow each
  * action to anyone. A URL with neither auth type invokes nothing. With IAM enforcement off only the service a request
- * is signed for is checked, where signatures are validated ({@link #scopeRefusal}).
+ * is signed for is checked, where signatures are validated.
  *
  * <p>Everything the check reads comes from one copy of the URL taken at its start, so an update to the URL while a
  * request is checked never mixes the old auth type with the new.
@@ -41,6 +40,9 @@ public class LambdaUrlAuthorizer {
     private static final String AWS_IAM = "AWS_IAM";
     private static final String NONE = "NONE";
     static final String SIGNING_NAME = "lambda";
+
+    /** What a function URL does with a request before its function runs. */
+    enum Decision { INVOKE, SIGNED_FOR_ANOTHER_SERVICE, SIGNED_FOR_ANOTHER_REGION, FORBIDDEN }
 
     private final IamEnforcementFilter iamEnforcement;
     private final ObjectMapper objectMapper;
@@ -57,48 +59,42 @@ public class LambdaUrlAuthorizer {
     }
 
     /**
-     * Why a request to a URL of the auth type {@code AWS_IAM} is refused for what it is signed for, another service
-     * than Lambda or another Region than {@code region}, the URL's; empty when it is signed for both. It is asked
-     * wherever the request's signature or its caller is checked, of the credential both checks read. Under
-     * {@code NONE} a signature is the function's to read, whatever it names. Each message ends in a space, as AWS's.
+     * What {@code urlConfig}, the stored function URL of {@code region} the request was sent to, does with it. Under
+     * {@code AWS_IAM} the service and the Region it is signed for are checked wherever its signature or its caller is,
+     * of the credential both checks read; under {@code NONE} a signature is the function's to read, whatever it names.
+     * A failure inside Floci is thrown rather than taken for a refusal.
      */
-    Optional<String> scopeRefusal(LambdaUrlConfig urlConfig, String region, HttpHeaders headers, UriInfo uriInfo) {
-        if (!config.auth().validateSignatures() && !iamEnforcement.enforces()) {
-            return Optional.empty();
-        }
-        if (urlConfig == null || !AWS_IAM.equals(urlConfig.getAuthType())) {
-            return Optional.empty();
-        }
-        String credential = IamEnforcementFilter.signedCredential(IamEnforcementFilter.requestAuthorization(
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
-        if (SigV4CredentialScope.serviceName(credential).filter(name -> !SIGNING_NAME.equals(name)).isPresent()) {
-            return Optional.of("Credential should be scoped to correct service: '" + SIGNING_NAME + "'. ");
-        }
-        String signedRegion = regionResolver.resolveRegionFromAuthOrNull(credential);
-        return signedRegion == null || signedRegion.equals(region)
-                ? Optional.empty() : Optional.of("Credential should be scoped to a valid region. ");
-    }
-
-    /**
-     * Whether the request may invoke the function behind {@code urlConfig}, the stored function URL it was sent to. A
-     * failure inside Floci is thrown rather than taken for a refusal.
-     */
-    public boolean allows(LambdaUrlConfig urlConfig, HttpHeaders headers, UriInfo uriInfo) {
-        if (!iamEnforcement.enforces()) {
-            return true;
+    Decision decide(LambdaUrlConfig urlConfig, String region, HttpHeaders headers, UriInfo uriInfo) {
+        boolean enforced = iamEnforcement.enforces();
+        if (!enforced && !config.auth().validateSignatures()) {
+            return Decision.INVOKE;
         }
         if (urlConfig == null) {
-            return false;
+            return enforced ? Decision.FORBIDDEN : Decision.INVOKE;
         }
         JsonNode stored = objectMapper.valueToTree(urlConfig);
-        String function = JsonNodes.asText(stored.path("FunctionArn"), null);
-        String authType = JsonNodes.asText(stored.path("AuthType"), null);
-        boolean signed = AWS_IAM.equals(authType);
-        if (function == null || (!signed && !NONE.equals(authType))) {
-            return false;
-        }
+        boolean signed = AWS_IAM.equals(JsonNodes.asText(stored.path("AuthType"), null));
         String authorization = signed ? IamEnforcementFilter.requestAuthorization(
                 headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()) : null;
+        if (signed) {
+            String credential = IamEnforcementFilter.signedCredential(authorization);
+            if (SigV4CredentialScope.serviceName(credential).filter(name -> !SIGNING_NAME.equals(name)).isPresent()) {
+                return Decision.SIGNED_FOR_ANOTHER_SERVICE;
+            }
+            String signedRegion = regionResolver.resolveRegionFromAuthOrNull(credential);
+            if (signedRegion != null && !signedRegion.equals(region)) {
+                return Decision.SIGNED_FOR_ANOTHER_REGION;
+            }
+        }
+        return !enforced || allows(stored, signed, authorization) ? Decision.INVOKE : Decision.FORBIDDEN;
+    }
+
+    /** Whether IAM lets the request invoke the function behind {@code stored}, the copy of its URL. */
+    private boolean allows(JsonNode stored, boolean signed, String authorization) {
+        String function = JsonNodes.asText(stored.path("FunctionArn"), null);
+        if (function == null || (!signed && !NONE.equals(JsonNodes.asText(stored.path("AuthType"), null)))) {
+            return false;
+        }
         for (UrlInvocationAction needed : IamAuthorizedActions.functionUrlInvocation()) {
             Map<String, List<String>> conditions = conditions(needed, stored);
             if (!signed) {
