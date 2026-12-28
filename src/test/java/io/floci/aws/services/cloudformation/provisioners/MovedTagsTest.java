@@ -23,6 +23,7 @@ class MovedTagsTest {
 
     private static final String TYPE = "AWS::ECS::TaskDefinition";
     private static final String ARN = "arn:aws:ecs:us-east-1:000000000000:task-definition/web:1";
+    private static final String OTHER_ARN = "arn:aws:ecs:us-east-1:000000000000:task-definition/web:2";
     private static final JsonNode BEFORE = props("\"kept\": \"1\", \"changed\": \"old\", \"dropped\": \"x\"");
     private static final JsonNode AFTER = props("\"kept\": \"1\", \"changed\": \"new\", \"added\": \"y\"");
     private static final Map<String, String> FOUND = Map.of("kept", "1", "changed", "old", "dropped", "x", "outside",
@@ -134,7 +135,7 @@ class MovedTagsTest {
 
     /** The other one got its tags when it was made, so what the stack gave the first one says nothing about it. */
     @ParameterizedTest
-    @ValueSource(strings = {ARN, "arn:aws:ecs:us-east-1:000000000000:task-definition/web:2"})
+    @ValueSource(strings = {ARN, OTHER_ARN})
     void aTagOfAResourceMadeAnewGoesWithTheTemplate(String madeAnew) {
         StackResource first = ProvisionContexts.provisionUpdate(new Tagging(null), resource, AFTER,
                 changing(BEFORE, AFTER));
@@ -151,6 +152,25 @@ class MovedTagsTest {
         ProvisionContexts.provisionUpdate(new Tagging(null), second, last,
                 ProvisionContexts.changing(TYPE, madeAnew, other, last));
         assertEquals(Map.of("kept", "1", "added", "by hand"), held);
+    }
+
+    /** The resource before is the one again, and the record is that of its tags. */
+    @Test
+    void aRolledBackReplacementLeavesTheKeysOfTheResourceBefore() {
+        StackResource first = ProvisionContexts.provisionUpdate(new Tagging(null), resource, AFTER,
+                changing(BEFORE, AFTER));
+        Map<String, String> tags = Map.copyOf(held);
+        JsonNode other = props("\"later\": \"2\"");
+        StackResource second = ProvisionContexts.provisionUpdate(new Tagging(OTHER_ARN), first, other,
+                changing(AFTER, other));
+
+        assertTrue(ReplacementCleanup.rollback(second, (type, id, region) -> assertEquals(OTHER_ARN, id)));
+        held.clear();
+        held.putAll(tags);
+        MovedTags.move(second, ProvisionContexts.json("{}"), ProvisionContexts.standalone(ARN, null), ARN,
+                this::tagging);
+
+        assertEquals(Map.of("outside", "z", "aws:cloudformation:stack-name", "my-stack"), held);
     }
 
     /** As the provisioners do: tags are part of making a resource, and are moved where there is one. */
