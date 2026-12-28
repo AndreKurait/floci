@@ -421,16 +421,19 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         } else if (tags != null) {
             request.set("tags", tags);
         }
-        JsonNode response = codePipelineService.handle("PutWebhook", request, ctx.region(), ctx.accountId());
-        if (register) {
-            codePipelineService.handle("RegisterWebhookWithThirdParty",
-                    mapper.createObjectNode().put("webhookName", name), ctx.region(), ctx.accountId());
+        // A webhook that only gets other tags may have been changed outside the stack since.
+        if (!kept || !ctx.changesTagsAlone(r) || !webhookExists(name, ctx)) {
+            JsonNode response = codePipelineService.handle("PutWebhook", request, ctx.region(), ctx.accountId());
+            if (register) {
+                codePipelineService.handle("RegisterWebhookWithThirdParty",
+                        mapper.createObjectNode().put("webhookName", name), ctx.region(), ctx.accountId());
+            }
+            r.getAttributes().put("Url", JsonNodes.asText(response.path("webhook").path("url"), ""));
         }
         if (kept) {
             MovedTags.move(r, props, ctx, arn, this::tagCalls);
         }
         r.setPhysicalId(name);
-        r.getAttributes().put("Url", JsonNodes.asText(response.path("webhook").path("url"), ""));
         // Name is this resource's identity, so a rename leaves the webhook under the old name to the cleanup.
         ReplacementCleanup.record(r, ctx, attributesBefore, update && !kept);
     }
