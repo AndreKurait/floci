@@ -1096,6 +1096,46 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(read(named(read).replace("PHYSICAL", physicalId)), containsString("outside"));
     }
 
+    /**
+     * The rollback of an update that is refused before it reaches the resource leaves what the one before it did, also
+     * where another one was rolled back in between.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::SQS::Queue | "QueueName": "NAME" | "VisibilityTimeout": 47 | "Tags": [{"Key": "team", "Value": "red"}] | sqs:TagQueue | sqs AmazonSQS.GetQueueAttributes {"QueueUrl": "PHYSICAL", "AttributeNames": ["VisibilityTimeout"]} | 47
+            AWS::Events::EventBus | "Name": "NAME" | "Description": "kept" | "Tags": [{"Key": "team", "Value": "red"}] | events:TagResource | events AWSEvents.DescribeEventBus {"Name": "NAME"} | kept
+            AWS::Batch::JobQueue | "JobQueueName": "NAME", "Priority": 1 | "State": "DISABLED" | "Tags": {"team": "red"} | batch:TagResource | batch /v1/describejobqueues {"jobQueues": ["NAME"]} | DISABLED
+            AWS::SNS::Topic | "TopicName": "NAME" | "DisplayName": "kept" | "Tags": [{"Key": "team", "Value": "red"}] | sns:TagResource | sns Action=GetTopicAttributes&TopicArn=PHYSICAL&Version=2010-03-31 | kept
+            AWS::SQS::Queue | "QueueName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | "VisibilityTimeout": 40 | sqs:SetQueueAttributes | sqs AmazonSQS.ListQueueTags {"QueueUrl": "PHYSICAL"} | red
+            AWS::ServiceDiscovery::PublicDnsNamespace | "Name": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | "Description": "b" | servicediscovery:UpdatePublicDnsNamespace | servicediscovery Route53AutoNaming_v20170314.ListTagsForResource {"ResourceARN": "arn:aws:servicediscovery:us-east-1:ACCOUNT:namespace/PHYSICAL"} | red
+            AWS::ElastiCache::User | "UserId": "NAME", "UserName": "NAME", "Engine": "redis", "NoPasswordRequired": true | "Tags": [{"Key": "team", "Value": "red"}] | "AccessString": "on ~* +@all" | elasticache:ModifyUser | elasticache Action=ListTagsForResource&ResourceName=arn:aws:elasticache:us-east-1:ACCOUNT:user:NAME&Version=2015-02-02 | red
+            AWS::ApiGatewayV2::DomainName | "DomainName": "NAME.example.com", "DomainNameConfigurations": [{"EndpointType": "REGIONAL"}] | "Tags": {"team": "red"} | "RoutingMode": "API_MAPPING_ONLY" | apigateway:PATCH | apigateway /v2/domainnames/NAME.example.com | red
+            AWS::ApiGateway::UsagePlan | "UsagePlanName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | "Description": "b" | apigateway:PATCH | apigateway /usageplans/PHYSICAL | red
+            AWS::ApiGateway::RestApi | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | "Description": "b" | apigateway:PATCH | apigateway /restapis/PHYSICAL | red
+            AWS::Kinesis::Stream | "Name": "NAME", "ShardCount": 1 | "Tags": [{"Key": "team", "Value": "red"}] | "RetentionPeriodHours": 48 | kinesis:IncreaseStreamRetentionPeriod | kinesis Kinesis_20131202.ListTagsForStream {"StreamName": "NAME"} | red
+            """)
+    void theRollbackOfARefusedUpdateLeavesWhatTheOneBeforeItDid(String type, String properties, String done,
+                                                                String more, String refused, String read, String kept) {
+        String before = named(properties);
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        deploy("UpdateStack", root, resource(type, before + ", " + named(done)), "UPDATE_COMPLETE");
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+        String next = resource(type, before + ", " + named(done) + ", " + named(more));
+        Map<String, String> mayNotWrite = caller(ALL, statement("Deny", refused, "*"));
+
+        deploy("UpdateStack", mayNotWrite, next, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + refused));
+        assertThat(read(request), containsString(kept));
+
+        deploy("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", next), "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", mayNotWrite, next, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(request), containsString(kept));
+        deleteStack(root);
+    }
+
     /** AWS's handler takes every tag of a log group that the template does not have, once an update changes them. */
     @Test
     void aTagGivenALogGroupOutsideTheStackIsTakenOnlyByWhoMay() {

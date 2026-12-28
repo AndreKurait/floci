@@ -53,6 +53,8 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int PARTS = 6;
     private static final String TAGS = "the tags";
+    /** An update of it is not refused for a tag that only AWS gives. */
+    private static final String TAKES_ANY_TAG = "AWS::Glue::CustomEntityType";
 
     private static final Map<String, String> BLUE = Map.of("team", "blue", "gone", "after");
 
@@ -161,6 +163,81 @@ class CloudFormationUpdateBesideOutsideChangeTest {
             }
         }
         assertEquals(List.of(), found, "A rollback left what the update changed");
+    }
+
+    /**
+     * An update that is refused before it reaches the resource leaves what the one before it did. One comes after an
+     * update that is done, another after one that was rolled back. Each is refused for a tag that only AWS gives, so
+     * this looks at the first case with tags of each type.
+     */
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void theRollbackOfARefusedUpdateLeavesWhatTheOneBeforeItDid(int part) throws IOException {
+        services.storage = storage;
+        deployTheCommonStackOnce();
+        List<String> found = new ArrayList<>();
+        Set<String> types = new TreeSet<>();
+        for (Map.Entry<String, JsonNode> named : cases.properties()) {
+            JsonNode one = named.getValue();
+            String type = one.get("type").asString();
+            ObjectNode first = first(one);
+            Map<String, JsonNode> changed = changed(one, first, BLUE);
+            if (changed.keySet().stream().anyMatch(name -> requests(type, name).equals(Set.of(TAGS)))
+                    && !TAKES_ANY_TAG.equals(type) && types.add(type) && types.size() % PARTS == part) {
+                differencesAfterARefusal(new Step(one, first, changed, null, List.copyOf(changed.keySet())),
+                        ("kept" + named.getKey()).toLowerCase())
+                        .forEach(difference -> found.add(named.getKey() + " " + difference));
+            }
+        }
+        assertEquals(List.of(), found, "The rollback of a refused update changed a resource");
+    }
+
+    private Collection<String> differencesAfterARefusal(Step step, String stack) throws IOException {
+        try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(step.one)) {
+            services.cloudFormation = client;
+            String id = null;
+            try {
+                String base = template(step, stack, List.of());
+                id = CfnStackWaits.createStack(client, stack, base, "CREATE_COMPLETE").stackId();
+                CfnStackWaits.updateStack(client, stack, template(step, stack, step.others), "UPDATE_COMPLETE");
+                String refused = refused(step, stack);
+                Collection<String> found = new TreeSet<>(differencesAfterUpdate(client, stack, refused));
+                if (!step.one.path("oneWay").asBoolean(false)) {
+                    rollBack(client, stack, base);
+                    found.addAll(differencesAfterUpdate(client, stack, refused));
+                }
+                return found;
+            } catch (RuntimeException | AssertionError failure) {
+                return List.of("not deployed: " + reason(client, stack, failure));
+            } finally {
+                delete(client, id);
+            }
+        }
+    }
+
+    private Collection<String> differencesAfterUpdate(CloudFormationClient client, String stack, String refused)
+            throws IOException {
+        Map<String, String> before = services.stored(CloudFormationUpdateAuditTest.OTHER_FILES);
+        CfnStackWaits.updateStack(client, stack, refused, "UPDATE_ROLLBACK_COMPLETE");
+        return differences(before, services.stored(CloudFormationUpdateAuditTest.OTHER_FILES), stack);
+    }
+
+    /** The template after the update of the case, with a tag instead that a template may not give. */
+    private static String refused(Step step, String stack) {
+        ObjectNode wanted = step.first.deepCopy();
+        step.changed.forEach((name, value) -> {
+            if (value.isNull()) {
+                wanted.remove(name);
+            } else {
+                wanted.set(name, value);
+            }
+        });
+        String pointer = CfnHandlerRequests.tagPointer(step.type());
+        String holder = pointer.split("/")[1];
+        ObjectNode shaped = (ObjectNode) step.one.deepCopy();
+        ((ObjectNode) shaped.get("a")).set(holder, wanted.get(holder));
+        CloudFormationTagUpdateTest.tag(pointer, shaped, wanted, Map.of("aws:team", "red"));
+        return CloudFormationUpdateAuditTest.template(step.one, wanted, stack);
     }
 
     /** Whether {@code difference} is what {@code row} says that a rollback leaves. */

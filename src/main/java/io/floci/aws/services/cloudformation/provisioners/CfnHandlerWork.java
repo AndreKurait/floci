@@ -927,7 +927,7 @@ public final class CfnHandlerWork {
     /** The update is done, so nothing of it is undone any more. */
     static void done(StackResource resource) {
         resource.getAttributes().keySet().removeAll(
-                List.of(VALUES_ATTR, OWED_BEFORE_ATTR, RECORDS_ATTR, EARLIER_ATTR));
+                List.of(VALUES_ATTR, MovedTags.SNAPSHOT_ATTR, OWED_BEFORE_ATTR, RECORDS_ATTR, EARLIER_ATTR));
     }
 
     private static ArrayNode calls(StackResource resource) {

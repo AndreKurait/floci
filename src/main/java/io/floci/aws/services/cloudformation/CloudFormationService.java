@@ -7278,7 +7278,7 @@ public class CloudFormationService implements ResourceProvider {
         boolean undoneEarlier = false;
         String restored = resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
         if (CfnRollback.WROTE_NOTHING.equals(restored)) {
-            undoneEarlier = undoEarlier(stack, resource, region, deployment);
+            undoneEarlier = undoEarlier(stack, resource, previous, region, deployment);
         } else if (restored == null
                 && !rollbackNestedStack(resource, previous, region, ownerAccount(stack), continuation)
                 && !rollbackUpdate(stack, resource, region, deployment)) {
@@ -7316,12 +7316,16 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Undoes what an earlier update left of a resource that the one rolled back did not write, as where a rollback
      * skipped the resource. Only who may undo that update has it done. For anyone else the resource stays as it was,
-     * and the stack says so ({@link #withEarlierLeft}).
+     * and the stack says so ({@link #withEarlierLeft}). What undoes an update stays with some resources after it is
+     * done, so only one that {@code previous} was skipped by or still is to be undone from counts.
      *
      * @return whether an earlier update was undone, and none before that is still to be
      */
-    private boolean undoEarlier(Stack stack, StackResource resource, String region, RollbackDeployment deployment) {
-        if (!dispatcher.keepsUndo(resource)) {
+    private boolean undoEarlier(Stack stack, StackResource resource, StackResource previous, String region,
+                                RollbackDeployment deployment) {
+        boolean isLeft = SKIPPED_RESOURCE_REASON.equals(previous.getStatusReason())
+                || dispatcher.requiresUpdateRecovery(previous);
+        if (!isLeft || !dispatcher.keepsUndo(resource)) {
             return false;
         }
         String failure = null;
