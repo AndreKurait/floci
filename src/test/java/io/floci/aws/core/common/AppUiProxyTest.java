@@ -10,6 +10,7 @@ import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.http.UpgradeRejectedException;
@@ -421,24 +422,19 @@ class AppUiProxyTest {
     // it is asked for turns down one under /refused, never answers one under /silent, and echoes what any other gets,
     // with its path and Host.
     private Future<HttpServer> interfaceServer(HttpServerOptions options) {
-        return vertx.createHttpServer(options).requestHandler(request -> request.body().onSuccess(body -> {
-            interfaceSaw.set(MultiMap.caseInsensitiveMultiMap().addAll(request.headers()));
-            interfaceSawUri.set(request.uri());
-            interfaceSawBody.set(body);
-            answer.answer(request.response(), body);
-        })).connectionHandler(connection -> connection.closeHandler(closed -> interfaceConnectionClosed.complete(null))
-        ).webSocketHandshakeHandler(handshake -> {
-            if (handshake.path().startsWith("/refused")) {
-                handshake.reject(403);
-            } else if (handshake.path().startsWith("/silent")) {
-                silentHandshake.complete(null);
-            } else {
-                handshake.accept();
+        return vertx.createHttpServer(options).requestHandler(request -> {
+            if (WebSocketUpgrades.isHandshake(request)) {
+                shakeHands(request);
+                return;
             }
-        }).webSocketHandler(socket -> {
-            String host = socket.headers().get("host");
-            socket.textMessageHandler(text -> socket.writeTextMessage(text + " on " + socket.uri() + " at " + host));
-        }).listen(0, "127.0.0.1");
+            request.body().onSuccess(body -> {
+                interfaceSaw.set(MultiMap.caseInsensitiveMultiMap().addAll(request.headers()));
+                interfaceSawUri.set(request.uri());
+                interfaceSawBody.set(body);
+                answer.answer(request.response(), body);
+            });
+        }).connectionHandler(connection -> connection.closeHandler(closed -> interfaceConnectionClosed.complete(null))
+        ).listen(0, "127.0.0.1");
     }
 
     private void routeTo(int port) {
@@ -493,6 +489,21 @@ class AppUiProxyTest {
         return await(client.request(options).compose(request -> body == null ? request.send()
                 : request.send(Buffer.buffer(body)))
                 .compose(response -> response.body().map(read -> new Answered(response, read))));
+    }
+
+    // The stand-in interface's answer to a handshake: one under /refused is turned down, one under /silent never
+    // answered; any other socket echoes what it gets, with its path and Host. A server's own WebSocket handler would
+    // get none once Quarkus, which turns those off for the whole JVM, has started in it.
+    private void shakeHands(HttpServerRequest request) {
+        if (request.path().startsWith("/refused")) {
+            request.response().setStatusCode(403).end();
+        } else if (request.path().startsWith("/silent")) {
+            silentHandshake.complete(null);
+        } else {
+            String host = request.getHeader("host");
+            request.toWebSocket().onSuccess(socket -> socket.textMessageHandler(text ->
+                    socket.writeTextMessage(text + " on " + request.uri() + " at " + host)));
+        }
     }
 
     // A WebSocket's handshake to the interface's host, through Floci.

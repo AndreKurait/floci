@@ -224,6 +224,24 @@ class IamViaServiceContextTest {
     }
 
     @Test
+    void aCallAServiceMakesForTheCallerNamesTheServiceInTheCalledViaKeys() {
+        Map<String, List<String>> context = IamEnforcementFilter.withForwardedCall(
+                Map.of("aws:CalledVia", List.of("sns.amazonaws.com")), ServicePrincipals.of("athena"));
+
+        assertTrue(IamConditionContextResolver.forwardedCall(context));
+        List<String> athena = List.of("athena.amazonaws.com");
+        assertEquals(athena, context.get("aws:CalledVia"));
+        assertEquals(athena, context.get("aws:CalledViaFirst"));
+        assertEquals(athena, context.get("aws:CalledViaLast"));
+
+        Map<String, List<String>> plain = new HashMap<>();
+        IamConditionContextResolver.putForwardedCallValues(plain);
+        assertFalse(plain.containsKey("aws:CalledVia"));
+        assertFalse(plain.containsKey("aws:CalledViaFirst"));
+        assertFalse(plain.containsKey("aws:CalledViaLast"));
+    }
+
+    @Test
     void aServicesOwnPolicyCheckTakesTheConnectionKeysAndTheRequestTimeFromTheTable() {
         Map<String, String> headerKeys = Map.of("aws:UserAgent", "agent/1.0");
         Map<String, List<String>> context = IamConditionContextResolver.connectionContext(

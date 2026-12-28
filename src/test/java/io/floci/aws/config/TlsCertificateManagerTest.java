@@ -8,13 +8,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -45,6 +48,34 @@ import static org.mockito.Mockito.when;
 /** Reissue, reload, persistence, reset, failure handling and concurrency. Name rules are next door. */
 @ResourceLock(ParallelLocks.TLS_CONFIG)
 class TlsCertificateManagerTest extends TlsCertificateManagerFixture {
+
+    @Test
+    void renewalAndResetUpdateTheServedBundleWithoutChangingTheKey() throws Exception {
+        X509Certificate before = read("floci-server.crt");
+        TlsCertificateManager manager = manager();
+        manager.ensureHost(NEW_HOST);
+        assertEquals(sans(read("floci-server.crt")), bundleSans(before));
+        assertTrue(bundleSans(before).contains(NEW_HOST));
+        manager.clear();
+        assertEquals(sans(read("floci-server.crt")), bundleSans(before));
+        assertFalse(bundleSans(before).contains(NEW_HOST));
+        verify(defaultTls, times(2)).reload();
+    }
+
+    private Set<String> bundleSans(X509Certificate before) throws Exception {
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        try (InputStream input = Files.newInputStream(tlsDir.resolve(TlsCertificateBundle.FILE_NAME))) {
+            store.load(input, TlsCertificateBundle.PASSWORD.toCharArray());
+        }
+        Set<String> names = new TreeSet<>();
+        for (String alias : Collections.list(store.aliases())) {
+            X509Certificate leaf = (X509Certificate) store.getCertificate(alias);
+            leaf.verify(ca.certificate().getPublicKey());
+            assertEquals(before.getPublicKey(), leaf.getPublicKey(), "bundle reuses the existing key");
+            names.addAll(sans(leaf));
+        }
+        return names;
+    }
 
     @Test
     void newHostIsAppendedWithTheSameKeyAndReloaded() throws Exception {
@@ -353,7 +384,7 @@ class TlsCertificateManagerTest extends TlsCertificateManagerFixture {
         byte[] certBefore = servedCertificate();
         String metadataBefore = Files.readString(tlsDir.resolve("floci-server.metadata.json"));
 
-        TlsCertificateManager m = new TlsCertificateManager(config, broken, registry, events);
+        TlsCertificateManager m = new TlsCertificateManager(config, broken, registry, events, serverNames);
         m.ensureHost(NEW_HOST);
 
         assertArrayEquals(certBefore, servedCertificate());
