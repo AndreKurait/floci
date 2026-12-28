@@ -19,6 +19,10 @@ import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -91,6 +95,26 @@ class Ec2CreateImageCaptureTest {
         // otherwise produce a repository literally named "floci-ami/ami-123:latest".
         verify(commit).withRepository("floci-ami/ami-123");
         verify(commit).withTag("latest");
+    }
+
+    /** Docker pauses the container for the commit, which the instance status check would take for a failure. */
+    @Test
+    void theStatusChecksKnowOfTheCaptureWhileDockerCommits() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        CommitCmd commit = mock(CommitCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
+        when(dockerClient.commitCmd(CONTAINER_ID)).thenReturn(commit);
+        Ec2ContainerManager manager = managerWith(dockerClient);
+        List<Set<String>> known = new ArrayList<>();
+        when(commit.exec()).thenAnswer(call -> {
+            known.add(manager.statusChecks.captured(Set.of(CONTAINER_ID)));
+            return "sha256:abc123";
+        });
+
+        manager.commitInstance(instance(CONTAINER_ID), "floci-ami/ami-123:latest");
+
+        assertEquals(List.of(Set.of(CONTAINER_ID)), known);
+        manager.statusChecks.checkBegins();
+        assertEquals(Set.of(), manager.statusChecks.captured(Set.of(CONTAINER_ID)));
     }
 
     @Test

@@ -1,6 +1,8 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.IndependentServiceSettingsProfile;
@@ -16,10 +18,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** The status check of real containers: a paused one fails, and it can still be terminated, as a group does with it. */
@@ -36,6 +40,9 @@ class Ec2StatusCheckDockerNightlyIntegrationTest {
 
     @Inject
     Ec2StatusCheckPublisher publisher;
+
+    @Inject
+    Ec2ContainerManager containerManager;
 
     @Inject
     DockerClient dockerClient;
@@ -68,12 +75,41 @@ class Ec2StatusCheckDockerNightlyIntegrationTest {
             publisher.publish(later.plusSeconds(120));
             assertEquals(List.of(), impaired());
 
+            captureIsNoFailure(current(ids.getFirst()), later.plusSeconds(180));
+
             dockerClient.pauseContainerCmd(container).exec();
         } finally {
             ec2Service.terminateInstances(REGION, ids);
             await().atMost(Duration.ofSeconds(120))
                     .until(() -> ids.stream().allMatch(id -> "terminated".equals(stateOf(id))));
         }
+    }
+
+    /** The files make the capture take long enough to look at it. */
+    private void captureIsNoFailure(Instance instance, Instant when) {
+        String container = instance.getDockerContainerId();
+        String write = dockerClient.execCreateCmd(container).withAttachStdout(true)
+                .withCmd("dd", "if=/dev/urandom", "of=/large", "bs=1M", "count=2000").exec().getId();
+        try {
+            dockerClient.execStartCmd(write).exec(new ResultCallback.Adapter<Frame>()).awaitCompletion();
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+        String tag = "floci-status-check-test:" + instance.getInstanceId();
+        CompletableFuture<String> capture = CompletableFuture.supplyAsync(() -> containerManager.commitInstance(instance, tag));
+        try {
+            await().pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(60)).until(() -> paused(container));
+            publisher.publish(when);
+            assertTrue(paused(container), "the capture ended before it was looked at");
+            assertEquals(List.of(), impaired());
+        } finally {
+            capture.join();
+            dockerClient.removeImageCmd(tag).withForce(true).exec();
+        }
+    }
+
+    private boolean paused(String container) {
+        return Boolean.TRUE.equals(dockerClient.inspectContainerCmd(container).exec().getState().getPaused());
     }
 
     private List<String> impaired() {

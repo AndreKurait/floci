@@ -3541,6 +3541,7 @@ instance fails while its container is paused, for example with `docker pause`, w
   `FLOCI_SERVICES_EC2_CLOUDWATCH_METRICS_ENABLED=false` switches the metrics off, not the checks.
 - A busy instance passes, however slow it answers. So does one with a broken network, a full memory or a stopped
   service, some of which fail the check on AWS.
+- An instance passes while `CreateImage` captures it, although Docker pauses its container for that.
 - Where Docker does not answer, every instance keeps its last result, and no sample is published for that minute.
 - An Auto Scaling group [replaces](autoscaling.md#replacing-unhealthy-instances) an instance that goes on failing. A
   minute in which all of several instances fail does not count for that, so all may be paused together, for a snapshot of

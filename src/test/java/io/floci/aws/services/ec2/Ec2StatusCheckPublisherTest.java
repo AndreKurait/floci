@@ -17,11 +17,14 @@ import org.mockito.Answers;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -99,6 +102,73 @@ class Ec2StatusCheckPublisherTest {
         assertEquals(Optional.of(new Failure(minute(0), 1)), checks.failure("i-1"));
     }
 
+    /** A stopped container neither fails nor works, so it does not make the pause of all others count. */
+    @Test
+    void aMinuteInWhichAllThatRunArePausedDoesNotCount() {
+        running("i-1", "i-2", "i-3");
+        listed(Map.of("i-1", "paused", "i-2", "paused", "i-3", "exited"));
+        publisher().publish(minute(0));
+        assertEquals(Optional.of(new Failure(minute(0), 0)), checks.failure("i-1"));
+    }
+
+    @Test
+    void anInstancePassesWhileItIsCapturedHoweverLongThatTakes() {
+        running("i-1", "i-2");
+        assertEquals("image", checks.capturing("container-of-i-1", () -> {
+            for (int minute = 0; minute < 5; minute++) {
+                check(minute, "i-1");
+                assertEquals(Optional.empty(), checks.failure("i-1"));
+            }
+            return "image";
+        }));
+        assertEquals(List.of(0.0, 0.0, 0.0, 0.0, 0.0), samples("StatusCheckFailed", "i-1", 5));
+
+        check(5, "i-1");
+        assertEquals(Optional.of(new Failure(minute(5), 1)), checks.failure("i-1"));
+    }
+
+    @Test
+    void aCaptureThatBeginsAndEndsWhileDockerAnswersIsNoFailure() {
+        running("i-1", "i-2");
+        List<Container> containers = containers(Map.of("i-1", "paused", "i-2", "running"));
+        when(listing.exec()).thenAnswer(call -> checks.capturing("container-of-i-1", () -> containers));
+        publisher().publish(minute(0));
+        assertEquals(Optional.empty(), checks.failure("i-1"));
+    }
+
+    /** A commit that takes longer than Floci waits for Docker fails here, while Docker goes on with it. */
+    @Test
+    void anInstanceWhoseCaptureFailedPassesUntilDockerLetsItGoOn() {
+        running("i-1", "i-2");
+        assertThrows(IllegalStateException.class, () -> checks.capturing("container-of-i-1", () -> {
+            throw new IllegalStateException("timed out");
+        }));
+        check(0, "i-1");
+        check(1, "i-1");
+        assertEquals(Optional.empty(), checks.failure("i-1"));
+        check(2);
+        check(3, "i-1");
+        assertEquals(Optional.of(new Failure(minute(3), 1)), checks.failure("i-1"));
+    }
+
+    @Test
+    void failuresWithoutAnyCheckInBetweenAreNotInARow() {
+        running("i-1", "i-2");
+        check(0, "i-1");
+        check(1, "i-1");
+        check(60, "i-1");
+        assertEquals(Optional.of(new Failure(minute(0), 1)), checks.failure("i-1"));
+    }
+
+    @Test
+    void anInstanceThatIsStoppedLosesItsFailures() {
+        running("i-1");
+        check(0, "i-1");
+        running();
+        publisher().publish(minute(1));
+        assertEquals(Optional.empty(), checks.failure("i-1"));
+    }
+
     @Test
     void theOnlyInstanceCounts() {
         running("i-1");
@@ -137,14 +207,23 @@ class Ec2StatusCheckPublisherTest {
     /** The check of {@code minute}, which finds the containers of {@code paused} paused and all others running. */
     private void check(int minute, String... paused) {
         Set<String> ids = Set.of(paused);
-        List<Container> containers = ec2.runningInstances().stream().filter(one -> one.containerId() != null).map(one -> {
+        listed(ec2.runningInstances().stream().filter(one -> one.containerId() != null).collect(Collectors.toMap(
+                RunningInstance::instanceId, one -> ids.contains(one.instanceId()) ? "paused" : "running")));
+        publisher().publish(minute(minute));
+    }
+
+    private void listed(Map<String, String> stateByInstance) {
+        List<Container> containers = containers(stateByInstance);
+        when(listing.exec()).thenReturn(containers);
+    }
+
+    private static List<Container> containers(Map<String, String> stateByInstance) {
+        return stateByInstance.entrySet().stream().map(one -> {
             Container container = mock(Container.class);
-            when(container.getId()).thenReturn(one.containerId());
-            when(container.getState()).thenReturn(ids.contains(one.instanceId()) ? "paused" : "running");
+            when(container.getId()).thenReturn("container-of-" + one.getKey());
+            when(container.getState()).thenReturn(one.getValue());
             return container;
         }).toList();
-        when(listing.exec()).thenReturn(containers);
-        publisher().publish(minute(minute));
     }
 
     private static Instant minute(int minute) {

@@ -100,21 +100,28 @@ public class Ec2StatusCheckPublisher {
     private List<RunningInstance> check(Instant now) {
         List<RunningInstance> running = ec2.runningInstances();
         List<RunningInstance> checked = running.stream().filter(instance -> instance.containerId() != null).toList();
-        if (config.services().ec2().mock() || checked.isEmpty()) {
+        if (config.services().ec2().mock()) {
             return running;
         }
-        Set<String> paused = pausedContainers();
-        Set<String> failed = checked.stream().filter(instance -> paused.contains(instance.containerId()))
+        checks.checkBegins();
+        Map<String, Set<String>> byState = checked.isEmpty() ? Map.of() : containersByState();
+        Set<String> paused = byState.getOrDefault("paused", Set.of());
+        Set<String> captured = checks.captured(paused);
+        Set<String> failed = checked.stream()
+                .filter(instance -> paused.contains(instance.containerId()) && !captured.contains(instance.containerId()))
                 .map(RunningInstance::instanceId).collect(Collectors.toSet());
+        Set<String> working = byState.getOrDefault("running", Set.of());
+        boolean oneWorks = checked.stream()
+                .anyMatch(instance -> working.contains(instance.containerId()) && !captured.contains(instance.containerId()));
         // Whoever pauses all of them at once, for a snapshot of the machine for example, means none of the instances.
-        checks.checked(failed, failed.size() > 1 && failed.size() == checked.size(), now);
+        checks.checked(failed, failed.size() > 1 && !oneWorks, now);
         return running;
     }
 
-    private Set<String> pausedContainers() {
+    private Map<String, Set<String>> containersByState() {
         return FlociOwnership.listContainers(config, docker, Map.of(ContainerStorageHelper.SERVICE_LABEL, "ec2"))
-                .stream().filter(container -> "paused".equals(container.getState())).map(Container::getId)
-                .collect(Collectors.toSet());
+                .stream().filter(container -> container.getState() != null)
+                .collect(Collectors.groupingBy(Container::getState, Collectors.mapping(Container::getId, Collectors.toSet())));
     }
 
     private List<MetricDatum> datums(String instanceId, long timestamp) {
