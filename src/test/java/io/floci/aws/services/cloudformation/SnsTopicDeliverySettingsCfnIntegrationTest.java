@@ -34,15 +34,15 @@ class SnsTopicDeliverySettingsCfnIntegrationTest {
         assertEquals(Map.of("SignatureVersion", "1", "TracingConfig", "Active"), settings(sns, arn));
 
         stack.update(topic("", false), "UPDATE_COMPLETE");
-        assertEquals(Map.of("SignatureVersion", "1", "TracingConfig", "PassThrough"), settings(sns, arn));
+        assertEquals(Map.of(), settings(sns, arn), "as a topic that never had them");
     }
 
     @Test
-    void aRollbackRestoresTheSettingsOrTheirDefaults() {
+    void aRollbackRestoresTheSettingsOrThatThereWereNone() {
         SnsClient sns = stack.client(SnsClient.builder());
         String arn = CfnStackWaits.output(stack.create(topic("", false)), "Arn");
         stack.update(topic(SHA256_AND_ACTIVE, true), "UPDATE_ROLLBACK_COMPLETE");
-        assertEquals(Map.of("SignatureVersion", "1", "TracingConfig", "PassThrough"), settings(sns, arn));
+        assertEquals(Map.of(), settings(sns, arn));
 
         stack.update(topic(SHA256_AND_ACTIVE, false), "UPDATE_COMPLETE");
         stack.update(topic("", true), "UPDATE_ROLLBACK_COMPLETE");

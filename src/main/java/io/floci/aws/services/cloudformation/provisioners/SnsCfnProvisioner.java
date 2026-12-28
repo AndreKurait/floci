@@ -20,7 +20,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -60,9 +59,6 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final String POLICY_TAKEOVER_ATTR = "__FlociTopicPolicyTakeover";
 
-    /** Attributes with the default that a drop, or the rollback of an update that added them, writes. */
-    private static final Map<String, String> DELIVERY_DEFAULTS =
-            Map.of("SignatureVersion", "1", "TracingConfig", "PassThrough");
     private static final String TOPIC_SNAPSHOT_ATTR = CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR;
     private static final String POLICY_SNAPSHOT_ATTR = CfnRollback.SNS_TOPIC_POLICY_UPDATE_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -71,7 +67,8 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String TAG_SNAPSHOT = "topicTags";
 
     /** A topic attribute that goes back to unset, as a fresh topic has it, when the template drops its property. */
-    private static final List<String> CLEARED_WHEN_DROPPED = List.of("KmsMasterKeyId", "ArchivePolicy");
+    private static final List<String> CLEARED_WHEN_DROPPED = List.of("KmsMasterKeyId", "TracingConfig",
+            "SignatureVersion", "ArchivePolicy");
 
     /**
      * The {@code DeliveryStatusLogging} protocols and the prefix SetTopicAttributes gives each one's
@@ -231,6 +228,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (TOPIC_POLICY.equals(resource.getResourceType())) {
             return rollbackTopicPolicy(resource);
         }
+        String updated = resource.getAttributes().get(DISPLAY_UNDO + "Arn");
+        if (updated != null && updated.equals(resource.getPhysicalId()) && updatedTopic(resource).isEmpty()) {
+            return false;
+        }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, TOPIC_SNAPSHOT_ATTR);
         boolean restored = false;
         if (snapshot != null) {
@@ -293,21 +294,28 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private boolean restoreDisplayName(StackResource resource) {
+        Optional<String> topicArn = updatedTopic(resource);
+        if (topicArn.isEmpty()) {
+            return false;
+        }
         Map<String, String> saved = resource.getAttributes();
-        String arn = saved.get(DISPLAY_UNDO + "Arn");
-        if (arn == null) {
-            return false;
-        }
-        SnsService.DriftTopic current = snsService.readTopicForDrift(
-                arn, saved.get(DISPLAY_UNDO + "Region"), saved.get(DISPLAY_UNDO + "Account"));
-        if (current.absent() || !Objects.equals(resource.getPhysicalId(), arn)
-                || !Objects.equals(saved.get(DISPLAY_UNDO + "CreatedAt"), current.createdAt().toString())) {
-            return false;
-        }
-        snsService.setTopicAttributes(arn, "DisplayName", saved.get(DISPLAY_UNDO + "Value"),
+        snsService.setTopicAttributes(topicArn.get(), "DisplayName", saved.get(DISPLAY_UNDO + "Value"),
                 saved.get(DISPLAY_UNDO + "Region"));
         clearUpdate(resource);
         return true;
+    }
+
+    /** The topic a DisplayName undo was recorded for, unless it is gone or another one has its name since. */
+    private Optional<String> updatedTopic(StackResource resource) {
+        Map<String, String> saved = resource.getAttributes();
+        String arn = saved.get(DISPLAY_UNDO + "Arn");
+        if (arn == null || !Objects.equals(resource.getPhysicalId(), arn)) {
+            return Optional.empty();
+        }
+        SnsService.DriftTopic current = snsService.readTopicForDrift(
+                arn, saved.get(DISPLAY_UNDO + "Region"), saved.get(DISPLAY_UNDO + "Account"));
+        return current.absent() || !Objects.equals(saved.get(DISPLAY_UNDO + "CreatedAt"), current.createdAt().toString())
+                ? Optional.empty() : Optional.of(arn);
     }
 
     @Override
@@ -386,12 +394,6 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (maximumMessageSize != null && !maximumMessageSize.isBlank()) {
             attributes.put("MaximumMessageSize", maximumMessageSize);
-        }
-        for (String name : DELIVERY_DEFAULTS.keySet()) {
-            String value = ctx.resolveOptionalWritten(props, name);
-            if (value != null) {
-                attributes.put(name, value);
-            }
         }
         String kmsMasterKeyId = ctx.resolveOptionalWritten(props, "KmsMasterKeyId");
         if (kmsMasterKeyId != null) {
@@ -502,11 +504,6 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 FEEDBACK_ATTRIBUTES.stream().filter(name -> !attributes.containsKey(name))
                         .forEach(name -> desired.put(name, null));
             }
-            DELIVERY_DEFAULTS.forEach((name, value) -> {
-                if (dropped.contains(name) && !replaces) {
-                    desired.put(name, value);
-                }
-            });
             if (dropped.contains("DisplayName")) {
                 desired.put("DisplayName", "");
             }
@@ -519,14 +516,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                         || !ctx.priorPhysicalId().equals(topic.getTopicArn())
                         || desired.containsKey("KmsMasterKeyId")
                         || desired.keySet().stream().anyMatch(SNAPSHOT_ATTRIBUTES::contains)
-                        || changesTags
-                        || !Collections.disjoint(desired.keySet(), DELIVERY_DEFAULTS.keySet()));
+                        || changesTags);
         Map<String, String> priorAttributes = new HashMap<>();
         if (snapshotTopic) {
-            desired.keySet().forEach(name -> {
-                String live = topic.getAttributes().get(name);
-                priorAttributes.put(name, live == null ? DELIVERY_DEFAULTS.get(name) : live);
-            });
+            desired.keySet().forEach(name -> priorAttributes.put(name, topic.getAttributes().get(name)));
         }
         // Ref returns the topic ARN, which is why the physical id is the ARN and not the name.
         r.setPhysicalId(topic.getTopicArn());

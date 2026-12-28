@@ -630,36 +630,6 @@ class SnsCfnProvisionerTest {
     }
 
     @Test
-    void signatureVersionAndTracingConfigAreForwardedOnlyWhenSet() {
-        ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
-        when(sns.createTopic(anyString(), attrs.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
-
-        provision("AWS::SNS::Topic", """
-                {"TopicName": "events", "SignatureVersion": "2", "TracingConfig": "Active"}
-                """);
-        assertEquals(Map.of("SignatureVersion", "2", "TracingConfig", "Active"), attrs.getValue());
-
-        provision("AWS::SNS::Topic", """
-                {"TopicName": "events", "SignatureVersion": {"Ref": "AWS::NoValue"}}
-                """);
-        assertEquals(Map.of(), attrs.getValue());
-    }
-
-    @Test
-    void anUpdateThatDropsSignatureVersionAndTracingConfigWritesTheirDefaults() {
-        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
-
-        provisionUpdate("""
-                {"TopicName": "events", "SignatureVersion": "2", "TracingConfig": "Active"}
-                """, """
-                {"TopicName": "events"}
-                """);
-
-        verify(sns).setTopicAttributes(TOPIC_ARN, "SignatureVersion", "1", REGION);
-        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "PassThrough", REGION);
-    }
-
-    @Test
     void displayNameOverOneHundredCharactersIsRejectedBeforeAnythingIsCreated() {
         String atLimit = "x".repeat(100);
         when(sns.createTopic(anyString(), anyMap(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
@@ -771,7 +741,7 @@ class SnsCfnProvisionerTest {
     }
 
     @Test
-    void anUpdateThatDropsTracingConfigAndSignatureVersionSetsTheirDefaults() {
+    void anUpdateThatDropsTracingConfigAndSignatureVersionRemovesThem() {
         when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
 
         provisionUpdate("""
@@ -780,8 +750,8 @@ class SnsCfnProvisionerTest {
                 {"TopicName": "events"}
                 """);
 
-        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "PassThrough", REGION);
-        verify(sns).setTopicAttributes(TOPIC_ARN, "SignatureVersion", "1", REGION);
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "TracingConfig", REGION);
+        verify(sns).removeTopicAttribute(TOPIC_ARN, "SignatureVersion", REGION);
     }
 
     @Test
@@ -1062,6 +1032,7 @@ class SnsCfnProvisionerTest {
     @Test
     void theUndoOfADisplayNameLeavesATopicMadeAgainAlone() {
         Topic live = topic(TOPIC_ARN);
+        live.getAttributes().put("DisplayName", "one");
         live.setTags(Map.of("cost", "1"));
         when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
         when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
