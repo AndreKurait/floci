@@ -172,6 +172,27 @@ class CloudFormationBucketPolicyPutBackFailureTest {
         assertEquals(MOVED_POLICY, held.get("a"));
     }
 
+    // Guard, passes without the fix too: the policy of a failed update, which a skipped rollback left on the bucket, is
+    // reported when a later update that moves it off is rolled back, as the previous template's cannot be written.
+    @Test
+    void aPolicyThatASkippedRollbackLeftIsReportedAfterAMove() throws Exception {
+        String failed = text("2012-11-17");
+        deploy(template("a", MOVED_POLICY, "2013-01-01", "d"));
+        refusedInTheRollback = Set.of(MOVED_POLICY);
+        deploy(template("a", failed, "2013-02-01", "bad"));
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack().getStatus(), stack().getStatusReason());
+        cfn.continueUpdateRollback("stack", List.of("Moved"), false, REGION).get(30, TimeUnit.SECONDS);
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack().getStatus(), stack().getStatusReason());
+        assertEquals(failed, held.get("a"));
+        refusedInTheRollback = Set.of();
+
+        deploy(template("b", MOVED_POLICY, "2013-02-01", "bad"));
+
+        assertReportsOnlyTheMovedPolicy();
+        assertEquals(OTHERS_POLICY, held.get("b"));
+        assertEquals(failed, held.get("a"));
+    }
+
     // Guard: the same move tried again after a skipped rollback and completing keeps the policy it writes.
     @Test
     void aSecondAttemptOfTheMoveThatCompletesKeepsThePolicyItWrote() throws Exception {
@@ -185,8 +206,7 @@ class CloudFormationBucketPolicyPutBackFailureTest {
         assertEquals(MOVED_POLICY, held.get("b"));
     }
 
-    // Guard, passes without the fix too: a retry once the policy can be written puts it back. The stack still reports
-    // the policy, as what the secret had is not known.
+    // Catches: a retry that fails though the policy can be written now, as the bucket's former name is not known.
     @Test
     void aRetriedRollbackPutsTheOtherResourcesPolicyBackOnceItCanBeWritten() throws Exception {
         createAndFailAnUpdateThatMovesThePolicy();
@@ -194,9 +214,20 @@ class CloudFormationBucketPolicyPutBackFailureTest {
 
         cfn.continueUpdateRollback("stack", List.of(), false, REGION).get(30, TimeUnit.SECONDS);
 
+        assertMovedBack();
+    }
+
+    // Guard, passes without the fix too: the stack reports the policy where the bucket it left does not have it any
+    // more, as the previous one is to be written again and what the secret had is not known.
+    @Test
+    void aPolicyThatIsNotOnTheBucketItLeftIsReported() throws Exception {
+        deploy(template("a", MOVED_POLICY, "2013-01-01", "d"));
+        held.remove("a");
+
+        deploy(template("b", MOVED_POLICY, "2013-02-01", "bad"));
+
         assertReportsOnlyTheMovedPolicy();
         assertEquals(OTHERS_POLICY, held.get("b"));
-        assertEquals(MOVED_POLICY, held.get("a"));
     }
 
     // Catches: the policy of the failed update, which no resource has then, coming back with the continued rollback of
@@ -717,6 +748,12 @@ class CloudFormationBucketPolicyPutBackFailureTest {
 
     private static String text(String version) {
         return "{\"Version\":\"" + version + "\"}";
+    }
+
+    private void assertMovedBack() {
+        assertRolledBack(Map.of("a", MOVED_POLICY, "b", OTHERS_POLICY, "c", "{\"Version\":\"2013-01-01\"}",
+                "d", "{\"Version\":\"2014-10-17\"}"));
+        assertEquals("a", stack().getResources().get("Moved").getPhysicalId());
     }
 
     private void assertReportsOnlyTheMovedPolicy() {
