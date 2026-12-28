@@ -83,7 +83,8 @@ public final class JsonPutObject {
         Map<String, String> tags = UrlEncodedTags.parse(text(request, "Tagging"));
         String mode = text(request, "ObjectLockMode");
         String retainUntil = text(request, "ObjectLockRetainUntilDate");
-        checkObjectLockMembers(mode, retainUntil);
+        String legalHold = text(request, "ObjectLockLegalHoldStatus");
+        checkObjectLockMembers(mode, retainUntil, legalHold);
         String websiteRedirectLocation = S3Service.validatedWebsiteRedirectLocation(
                 text(request, "WebsiteRedirectLocation"));
         PutObjectOptions options = new PutObjectOptions()
@@ -91,7 +92,7 @@ public final class JsonPutObject {
                 .withContentEncoding(persistedContentEncoding(text(request, "ContentEncoding")))
                 .withObjectLockMode(mode)
                 .withRetainUntilDate(retainUntil == null ? null : retainUntilDate(retainUntil))
-                .withLegalHoldStatus(text(request, "ObjectLockLegalHoldStatus"))
+                .withLegalHoldStatus(legalHold)
                 .withContentDisposition(text(request, "ContentDisposition"))
                 .withCacheControl(text(request, "CacheControl"))
                 .withWebsiteRedirectLocation(websiteRedirectLocation)
@@ -173,8 +174,8 @@ public final class JsonPutObject {
                 "A header you provided implies functionality that is not implemented.", 501);
     }
 
-    /** A mode and a retain-until date come together, and the mode is GOVERNANCE or COMPLIANCE. */
-    private static void checkObjectLockMembers(String mode, String retainUntil) {
+    /** A mode and a retain-until date come together, the mode is GOVERNANCE or COMPLIANCE, a legal hold ON or OFF. */
+    private static void checkObjectLockMembers(String mode, String retainUntil, String legalHold) {
         if ((mode == null) != (retainUntil == null)) {
             throw new AwsException("InvalidArgument",
                     "x-amz-object-lock-retain-until-date and x-amz-object-lock-mode must both be supplied", 400,
@@ -185,6 +186,7 @@ public final class JsonPutObject {
             throw new AwsException("InvalidArgument", "Unknown wormMode directive.", 400,
                     Map.of("ArgumentName", "x-amz-object-lock-mode", "ArgumentValue", mode));
         }
+        S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
     }
 
     private static Instant retainUntilDate(String retainUntil) {

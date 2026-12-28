@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
+import io.floci.aws.services.s3.model.ObjectLockRetention;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -73,6 +74,29 @@ class S3VersioningServiceTest {
         s3Service.putBucketVersioning("versioned-bucket", "Enabled");
         s3Service.putObjectLockConfiguration("versioned-bucket", "GOVERNANCE", "Days", 1);
         assertEquals("GOVERNANCE", s3Service.getObjectLockConfiguration("versioned-bucket").mode());
+    }
+
+    /** A stack's bucket hands its default retention over without a document, so it is judged here too. */
+    @Test
+    void aDefaultRetentionThatIsNotWholeIsRefusedAndKeepsTheOneInPlace() {
+        s3Service.enableObjectLockOnCreate("versioned-bucket");
+        s3Service.putObjectLockConfiguration("versioned-bucket", "GOVERNANCE", "Days", 7);
+
+        assertEquals("InvalidArgument", refusedDefaultRetention("GOVERNANCE", "Days", 0));
+        assertEquals("InvalidArgument", refusedDefaultRetention("COMPLIANCE", "Years", -1));
+        assertEquals("InvalidRequest", refusedDefaultRetention("GOVERNANCE", null, 0));
+        assertEquals("MalformedXML", refusedDefaultRetention("governance", "Days", 1));
+        assertEquals("MalformedXML", refusedDefaultRetention(null, "Days", 1));
+        assertEquals(new ObjectLockRetention("GOVERNANCE", "Days", 7),
+                s3Service.getObjectLockConfiguration("versioned-bucket"));
+
+        s3Service.putObjectLockConfiguration("versioned-bucket", null, null, 0);
+        assertNull(s3Service.getObjectLockConfiguration("versioned-bucket"));
+    }
+
+    private String refusedDefaultRetention(String mode, String unit, int value) {
+        return assertThrows(AwsException.class,
+                () -> s3Service.putObjectLockConfiguration("versioned-bucket", mode, unit, value)).getErrorCode();
     }
 
     @Test
