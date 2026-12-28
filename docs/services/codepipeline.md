@@ -70,7 +70,7 @@ The following providers execute against local Floci services:
 | Source | S3 | Reads the configured object and publishes the output artifact |
 | Source | GitHub (ThirdParty, v1) | Downloads the configured branch archive from github.com and publishes it with the repo contents at the artifact root |
 | Build/Test | CodeBuild | Starts and monitors the configured local CodeBuild project |
-| Deploy | S3 | Writes the input artifact to the configured bucket and key, with SSE-KMS under a [`KMSEncryptionKeyARN`](https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-S3Deploy.html) |
+| Deploy | S3 | Writes the input artifact to the configured bucket and key, with the [`KMSEncryptionKeyARN`, `CannedACL` and `CacheControl`](https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-S3Deploy.html) of its configuration. `Extract` is not acted on: the artifact stays zipped |
 | Deploy | CodeDeploy | Starts and monitors a local CodeDeploy deployment |
 | Invoke | Lambda | Invokes the configured local Lambda function |
 | Invoke | CodePipeline | Starts a nested local pipeline execution |
@@ -87,7 +87,7 @@ the request each call sends:
 | Call | Permission |
 |---|---|
 | Source S3 | `s3:GetObject`, or `s3:GetObjectVersion` for a version a source revision override names |
-| Deploy S3 | `s3:PutObject`, and `kms:GenerateDataKey` on the key the object is encrypted with |
+| Deploy S3 | `s3:PutObject`, `s3:PutObjectAcl` for a `CannedACL` other than `private`, and `kms:GenerateDataKey` on the key the object is encrypted with |
 | CodeBuild | `codebuild:StartBuild` and `codebuild:BatchGetBuilds` |
 | CodeDeploy | `codedeploy:CreateDeployment` and `codedeploy:GetDeployment` |
 | Lambda, and the `LambdaInvoke` rule | `lambda:InvokeFunction` |
@@ -103,8 +103,16 @@ refused notification is logged and not sent, and an S3 source its role may not r
 say which keys CodePipeline sends when it assumes the pipeline's role; Floci sends the pipeline's ARN as
 `aws:SourceArn` and its account as `aws:SourceAccount`, as other services do.
 
+An action or a condition rule that names a `region` makes its calls there, and its role needs its permissions on the
+resources of that Region: "The AWS resources created for this action must be created in the same Region provided in the
+region field"
+([CodePipeline pipeline structure reference](https://docs.aws.amazon.com/codepipeline/latest/userguide/reference-pipeline-structure.html)). A
+source action stays in the pipeline's Region, as AWS has none in another, and so does the topic of an approval. A Region
+that is not one of the pipeline's partition fails the action with `InvalidActionDeclarationException`. Floci does not
+require the `artifactStores` AWS wants for each Region.
+
 With IAM enforcement on or off, an action whose own `roleArn` is of another account than the pipeline's role uses the
-resources of that account, in the pipeline's Region: its CodeBuild project, CodeDeploy application, Lambda function or
+resources of that account, in the action's Region: its CodeBuild project, CodeDeploy application, Lambda function or
 nested pipeline is one of that account, and a `KMSEncryptionKeyARN` that is a key ID names one of its keys. An S3 bucket
 is that account's, or else the pipeline's account's, as a role may use a bucket of another account whose policy lets it.
 AWS's example of such an action "uses the CodeDeploy resources created in AccountB", and "specifying the key ID will use

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -116,6 +117,38 @@ class CodePipelineRoleAccessTest {
         assertEquals(account, CodePipelineRoleAccess.accountOf(pipeline, declared(type, role)));
     }
 
+    /** The roles are still assumed in the pipeline's Region. */
+    @Test
+    void anActionOfAnotherRegionCallsInThatRegion() {
+        access.require(pipeline, declaredIn("us-west-2", "actionTypeId", "Invoke"), "lambda:Invoke", request);
+
+        verify(assumptions).refusal(PIPELINE_ROLE, "sts:AssumeRole", OWN_ROLE, REGION, Map.of());
+        verify(calls).requestRefusal(eq(OWN_ROLE), eq("lambda:Invoke"), any(), eq("aws"), eq("us-west-2"), eq(ACCOUNT));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "us-west-2, actionTypeId, Deploy, us-west-2",
+            "us-west-2, ruleTypeId, Rule, us-west-2",
+            "eu-west-1, actionTypeId, Deploy, eu-west-1",
+            "'', actionTypeId, Deploy, eu-west-1",
+            "us-west-2, actionTypeId, Source, eu-west-1",
+            "us-west-2, actionTypeId, Approval, eu-west-1"})
+    void anActionOrARuleNamesTheRegionOfItsCalls(String named, String type, String category, String region) {
+        assertEquals(region, CodePipelineRoleAccess.regionOf(pipeline, declaredIn(named, type, category)));
+    }
+
+    /** The roles are of the pipeline's partition, and a policy names a resource by the partition it is in. */
+    @ParameterizedTest
+    @ValueSource(strings = {"cn-north-1", "us-gov-west-1", "US-WEST-2", "nowhere"})
+    void anActionMakesNoCallOutsideThePipelinesPartition(String region) {
+        AwsException refused = assertThrows(AwsException.class, () -> access.require(pipeline,
+                declaredIn(region, "actionTypeId", "Invoke"), "lambda:Invoke", request));
+
+        assertEquals("InvalidActionDeclarationException", refused.getErrorCode());
+        verifyNoInteractions(calls);
+    }
+
     @Test
     void aRoleThatMayNotBeAssumedMakesNoCall() {
         when(assumptions.refusal(anyString(), anyString(), anyString(), anyString(), any()))
@@ -137,6 +170,11 @@ class CodePipelineRoleAccessTest {
 
         assertTrue(access.requireRead(pipeline, declared("actionTypeId"), "bucket", "key", null).isEmpty());
         verifyNoInteractions(roles, assumptions, calls);
+    }
+
+    private JsonNode declaredIn(String region, String type, String category) {
+        return mapper.readTree("{\"" + type + "\":{\"category\":\"" + category + "\"},\"roleArn\":\"" + OWN_ROLE
+                + "\",\"region\":\"" + region + "\"}");
     }
 
     private JsonNode declared(String type) {

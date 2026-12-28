@@ -24,6 +24,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -97,6 +99,34 @@ class CodePipelineRoleCallsTest {
         executions.awaitStatus(service, "calls", start("calls"), "Succeeded");
 
         verify(builds).getBuild(REGION, other, "app:1");
+    }
+
+    /** A project, a fleet and a function of the action's Region, not those by the same name in the pipeline's. */
+    @Test
+    void anActionsCallsAreMadeInTheRegionItNames() {
+        String other = "us-west-2";
+        when(builds.startBuild(other, ACCOUNT, "app", null, null, null, null, null, null, null))
+                .thenReturn(build(false));
+        when(builds.getBuild(other, ACCOUNT, "app:1")).thenReturn(build(true));
+        Deployment deployment = new Deployment();
+        deployment.setStatus("Succeeded");
+        when(deployments.createDeployment(other, "app", "fleet", null, null, "CodePipeline execution"))
+                .thenReturn("d-1");
+        when(deployments.getDeployment(other, "d-1")).thenReturn(deployment);
+        when(lambda.invoke(eq(other), eq("check"), any(byte[].class), any(InvocationType.class)))
+                .thenReturn(new InvokeResult(200, null, null, null, "1"));
+        String actions = Stream.of(action("Build", "CodeBuild", "\"ProjectName\":\"app\""),
+                        action("Deploy", "CodeDeploy", "\"ApplicationName\":\"app\",\"DeploymentGroupName\":\"fleet\""),
+                        action("Invoke", "Lambda", "\"FunctionName\":\"check\""))
+                .map(action -> mapper.readValue(action, ObjectNode.class).put("region", other).toString())
+                .collect(Collectors.joining(","));
+        createPipeline("calls", "{\"name\":\"First\",\"actions\":[" + actions + "]}");
+
+        executions.awaitStatus(service, "calls", start("calls"), "Succeeded");
+
+        verify(builds).getBuild(other, ACCOUNT, "app:1");
+        verify(deployments).getDeployment(other, "d-1");
+        verify(lambda).invoke(eq(other), eq("check"), any(byte[].class), any(InvocationType.class));
     }
 
     @Test
