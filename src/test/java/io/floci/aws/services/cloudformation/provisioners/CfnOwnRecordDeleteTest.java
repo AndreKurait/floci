@@ -162,7 +162,7 @@ class CfnOwnRecordDeleteTest {
 
         denied = null;
         failingDeletes = 0;
-        String stackId = stack().getStackId();
+        Stack stack = stack();
         if (withTheStack) {
             service.deleteStack(STACK, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
             assertEquals(Set.of(), live.keySet());
@@ -171,7 +171,7 @@ class CfnOwnRecordDeleteTest {
             assertEquals("UPDATE_COMPLETE", stack().getStatus());
             assertEquals(Set.of(rolledBack ? kind.before() : kind.after()), live.keySet());
         }
-        assertEquals(reasons, reasons(stackId));
+        assertEquals(reasons, reasons(stack));
     }
 
     private static Stream<Arguments> kinds() {
@@ -281,11 +281,12 @@ class CfnOwnRecordDeleteTest {
     }
 
     private List<String> reasons() {
-        return reasons(stack().getStackId());
+        return reasons(stack());
     }
 
-    private List<String> reasons(String stackId) {
-        return service.describeStackEvents(stackId, REGION).stream()
+    /** Of the stack itself: one that is deleted is found by its ID only for as long as the configuration says. */
+    private static List<String> reasons(Stack stack) {
+        return stack.eventsSnapshot().stream()
                 .filter(event -> "One".equals(event.getLogicalResourceId())
                         && "DELETE_FAILED".equals(event.getResourceStatus()))
                 .map(StackEvent::getResourceStatusReason).toList();
