@@ -1583,7 +1583,9 @@ applied, on create and update: `ContributorInsightsSpecification`, `DeletionProt
 `KinesisStreamSpecification`, `PointInTimeRecoverySpecification`, `TableClass`, `Tags`, the read throughput settings and
 the same settings of its `GlobalSecondaryIndexes`. Those of a replica in another Region are not applied. When an update
 drops a setting, or fails, it is handled as for a `Table`, and a failed update puts the replica Regions back too. A
-replica with `DeletionProtectionEnabled` makes the delete of the stack fail until an update turns it off.
+replica with `DeletionProtectionEnabled` makes the delete of the stack fail until an update turns it off. A
+`KinesisStreamSpecification` has DynamoDB create its service-linked role where the account has none yet, as for a
+`Table`.
 
 `ReadOnDemandThroughputSettings` and `WriteOnDemandThroughputSettings` become the table's on-demand maximums. A replica's
 read setting comes before the one of the whole table. `ReadProvisionedThroughputSettings` and

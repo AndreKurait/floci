@@ -711,8 +711,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
 
             if (kinesisManaged && !left.test(KINESIS_STREAM_SPECIFICATION)) {
-                table = reconcileKinesisDestinations(scope, r.getResourceType(), tableName, table, desiredKinesis,
-                        true);
+                table = reconcileKinesisDestinations(scope, tableName, table, desiredKinesis, true);
             }
 
             r.setPhysicalId(tableName);
@@ -1420,15 +1419,15 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * or not the table already forwards to it; a rollback restores destinations the table already had
      * and enables them as they were.
      */
-    private TableDefinition reconcileKinesisDestinations(Scope scope, String type, String tableName,
-                                                         TableDefinition table, List<KinesisDestinationSpec> desired,
+    private TableDefinition reconcileKinesisDestinations(Scope scope, String tableName, TableDefinition table,
+                                                         List<KinesisDestinationSpec> desired,
                                                          boolean fromTemplate) {
         List<KinesisDestinationSpec> active = activeKinesisDestinations(table);
         if (fromTemplate) {
             for (KinesisDestinationSpec destination : desired) {
                 requireUsableStreamArn(tableName, destination.streamArn());
                 if (!containsStream(active, destination.streamArn())) {
-                    requireKinesisStreamingRoles(scope, type, tableName, destination);
+                    requireKinesisStreamingRoles(scope, tableName, destination);
                 }
             }
         }
@@ -1447,11 +1446,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         destination.streamArn(), destination.precision());
             } else if (fromTemplate) {
                 table = enableKinesisDestination(scope, tableName, destination);
-                createKinesisStreamingRoles(type, tableName, destination);
+                createKinesisStreamingRoles(tableName, destination);
             } else {
                 table = dynamoDb.tables().enableKinesisStreamingDestination(scope, tableName,
                         destination.streamArn(), destination.precision());
-                recreateKinesisStreamingRoles(scope, type, tableName, destination);
+                recreateKinesisStreamingRoles(scope, tableName, destination);
             }
         }
         return table;
@@ -1459,39 +1458,31 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Has DynamoDB create each service-linked role of the operation the generated table records a
-     * {@code KinesisStreamSpecification} of a resource of {@code type} putting into force, where the
-     * stack's account has none yet, as that operation's request made directly has it made once it
-     * succeeds. Nothing for a type the table records no such operation for.
+     * {@code KinesisStreamSpecification} putting into force, where the stack's account has none yet, as that
+     * operation's request made directly has it made once it succeeds. The table records it of a plain table; the
+     * handlers of a global table have the same operation and {@code iam:CreateServiceLinkedRole}.
      */
-    private void createKinesisStreamingRoles(String type, String tableName, KinesisDestinationSpec destination) {
-        String operation = IamAuthorizedActions.stackPropertyAction(type, KINESIS_STREAM_SPECIFICATION);
-        if (operation != null) {
-            createdRoles.create(operation, kinesisStreamingRequest(tableName, destination));
-        }
+    private void createKinesisStreamingRoles(String tableName, KinesisDestinationSpec destination) {
+        createdRoles.create(IamAuthorizedActions.stackPropertyAction(TABLE, KINESIS_STREAM_SPECIFICATION),
+                kinesisStreamingRequest(tableName, destination));
     }
 
     /**
      * Requires {@code iam:CreateServiceLinkedRole} on each role {@link #createKinesisStreamingRoles} would have made,
-     * which the resource type's schema gives its create and update handlers, as the operation's request made directly
-     * needs it. Asked before anything of the table's destinations changes.
+     * as the operation's request made directly needs it. Asked before anything of the table's destinations changes.
      */
-    private void requireKinesisStreamingRoles(Scope scope, String type, String tableName,
-                                              KinesisDestinationSpec destination) {
-        String operation = IamAuthorizedActions.stackPropertyAction(type, KINESIS_STREAM_SPECIFICATION);
-        if (operation != null) {
-            access.requireAction(CREATE_ROLE, operation, kinesisStreamingRequest(tableName, destination),
-                    scope.region());
-        }
+    private void requireKinesisStreamingRoles(Scope scope, String tableName, KinesisDestinationSpec destination) {
+        access.requireAction(CREATE_ROLE, IamAuthorizedActions.stackPropertyAction(TABLE,
+                KINESIS_STREAM_SPECIFICATION), kinesisStreamingRequest(tableName, destination), scope.region());
     }
 
     /**
      * Has the roles of a destination a rollback turned on again made where the account no longer has them. The
      * rollback of a stack that may not have them made goes on without: the table had its destination before.
      */
-    private void recreateKinesisStreamingRoles(Scope scope, String type, String tableName,
-                                               KinesisDestinationSpec destination) {
+    private void recreateKinesisStreamingRoles(Scope scope, String tableName, KinesisDestinationSpec destination) {
         try {
-            requireKinesisStreamingRoles(scope, type, tableName, destination);
+            requireKinesisStreamingRoles(scope, tableName, destination);
         } catch (AwsException refused) {
             if (!"AccessDenied".equals(refused.getErrorCode())) {
                 throw refused;
@@ -1500,7 +1491,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     tableName, refused.getMessage());
             return;
         }
-        createKinesisStreamingRoles(type, tableName, destination);
+        createKinesisStreamingRoles(tableName, destination);
     }
 
     private static ObjectNode kinesisStreamingRequest(String tableName, KinesisDestinationSpec destination) {
@@ -1770,8 +1761,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 priorDestinations.add(new KinesisDestinationSpec(JsonNodes.asText(destination.path("streamArn")),
                         JsonNodes.asText(destination.path("precision"))));
             }
-            table = reconcileKinesisDestinations(scope, resource.getResourceType(), tableName, table,
-                    priorDestinations, false);
+            table = reconcileKinesisDestinations(scope, tableName, table, priorDestinations, false);
         }
 
         if (snapshot.has("deletionProtectionEnabled")) {

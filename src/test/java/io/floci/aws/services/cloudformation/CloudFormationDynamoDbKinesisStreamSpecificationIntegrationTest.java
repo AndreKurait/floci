@@ -11,6 +11,8 @@ import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -111,16 +113,19 @@ class CloudFormationDynamoDbKinesisStreamSpecificationIntegrationTest {
     /**
      * The stack's {@code EnableKinesisStreamingDestination} has DynamoDB create the service-linked role
      * Kinesis Data Streams for DynamoDB replicates through, where the account has none yet, as the
-     * same request made directly does. The stack and the role go whether or not the checks pass.
+     * same request made directly does, for a global table too. The stack and the role go whether or not the checks pass.
      */
-    @Test
-    void createHasDynamoDbMakeTheServiceLinkedRoleStreamingUses() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void createHasDynamoDbMakeTheServiceLinkedRoleStreamingUses(boolean global) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-ddb-kds-role-" + suffix;
+        String template = TEMPLATE.formatted("kds-role-events-" + suffix, "kds-role-table-" + suffix,
+                global ? ", \"Replicas\": [{\"Region\": \"us-east-1\"" + FORWARDED + "}]" : FORWARDED);
         DynamoDbEnforcementFixtures.removeServiceLinkedRole(baseUri, KINESIS_STREAMING_ROLE);
         try {
             cloudFormation(stack, "CreateStack",
-                    TEMPLATE.formatted("kds-role-events-" + suffix, "kds-role-table-" + suffix, FORWARDED));
+                    global ? template.replace("DynamoDB::Table", "DynamoDB::GlobalTable") : template);
             assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
 
             assertEquals(200, DynamoDbEnforcementFixtures.roleStatus(baseUri, KINESIS_STREAMING_ROLE));
