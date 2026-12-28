@@ -626,6 +626,17 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * The tags the resource may have from its stack: those on record, and those of its previous properties. The record
+     * has none where it is from before tags were recorded, and does not have those of a failed update whose rollback
+     * was skipped.
+     */
+    private Map<String, String> tagsBefore(Map<String, String> attributesBefore, ProvisionContext ctx) {
+        Map<String, String> before = new HashMap<>(recordedTags(DB_TAGS.read(attributesBefore)));
+        before.putAll(declaredTags(ctx.priorProperties(), ctx.priorEngine()));
+        return before;
+    }
+
+    /**
      * Records the tags the template declared, for the next update to compare against and for a rollback
      * to put back. A resource that never declared tags carries no record, and one the template leaves as
      * it was keeps its record and drops a stale prior one.
@@ -875,13 +886,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("DBSubnetGroupArn", group.getDbSubnetGroupArn());
         }
         recordTags(r, ctx, attributesBefore, tags,
-                existing == null ? null : retag(group.getDbSubnetGroupArn(), attributesBefore, tags));
+                existing == null ? null : retag(group.getDbSubnetGroupArn(), tagsBefore(attributesBefore, ctx), tags));
         ReplacementCleanup.record(r, ctx, attributesBefore, renamed);
     }
 
     /** Moves a kept resource's tags to the declared ones, or answers null when the template did not change them. */
-    private TagUndo retag(String arn, Map<String, String> attributesBefore, Map<String, String> declared) {
-        Map<String, String> before = recordedTags(DB_TAGS.read(attributesBefore));
+    private TagUndo retag(String arn, Map<String, String> before, Map<String, String> declared) {
         return declared.equals(before) ? null : changeStoredTags(arn, before, declared);
     }
 
@@ -1023,11 +1033,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void updateGroup(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region,
                              String arn, Map<String, String> attributesBefore) {
         Map<String, String> declared = declaredTags(props, ctx.engine());
-        String record = DB_TAGS.read(attributesBefore);
-        // A group from before its tags were recorded has those of the previous template.
-        Map<String, String> before = record != null ? recordedTags(record)
-                : ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine());
-        TagUndo undo = ctx.leavesTags(r) || declared.equals(before) ? null : changeStoredTags(arn, before, declared);
+        TagUndo undo = ctx.leavesTags(r) ? null : retag(arn, tagsBefore(attributesBefore, ctx), declared);
         try {
             updateParameters(r, props, ctx, name, region);
         } catch (RuntimeException failure) {
@@ -1153,7 +1159,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode secret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
         String masterUserSecretKmsKeyId = resolveOptional(secret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
-        Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
+        Map<String, String> tagsBefore = tagsBefore(attributesBefore, ctx);
         List<String> vpcSecurityGroups = resolveStringList(props, "VPCSecurityGroups", engine);
         DbInstance instance = sameNameExistingResource(priorPhysicalId, id,
                 name -> rdsService.getDbInstance(name, region));
@@ -2055,7 +2061,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode clusterSecret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
         String secretKmsKeyId = resolveOptional(clusterSecret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
-        Map<String, String> tagsBefore = recordedTags(DB_TAGS.read(attributesBefore));
+        Map<String, String> tagsBefore = tagsBefore(attributesBefore, ctx);
         boolean created = cluster == null;
         if (created) {
             ctx.requireCreate(r, props);
