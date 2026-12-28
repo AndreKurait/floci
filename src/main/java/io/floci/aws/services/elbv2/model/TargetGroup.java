@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -28,12 +29,15 @@ public class TargetGroup {
     private String healthCheckPath;
     private String matcher;
     private String grpcMatcher;
-    private List<String> loadBalancerArns = new ArrayList<>();
+    /** Each connection and health check reads it while listeners and rules come and go. */
+    private List<String> loadBalancerArns = new CopyOnWriteArrayList<>();
     private String targetType;
     private String ipAddressType;
+    private Integer targetControlPort;
     private String region;
     private Map<String, String> attributes = new LinkedHashMap<>();
-    private volatile List<TargetDescription> targets = new ArrayList<>();
+    /** Requests and health checks read it while other calls register and deregister targets. */
+    private volatile List<TargetDescription> targets = new CopyOnWriteArrayList<>();
 
     public TargetGroup() {}
 
@@ -86,13 +90,18 @@ public class TargetGroup {
     public void setGrpcMatcher(String grpcMatcher) { this.grpcMatcher = grpcMatcher; }
 
     public List<String> getLoadBalancerArns() { return loadBalancerArns; }
-    public void setLoadBalancerArns(List<String> loadBalancerArns) { this.loadBalancerArns = loadBalancerArns; }
+    public void setLoadBalancerArns(List<String> loadBalancerArns) {
+        this.loadBalancerArns = loadBalancerArns == null ? null : new CopyOnWriteArrayList<>(loadBalancerArns);
+    }
 
     public String getTargetType() { return targetType; }
     public void setTargetType(String targetType) { this.targetType = targetType; }
 
     public String getIpAddressType() { return ipAddressType; }
     public void setIpAddressType(String ipAddressType) { this.ipAddressType = ipAddressType; }
+
+    public Integer getTargetControlPort() { return targetControlPort; }
+    public void setTargetControlPort(Integer targetControlPort) { this.targetControlPort = targetControlPort; }
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
@@ -101,5 +110,7 @@ public class TargetGroup {
     public void setAttributes(Map<String, String> attributes) { this.attributes = attributes; }
 
     public List<TargetDescription> getTargets() { return targets; }
-    public void setTargets(List<TargetDescription> targets) { this.targets = targets; }
+    public void setTargets(List<TargetDescription> targets) {
+        this.targets = targets == null ? null : new CopyOnWriteArrayList<>(targets);
+    }
 }
