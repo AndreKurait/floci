@@ -24,8 +24,8 @@ import java.util.Optional;
 /**
  * Decides a role a service acts as assuming another role, as a service does for one of its resources: Step Functions
  * the execution role assuming a task's {@code Credentials} role, an AMP scraper the role it scrapes as assuming the
- * role it writes as. The service gives the request the keys its guide's trust policies condition, with the ARN of its
- * resource.
+ * role it writes as, Amazon Redshift each role of a chain assuming the next. The service gives the request the keys its
+ * guide's trust policies condition, with the ARN of its resource.
  */
 @ApplicationScoped
 public class RoleAssumptionAuthorizer {
@@ -35,15 +35,13 @@ public class RoleAssumptionAuthorizer {
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
     private final AssumeRolePolicyEvaluator trustEvaluator;
-    private final RoleResourceAccessAuthorizer access;
 
     @Inject
     public RoleAssumptionAuthorizer(IamService iamService, IamPolicyEvaluator evaluator,
-                                    AssumeRolePolicyEvaluator trustEvaluator, RoleResourceAccessAuthorizer access) {
+                                    AssumeRolePolicyEvaluator trustEvaluator) {
         this.iamService = iamService;
         this.evaluator = evaluator;
         this.trustEvaluator = trustEvaluator;
-        this.access = access;
     }
 
     /**
@@ -72,14 +70,14 @@ public class RoleAssumptionAuthorizer {
     /** Decides the request of {@code session}, or of the session a service makes it as when that is null. */
     private Optional<String> refusal(String callerRoleArn, CallerArns session, String action, String roleArn,
                                      String region, Map<String, List<String>> requestKeys) {
-        Optional<IamRole> callerRole = access.role(callerRoleArn);
+        Optional<IamRole> callerRole = RoleResourceAccessAuthorizer.role(callerRoleArn, iamService);
         if (callerRole.isEmpty()) {
             LOG.infov("Role {0} names no existing role, so it cannot assume {1}", callerRoleArn, roleArn);
             return Optional.of(RoleResourceAccessAuthorizer.denied(callerRoleArn, action, roleArn,
                     PolicyType.IDENTITY_BASED_POLICY.noAllow(action)));
         }
         String callerArn = callerRole.get().getArn();
-        Optional<IamRole> target = access.role(roleArn);
+        Optional<IamRole> target = RoleResourceAccessAuthorizer.role(roleArn, iamService);
         if (target.isEmpty()) {
             // STS refuses a role that does not exist as it refuses one the caller may not assume,
             // and no policy of the role took part, so the message names none.
@@ -92,7 +90,7 @@ public class RoleAssumptionAuthorizer {
         CallerContext caller = RequestScopes.callInAccount(callerId.accountId(), region,
                 () -> iamService.resolvePrincipalContext(callerArn));
         String roleAccount = AwsArnUtils.parse(targetRoleArn).accountId();
-        List<List<String>> scpLevels = access.scpLevels(callerId.accountId());
+        List<List<String>> scpLevels = iamService.effectiveScpLevels(callerId.accountId());
         Map<String, List<String>> context = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
                 IamConditionContextResolver.withGlobalContext(new LinkedHashMap<>(requestKeys),
                         targetRoleArn, region, callerId.accountId(), roleAccount),
@@ -103,7 +101,8 @@ public class RoleAssumptionAuthorizer {
         // it every service's call as a role is checked as, unless a session of its own is given. Its
         // keys are in the one request context, which the role's own policies, boundary and SCPs read
         // as the trust policy does.
-        CallerArns trustCaller = session == null ? access.serviceSession(callerRole.get()) : session;
+        CallerArns trustCaller = session != null ? session
+                : RoleResourceAccessAuthorizer.serviceSession(callerRole.get(), iamService);
         trustCaller.putPrincipalKeys(context);
         TrustDecision trust = trustEvaluator.decideAssumeRole(target.get(), trustCaller, callerId.accountId(), context);
         ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(callerId.accountId(),
@@ -125,6 +124,7 @@ public class RoleAssumptionAuthorizer {
             return Optional.empty();
         }
         return Optional.of(RoleResourceAccessAuthorizer.denied(callerArn, action, roleArn,
-                access.reason(caller, scpLevels, action, targetRoleArn, context, relationship, grant)));
+                RoleResourceAccessAuthorizer.reason(evaluator, caller, scpLevels, action, targetRoleArn, context,
+                        relationship, grant)));
     }
 }

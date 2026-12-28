@@ -15,14 +15,7 @@ import org.jboss.logging.Logger;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
-import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * The server access log records of the buckets that log, kept until they are delivered to each one's target bucket,
@@ -30,30 +23,26 @@ import java.util.concurrent.ThreadLocalRandom;
  * writes a source bucket's records as log objects of at most {@value #MAX_RECORDS_PER_OBJECT} records, partitioned by
  * event time into one day each, under the key the S3 API Reference's {@code SimplePrefix} and {@code PartitionedPrefix}
  * describe. Delivery is best-effort, as S3's is: records whose target bucket is gone, or is not the source bucket
- * owner's, are dropped, and so are those beyond {@value #MAX_PENDING_RECORDS} waiting for one bucket's next delivery.
+ * owner's, are dropped, and so are those beyond {@value LogDeliveryBuffer#MAX_PENDING_RECORDS} waiting for one bucket's
+ * next delivery.
  */
 @ApplicationScoped
 public class S3AccessLogs implements Resettable, ShutdownHook {
 
-    static final int MAX_RECORDS_PER_OBJECT = 1_000;
-    static final int MAX_PENDING_RECORDS = 100_000;
+    static final int MAX_RECORDS_PER_OBJECT = ServerAccessLogObjects.MAX_RECORDS;
 
     private static final Logger LOG = Logger.getLogger(S3AccessLogs.class);
-    private static final DateTimeFormatter KEY_TIME =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd-HH-mm-ss").withZone(ZoneOffset.UTC);
-    private static final DateTimeFormatter PARTITION_DATE =
-            DateTimeFormatter.ofPattern("yyyy/MM/dd").withZone(ZoneOffset.UTC);
 
     /** The log a record goes to: a source bucket, in its account and Region, and where its logs go. */
-    record Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target,
+    public record Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target,
                S3Service.AccessLogTarget capturedTarget) {
-        Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target) {
+        public Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target) {
             this(accountId, region, sourceBucket, target, null);
         }
     }
 
     private final S3Service s3Service;
-    private final int maxRecordsPerObject;
+    private final ServerAccessLogObjects objects;
     private final LogDeliveryBuffer<Log, S3AccessLogRecord> buffer;
 
     public S3AccessLogs(S3Service s3Service, EmulatorConfig config) {
@@ -62,13 +51,14 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
 
     @Inject
     public S3AccessLogs(S3Service s3Service, EmulatorConfig config, Clock clock) {
-        this(s3Service, config, clock, MAX_RECORDS_PER_OBJECT, MAX_PENDING_RECORDS);
+        this(s3Service, config, clock, MAX_RECORDS_PER_OBJECT,
+                LogDeliveryBuffer.MAX_PENDING_RECORDS);
     }
 
     S3AccessLogs(S3Service s3Service, EmulatorConfig config, Clock clock, int maxRecordsPerObject,
                  int maxPendingRecords) {
         this.s3Service = s3Service;
-        this.maxRecordsPerObject = maxRecordsPerObject;
+        this.objects = new ServerAccessLogObjects(s3Service, maxRecordsPerObject);
         this.buffer = new LogDeliveryBuffer<>("s3-server-access-logs",
                 config.services().s3().enabled() && config.services().s3().serverAccessLogsEnabled(),
                 config.services().s3().serverAccessLogsFlushIntervalSeconds(), clock, maxPendingRecords,
@@ -91,6 +81,12 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
     private static boolean recordFits(String line) {
         return line.getBytes(StandardCharsets.UTF_8).length + 1 <= S3AccessLogRecord.MAX_RECORD_BYTES
                 && line.chars().noneMatch(character -> character < 32 || character == 127);
+    }
+
+    /** The line a delivery writes for {@code record}, or null for one that does not fit, which is not written. */
+    private static String deliverableLine(S3AccessLogRecord record) {
+        String line = record.line();
+        return recordFits(line) ? line : null;
     }
 
     /** Delivers every record kept so far, unless a reset is under way. */
@@ -138,53 +134,6 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
                     records.size(), log.sourceBucket(), log.accountId(), log.target().bucket());
             return;
         }
-        if (log.target().keyFormat() != S3AccessLogTarget.KeyFormat.EVENT_TIME) {
-            write(log, now, records);
-            return;
-        }
-        // One object per day the requests were made, keyed at that day's midnight, as EventTime partitions.
-        Map<LocalDate, List<S3AccessLogRecord>> byDay = new TreeMap<>();
-        records.forEach(record -> byDay.computeIfAbsent(LocalDate.ofInstant(record.time(), ZoneOffset.UTC),
-                ignored -> new ArrayList<>()).add(record));
-        byDay.forEach((day, dayRecords) -> write(log, day.atStartOfDay(ZoneOffset.UTC).toInstant(), dayRecords));
-    }
-
-    private void write(Log log, Instant keyTime, List<S3AccessLogRecord> records) {
-        for (int from = 0; from < records.size(); from += maxRecordsPerObject) {
-            List<S3AccessLogRecord> batch = records.subList(from, Math.min(records.size(), from + maxRecordsPerObject));
-            StringBuilder body = new StringBuilder();
-            for (S3AccessLogRecord record : batch) {
-                String line = record.line();
-                if (recordFits(line)) {
-                    body.append(line).append('\n');
-                }
-            }
-            if (body.isEmpty()) {
-                continue;
-            }
-            try {
-                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-                if (log.capturedTarget() != null) {
-                    s3Service.deliverAccessLogBatch(log.capturedTarget(), key(log, keyTime), bytes);
-                } else {
-                    s3Service.putObject(log.target().bucket(), key(log, keyTime), bytes, "text/plain", Map.of());
-                }
-            } catch (RuntimeException e) {
-                LOG.warnv(e, "Dropped {0} server access log records of bucket {1}: target bucket {2} took none",
-                        batch.size(), log.sourceBucket(), log.target().bucket());
-            }
-        }
-    }
-
-    /** The key of a log object of {@code log} at {@code time}, in the target's key format. */
-    static String key(Log log, Instant time) {
-        S3AccessLogTarget target = log.target();
-        String unique = String.format("%016X", ThreadLocalRandom.current().nextLong());
-        String name = KEY_TIME.format(time) + "-" + unique;
-        if (target.keyFormat() == S3AccessLogTarget.KeyFormat.SIMPLE) {
-            return target.prefix() + name;
-        }
-        return target.prefix() + log.accountId() + "/" + log.region() + "/" + log.sourceBucket() + "/"
-                + PARTITION_DATE.format(time) + "/" + name;
+        objects.write(log, records, S3AccessLogRecord::time, S3AccessLogs::deliverableLine, now, key -> true);
     }
 }

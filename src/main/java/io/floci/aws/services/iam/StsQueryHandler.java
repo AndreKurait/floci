@@ -732,7 +732,7 @@ public class StsQueryHandler {
         }
         for (Map<String, List<String>> context : trustContexts) {
             if (!trustPolicyEvaluator.allows(role, caller, callerAccount, context)) {
-                return trustRefusal(callerArn, "sts:AssumeRole", roleArn);
+                return trustRefusal(callerArn, IamAuthorizedActions.actionFor("sts", "AssumeRole"), roleArn);
             }
         }
         // A session the request tags needs the trust policy's permission to carry them: "for roles
@@ -1364,7 +1364,7 @@ public class StsQueryHandler {
         if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
                 oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, requestKeys)) {
             return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
-                    "sts:AssumeRoleWithWebIdentity", roleArn));
+                    IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity"), roleArn));
         }
         if (!claims.principalTags().isEmpty() && taggingKey != null
                 && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
@@ -1590,6 +1590,13 @@ public class StsQueryHandler {
             logStsRefusal(principalArn, verified.subject(), iamAction, "role", roleArn, unmatchedRole(role));
             throw new AwsException("AccessDenied", federatedRefusal(iamAction, roleArn), 403);
         }
+        // "AssumeRoleWithSAML will not work on AWS IAM Identity Center managed roles", whatever their trust policy
+        // says: only Identity Center gives their sessions, to the users assigned the permission set.
+        if (roleName.startsWith(RoleTrustPolicies.identityCenterRolePrefix())) {
+            logStsRefusal(principalArn, verified.subject(), iamAction, "role", roleArn,
+                    "which IAM Identity Center manages");
+            throw new AwsException("AccessDenied", federatedRefusal(iamAction, roleArn), 403);
+        }
         Map<String, List<String>> assertionClaims = Map.of(
                 "aud", List.of(verified.recipient()),
                 "iss", List.of(verified.issuer()),
@@ -1626,7 +1633,8 @@ public class StsQueryHandler {
         }
         if (!samlTrustEvaluator.allows(role.getAssumeRolePolicyDocument(), principalArn, assertionClaims,
                 verified.roleSessionName(), requestKeys)) {
-            throw samlTrustRefusal(principalArn, verified.subject(), "sts:AssumeRoleWithSAML", roleArn);
+            throw samlTrustRefusal(principalArn, verified.subject(),
+                    IamAuthorizedActions.actionFor("sts", "AssumeRoleWithSAML"), roleArn);
         }
         if (!verified.principalTags().isEmpty() && taggingKey != null
                 && !samlTrustEvaluator.allowsCompanion(taggingKey.action(), role.getAssumeRolePolicyDocument(),
@@ -1709,7 +1717,7 @@ public class StsQueryHandler {
 
     private Response handleGetFederationToken(String iamAction, MultivaluedMap<String, String> params) {
         if (IamService.isTemporaryAccessKey(callerAccessKeyId())) {
-            return sessionCredentialRefusal(iamAction, IamService.FEDERATION_TOKEN_SESSION_MESSAGE);
+            return sessionCredentialRefusal(iamAction, IamService.sessionCredentialRefusal("GetFederationToken"));
         }
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {

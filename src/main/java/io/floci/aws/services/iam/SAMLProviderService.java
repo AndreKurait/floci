@@ -3,7 +3,6 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamResourceType;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import io.floci.core.storage.StorageBackend;
@@ -21,6 +20,12 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.scanInAccount;
 
 /** Minimal IAM SAML provider registry used by STS assertion verification. */
 @ApplicationScoped
@@ -78,7 +83,7 @@ public class SAMLProviderService {
                 throw new AwsException("EntityAlreadyExists",
                         "SAML provider " + arn + " already exists.", 409);
             }
-            putBack(accountId, arn, provider);
+            putInAccount(providers, accountId, arn, provider);
         }
         return provider;
     }
@@ -100,7 +105,7 @@ public class SAMLProviderService {
         if (!matcher.matches()) {
             return Map.of();
         }
-        return AccountAwareStorageBackend.readInAccount(providers, matcher.group(1), arn)
+        return readInAccount(providers, matcher.group(1), arn)
                 .map(SAMLProvider::getTags).map(Map::copyOf).orElse(Map.of());
     }
 
@@ -109,17 +114,11 @@ public class SAMLProviderService {
         if (!matcher.matches() || !matcher.group(1).equals(accountId)) {
             return Optional.empty();
         }
-        if (providers instanceof AccountAwareStorageBackend<SAMLProvider> aware) {
-            return aware.getForAccount(accountId, arn);
-        }
-        return providers.get(arn);
+        return getInAccount(providers, accountId, arn);
     }
 
     public List<SAMLProvider> list(String accountId) {
-        if (providers instanceof AccountAwareStorageBackend<SAMLProvider> aware) {
-            return aware.scanForAccount(accountId, k -> true);
-        }
-        return providers.scan(k -> true);
+        return scanInAccount(providers, accountId, k -> true);
     }
 
     public SAMLProvider getForAccount(String accountId, String arn) {
@@ -167,7 +166,7 @@ public class SAMLProviderService {
             updated.setEntityId(parsed.entityId());
             updated.setCertificate(parsed.certificateBase64());
             updated.setMetadataDocument(metadata);
-            putBack(accountId, arn, updated);
+            putInAccount(providers, accountId, arn, updated);
             return updated;
         }
     }
@@ -183,11 +182,7 @@ public class SAMLProviderService {
         // recreate of the same ARN must not remove the newly created one.
         synchronized (providerLock) {
             getForAccount(accountId, arn);
-            if (providers instanceof AccountAwareStorageBackend<SAMLProvider> aware) {
-                aware.deleteForAccount(accountId, arn);
-            } else {
-                providers.delete(arn);
-            }
+            deleteInAccount(providers, accountId, arn);
         }
     }
 
@@ -201,7 +196,7 @@ public class SAMLProviderService {
                         "Cannot exceed quota for TagsPerSAMLProvider: " + MAX_TAGS_PER_SAML_PROVIDER, 409);
             }
             provider.setTags(merged);
-            putBack(accountId, arn, provider);
+            putInAccount(providers, accountId, arn, provider);
         }
     }
 
@@ -213,20 +208,12 @@ public class SAMLProviderService {
                 tagKeys.forEach(remaining::remove);
             }
             provider.setTags(remaining);
-            putBack(accountId, arn, provider);
+            putInAccount(providers, accountId, arn, provider);
         }
     }
 
     public Map<String, String> listTags(String accountId, String arn) {
         return getForAccount(accountId, arn).getTags();
-    }
-
-    private void putBack(String accountId, String arn, SAMLProvider provider) {
-        if (providers instanceof AccountAwareStorageBackend<SAMLProvider> aware) {
-            aware.putForAccount(accountId, arn, provider);
-        } else {
-            providers.put(arn, provider);
-        }
     }
 
     /** Metadata parser shared by provider registration and the assertion verifier. */

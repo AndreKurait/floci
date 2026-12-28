@@ -8,9 +8,11 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.kinesisanalytics.model.ApplicationVersion;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
+import io.floci.aws.services.kinesisanalytics.model.LoggingOption;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
+import io.floci.aws.services.kinesisanalytics.model.VpcConfiguration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -24,6 +26,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Dispatches Kinesis Analytics V2 (Managed Service for Apache Flink) actions for the
@@ -33,22 +36,18 @@ import java.util.Map;
 @ApplicationScoped
 public class KinesisAnalyticsV2JsonHandler {
 
-    /** The id of an application's one VPC configuration. */
-    private static final String VPC_CONFIGURATION_ID = "1.1";
-
     private static final RequiredMembers REQUIRED = new RequiredMembers("kinesisanalyticsv2", "ValidationException",
             SmithyValidationErrors.Violations.QUOTED, false);
 
     private final KinesisAnalyticsV2Service service;
+    private final ApplicationConfigurations configurations;
     private final ObjectMapper objectMapper;
 
-    /** Knows the VPC of an application's subnets; set by CDI. */
     @Inject
-    Ec2Service ec2;
-
-    @Inject
-    public KinesisAnalyticsV2JsonHandler(KinesisAnalyticsV2Service service, ObjectMapper objectMapper) {
+    public KinesisAnalyticsV2JsonHandler(KinesisAnalyticsV2Service service, ApplicationConfigurations configurations,
+                                         ObjectMapper objectMapper) {
         this.service = service;
+        this.configurations = configurations;
         this.objectMapper = objectMapper;
     }
 
@@ -69,6 +68,13 @@ public class KinesisAnalyticsV2JsonHandler {
             case "DescribeApplicationSnapshot" -> handleDescribeApplicationSnapshot(request, region);
             case "ListApplicationSnapshots" -> handleListApplicationSnapshots(request, region);
             case "DeleteApplicationSnapshot" -> handleDeleteApplicationSnapshot(request, region);
+            case "ListApplicationVersions" -> handleListApplicationVersions(request, region);
+            case "DescribeApplicationVersion" -> handleDescribeApplicationVersion(request, region);
+            case "AddApplicationCloudWatchLoggingOption" -> handleAddLoggingOption(request, region);
+            case "DeleteApplicationCloudWatchLoggingOption" -> handleDeleteLoggingOption(request, region);
+            case "AddApplicationVpcConfiguration" -> handleAddVpcConfiguration(request, region);
+            case "DeleteApplicationVpcConfiguration" -> handleDeleteVpcConfiguration(request, region);
+            case "UpdateApplicationMaintenanceConfiguration" -> handleUpdateMaintenance(request, region);
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation",
                             "Operation " + action + " is not supported."))
@@ -76,7 +82,108 @@ public class KinesisAnalyticsV2JsonHandler {
         };
     }
 
+    private Response handleListApplicationVersions(JsonNode request, String region) {
+        KinesisAnalyticsRequestShapes.check("ListApplicationVersions", request);
+        PaginatedResult<ApplicationVersion> page = service.listApplicationVersions(
+                JsonNodes.asText(request.path("ApplicationName")),
+                Pagination.parseMaxResults(request, "Limit", "InvalidArgumentException"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidArgumentException"), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = response.putArray("ApplicationVersionSummaries");
+        for (ApplicationVersion version : page.items()) {
+            summaries.addObject().put("ApplicationVersionId", version.applicationVersionId())
+                    .put("ApplicationStatus", version.applicationStatus().name());
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDescribeApplicationVersion(JsonNode request, String region) {
+        KinesisAnalyticsRequestShapes.check("DescribeApplicationVersion", request);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("ApplicationVersionDetail", applicationDetailNode(service.describeApplicationVersion(
+                JsonNodes.asText(request.path("ApplicationName")),
+                JsonNodes.asLong(request.path("ApplicationVersionId"), 0L), region)));
+        return Response.ok(response).build();
+    }
+
+    private Response handleAddLoggingOption(JsonNode request, String region) {
+        KinesisAnalyticsRequestShapes.check("AddApplicationCloudWatchLoggingOption", request);
+        return loggingOptionsResponse(configurations.addLoggingOption(request, region));
+    }
+
+    private Response handleDeleteLoggingOption(JsonNode request, String region) {
+        KinesisAnalyticsRequestShapes.check("DeleteApplicationCloudWatchLoggingOption", request);
+        return loggingOptionsResponse(configurations.deleteLoggingOption(request, region));
+    }
+
+    private Response handleAddVpcConfiguration(JsonNode request, String region) {
+        KinesisAnalyticsRequestShapes.check("AddApplicationVpcConfiguration", request);
+        FlinkApplication app = configurations.addVpcConfiguration(request, region);
+        ObjectNode response = versionNode(app);
+        response.set("VpcConfigurationDescription",
+                vpcConfigurationNode(app.getVpcConfigurations().getLast(), region));
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteVpcConfiguration(JsonNode request, String region) {
+        KinesisAnalyticsRequestShapes.check("DeleteApplicationVpcConfiguration", request);
+        return Response.ok(versionNode(configurations.deleteVpcConfiguration(request, region))).build();
+    }
+
+    private Response handleUpdateMaintenance(JsonNode request, String region) {
+        KinesisAnalyticsRequestShapes.check("UpdateApplicationMaintenanceConfiguration", request);
+        String start = JsonNodes.asText(request.path("ApplicationMaintenanceConfigurationUpdate")
+                .path("ApplicationMaintenanceWindowStartTimeUpdate"));
+        FlinkApplication app = service.updateMaintenanceWindow(
+                JsonNodes.asText(request.path("ApplicationName")), start, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("ApplicationARN", app.getApplicationArn());
+        putMaintenanceWindow(response, start);
+        return Response.ok(response).build();
+    }
+
+    private Response loggingOptionsResponse(FlinkApplication app) {
+        ObjectNode response = versionNode(app);
+        putLoggingOptions(response, app);
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode versionNode(FlinkApplication app) {
+        return objectMapper.createObjectNode().put("ApplicationARN", app.getApplicationArn())
+                .put("ApplicationVersionId", app.getApplicationVersionId());
+    }
+
+    private static void putLoggingOptions(ObjectNode node, FlinkApplication app) {
+        ArrayNode options = node.putArray("CloudWatchLoggingOptionDescriptions");
+        for (LoggingOption option : app.getLoggingOptions()) {
+            options.addObject().put("CloudWatchLoggingOptionId", option.id())
+                    .put("LogStreamARN", option.logStreamArn());
+        }
+    }
+
+    private static void putMaintenanceWindow(ObjectNode node, String start) {
+        node.putObject("ApplicationMaintenanceConfigurationDescription")
+                .put("ApplicationMaintenanceWindowStartTime", start)
+                .put("ApplicationMaintenanceWindowEndTime", MaintenanceWindows.end(start));
+    }
+
+    private ObjectNode vpcConfigurationNode(VpcConfiguration configuration, String region) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("VpcConfigurationId", configuration.id());
+        String vpcId = configurations.vpcId(configuration, region);
+        if (vpcId != null) {
+            node.put("VpcId", vpcId);
+        }
+        configuration.subnetIds().forEach(node.putArray("SubnetIds")::add);
+        configuration.securityGroupIds().forEach(node.putArray("SecurityGroupIds")::add);
+        return node;
+    }
+
     private Response handleCreateApplication(JsonNode request, String region) {
+        KinesisAnalyticsRequestShapes.check("CreateApplication", request);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         String runtimeEnvironment = JsonNodes.asText(request.path("RuntimeEnvironment"), null);
         String serviceExecutionRole = JsonNodes.asText(request.path("ServiceExecutionRole"), null);
@@ -101,8 +208,9 @@ public class KinesisAnalyticsV2JsonHandler {
         FlinkApplication app = service.createApplication(applicationName, runtimeEnvironment,
                 serviceExecutionRole, applicationDescription, applicationMode,
                 codeBucket, codeKey, codeVersion, parallelism, parseTags(request.path("Tags")),
-                environmentProperties, snapshotsEnabled, vpcConfiguration(appConfig.path("VpcConfigurations")),
-                region);
+                environmentProperties, snapshotsEnabled,
+                configurations.newLoggingOptions(request.path("CloudWatchLoggingOptions"), region),
+                configurations.newVpcConfigurations(appConfig.path("VpcConfigurations"), region), region);
         return applicationDetailResponse(app);
     }
 
@@ -171,13 +279,12 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleUpdateApplication(JsonNode request, String region) {
-        REQUIRED.check("UpdateApplication", request::hasNonNull);
+        KinesisAnalyticsRequestShapes.check("UpdateApplication", request);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
-        // CurrentApplicationVersionId gates the update (optimistic concurrency); the service rejects a
-        // stale or missing value.
-        Long currentVersionId = request.hasNonNull("CurrentApplicationVersionId")
-                ? JsonNodes.asLong(request.path("CurrentApplicationVersionId"), 0L)
-                : null;
+        // CurrentApplicationVersionId or ConditionalToken gates the update (optimistic concurrency); the service
+        // rejects a stale or missing value.
+        long currentVersionId = service.requestedVersion(applicationName, region, request);
+        FlinkApplication current = service.describeApplication(applicationName, region);
         String serviceExecutionRole = JsonNodes.asText(request.path("ServiceExecutionRoleUpdate"), null);
 
         // ApplicationConfigurationUpdate.ApplicationCodeConfigurationUpdate.CodeContentUpdate
@@ -198,7 +305,10 @@ public class KinesisAnalyticsV2JsonHandler {
                 ? null : JsonNodes.asBoolean(snapshotsEnabledUpdate, false);
 
         return applicationDetailResponse(service.updateApplication(applicationName, currentVersionId,
-                serviceExecutionRole, codeBucket, codeKey, codeVersion, parallelism, snapshotsEnabled, region));
+                serviceExecutionRole, codeBucket, codeKey, codeVersion, parallelism, snapshotsEnabled,
+                configurations.updatedLoggingOptions(current, request.path("CloudWatchLoggingOptionUpdates"), region),
+                configurations.updatedVpcConfigurations(current, appCfgUpdate.path("VpcConfigurationUpdates"), region),
+                region));
     }
 
     private Response handleDeleteApplication(JsonNode request, String region) {
@@ -350,7 +460,21 @@ public class KinesisAnalyticsV2JsonHandler {
         if (app.getLastUpdateTimestamp() != null) {
             detail.put("LastUpdateTimestamp", EpochSeconds.fromInstant(app.getLastUpdateTimestamp()));
         }
-        if (app.hasCode()) {
+        if (app.getVersionCreateTimestamp() != null) {
+            detail.put("ApplicationVersionCreateTimestamp",
+                    EpochSeconds.fromInstant(app.getVersionCreateTimestamp()));
+        }
+        if (app.getApplicationVersionId() > 1) {
+            detail.put("ApplicationVersionUpdatedFrom", app.getApplicationVersionId() - 1);
+        }
+        detail.put("ConditionalToken", KinesisAnalyticsV2Service.conditionalToken(app));
+        if (!app.getLoggingOptions().isEmpty()) {
+            putLoggingOptions(detail, app);
+        }
+        Optional.ofNullable(app.getMaintenanceWindowStartTime())
+                .or(() -> MaintenanceWindows.defaultStart(AwsArnUtils.parse(app.getApplicationArn()).region()))
+                .ifPresent(start -> putMaintenanceWindow(detail, start));
+        if (app.hasCode() || !app.getVpcConfigurations().isEmpty()) {
             detail.set("ApplicationConfigurationDescription", applicationConfigurationNode(app));
         }
         return detail;
@@ -358,6 +482,14 @@ public class KinesisAnalyticsV2JsonHandler {
 
     private ObjectNode applicationConfigurationNode(FlinkApplication app) {
         ObjectNode config = objectMapper.createObjectNode();
+        if (!app.getVpcConfigurations().isEmpty()) {
+            ArrayNode descriptions = config.putArray("VpcConfigurationDescriptions");
+            String region = AwsArnUtils.parse(app.getApplicationArn()).region();
+            app.getVpcConfigurations().forEach(vpc -> descriptions.add(vpcConfigurationNode(vpc, region)));
+        }
+        if (!app.hasCode()) {
+            return config;
+        }
 
         ObjectNode codeDesc = config.putObject("ApplicationCodeConfigurationDescription");
         codeDesc.put("CodeContentType", "ZIPFILE");
@@ -389,32 +521,7 @@ public class KinesisAnalyticsV2JsonHandler {
         config.putObject("ApplicationSnapshotConfigurationDescription")
                 .put("SnapshotsEnabled", app.isSnapshotsEnabled());
 
-        if (app.getVpcConfiguration() != null) {
-            FlinkApplication.VpcConfiguration vpc = app.getVpcConfiguration();
-            ObjectNode node = config.putArray("VpcConfigurationDescriptions").addObject();
-            node.put("VpcConfigurationId", VPC_CONFIGURATION_ID);
-            if (ec2 != null) {
-                ec2.subnetMetadata(AwsArnUtils.parse(app.getApplicationArn()).region(), vpc.subnetIds()).stream()
-                        .findFirst().ifPresent(subnet -> node.put("VpcId", subnet.getVpcId()));
-            }
-            vpc.subnetIds().forEach(node.putArray("SubnetIds")::add);
-            vpc.securityGroupIds().forEach(node.putArray("SecurityGroupIds")::add);
-        }
-
         return config;
-    }
-
-    /** The first of {@code ApplicationConfiguration.VpcConfigurations}; null for none. */
-    private static FlinkApplication.VpcConfiguration vpcConfiguration(JsonNode configurations) {
-        JsonNode first = configurations.path(0);
-        return first.isObject() ? new FlinkApplication.VpcConfiguration(strings(first.path("SubnetIds")),
-                strings(first.path("SecurityGroupIds"))) : null;
-    }
-
-    private static List<String> strings(JsonNode values) {
-        List<String> strings = new ArrayList<>();
-        values.forEach(value -> strings.add(JsonNodes.asText(value, null)));
-        return strings;
     }
 
     /** {@code ApplicationConfiguration.EnvironmentProperties.PropertyGroups}: a list of

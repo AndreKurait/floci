@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -37,7 +38,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
 
@@ -193,6 +193,7 @@ public class KmsJsonHandler {
             case "DescribeKey" -> handleDescribeKey(request, region);
             case "GetKeyLastUsage" -> handleGetKeyLastUsage(request, region);
             case "ReplicateKey" -> handleReplicateKey(request, region);
+            case "UpdatePrimaryRegion" -> handleUpdatePrimaryRegion(request, region);
             case "ListKeys" -> handleListKeys(request, region);
             case "CreateGrant" -> handleCreateGrant(request, region, dryRun);
             case "ListGrants" -> handleListGrants(request, region);
@@ -213,6 +214,8 @@ public class KmsJsonHandler {
             case "GenerateMac" -> used(action, dryRun, handleGenerateMac(request, region));
             case "VerifyMac" -> used(action, dryRun, handleVerifyMac(request, region));
             case "DeriveSharedSecret" -> used(action, dryRun, handleDeriveSharedSecret(request, region));
+            case "Encapsulate" -> used(action, dryRun, handleEncapsulate(request, region));
+            case "Decapsulate" -> used(action, dryRun, handleDecapsulate(request, region));
             case "CreateAlias" -> handleCreateAlias(request, region);
             case "UpdateAlias" -> handleUpdateAlias(request, region);
             case "DeleteAlias" -> handleDeleteAlias(request, region);
@@ -328,6 +331,13 @@ public class KmsJsonHandler {
         return Response.ok(response).build();
     }
 
+    private Response handleUpdatePrimaryRegion(JsonNode request, String region) {
+        String keyId = stringMember("UpdatePrimaryRegion", "KeyId", request);
+        String primaryRegion = stringMember("UpdatePrimaryRegion", "PrimaryRegion", request);
+        service.updatePrimaryRegion(keyId, primaryRegion, region);
+        return Response.ok().build();
+    }
+
     private Response handleGetPublicKey(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
         KmsKey key = service.getPublicKey(keyId, region);
@@ -391,7 +401,8 @@ public class KmsJsonHandler {
     private static Integer limit(String operation, JsonNode request) {
         Integer limit = integer(request, "Limit");
         if (limit != null) {
-            KmsRequestShapes.requireInRange(operation, "Limit", limit);
+            KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "Limit");
+            range.require("limit", limit);
         }
         return limit;
     }
@@ -674,6 +685,36 @@ public class KmsJsonHandler {
         response.put("KeyAgreementAlgorithm", algorithm);
         response.put("KeyOrigin", result.keyOrigin());
         return Response.ok(response).build();
+    }
+
+    private Response handleEncapsulate(JsonNode request, String region) {
+        String algorithm = JsonNodes.asText(request.path("EncapsulationAlgorithm"), null);
+
+        KmsService.EncapsulatedSecret result = service.encapsulate(JsonNodes.asText(request.path("KeyId")), algorithm,
+                region);
+
+        ObjectNode response = sharedSecretResponse(result.keyArn(), algorithm, result.secret());
+        response.put("SharedSecretCiphertextBlob", Base64.getEncoder().encodeToString(result.ciphertext()));
+        return Response.ok(response).build();
+    }
+
+    private Response handleDecapsulate(JsonNode request, String region) {
+        byte[] ciphertext = requireSizedBlob(request, "SharedSecretCiphertextBlob", false,
+                KmsService.MAX_CIPHERTEXT_BYTES);
+        String algorithm = JsonNodes.asText(request.path("EncapsulationAlgorithm"), null);
+
+        KmsService.SharedSecret result = service.decapsulate(JsonNodes.asText(request.path("KeyId")), algorithm,
+                ciphertext, region);
+
+        return Response.ok(sharedSecretResponse(result.keyArn(), algorithm, result.secret())).build();
+    }
+
+    private ObjectNode sharedSecretResponse(String keyArn, String algorithm, byte[] secret) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("KeyId", keyArn);
+        response.put("SharedSecret", Base64.getEncoder().encodeToString(secret));
+        response.put("EncapsulationAlgorithm", algorithm);
+        return response;
     }
 
     /**
@@ -1016,7 +1057,7 @@ public class KmsJsonHandler {
 
     private Response handleScheduleKeyDeletion(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        int days = KmsService.pendingWindowInDays(integer(request, "PendingWindowInDays"));
+        int days = pendingWindowInDays(request);
         service.scheduleKeyDeletion(keyId, days, region);
 
         KmsKey key = service.describeKey(keyId, region);
@@ -1026,6 +1067,26 @@ public class KmsJsonHandler {
         response.put("KeyState", key.getKeyState());
         response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
+    }
+
+    /**
+     * The waiting period a ScheduleKeyDeletion asks for: an integer in the range the model gives, refused as
+     * {@code Limit} is when it is not one, of the days the API reference says KMS takes within it, and the days it
+     * says KMS reads when the request gives none.
+     */
+    private static int pendingWindowInDays(JsonNode request) {
+        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
+        Integer days = integer(request, "PendingWindowInDays");
+        if (days == null) {
+            return Math.toIntExact(window.defaultValue());
+        }
+        KmsRequestShapes.Range range = KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays");
+        range.require("pendingWindowInDays", days);
+        if (days < window.min() || window.max() < days) {
+            throw new AwsException("ValidationException",
+                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
+        }
+        return days;
     }
 
     private Response handleCancelKeyDeletion(JsonNode request, String region) {
@@ -1171,7 +1232,7 @@ public class KmsJsonHandler {
 
     private Response handleEnableKeyRotation(JsonNode request, String region) {
         Integer rotationPeriodInDays = integer(request, "RotationPeriodInDays");
-        KmsService.requireRotationPeriod(rotationPeriodInDays);
+        KmsService.requireRotationPeriodInRange(rotationPeriodInDays);
         service.enableKeyRotation(JsonNodes.asText(request.path("KeyId")), rotationPeriodInDays, region);
         return Response.ok().build();
     }
@@ -1265,13 +1326,13 @@ public class KmsJsonHandler {
                     + "' at 'keySpec' failed to satisfy constraint: Member must satisfy enum value set: [RSA_2048, "
                     + "RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, ECC_NIST_P521, ECC_SECG_P256K1, "
                     + "ECC_NIST_EDWARDS25519, SYMMETRIC_DEFAULT, HMAC_224, HMAC_256, HMAC_384, HMAC_512, SM2, "
-                    + "ML_DSA_44, ML_DSA_65, ML_DSA_87]");
+                    + "ML_DSA_44, ML_DSA_65, ML_DSA_87, ML_KEM_512, ML_KEM_768, ML_KEM_1024]");
         }
         return spec;
     }
 
-    private static final List<String> DATA_KEY_PAIR_SPECS = List.of("RSA_2048", "RSA_3072", "RSA_4096",
-            "ECC_NIST_P256", "ECC_NIST_P384", "ECC_NIST_P521", "ECC_SECG_P256K1", "SM2", "ECC_NIST_EDWARDS25519");
+    private static final List<String> DATA_KEY_PAIR_SPECS =
+            KmsRequestShapes.enumValues("GenerateDataKeyPair", "KeyPairSpec");
 
     private static String readDataKeyPairSpec(JsonNode request) {
         String spec = JsonNodes.asText(request.path("KeyPairSpec"), null);
@@ -1291,7 +1352,8 @@ public class KmsJsonHandler {
         if (!numberOfBytes.isNumber()) {
             return null;
         }
-        KmsRequestShapes.requireInRange(operation, "NumberOfBytes", JsonNodes.asInt(numberOfBytes, 0));
+        KmsRequestShapes.Range range = KmsRequestShapes.range(operation, "NumberOfBytes");
+        range.require("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0));
         return JsonNodes.asInt(numberOfBytes, 0);
     }
 
@@ -1462,6 +1524,9 @@ public class KmsJsonHandler {
             ArrayNode keyAgreementAlgorithms = response.putArray("KeyAgreementAlgorithms");
             KmsRequestShapes.enumValues("DeriveSharedSecret", "KeyAgreementAlgorithm")
                     .forEach(keyAgreementAlgorithms::add);
+        } else if (KmsKeyUsage.ENCAPSULATE_DECAPSULATE == key.getKeyUsage()) {
+            ArrayNode encapsulationAlgorithms = response.putArray("EncapsulationAlgorithms");
+            KmsRequestShapes.enumValues("Encapsulate", "EncapsulationAlgorithm").forEach(encapsulationAlgorithms::add);
         }
     }
 }

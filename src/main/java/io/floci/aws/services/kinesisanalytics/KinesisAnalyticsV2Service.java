@@ -5,23 +5,28 @@ import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.concurrent.ResetGate;
-import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
 import io.floci.aws.services.kinesisanalytics.model.ApplicationStatus;
+import io.floci.aws.services.kinesisanalytics.model.ApplicationVersion;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
+import io.floci.aws.services.kinesisanalytics.model.LoggingOption;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
+import io.floci.aws.services.kinesisanalytics.model.VpcConfiguration;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -30,9 +35,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +56,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Control plane for Managed Service for Apache Flink (Kinesis Analytics V2). Holds the
@@ -78,6 +87,9 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
     private static final long MIN_SESSION_EXPIRATION_SECONDS = 1800;
     private static final long MAX_SESSION_EXPIRATION_SECONDS = 43200;
 
+    private static final int DEFAULT_VERSIONS_PAGE = 50;
+
+    private final SignedMarkers versionMarkers = new SignedMarkers();
     private final StorageBackend<String, FlinkApplication> storage;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
@@ -187,7 +199,8 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                                               Boolean snapshotsEnabled) {
         return createApplication(applicationName, runtimeEnvironment, serviceExecutionRole,
                 applicationDescription, applicationMode, codeS3Bucket, codeS3Key, codeS3ObjectVersion,
-                parallelism, tags, environmentProperties, snapshotsEnabled, config.defaultRegion());
+                parallelism, tags, environmentProperties, snapshotsEnabled, List.of(), List.of(),
+                config.defaultRegion());
     }
 
     public FlinkApplication createApplication(String applicationName, String runtimeEnvironment,
@@ -196,24 +209,12 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                                               String codeS3ObjectVersion, int parallelism,
                                               Map<String, String> tags,
                                               Map<String, Map<String, String>> environmentProperties,
-                                              Boolean snapshotsEnabled, String region) {
-        return createApplication(applicationName, runtimeEnvironment, serviceExecutionRole,
-                applicationDescription, applicationMode, codeS3Bucket, codeS3Key, codeS3ObjectVersion,
-                parallelism, tags, environmentProperties, snapshotsEnabled, null, region);
-    }
-
-    public FlinkApplication createApplication(String applicationName, String runtimeEnvironment,
-                                              String serviceExecutionRole, String applicationDescription,
-                                              String applicationMode, String codeS3Bucket, String codeS3Key,
-                                              String codeS3ObjectVersion, int parallelism,
-                                              Map<String, String> tags,
-                                              Map<String, Map<String, String>> environmentProperties,
-                                              Boolean snapshotsEnabled,
-                                              FlinkApplication.VpcConfiguration vpcConfiguration, String region) {
+                                              Boolean snapshotsEnabled, List<LoggingOption> loggingOptions,
+                                              List<VpcConfiguration> vpcConfigurations, String region) {
         return changeCluster(applicationName, region, () -> createApplicationLocked(applicationName,
                 runtimeEnvironment, serviceExecutionRole, applicationDescription, applicationMode, codeS3Bucket,
                 codeS3Key, codeS3ObjectVersion, parallelism, tags, environmentProperties, snapshotsEnabled,
-                vpcConfiguration, region));
+                loggingOptions, vpcConfigurations, region));
     }
 
     private FlinkApplication createApplicationLocked(String applicationName, String runtimeEnvironment,
@@ -222,9 +223,8 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                                                      String codeS3ObjectVersion, int parallelism,
                                                      Map<String, String> tags,
                                                      Map<String, Map<String, String>> environmentProperties,
-                                                     Boolean snapshotsEnabled,
-                                                     FlinkApplication.VpcConfiguration vpcConfiguration,
-                                                     String region) {
+                                                     Boolean snapshotsEnabled, List<LoggingOption> loggingOptions,
+                                                     List<VpcConfiguration> vpcConfigurations, String region) {
         if (applicationName == null || applicationName.isBlank()) {
             throw new AwsException("InvalidArgumentException", "ApplicationName is required", 400);
         }
@@ -279,7 +279,9 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
         if (snapshotsEnabled != null) {
             app.setSnapshotsEnabled(snapshotsEnabled);
         }
-        app.setVpcConfiguration(vpcConfiguration);
+        app.setLoggingOptions(loggingOptions);
+        app.setVpcConfigurations(vpcConfigurations);
+        app.setVersionCreateTimestamp(app.getCreateTimestamp());
 
         putApplication(app);
         LOG.infov("Created Kinesis Analytics V2 application {0}", applicationName);
@@ -449,36 +451,31 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                                               String codeS3Key, String codeS3ObjectVersion,
                                               Integer parallelism, Boolean snapshotsEnabled) {
         return updateApplication(applicationName, currentApplicationVersionId, serviceExecutionRole,
-                codeS3Bucket, codeS3Key, codeS3ObjectVersion, parallelism, snapshotsEnabled,
+                codeS3Bucket, codeS3Key, codeS3ObjectVersion, parallelism, snapshotsEnabled, null, null,
                 config.defaultRegion());
     }
 
+    /** Null {@code loggingOptions} or {@code vpcConfigurations} keep the ones the application has. */
     public FlinkApplication updateApplication(String applicationName, Long currentApplicationVersionId,
                                               String serviceExecutionRole, String codeS3Bucket,
                                               String codeS3Key, String codeS3ObjectVersion,
-                                              Integer parallelism, Boolean snapshotsEnabled, String region) {
+                                              Integer parallelism, Boolean snapshotsEnabled,
+                                              List<LoggingOption> loggingOptions,
+                                              List<VpcConfiguration> vpcConfigurations, String region) {
         try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
-            return updateApplicationLocked(applicationName, currentApplicationVersionId, serviceExecutionRole,
-                    codeS3Bucket, codeS3Key, codeS3ObjectVersion, parallelism, snapshotsEnabled, region);
+            return updateLocked(applicationName, currentApplicationVersionId, serviceExecutionRole, codeS3Bucket,
+                    codeS3Key, codeS3ObjectVersion, parallelism, snapshotsEnabled, loggingOptions,
+                    vpcConfigurations, region);
         }
     }
 
-    private FlinkApplication updateApplicationLocked(String applicationName, Long currentApplicationVersionId,
-                                                     String serviceExecutionRole, String codeS3Bucket,
-                                                     String codeS3Key, String codeS3ObjectVersion,
-                                                     Integer parallelism, Boolean snapshotsEnabled, String region) {
+    private FlinkApplication updateLocked(String applicationName, Long currentApplicationVersionId,
+                                          String serviceExecutionRole, String codeS3Bucket, String codeS3Key,
+                                          String codeS3ObjectVersion, Integer parallelism, Boolean snapshotsEnabled,
+                                          List<LoggingOption> loggingOptions,
+                                          List<VpcConfiguration> vpcConfigurations, String region) {
         FlinkApplication app = describeApplication(applicationName, region);
-        // AWS requires CurrentApplicationVersionId and rejects a stale value with
-        // ConcurrentModificationException (optimistic concurrency on the application version).
-        if (currentApplicationVersionId == null) {
-            throw new AwsException("InvalidArgumentException",
-                    "CurrentApplicationVersionId is required", 400);
-        }
-        if (currentApplicationVersionId != app.getApplicationVersionId()) {
-            throw new AwsException("ConcurrentModificationException",
-                    "Provided CurrentApplicationVersionId " + currentApplicationVersionId
-                            + " does not match the current version " + app.getApplicationVersionId(), 400);
-        }
+        requireCurrentVersion(app, currentApplicationVersionId);
         boolean codeChanged = codeS3Bucket != null && !codeS3Bucket.isBlank()
                 && codeS3Key != null && !codeS3Key.isBlank();
         boolean redeploys = codeChanged && app.getApplicationStatus() == ApplicationStatus.RUNNING
@@ -490,7 +487,7 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                     "Adding code to a running bare-cluster application is not supported; "
                             + "stop and start " + applicationName + " instead", 400);
         }
-        UpdatedSettings previous = UpdatedSettings.of(app);
+        ApplicationVersion replaced = app.currentVersion();
         if (serviceExecutionRole != null && !serviceExecutionRole.isBlank()) {
             app.setServiceExecutionRole(serviceExecutionRole);
         }
@@ -505,6 +502,12 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
         if (snapshotsEnabled != null) {
             app.setSnapshotsEnabled(snapshotsEnabled);
         }
+        if (vpcConfigurations != null) {
+            app.setVpcConfigurations(vpcConfigurations);
+        }
+        if (loggingOptions != null) {
+            app.setLoggingOptions(loggingOptions);
+        }
 
         if (redeploys) {
             try {
@@ -514,10 +517,10 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
                 containerManager.redeployCode(app);
                 app.setApplicationStatus(ApplicationStatus.STARTING);
             } catch (AwsException e) {
-                previous.restore(app);
+                app.restore(replaced);
                 throw e;
             } catch (RuntimeException e) {
-                previous.restore(app);
+                app.restore(replaced);
                 // Same AWS-wide "InternalFailure" generic 500 as startApplication's catch above.
                 LOG.errorv(e, "Failed to redeploy code for application {0}", applicationName);
                 throw new AwsException("InternalFailure",
@@ -525,31 +528,142 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
             }
         }
 
-        app.setApplicationVersionId(app.getApplicationVersionId() + 1);
-        app.setLastUpdateTimestamp(Instant.now());
+        app.startNextVersion(replaced, Instant.now());
         putApplication(app);
+        redirectLogs(app, replaced);
         LOG.infov("Updated Kinesis Analytics V2 application {0} to version {1}",
                 applicationName, app.getApplicationVersionId());
         return app;
     }
 
-    /** What UpdateApplication changes of a stored application, for an update that fails to put back. */
-    private record UpdatedSettings(String serviceExecutionRole, String codeS3Bucket, String codeS3Key,
-                                   String codeS3ObjectVersion, int parallelism, boolean snapshotsEnabled) {
+    /** What a request changes of an application. It refuses what it cannot change before it changes anything. */
+    @FunctionalInterface
+    interface ConfigurationChange {
+        void apply(FlinkApplication app);
+    }
 
-        static UpdatedSettings of(FlinkApplication app) {
-            return new UpdatedSettings(app.getServiceExecutionRole(), app.getCodeS3Bucket(), app.getCodeS3Key(),
-                    app.getCodeS3ObjectVersion(), app.getParallelism(), app.isSnapshotsEnabled());
+    /** Applies {@code change} to the application's current version and makes the result its next one. */
+    FlinkApplication changeConfiguration(String applicationName, long currentApplicationVersionId, String region,
+                                         ConfigurationChange change) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            FlinkApplication app = describeApplication(applicationName, region);
+            requireCurrentVersion(app, currentApplicationVersionId);
+            requireChangeable(app);
+            ApplicationVersion replaced = app.currentVersion();
+            change.apply(app);
+            app.startNextVersion(replaced, Instant.now());
+            putApplication(app);
+            redirectLogs(app, replaced);
+            return app;
         }
+    }
 
-        void restore(FlinkApplication app) {
-            app.setServiceExecutionRole(serviceExecutionRole);
-            app.setCodeS3Bucket(codeS3Bucket);
-            app.setCodeS3Key(codeS3Key);
-            app.setCodeS3ObjectVersion(codeS3ObjectVersion);
-            app.setParallelism(parallelism);
-            app.setSnapshotsEnabled(snapshotsEnabled);
+    /** Sets when the application's maintenance window starts. The application keeps its version. */
+    FlinkApplication updateMaintenanceWindow(String applicationName, String startTime, String region) {
+        try (Hold ignored = hold(applicationLock(region, String.valueOf(applicationName)))) {
+            FlinkApplication app = describeApplication(applicationName, region);
+            requireChangeable(app);
+            app.setMaintenanceWindowStartTime(startTime);
+            putApplication(app);
+            return app;
         }
+    }
+
+    /**
+     * The version a request changes: the CurrentApplicationVersionId it sends, or the current version when it sends
+     * that version's ConditionalToken.
+     */
+    long requestedVersion(String applicationName, String region, JsonNode request) {
+        FlinkApplication app = describeApplication(applicationName, region);
+        if (request.hasNonNull("ConditionalToken")
+                && !conditionalToken(app).equals(JsonNodes.asText(request.path("ConditionalToken")))) {
+            throw new AwsException("ConcurrentModificationException",
+                    "The provided conditional token does not match the most recent version for the application.", 400);
+        }
+        if (request.hasNonNull("CurrentApplicationVersionId")) {
+            requireCurrentVersion(app, JsonNodes.asLong(request.path("CurrentApplicationVersionId"), 0L));
+            return app.getApplicationVersionId();
+        }
+        if (request.hasNonNull("ConditionalToken")) {
+            return app.getApplicationVersionId();
+        }
+        throw versionRequired(app);
+    }
+
+    /** The token that names the application's current version, another one for each version. */
+    static String conditionalToken(FlinkApplication app) {
+        String version = app.getApplicationArn() + "|" + app.getCreateTimestamp() + "|" + app.getApplicationVersionId();
+        return Base64.getUrlEncoder().encodeToString(Digests.sha256(version.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static void requireCurrentVersion(FlinkApplication app, Long currentApplicationVersionId) {
+        if (currentApplicationVersionId == null) {
+            throw versionRequired(app);
+        }
+        if (currentApplicationVersionId != app.getApplicationVersionId()) {
+            throw new AwsException("ConcurrentModificationException", "The provided application version ID does not "
+                    + "match the most recent version for the application.", 400);
+        }
+    }
+
+    private static AwsException versionRequired(FlinkApplication app) {
+        return new AwsException("InvalidArgumentException", "CurrentApplicationVersionId or ConditionalToken parameter "
+                + "should be provided for application with RuntimeEnvironment: " + app.getRuntimeEnvironment(), 400);
+    }
+
+    private static void requireChangeable(FlinkApplication app) {
+        ApplicationStatus status = app.getApplicationStatus();
+        if (status != ApplicationStatus.READY && status != ApplicationStatus.RUNNING) {
+            throw new AwsException("ResourceInUseException", "Application " + app.getApplicationName()
+                    + " cannot be changed while in state " + status, 400);
+        }
+    }
+
+    /** Moves the logs of a running cluster when the application's logging options are not those it had before. */
+    private void redirectLogs(FlinkApplication app, ApplicationVersion replaced) {
+        if (!replaced.loggingOptions().equals(app.getLoggingOptions())
+                && !config.services().kinesisAnalytics().mock()) {
+            containerManager.redirectLogs(app);
+        }
+    }
+
+    /** The application in the version, which can be its current one. */
+    FlinkApplication describeApplicationVersion(String applicationName, long versionId, String region) {
+        FlinkApplication app = describeApplication(applicationName, region);
+        if (versionId == app.getApplicationVersionId()) {
+            return app;
+        }
+        return app.getPreviousVersions().stream()
+                .filter(version -> version.applicationVersionId() == versionId)
+                .findFirst()
+                .map(app::inVersion)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Application version not found: "
+                        + applicationName + " version " + versionId, 400));
+    }
+
+    /** The versions of the application, oldest first. */
+    PaginatedResult<ApplicationVersion> listApplicationVersions(String applicationName, Integer limit,
+                                                                String nextToken, String region) {
+        FlinkApplication app = describeApplication(applicationName, region);
+        String scope = "versions:" + app.getApplicationArn() + ":" + app.getCreateTimestamp();
+        String cursor = null;
+        if (nextToken != null) {
+            cursor = versionMarkers.cursorOf(scope, nextToken);
+            if (cursor == null) {
+                throw new AwsException("InvalidArgumentException", "Invalid NextToken.", 400);
+            }
+        }
+        long after = cursor == null ? 0 : Long.parseLong(cursor);
+        List<ApplicationVersion> rest = Stream.concat(app.getPreviousVersions().stream(),
+                        Stream.of(app.currentVersion()))
+                .filter(version -> version.applicationVersionId() > after).toList();
+        int size = limit == null ? DEFAULT_VERSIONS_PAGE : limit;
+        if (rest.size() <= size) {
+            return new PaginatedResult<>(rest, null);
+        }
+        List<ApplicationVersion> page = rest.subList(0, size);
+        return new PaginatedResult<>(page,
+                versionMarkers.issue(scope, Long.toString(page.getLast().applicationVersionId())));
     }
 
     public void deleteApplication(String applicationName, Instant createTimestamp) {
@@ -1169,8 +1283,9 @@ public class KinesisAnalyticsV2Service implements StoredResourceArns, Resettable
 
     /**
      * The lock every writer of the application called {@code applicationName} in {@code region}, in the caller's
-     * account, takes: create, start, stop, update, delete, the snapshot writers, the tag writers, the readiness poll
-     * and the restore. One lock, so no writer runs beside another and none stores a stale copy over another's write.
+     * account, takes: create, start, stop, update, the changes of its logging options, VPC configurations and
+     * maintenance window, delete, the snapshot writers, the tag writers, the readiness poll and the restore. One lock,
+     * so no writer runs beside another and none stores a stale copy over another's write.
      */
     private ReentrantLock applicationLock(String region, String applicationName) {
         return storedApplicationLock(regionResolver.getAccountId(), applicationKey(region, applicationName));
