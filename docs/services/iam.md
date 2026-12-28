@@ -4314,6 +4314,13 @@ when the caller may not pass the role.
   `iamIdentityCenterOptions.iamRoleForIdentityCenterApplicationArn`, "The ARN of the IAM role associated
   with the IAM Identity Center application", which the OpenSearch UI policy reference has `iam:PassRole`
   "Pass the IAM role to the AWS IAM Identity Center application".
+- Elastic Beanstalk's `CreateApplication` and `UpdateApplicationResourceLifecycle` pass the `ServiceRole` of the
+  application's `ResourceLifecycleConfig`, though the Service Reference lists no `iam:PassRole` for either: the API
+  reference names the two as the calls giving that role, and the
+  [IAM User Guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) says "A user can pass a
+  role ARN as a parameter in any API operation that uses the role to assign permissions to the service. The service then
+  checks whether that user has the iam:PassRole permission." The role is passed to the service that the trust policy on
+  the developer guide's page of the default service role names, `elasticbeanstalk.amazonaws.com`.
 - S3's two operations that set the role of a bucket's metadata annotation table pass it too, though the Service
   Reference lists no `iam:PassRole` for either: the API reference says of `UpdateBucketMetadataAnnotationTableConfiguration`
   "If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the role" and of

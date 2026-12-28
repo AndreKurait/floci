@@ -21,6 +21,7 @@ import io.floci.core.storage.StorageBatch;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
@@ -45,6 +46,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount
 @ApplicationScoped
 public class ElasticBeanstalkService implements Resettable {
 
+    private static final Logger LOG = Logger.getLogger(ElasticBeanstalkService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String LOWER_ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final String DEFAULT_SOLUTION_STACK =
@@ -60,6 +62,7 @@ public class ElasticBeanstalkService implements Resettable {
     private final RegionResolver regionResolver;
     private final StorageFactory storageFactory;
     private final ElasticBeanstalkStorage storage;
+    private final LifecycleServiceRole serviceRole;
     /** How the request resources table renders a variable no member of the request fills. */
     private static final String OPEN = "*";
 
@@ -75,10 +78,11 @@ public class ElasticBeanstalkService implements Resettable {
 
     @Inject
     ElasticBeanstalkService(RegionResolver regionResolver, StorageFactory storageFactory,
-                            ElasticBeanstalkStorage storage) {
+                            ElasticBeanstalkStorage storage, LifecycleServiceRole serviceRole) {
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
         this.storage = storage;
+        this.serviceRole = serviceRole;
     }
 
     @PostConstruct
@@ -191,9 +195,8 @@ public class ElasticBeanstalkService implements Resettable {
         if (lifecycle == null) {
             return;
         }
-        String role = lifecycle.serviceRole();
-        boolean named = role != null && AwsArnUtils.isArn(role) && AwsArnShapes.isIamRole(AwsArnUtils.parse(role));
-        if (!named && (role != null || lifecycle.maxCount() != null || lifecycle.maxAge() != null)) {
+        if (!namesRole(lifecycle) && (lifecycle.serviceRole() != null || lifecycle.maxCount() != null
+                || lifecycle.maxAge() != null)) {
             throw new AwsException("InvalidParameterValue",
                     "Parameter ServiceRole is invalid. Must be a valid IAM Role ARN.", 400);
         }
@@ -201,6 +204,11 @@ public class ElasticBeanstalkService implements Resettable {
             throw new AwsException("InvalidParameterValue",
                     "MaxCount and MaxAgeInDays must be positive integers.", 400);
         }
+    }
+
+    private static boolean namesRole(ResourceLifecycle lifecycle) {
+        String role = lifecycle.serviceRole();
+        return role != null && AwsArnUtils.isArn(role) && AwsArnShapes.isIamRole(AwsArnUtils.parse(role));
     }
 
     private static boolean keepsNothing(ResourceLifecycle.Rule rule) {
@@ -272,11 +280,14 @@ public class ElasticBeanstalkService implements Resettable {
         return version;
     }
 
-    /** Deletes what the application's lifecycle settings no longer keep, now that {@code created} was added. */
+    /**
+     * Deletes what the application's lifecycle settings no longer keep, now that {@code created} was added, as their
+     * service role. Settings that name none delete nothing: earlier versions of Floci stored them unchecked.
+     */
     private void applyLifecycle(String region, BeanstalkApplication app, BeanstalkApplicationVersion created,
                                 Instant now) {
         ResourceLifecycle lifecycle = app.getResourceLifecycle();
-        if (lifecycle == null) {
+        if (lifecycle == null || !namesRole(lifecycle)) {
             return;
         }
         String name = app.getApplicationName();
@@ -285,6 +296,13 @@ public class ElasticBeanstalkService implements Resettable {
         VersionLifecyclePolicy.expired(lifecycle, older,
                 describeEnvironments(region, name, List.of(), List.of(), null, true), now)
                 .forEach((version, withSource) -> {
+                    String arn = versionArn(region, version);
+                    Optional<String> refusal = serviceRole.refusal(lifecycle.serviceRole(), "elasticbeanstalk",
+                            "DeleteApplicationVersion", arn, region);
+                    if (refusal.isPresent()) {
+                        LOG.warnv("The application version {0} stays: {1}", arn, refusal.get());
+                        return;
+                    }
                     deleteApplicationVersion(region, name, version.getVersionLabel());
                     if (withSource && version.getSourceBundleBucket() != null
                             && version.getSourceBundleKey() != null) {

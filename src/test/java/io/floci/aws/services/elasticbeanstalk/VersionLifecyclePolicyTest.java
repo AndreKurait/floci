@@ -4,6 +4,8 @@ import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
 import io.floci.aws.services.elasticbeanstalk.model.ResourceLifecycle;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -35,6 +37,14 @@ class VersionLifecyclePolicyTest {
     void aDisabledRuleOrOneWithoutALimitDeletesNothing() {
         assertEquals(Map.of(), expired(new ResourceLifecycle(ROLE, new ResourceLifecycle.Rule(false, 1, true),
                 new ResourceLifecycle.Rule(true, null, true)), List.of(), 10, 20, 30));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void aLimitBelowOneThatWasStoredUncheckedDeletesNothing(int limit) {
+        ResourceLifecycle.Rule rule = new ResourceLifecycle.Rule(true, limit, true);
+        assertEquals(Map.of(), expired(new ResourceLifecycle(ROLE, rule, null), List.of(), 10, 20, 30));
+        assertEquals(Map.of(), expired(new ResourceLifecycle(ROLE, null, rule), List.of(), 10, 20, 30));
     }
 
     @Test

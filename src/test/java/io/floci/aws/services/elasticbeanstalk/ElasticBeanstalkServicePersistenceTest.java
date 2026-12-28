@@ -13,6 +13,7 @@ import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
@@ -143,6 +144,23 @@ class ElasticBeanstalkServicePersistenceTest {
 
         assertEquals(List.of("v1", "v2", "v3"), reloaded.describeApplicationVersions(REGION, "shop", null).stream()
                 .map(BeanstalkApplicationVersion::getVersionLabel).toList());
+    }
+
+    /** Settings of an earlier version, which took any: they kept every version then, and do so still. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "null", value = {"null, 1, 3", "shop-role, 1, 3", "arn:aws:iam::000000000000:user/eb, 1, 3",
+            "arn:aws:iam::000000000000:role/eb, 0, 3", "arn:aws:iam::000000000000:role/eb, -1, 3",
+            "arn:aws:iam::000000000000:role/eb, 1, 2"})
+    void lifecycleSettingsStoredUncheckedDeleteNoVersionUnlessTheyCouldBeSetNow(String role, int maxCount, int kept) {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        BeanstalkApplication app = serviceWithStorage(storage).createApplication(REGION, "shop", null, Map.of());
+        app.setResourceLifecycle(new ResourceLifecycle(role, new ResourceLifecycle.Rule(true, maxCount, true), null));
+
+        ElasticBeanstalkService reloaded = serviceWithStorage(storage);
+        for (String label : List.of("v1", "v2", "v3")) {
+            reloaded.createApplicationVersion(REGION, "shop", label, null, false, null, null, Map.of());
+        }
+        assertEquals(kept, reloaded.describeApplicationVersions(REGION, "shop", null).size());
     }
 
     @Test
@@ -288,7 +306,8 @@ class ElasticBeanstalkServicePersistenceTest {
 
     static ElasticBeanstalkService serviceWithStorage(StorageFactory storage) {
         ElasticBeanstalkService service = new ElasticBeanstalkService(
-                new RegionResolver("us-east-1", "000000000000"), storage, mock(ElasticBeanstalkStorage.class));
+                new RegionResolver("us-east-1", "000000000000"), storage, mock(ElasticBeanstalkStorage.class),
+                mock(LifecycleServiceRole.class));
         service.initializeStorage();
         return service;
     }

@@ -1,10 +1,7 @@
 package io.floci.aws.services.elasticbeanstalk;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -20,16 +17,13 @@ class ElasticBeanstalkStorage {
     private static final Logger LOG = Logger.getLogger(ElasticBeanstalkStorage.class);
 
     private final S3Service s3Service;
-    private final RoleResourceAccessAuthorizer roleAccess;
-    private final EmulatorConfig config;
+    private final LifecycleServiceRole serviceRole;
     private final RegionResolver regionResolver;
 
     @Inject
-    ElasticBeanstalkStorage(S3Service s3Service, RoleResourceAccessAuthorizer roleAccess, EmulatorConfig config,
-                            RegionResolver regionResolver) {
+    ElasticBeanstalkStorage(S3Service s3Service, LifecycleServiceRole serviceRole, RegionResolver regionResolver) {
         this.s3Service = s3Service;
-        this.roleAccess = roleAccess;
-        this.config = config;
+        this.serviceRole = serviceRole;
         this.regionResolver = regionResolver;
     }
 
@@ -52,7 +46,9 @@ class ElasticBeanstalkStorage {
                 LOG.warnv("The source bundle {0}/{1} is in no bucket", bucket, key);
                 return;
             }
-            Optional<String> refusal = refusal(roleArn, bucket, key);
+            Optional<String> refusal = serviceRole.refusal(roleArn, "s3", "DeleteObject",
+                    S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
+                    s3Service.findBucketRegion(bucket).orElseGet(regionResolver::getRegion));
             if (refusal.isPresent()) {
                 LOG.warnv("The source bundle {0}/{1} stays: {2}", bucket, key, refusal.get());
                 return;
@@ -61,15 +57,6 @@ class ElasticBeanstalkStorage {
         } catch (AwsException e) {
             LOG.warnv(e, "Could not delete the source bundle {0}/{1}", bucket, key);
         }
-    }
-
-    private Optional<String> refusal(String roleArn, String bucket, String key) {
-        if (!config.services().iam().enforcementEnabled()) {
-            return Optional.empty();
-        }
-        return roleAccess.resourceRefusal(roleArn, IamAuthorizedActions.actionFor("s3", "DeleteObject"),
-                S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
-                s3Service.findBucketRegion(bucket).orElseGet(regionResolver::getRegion));
     }
 
     private boolean ownsBucket(String bucket) {

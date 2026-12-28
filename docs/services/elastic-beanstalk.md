@@ -51,8 +51,21 @@ A `SolutionStackName` outside the list `ListAvailableSolutionStacks` returns is 
 The rules of `ResourceLifecycleConfig` are applied each time a version is created, as the
 [developer guide](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/applications-lifecycle.html) describes: the new
 version is not counted, up to 100 of the oldest go at once, and a version an environment uses, or used until less than
-ten weeks ago, stays. `DeleteSourceFromS3` deletes the source bundle too, as the service role when IAM enforcement is on;
-a bundle that cannot be deleted is logged and stays.
+ten weeks ago, stays. `DeleteSourceFromS3` deletes the source bundle too; a bundle that cannot be deleted is logged and
+stays.
+
+With IAM enforcement on:
+
+- `CreateApplication` and `UpdateApplicationResourceLifecycle` need `iam:PassRole` for `elasticbeanstalk.amazonaws.com` on
+  the `ServiceRole` they name. An update that names none keeps the application's role and passes none.
+- Old versions are deleted as that role, "the service role under which the application version is deleted". It has to
+  trust `elasticbeanstalk.amazonaws.com`, which assumes it with the external ID `elasticbeanstalk`, as the
+  [default service role](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/iam-servicerole.html) asks for. A version
+  needs `elasticbeanstalk:DeleteApplicationVersion` and its source bundle `s3:DeleteObject`; what the role may not delete
+  is logged and stays, and creating the new version still succeeds. A call that names a role which does not trust Elastic
+  Beanstalk is accepted.
+
+Settings that an earlier version of Floci stored without a valid `ServiceRole`, or with a limit below 1, delete nothing.
 
 ### Storage bucket
 

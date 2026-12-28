@@ -603,7 +603,7 @@ notes:
   AWS::RDS::GlobalCluster: '`DeletionProtection`, `EngineVersion` and `Tags` update in place; `GlobalEndpoint` has no value'
   AWS::RDS::Integration: '`IntegrationName`, `DataFilter`, `Description` and `Tags` update in place; another source, target, key or encryption context makes a new integration; `Statistics` has no value'
   AWS::RDS::OptionGroup: '`OptionConfigurations` and `Tags` update in place, keeping options and tags added outside the stack; any other change replaces the group'
-  AWS::ElasticBeanstalk::Application: '`Ref` returns the name; `ResourceLifecycleConfig` is kept and returned, and deletes no version'
+  AWS::ElasticBeanstalk::Application: '`Ref` returns the name; `ResourceLifecycleConfig` [deletes old versions](elastic-beanstalk.md#version-lifecycle) each time a version is created'
   AWS::ElasticBeanstalk::ApplicationVersion: '`Ref` returns the version label, which is generated'
   AWS::ElasticBeanstalk::ConfigurationTemplate: '`Ref` returns the name, which is generated; an option that the template drops keeps its value'
   AWS::ElasticBeanstalk::Environment: '`Ref` returns the name; an option that the template drops keeps its value, as on AWS; the environment is `Ready` at once and runs nothing'

@@ -19,8 +19,9 @@ public record ResourceLifecycle(String serviceRole, Rule maxCount, Rule maxAge) 
             deleteSourceFromS3 = Boolean.TRUE.equals(deleteSourceFromS3);
         }
 
+        /** A limit below 1, which earlier versions of Floci stored, would keep no version, so it deletes none. */
         public boolean applies() {
-            return enabled && limit != null;
+            return enabled && limit != null && limit >= 1;
         }
     }
 

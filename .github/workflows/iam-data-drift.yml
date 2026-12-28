@@ -90,6 +90,7 @@ on:
       - 'tools/aws/sources/dms-roles.json'
       - 'tools/aws/sources/ec2-roles.json'
       - 'tools/aws/sources/ecs-roles.json'
+      - 'tools/aws/sources/elasticbeanstalk-roles.json'
       - 'tools/aws/sources/es-roles.json'
       - 'tools/aws/sources/firehose-roles.json'
       - 'tools/aws/sources/glue-roles.json'
