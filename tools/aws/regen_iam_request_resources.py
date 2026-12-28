@@ -173,7 +173,9 @@ type's has, which the condition resolver fills from the ARN the action acts on;
 and, for every namespace read, `resourceKeys` the type's other condition keys that name a member of its botocore shape
 (`ec2:Vpc` a network interface's `VpcId`, `ec2:VolumeSize` a volume's `Size` after the type's own name,
 `ram:ResourceShareName` a resource share's `name`), which its service answers from the resource it holds, as an ARN
-where the reference types the key as one. In a namespace `STRUCTURE_KEYS` opts in, an ARN
+where the reference types the key as one; an ARN key no member names is the member named as the key followed by
+`Arn`, holding that ARN (`ecs:cluster`, "the ARN of an Amazon ECS cluster", a service deployment's `clusterArn`). In a
+namespace `STRUCTURE_KEYS` opts in, an ARN
 key named as another type with a word before it names the structure of the type's shape that begins with the key's
 name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection's `AccepterVpcInfo`, its `VpcId`,
 `Region` and owning account), or, where no structure does, the member holding that type's id (`ec2:ParentSnapshot` a
@@ -578,6 +580,7 @@ import fetch_glue_catalog_arns
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_kms_conditions
+import fetch_lambda_cross_account_actions
 import fetch_lambda_permissions
 import fetch_marketplace_change_permissions
 import fetch_mwaa_airflow_roles
@@ -886,6 +889,8 @@ PATH_SOURCES: dict[str, Path] = {
 # vendored sources that say so. Each gives the actions a policy grants another account on the resource it is attached
 # to (`actions`), with the sentence saying such a grant lets that account act on the resource (`grants`), and the
 # actions a policy may name that the Service Reference does not list (`policyOnly`), each with what was recorded of it.
+# One whose documentation lists API operations rather than actions gives those (`operations`), each granted as the action
+# it is authorized as (`granted_in_its_account`).
 #
 # Granted for SNS. Its developer guide lists the actions a topic policy grants ("Amazon SNS supports the actions shown
 # in the following table") and says what a grant to another account gives it ("After this statement is added, the AWS
@@ -897,11 +902,18 @@ PATH_SOURCES: dict[str, Path] = {
 # authorization decisions"), which `policy_actions` adds to the namespace's actions, acting on no type, as the source
 # names none. tools/aws/fetch_sns_topic_policy_actions.py vendors both. Each file is written by its own script from its
 # sources, unchanged, and the generator only reads it: nothing about an action is stated here.
+#
+# Granted for Lambda. Its developer guide lists the operations a function's policy grants ("The following Lambda API
+# actions support resource-based policies") and says whom such a policy grants them to ("With resource-based permissions
+# policies, you can grant other AWS accounts, users, organizations, and AWS services access to your Lambda Event
+# Functions"). tools/aws/fetch_lambda_cross_account_actions.py vendors both.
 # ---------------------------------------------------------------------------------------------------------------------
 RESOURCE_POLICY_SOURCES: dict[str, Path] = {
+    "lambda": fetch_lambda_cross_account_actions.OUTPUT,
     "sns": fetch_sns_topic_policy_actions.OUTPUT,
 }
 RESOURCE_POLICY_FETCHERS = {
+    "lambda": fetch_lambda_cross_account_actions,
     "sns": fetch_sns_topic_policy_actions,
 }
 
@@ -1393,13 +1405,6 @@ QUALIFIER_RE = re.compile(r":\$\{\w+}")
 # version number or alias name", "The alias name", "The function version to filter executions by".
 DOC_QUALIFIER = (r"^(?:specify )?(?:a |an |the )?(?:[a-z]+ )?(?P<first>{words})(?: number| name)?"
                  r"(?: or (?:a |an |the )?(?P<second>{words})(?: number| name)?)?(?P<rest>(?: .*)?)$")
-# What the Lambda Developer Guide says other accounts can be granted on a function, which
-# tools/aws/fetch_lambda_cross_account_actions.py vendors: "With resource-based permissions policies, you can grant
-# other AWS accounts, users, organizations, and AWS services access to your Lambda Event Functions", and its list,
-# "The following Lambda API actions support resource-based policies"
-# (https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html): the Lambda operations acting on a
-# function in the account its ARN names (`with_in_its_account`).
-LAMBDA_CROSS_ACCOUNT = REPO_ROOT / "tools/aws/sources/lambda-cross-account-actions.json"
 # The type an EventBridge member naming a bus by its name or its ARN is of. An ARN in it names a bus, or a rule on it, in
 # its own account and Region, never the caller's of that name: "EventBridge APIs that accept an event bus Name parameter
 # such as PutRule, PutTargets, DeleteRule, RemoveTargets, DisableRule, and EnableRule also accept the event bus ARN. Use
@@ -1846,8 +1851,10 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     shape's own name (`ec2:VolumeSize` a `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with
     `"arn": <type>` where the reference types the key as an ARN and the namespace has a type named as the key (`ec2:Vpc`
     takes a `vpc` ARN); an ARN key with no such type is left out, as are keys with a variable and keys no member names,
-    but in a namespace `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word
-    before it is the structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
+    but an ARN key whose name followed by `Arn` names a member holding a scalar, which is that member, the ARN it holds
+    being the key's (`_arn_member`: `ecs:cluster` a service deployment's `clusterArn`), and in a namespace
+    `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word before it is the
+    structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
     or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
     `SnapshotId`). A key the namespace's `ALIAS_KEY_SOURCES` gives as one of a few aliases or an account's ID also has
     `"alias"`, the member documented as holding one of those aliases (`_alias_member`), read first. A key no member
@@ -1894,6 +1901,11 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                     continue
                 named = key.split(":", 1)[1].lower()
                 member = _member_named(named, members) or _member_after(named, shape_name, members)
+                held = _arn_member(named, members, shapes) \
+                    if member is None and "ARN" in key_types.get(key, []) else None
+                if held is not None:
+                    keys[key] = {"member": held}
+                    continue
                 if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
                     structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
                     if structured is not None:
@@ -1966,6 +1978,14 @@ def _member_named(named: str, members: dict[str, tuple[str, str]]) -> tuple[str,
     """The member, of `members` by lowered name, that a lowered name names, as itself or without its `Id` (`vpc` a
     `VpcId`); None for neither."""
     return members.get(named) or members.get(named + "id")
+
+
+def _arn_member(named: str, members: dict[str, tuple[str, str]], shapes: dict) -> str | None:
+    """The member, of `members` by lowered name, that holds the ARN a key typed as an ARN gives, named as the key's
+    lowered name followed by `arn` (`ecs:cluster` a service deployment's `clusterArn`), holding a scalar; None for
+    none."""
+    member = members.get(named + "arn")
+    return member[0] if member and shapes.get(member[1], {}).get("type") in SCALAR_SHAPES else None
 
 
 def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
@@ -2482,27 +2502,58 @@ def resource_policy_source(namespace: str, path: Path) -> dict:
     return source
 
 
-def granted_in_its_account() -> frozenset[str]:
-    """The actions a resource policy of a namespace grants another account on the resource it is attached to, as its
-    vendored source (`RESOURCE_POLICY_SOURCES`) lists them: a request of one naming another account's resource acts on
-    that resource, in its account."""
-    return frozenset(f"{namespace}:{action}" for namespace, path in sorted(RESOURCE_POLICY_SOURCES.items())
-                     for action in resource_policy_source(namespace, path).get("actions", []))
+def granted_in_its_account(operations: dict[str, dict]) -> dict[str, frozenset[str]]:
+    """The actions a resource policy of a namespace grants another account on the resource it is attached to, each with
+    the types such a resource is of. The namespace's vendored source (`RESOURCE_POLICY_SOURCES`) lists the actions, or
+    the operations authorized as them, as each one's entry of `operations` gives it: the Lambda guide lists Invoke, which
+    is authorized as lambda:InvokeFunction, as InvokeWithResponseStream is. The types are each type an entry of those
+    actions acts on that its request names by itself (`named_alone`)."""
+    granted = {}
+    for namespace, path in sorted(RESOURCE_POLICY_SOURCES.items()):
+        source = resource_policy_source(namespace, path)
+        actions = {f"{namespace}:{action}" for action in source.get("actions", [])} \
+            | {operations[operation]["action"] for name in source.get("operations", [])
+               if (operation := f"{namespace}:{name}") in operations}
+        entries = [entry for entry in operations.values() if entry and entry.get("action") in actions]
+        attached = frozenset(kind for entry in entries for kind in named_alone(entry))
+        granted.update(dict.fromkeys(actions, attached))
+    return granted
 
 
-def with_in_its_account(entry: dict | None, granted: frozenset[str]) -> dict | None:
+def named_alone(entry: dict) -> set[str]:
+    """The types the entry's action acts on that its request names by members filling the type's format, or by an ARN
+    member naming that type alone. Lambda's GetFunction names a function so; TagResource's `Resource`, an ARN of a
+    function or of any of eight other types, says of none that a function's policy is attached to it."""
+    by_arn: dict[str, set[str]] = {}
+    found = set()
+    for resource in entry.get("resources") or []:
+        if "arn" in resource:
+            by_arn.setdefault(resource["arn"], set()).update(resource.get("types") or [])
+        elif resource.get("fill"):
+            found.add(resource["type"])
+    return (found | {kind for kinds in by_arn.values() if len(kinds) == 1 for kind in kinds}) \
+        & set(entry.get("types") or [])
+
+
+def with_in_its_account(entry: dict | None, granted: dict[str, frozenset[str]]) -> dict | None:
     """The operation's entry, each resource its request names by an ARN or by members filling the format, of a type
-    its action acts on, read in the account its ARN names (`inItsAccount`), where the action is one a resource policy
-    grants another account (`granted_in_its_account`): the request acts on that resource, and the caller's own of that
-    name is no resource it names. Every other resource, and every operation of another action, is as it was."""
+    a resource policy is attached to, read in the account its ARN names (`inItsAccount`), where the action is one such
+    a policy grants another account (`granted_in_its_account`): the request acts on that resource, and the caller's own
+    of that name is no resource it names. An ARN member naming such a type or others is read apart as each, the others
+    being the caller's of that name too. Every other resource, and every operation of another action, is as it was."""
     if not entry or entry.get("action") not in granted:
         return entry
-    acted = set(entry.get("types") or [])
     found = []
     for resource in entry.get("resources") or []:
-        named = ("arn" in resource and set(resource.get("types") or []) <= acted) \
-            or (resource.get("type") in acted and bool(resource.get("fill")))
-        found.append({**resource, "inItsAccount": True} if named else resource)
+        types = resource.get("types") or [] if "arn" in resource else [resource["type"]] if resource.get("fill") else []
+        attached = [kind for kind in types if kind in granted[entry["action"]]]
+        others = [kind for kind in types if kind not in attached]
+        if not attached:
+            found.append(resource)
+        elif others:
+            found += [{**resource, "types": attached, "inItsAccount": True}, {**resource, "types": others}]
+        else:
+            found.append({**resource, "inItsAccount": True})
     return {**entry, "resources": found}
 
 
@@ -3526,8 +3577,14 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             continue
         variable = unfilled[0]
         kind_stem = stem(kind)
+        # A variable named as a member of the request is that member's, not another's the type is named by: a
+        # GetBackendJob's `JobId`, "The ID for the job.", is no `${AppId}` of its `/backend/${AppId}/job/*`.
+        own = [path for path, fact in facts.items() if not fact["nested"] and path.lower() == variable.lower()]
         candidates = []
         for path, fact in sorted(facts.items()):
+            if own and path not in own and not fact["nested"] \
+                    and not related(stem(path.split(".")[-1]), stem(variable)):
+                continue
             if path in used or re.search(r"arns?$", path, re.IGNORECASE) \
                     or any(resource.get("through") == fact["path"] for resource in resources):
                 continue
@@ -12919,22 +12976,6 @@ def with_qualifier(resources: list[dict], types: list[str], formats: dict[str, s
     return found
 
 
-@functools.cache
-def granted_in_other_accounts(page: Path = LAMBDA_CROSS_ACCOUNT) -> frozenset[str]:
-    """The operations the Lambda guide's page on resource-based policies (`LAMBDA_CROSS_ACCOUNT`) lists as what a
-    function's own policy can grant another account, as it stands, in the namespace its policies name."""
-    guide = json.loads(page.read_text(encoding="utf-8"))
-    return frozenset(f"{guide['namespace']}:{name}" for name in guide["operations"])
-
-
-def granted_actions(operations: dict[str, dict]) -> frozenset[str]:
-    """The actions the operations of the guide's list (`granted_in_other_accounts`) are authorized as, each as its
-    entry gives it: the guide lists Invoke, which is authorized as lambda:InvokeFunction, as
-    InvokeWithResponseStream is."""
-    return frozenset(operations[operation]["action"]
-                     for operation in granted_in_other_accounts() & set(operations))
-
-
 def function_member() -> str:
     """The member the vendored policies page's paragraph says a request names a version or alias in by its ARN
     (`qualifiedBy`, tools/aws/fetch_lambda_permissions.py), the one naming the function: "passing a version ARN or alias
@@ -12978,56 +13019,16 @@ def with_the_function_alone(entry: dict | None, models: dict[str, dict], operati
         else resource for resource in entry.get("resources") or []]}
 
 
-def function_kind(operations: dict[str, dict]) -> str | None:
-    """The type the member naming the function (`function_member`) names, as the entries of the guide's list
-    (`granted_in_other_accounts`) read it: the one that member fills alone. None where they read none, and more than one
-    is refused."""
-    listed = granted_in_other_accounts() & set(operations)
-    if not listed:
-        return None
-    member = function_member()
-    kinds = {resource["type"] for operation in listed for resource in operations[operation].get("resources") or []
-             if set((resource.get("fill") or {}).values()) == {member}}
-    if len(kinds) > 1:
-        raise ValueError(f"{member} alone names each of {sorted(kinds)}, not one type")
-    return next(iter(kinds), None)
-
-
-def with_function_or_bus_account(entry: dict | None, granted: frozenset[str],
-                                 function: str | None) -> dict | None:
-    """The operation's entry, the function it acts on read in the account its ARN names (`inItsAccount`) where the
-    operation's action is one the Lambda guide says another account can be granted (`granted_actions`): the
-    function's own policy then decides, as AWS decides a call on another account's function. The function is each
-    function, version or alias the member the guide names one by gives (`function_member`), or, for an operation
-    without one, `function` (`function_kind`) among the types its one ARN member may be of (TagResource's
-    `Resource`), read apart from those other types. The other resources, and every operation of an action the guide
-    does not list, stay checked as the caller's resource of that name too. So is each EventBridge bus, or rule on one,
-    whose bus a member gives by its ARN (`EVENT_BUS_REFERENCE`). tools/aws/test_regen_iam_request_resources.py's
-    `FOREIGN_ARN_PINS` names the tests showing the handler of each operation marked serves that account."""
-    if not entry:
-        return entry
+def with_bus_account(entry: dict | None) -> dict | None:
+    """The operation's entry, each EventBridge bus, or rule on one, whose bus a member gives by its ARN
+    (`EVENT_BUS_REFERENCE`) read in the account that ARN names (`inItsAccount`), as `with_in_its_account` reads what a
+    resource policy grants. The other resources, and every operation of another namespace, are as they were."""
     namespace, bus = EVENT_BUS_REFERENCE
-    if namespace_of(entry.get("action") or "") == namespace:
-        return {**entry, "resources": [
-            _with_before(resource, "inItsAccount", True, "apis") if bus in (resource.get("arnOf") or {}).values()
-            else resource for resource in entry.get("resources") or []]}
-    if entry.get("action") not in granted:
+    if not entry or namespace_of(entry.get("action") or "") != namespace:
         return entry
-    member = function_member()
-    resources = entry.get("resources") or []
-    named = [member in (resource.get("arn"), *(resource.get("fill") or {}).values()) for resource in resources]
-    found = []
-    for resource, by_member in zip(resources, named):
-        if by_member:
-            found.append(_with_before(resource, "inItsAccount", True, "apis"))
-        elif not any(named) and "arn" in resource and function in resource["types"]:
-            found.append(_with_before({**resource, "types": [function]}, "inItsAccount", True, "apis"))
-            others = [kind for kind in resource["types"] if kind != function]
-            if others:
-                found.append({**resource, "types": others})
-        else:
-            found.append(resource)
-    return {**entry, "resources": found}
+    return {**entry, "resources": [
+        _with_before(resource, "inItsAccount", True, "apis") if bus in (resource.get("arnOf") or {}).values()
+        else resource for resource in entry.get("resources") or []]}
 
 
 def _with_before(resource: dict, key: str, value: object, before: str) -> dict:
@@ -13877,10 +13878,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
                                                for operation, entry in dataset.items()}}.items()))
-    granted = granted_in_its_account()
+    granted = granted_in_its_account(operations)
     operations = {operation: with_in_its_account(entry, granted) for operation, entry in operations.items()}
-    lambda_granted, function = granted_actions(operations), function_kind(operations)
-    operations = {operation: with_function_or_bus_account(entry, lambda_granted, function)
+    operations = {operation: with_bus_account(entry)
                   for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
@@ -15677,8 +15677,7 @@ def derive(document: dict, data: Path) -> list[str]:
                                         set(document["namespaces"]))
         dataset = dataset_rows(document["namespaces"], document["arnFormats"],
                                {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
-        granted = granted_in_its_account()
-        lambda_granted, function = granted_actions(document["operations"]), function_kind(document["operations"])
+        granted = granted_in_its_account(document["operations"])
     except ValueError as e:
         return problems + [str(e)]
     for operation, entry in document["operations"].items():
@@ -15686,8 +15685,7 @@ def derive(document: dict, data: Path) -> list[str]:
         models = told_apart(namespace_models(namespace), operation.split(":", 1)[1])
         if operation in routes_read and not any(operation.split(":", 1)[1] in model.get("operations", {})
                                                 for model in models.values()):
-            routed_entry = with_function_or_bus_account(with_in_its_account(routes_read[operation], granted),
-                                                        lambda_granted, function)
+            routed_entry = with_bus_account(with_in_its_account(routes_read[operation], granted))
             if routed_entry != entry:
                 problems.append(f"{operation}: the file gives {json.dumps(entry)}, the vendored routes of its "
                                 f"endpoint give {json.dumps(routed_entry)}")
@@ -15704,7 +15702,7 @@ def derive(document: dict, data: Path) -> list[str]:
         except ValueError as e:
             problems.append(str(e))
             continue
-        expected = with_function_or_bus_account(with_in_its_account(expected, granted), lambda_granted, function)
+        expected = with_bus_account(with_in_its_account(expected, granted))
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:

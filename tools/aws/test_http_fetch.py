@@ -2,6 +2,7 @@ import io
 import socket
 import urllib.error
 from datetime import datetime
+from http.client import RemoteDisconnected
 
 import pytest
 
@@ -104,13 +105,27 @@ def test_five_busy_answers_fail_with_a_line_naming_the_url_and_status():
 @pytest.mark.parametrize("failure", [
     urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer")),
     ConnectionResetError(104, "Connection reset by peer"),
+    RemoteDisconnected("Remote end closed connection without response"),
+    urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+    urllib.error.URLError(BrokenPipeError(32, "Broken pipe")),
+    ConnectionAbortedError(103, "Software caused connection abort"),
     urllib.error.URLError(TimeoutError("timed out")),
     TimeoutError("timed out"),
     urllib.error.URLError(socket.timeout("timed out")),
 ])
-def test_a_reset_or_timed_out_connection_is_asked_again(failure):
+def test_a_refused_broken_or_timed_out_connection_is_asked_again(failure):
     opener, sleeps = Scripted(failure, b"ok"), []
     assert fetch(opener, sleeps) == b"ok"
+    assert sleeps == [1.0]
+
+
+def test_a_connection_reset_while_the_page_is_read_is_asked_again():
+    class Reset(io.BytesIO):
+        def read(self, *args):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    responses, sleeps = [Reset(), io.BytesIO(b"ok")], []
+    assert get(URL, open_url=lambda request, timeout: responses.pop(0), sleep=sleeps.append) == b"ok"
     assert sleeps == [1.0]
 
 

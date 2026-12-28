@@ -56,12 +56,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(60, len(calls))
+        self.assertEqual(61, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(60, len(calls))
+        self.assertEqual(61, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -562,17 +562,31 @@ class IamDataVerifyTest(unittest.TestCase):
                            "tools/aws/fetch_tag_policy_resource_types.py",
                            "tools/aws/test_fetch_tag_policy_resource_types.py")
 
-    def test_the_redshift_role_trust_check_covers_its_fetcher(self):
+    def test_the_redshift_role_trust_check_covers_its_files(self):
         self.assert_covers("redshift-role-trust-verify",
                            "src/main/resources/aws/redshift-role-trust.json",
-                           "tools/aws/fetch_redshift_role_trust.py",
                            "tools/aws/test_fetch_redshift_role_trust.py")
+
+    def test_the_fetcher_reading_trust_policies_selects_both_checks_that_use_it(self):
+        path = "tools/aws/fetch_redshift_role_trust.py"
+        result, calls = self.run_gate(self.changed_file(path + "\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertCountEqual(["redshift-role-trust-verify", "scheduler-role-trust-verify"], calls)
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/iam-data-drift.yml").read_text(
+            encoding="utf-8")
+        self.assertIn(f"      - '{path}'\n", workflow)
 
     def test_the_full_aws_access_check_covers_its_fetcher(self):
         self.assert_covers("organizations-full-aws-access-verify",
                            "src/main/resources/aws/organizations-full-aws-access.json",
                            "tools/aws/fetch_organizations_full_aws_access.py",
                            "tools/aws/test_fetch_organizations_full_aws_access.py")
+
+    def test_the_scheduler_role_trust_check_covers_its_fetcher(self):
+        self.assert_covers("scheduler-role-trust-verify",
+                           "src/main/resources/aws/scheduler-role-trust.json",
+                           "tools/aws/fetch_scheduler_role_trust.py",
+                           "tools/aws/test_fetch_scheduler_role_trust.py")
 
     def test_the_delegation_owner_check_covers_its_fetcher(self):
         self.assert_covers("iam-delegation-owner-permissions-verify",
@@ -712,7 +726,12 @@ class IamDataVerifyTest(unittest.TestCase):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
-            self.assertCountEqual(["iam-request-resources-verify", "lambda-cross-account-actions-verify"], calls, path)
+            own = ["iam-request-resources-verify", "lambda-cross-account-actions-verify"]
+            if path == "tools/aws/fetch_lambda_cross_account_actions.py":
+                # The generators that read the table's module import the fetcher through it.
+                self.assertLessEqual({*own, "iam-authorized-actions-verify"}, set(calls))
+            else:
+                self.assertCountEqual(own, calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
 
     def test_the_scheduler_unsupported_actions_check_covers_its_fetcher(self):
@@ -773,7 +792,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
         self.assertCountEqual(expected, blank_calls)
         self.assertEqual(0, default.returncode, default.stdout)
         self.assertEqual(0, empty.returncode, empty.stdout)
-        self.assertEqual(60, len(expected))
+        self.assertEqual(61, len(expected))
         self.assertIn("scheduler-templated-targets-verify", expected)
         self.assertIn("aps-quotas-verify", expected)
         self.assertIn("aps-prometheus-apis-verify", expected)
@@ -809,7 +828,7 @@ class IamDataVerifyManifestTest(unittest.TestCase):
     def test_failure_does_not_hide_later_verifier_results(self):
         result, calls = self.run_gate("", fail_target="iam-namespaces-verify")
         self.assertNotEqual(0, result.returncode)
-        self.assertEqual(60, len(calls))
+        self.assertEqual(61, len(calls))
         self.assertIn("aps-quotas-verify", calls)
         self.assertIn("aps-prometheus-apis-verify", calls)
         self.assertIn("slr-verify", calls)
