@@ -288,7 +288,7 @@ class CloudFormationEcsCapacityIntegrationTest {
         try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
             CfnRequests.deploy("CreateStack", stack, template, CFN_AUTH, "ROLLBACK_COMPLETE");
             assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH),
-                    containsString("Tag keys cannot start with aws:, which is reserved for AWS use."));
+                    containsString("aws: prefixed tag key names are not allowed for external use."));
             assertThat(ecs.describeCapacityProviders(request -> request.capacityProviders(name)).capacityProviders(),
                     empty());
         } finally {
