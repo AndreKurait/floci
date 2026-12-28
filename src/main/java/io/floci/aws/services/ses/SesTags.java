@@ -177,7 +177,7 @@ final class SesTags {
         for (Tag t : incoming) {
             merged.put(t.key(), t.value());
         }
-        validateMergedCount(merged.size());
+        validateMergedCount(SystemTags.counted(merged));
         List<Tag> out = new ArrayList<>();
         merged.forEach((k, v) -> out.add(new Tag(k, v)));
         return out;

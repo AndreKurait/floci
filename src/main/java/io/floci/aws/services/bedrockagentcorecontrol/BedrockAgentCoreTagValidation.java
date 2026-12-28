@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BedrockTagKeyValueRules;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import tools.jackson.databind.JsonNode;
 
 import java.util.Map;
@@ -29,7 +30,7 @@ final class BedrockAgentCoreTagValidation {
             throw new AwsException("ValidationException",
                     "tags must be an object with at most " + MAX_TAGS + " entries", 400);
         }
-        validateTagCount(tags.size());
+        validateTagCount(SystemTags.counted(tags));
         tags.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode rawValue = entry.getValue();
@@ -46,7 +47,7 @@ final class BedrockAgentCoreTagValidation {
             throw new AwsException("ValidationException",
                     "tags must be an object with at most " + MAX_TAGS + " entries", 400);
         }
-        validateTagCount(tags.size());
+        validateTagCount(SystemTags.counted(tags));
         tags.forEach((key, value) -> {
             validateKey(key);
             validateValue(value);

@@ -1711,7 +1711,7 @@ public class SesService {
         for (Tag tag : added) {
             result.put(tag.key(), tag.value());
         }
-        SesTags.validateMergedCount(result.size());
+        SesTags.validateMergedCount(SystemTags.counted(result));
     }
 
     public void untagResource(String arn, String region, List<String> tagKeys) {
