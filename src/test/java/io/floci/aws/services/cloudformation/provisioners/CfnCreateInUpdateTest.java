@@ -221,6 +221,9 @@ class CfnCreateInUpdateTest {
                                 + "{'Mode':'OFF'},'Target':{'Arn':'a','RoleArn':'" + ROLE + "'}}"),
                 update(SchedulerScheduleGroupCfnProvisioner.class, "AWS::Scheduler::ScheduleGroup", "old", null,
                         "{'Name':'new'}"),
+                update(ServiceCatalogCfnProvisioner.class, "AWS::ServiceCatalog::PortfolioShare",
+                        "port-1|222222222222", null, "{'PortfolioId':'port-1','AccountId':'222222222222',"
+                                + "'ShareTagOptions':true}"),
                 update(SesCfnProvisioner.class, "AWS::SES::EmailIdentity", "old.example.com", null,
                         "{'EmailIdentity':'example.com'}"),
                 update(SesCfnProvisioner.class, "AWS::SES::ConfigurationSet", "old", null, "{'Name':'new'}"),

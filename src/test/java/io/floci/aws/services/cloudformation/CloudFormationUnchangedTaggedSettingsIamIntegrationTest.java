@@ -162,6 +162,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
 
     static Stream<Kept> gone() {
         String watch = "GraniteServiceVersion20100801.";
+        String catalog = "AWS242ServiceCatalogService.";
         return Stream.concat(watchers().filter(kept -> GONE.containsKey(kept.type)).map(kept -> kept.then("'red'",
                 "'blue'", "cloudwatch:Put" + GONE.get(kept.type)).read(kept.read, "{name}").change(json("monitoring",
                         watch + (kept.type.endsWith("Rule") ? "DeleteInsightRules" : "DeleteAlarms"),
@@ -173,7 +174,19 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .tags("apigateway:PATCH")
                         .change(rest("apigateway", "DELETE", "/v2/domainnames/{ref}", null))
                         .read(rest("apigateway", "GET", "/v2/domainnames", null), "{name}")
-                        .then("'ipv4'", "'dualstack'", "apigateway:POST")));
+                        .then("'ipv4'", "'dualstack'", "apigateway:POST"),
+                kept("AWS::ServiceCatalog::PortfolioShare", """
+                        'PortfolioId':{'Ref':'Shelf'},'AccountId':'222222222222','ShareTagOptions':true""")
+                        .with("""
+                                'Shelf':{'Type':'AWS::ServiceCatalog::Portfolio','Properties':{
+                                'DisplayName':'{name}','ProviderName':'p'}}""", "${Shelf}")
+                        .tags("servicecatalog:UpdatePortfolioShare")
+                        .change(json("servicecatalog", catalog + "DeletePortfolioShare",
+                                "{'PortfolioId':'{ref}','AccountId':'222222222222'}"))
+                        .read(json("servicecatalog", catalog + "ListPortfolioAccess", "{'PortfolioId':'{ref}'}"),
+                                "222222222222")
+                        .then("'ShareTagOptions':true", "'ShareTagOptions':false",
+                                "servicecatalog:CreatePortfolioShare")));
     }
 
     private String physicalId() {
