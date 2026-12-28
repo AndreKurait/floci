@@ -133,7 +133,7 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             + "\"PropagateTags\": \"SERVICE\", \"HealthCheckGracePeriodSeconds\": \"30\"";
     private static final String TEAM_AND_ENV_TAGS =
             "\"Tags\": [{\"Key\": \"team\", \"Value\": \"core\"}, {\"Key\": \"env\", \"Value\": \"dev\"}]";
-    /** A task definition also has the tags CloudFormation gives it. */
+    /** A cluster and a task definition also have the tags CloudFormation gives them. */
     private static final String OWN_TAGS = "tags.findAll { !it.key.startsWith('aws:') }";
     private static final String TEAM_TAG = "\"Tags\": [{\"Key\": \"team\", \"Value\": \"platform\"}]";
     private static final String OUTSIDE_REGISTRY_ARN = "arn:aws:servicediscovery:us-east-1:000000000000:service/srv-9";
@@ -629,6 +629,44 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
 
         tagsOf(taskDefinitionArn(name))
             .body(OWN_TAGS, containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+    }
+
+    @Test
+    void updateStack_clusterTags_changeInPlaceKeepingTheOnesAddedOutside() {
+        String name = stackName();
+        submitCluster("CreateStack", name, TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+        String arn = clusterArn(name);
+        tagsOf(arn).body(OWN_TAGS, containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+        ecs("TagResource", """
+                {"resourceArn": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(arn));
+
+        submitCluster("UpdateStack", name, TEAM_TAG, "", "UPDATE_COMPLETE");
+        tagsOf(arn).body(OWN_TAGS, containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+    }
+
+    @Test
+    void updateStack_thatFailsLater_putsTheClusterTagsBack() {
+        String name = stackName();
+        submitCluster("CreateStack", name, TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+
+        submitCluster("UpdateStack", name, TEAM_TAG, CfnStackWaits.failingResourceAfter("Cluster"),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        tagsOf(clusterArn(name)).body(OWN_TAGS, containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+    }
+
+    private static void submitCluster(String action, String stackName, String tags, String later, String status) {
+        submitTemplate(action, stackName, """
+                {"Resources": {"Cluster": {"Type": "AWS::ECS::Cluster", "Properties": {
+                  "ClusterName": "%1$s", %2$s}}%3$s}}
+                """.formatted(stackName, tags, later));
+        assertEquals(status, CfnStackWaits.awaitTerminal(stackName).status());
+    }
+
+    private static String clusterArn(String name) {
+        return ecs("DescribeClusters", "{\"clusters\": [\"%s\"]}".formatted(name))
+                .extract().path("clusters[0].clusterArn");
     }
 
     private static void submitTaskDefinition(String action, String stackName, String cpu, String tags, String later,

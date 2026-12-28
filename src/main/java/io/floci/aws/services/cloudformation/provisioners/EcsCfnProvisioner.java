@@ -275,9 +275,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * the name its first execution generated. Removing an explicit name replaces the cluster under
      * a freshly generated name. createCluster is idempotent, which is what makes an unchanged update
      * a no-op here; a new cluster is refused a name that is taken. A new cluster is created with its
-     * declared {@code ClusterSettings}; an existing one has them applied when they differ, and an in-place update snapshots the prior ones for
-     * its rollback. Settings the previous template declared and this one drops are cleared, as a
-     * cluster created without them holds none; settings nobody declared stay.
+     * declared {@code ClusterSettings} and {@code Tags}; an existing one has them applied when they
+     * differ, and an in-place update snapshots the prior ones for its rollback. Settings the previous
+     * template declared and this one drops are cleared, as a cluster created without them holds none;
+     * settings nobody declared stay.
      */
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx) {
         SNAPSHOTS.forEach(r.getAttributes()::remove);
@@ -296,8 +297,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
+        Map<String, String> tags = EcsJsonHandler.requireTags(declaredTags(props, ctx));
         // A new cluster takes its settings at creation; an existing one has them applied below.
-        Map<String, String> tags = declaredTags(props, ctx);
         boolean missing = ecsService.describeClusters(List.of(clusterName), ctx.region()).isEmpty();
         if (!inPlace || missing) {
             ctx.requireCreate(r, props);
