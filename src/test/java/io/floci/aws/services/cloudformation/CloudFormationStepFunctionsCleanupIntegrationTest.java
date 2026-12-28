@@ -120,7 +120,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
         Mockito.doCallRealMethod()
                 .when(stepFunctionsService)
                 .deleteStateMachineIfRevisionMatches(eq(oldArn), anyString());
-        deleteStack(stackName);
+        CfnStackWaits.deleteStack(stackName);
         assertStateMachineMissing(oldArn);
     }
 
@@ -139,7 +139,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
                 "\"StateMachineName\":", "\"EncryptionConfiguration\": {\"Type\": \"CUSTOMER_MANAGED_KMS_KEY\","
                         + " \"KmsKeyId\": \"" + alias + "\"}, \"StateMachineName\":");
         createStack(stackName, encrypted);
-        cleanup.register(() -> deleteStack(stackName));
+        cleanup.register(() -> CfnStackWaits.deleteStack(stackName));
         StateMachine created = stepFunctionsService.describeStateMachine(stateMachineArn(name));
         assertEquals(key, created.getEncryptionConfiguration().path("kmsKeyId").asString());
 
@@ -170,7 +170,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        cleanup.register(() -> deleteStack(stackName));
+        cleanup.register(() -> CfnStackWaits.deleteStack(stackName));
 
         CfnStackWaits.awaitStatus(stackName, "ROLLBACK_COMPLETE");
         given()
@@ -235,7 +235,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
             .body(containsString("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>"))
             .body(not(containsString("<ResourceStatus>DELETE_FAILED</ResourceStatus>")));
 
-        deleteStack(stackName);
+        CfnStackWaits.deleteStack(stackName);
     }
 
     @Test
@@ -300,7 +300,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
 
         assertStateMachine(stateMachineArn(stateMachineName), "Done");
 
-        deleteStack(stackName);
+        CfnStackWaits.deleteStack(stackName);
     }
 
     @Test
@@ -349,7 +349,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
         Mockito.doCallRealMethod()
                 .when(stepFunctionsService)
                 .describeStateMachine(eq(oldArn));
-        deleteStack(stackName);
+        CfnStackWaits.deleteStack(stackName);
         stepFunctionsService.deleteStateMachine(oldArn);
     }
 
@@ -377,17 +377,6 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
         .then()
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
-    }
-
-    private static void deleteStack(String stackName) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
     }
 
     private static void assertStateMachine(String arn, String definitionMarker) {
