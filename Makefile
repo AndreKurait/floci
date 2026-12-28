@@ -1569,6 +1569,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_aps_kafka_exporter_access.py \
 	tools/aws/sources/mwaa-kms-permissions.json tools/aws/fetch_mwaa_kms_permissions.py \
 	tools/aws/test_fetch_mwaa_kms_permissions.py src/main/resources/aws/cfn-handler-permissions.json \
+	tools/aws/sources/xray-kms-permissions.json tools/aws/fetch_xray_kms_permissions.py \
+	tools/aws/test_fetch_xray_kms_permissions.py \
 	tools/aws/sources/emr-serverless-kms-permissions.json tools/aws/fetch_emr_serverless_kms_permissions.py \
 	tools/aws/test_fetch_emr_serverless_kms_permissions.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \

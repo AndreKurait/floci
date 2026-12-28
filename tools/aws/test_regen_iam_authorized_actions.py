@@ -5597,6 +5597,10 @@ def test_a_forwarded_request_may_name_the_service_it_is_called_via_and_give_memb
     ({"Operations": ["Decrypt"]}, False),
     ({"GranteePrincipal": ["dynamodb.<Region>.amazonaws.com"], "Operations": ["Decrypt"]}, False),
     ({"GranteePrincipal": None, "Constraints": None, "Operations": ["Decrypt"]}, True),
+    # A grant AWS documents nothing of.
+    ({"GranteePrincipal": None, "Constraints": None, "Operations": None}, True),
+    ({"GranteePrincipal": None, "Constraints": None}, False),
+    ({"GranteePrincipal": None, "Constraints": "a", "Operations": None}, False),
 ])
 def test_a_forwarded_grant_must_give_its_operations_and_its_grantee(request_, holds):
     document = anchored()
@@ -9207,6 +9211,46 @@ def _granting(**members):
 def test_mwaa_pages_the_generator_cannot_read_fail_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         mwaa_forwarded(**changed)
+
+
+# The X-Ray developer guide's section on a customer managed key, as tools/aws/fetch_xray_kms_permissions.py copies it.
+XRAY_KMS = {"configures": {"actions": ["kms:CreateGrant", "kms:DescribeKey"]}, "reads": {"actions": ["kms:Decrypt"]},
+            "operation": {"name": "PutEncryptionConfig"}}
+XRAY_VIA = {"AWS X-Ray": "xray.AWS_region.amazonaws.com"}
+XRAY_REFERENCE = [service("xray", {"PutEncryptionConfig": ["xray:PutEncryptionConfig"]}), APS_REFERENCE[1]]
+
+
+def test_configuring_a_customer_managed_key_has_xray_make_the_requests_its_guide_names():
+    found = r.xray_forwarded(XRAY_REFERENCE, XRAY_KMS, XRAY_VIA)
+    # In the guide's order. It says nothing of the grant, whose every member is unknown.
+    use = {"type": "key", "viaService": "kms:ViaService", "endpoint": "xray"}
+    assert found == {"xray": {"PutEncryptionConfig": [
+        {"action": "kms:CreateGrant", **use, "request": {
+            "GranteePrincipal": None, "GranteeServicePrincipal": None, "RetiringPrincipal": None,
+            "RetiringServicePrincipal": None, "Constraints": None, "Operations": None}},
+        {"action": "kms:DescribeKey", **use}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    # A grant that leaves its operations out, where they are not said to be unknown, is refused.
+    del found["xray"]["PutEncryptionConfig"][0]["request"]["Operations"]
+    assert [each.split(" ", 1)[0] for each in r.validate(document, [])] == ["forwarded"]
+    assert r.xray_forwarded(XRAY_REFERENCE[1:], XRAY_KMS, XRAY_VIA) == {}
+
+
+def test_the_vendored_xray_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_xray_kms_permissions(tmp_path / "xray-kms-permissions.json")
+
+
+@pytest.mark.parametrize("documents, source, via, message", [
+    (XRAY_REFERENCE, XRAY_KMS, {}, "not an endpoint in the Region"),
+    (XRAY_REFERENCE, {**XRAY_KMS, "operation": {"name": "PutKey"}}, XRAY_VIA, "PutKey changes the encryption"),
+    ([XRAY_REFERENCE[0], {"Name": "kms", "Actions": []}], XRAY_KMS, XRAY_VIA, "key alone"),
+])
+def test_an_xray_guide_the_generator_cannot_read_fails_rather_than_dropping_a_check(documents, source, via, message):
+    with pytest.raises(ValueError, match=message):
+        r.xray_forwarded(documents, source, via)
 
 
 # What botocore's model of AWS Glue says of the key of connection passwords, and the operations it says it of.

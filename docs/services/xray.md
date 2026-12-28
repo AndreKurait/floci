@@ -112,8 +112,14 @@ made from them.
 
 `PutEncryptionConfig` takes the ID, alias or ARN of an enabled symmetric key, `alias/aws/xray` included,
 and answers `UPDATING` as AWS does; the setting is in effect at once. Floci's own store is not encrypted
-with the key. With IAM enforcement on, AWS also needs the caller to be allowed `kms:CreateGrant` and
-`kms:DescribeKey` on the key; Floci checks `xray:PutEncryptionConfig` alone.
+with the key. With [IAM enforcement](iam.md) on, the caller also needs `kms:CreateGrant` and `kms:DescribeKey`
+on the key, through X-Ray (`kms:ViaService`), as the
+[X-Ray developer guide](https://docs.aws.amazon.com/xray/latest/devguide/security_iam_service-with-iam.html#xray-permissions-encryption)
+says. A caller who lacks one gets AWS KMS's `AccessDeniedException` and the setting stays as it was; AWS's own
+error for this is not documented. The guide does not say what the grant holds, so an Allow with a condition on
+its operations or grantee does not hold. The policy of `alias/aws/xray` lets the account's callers use it through
+X-Ray. Reading traces does not ask for `kms:Decrypt`, which AWS needs where they are encrypted with a customer
+managed key.
 
 Each change of a resource policy raises its `PolicyRevisionId` by one. A request that gives another
 revision is refused, and `0` only creates. A policy that denies its caller `xray:PutResourcePolicy` is

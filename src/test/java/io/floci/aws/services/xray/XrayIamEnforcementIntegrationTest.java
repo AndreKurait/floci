@@ -20,7 +20,9 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 
 /**
  * X-Ray routes are rewritten onto an internal prefix before the IAM filter runs, so this proves the
@@ -251,6 +253,61 @@ class XrayIamEnforcementIntegrationTest {
         }
         getGroup(key, "GroupName", other.split("/")[1]).statusCode(403);
         getGroup(key, "GroupARN", other).statusCode(403);
+    }
+
+    /**
+     * The X-Ray developer guide: "User who configures the key in X-Ray has permission to call kms:CreateGrant and
+     * kms:DescribeKey". It doesn't say what the grant holds, so an Allow that limits its operations doesn't hold.
+     */
+    @Test
+    void aCustomerManagedKeyIsSetOnlyByACallerWhoMayGrantAndDescribeIt() {
+        String root = auth(ACCOUNT, "kms");
+        String key = EnforcementFixtures.createKmsKeyNamed(baseUri.getPort(), root, "alias/xray-" + UUID.randomUUID());
+        String xray = "{\"Effect\":\"Allow\",\"Action\":\"xray:*\",\"Resource\":\"*\"}";
+        String throughXray = "{\"Effect\":\"Allow\",\"Action\":\"%s\",\"Resource\":\"" + key + "\","
+                + "\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"xray.us-east-1.amazonaws.com\"}%s}}";
+        String describe = throughXray.formatted("kms:DescribeKey", "");
+        String grant = throughXray.formatted("kms:CreateGrant",
+                ",\"Bool\":{\"kms:GrantIsForAWSResource\":\"true\"}");
+        String limited = throughXray.formatted("kms:CreateGrant",
+                ",\"ForAllValues:StringEquals\":{\"kms:GrantOperations\":[\"Encrypt\",\"Decrypt\"]}");
+        String configurer = userWithPolicy(EnforcementFixtures.policyOf(String.join(",", xray, grant, describe)));
+
+        refusedByKms(allowedKey, key, "kms:CreateGrant");
+        refusedByKms(userWithPolicy(EnforcementFixtures.policyOf(xray + "," + describe)), key, "kms:CreateGrant");
+        refusedByKms(userWithPolicy(EnforcementFixtures.policyOf(xray + "," + grant)), key, "kms:DescribeKey");
+        refusedByKms(userWithPolicy(EnforcementFixtures.policyOf(String.join(",", xray, limited, describe))), key,
+                "kms:CreateGrant");
+        encryptionConfig().body("EncryptionConfig.Type", equalTo("NONE"));
+
+        putEncryptionConfig(configurer, key).statusCode(200).body("EncryptionConfig.KeyId", equalTo(key));
+        refusedByKms(allowedKey, key, "kms:CreateGrant");
+        encryptionConfig().body("EncryptionConfig.KeyId", equalTo(key));
+        putEncryptionConfig(configurer, "alias/none-" + UUID.randomUUID()).statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"));
+
+        // "if you choose the AWS managed CMK (aws/xray), permission is based on who has access to X-Ray APIs"
+        putEncryptionConfig(allowedKey, "alias/aws/xray").statusCode(200)
+                .body("EncryptionConfig.KeyId", not(equalTo(key)));
+        putEncryptionConfig(deniedKey, "alias/aws/xray").statusCode(403);
+        given().header("Authorization", auth(allowedKey, "xray")).contentType("application/json")
+                .body("{\"Type\":\"NONE\"}").post("/PutEncryptionConfig").then().statusCode(200);
+        encryptionConfig().body("EncryptionConfig.Type", equalTo("NONE"));
+    }
+
+    private void refusedByKms(String accessKeyId, String key, String action) {
+        putEncryptionConfig(accessKeyId, key).statusCode(403).body("__type", equalTo("AccessDeniedException"))
+                .body(containsString("is not authorized to perform: " + action + " on resource: " + key));
+    }
+
+    private static ValidatableResponse putEncryptionConfig(String accessKeyId, String key) {
+        return given().header("Authorization", auth(accessKeyId, "xray")).contentType("application/json")
+                .body("{\"Type\":\"KMS\",\"KeyId\":\"" + key + "\"}").post("/PutEncryptionConfig").then();
+    }
+
+    private ValidatableResponse encryptionConfig() {
+        return given().header("Authorization", auth(allowedKey, "xray")).contentType("application/json")
+                .body("{}").post("/EncryptionConfig").then().statusCode(200);
     }
 
     private ValidatableResponse getGroup(String key, String member, String value) {

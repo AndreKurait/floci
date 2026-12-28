@@ -22,10 +22,11 @@ import java.util.function.UnaryOperator;
 /**
  * The requests a service makes to AWS KMS as the caller of its own operation, for the customer managed key the operation
  * or its catalog names: AMP's for a workspace, Amazon MWAA's for an environment, AWS Glue's for a connection's
- * password, EMR Serverless's for a job run. Which requests those are, and the members each sends, come from the
- * generated table ({@link IamAuthorizedActions#forwarded}, {@link IamAuthorizedActions#jobRunKey}); only the key is the
- * service's to name. The holder, the workspace, environment, connection or application the key is for, gives the Region
- * the requests are sent from and the account and Region a key named by its ID is read in.
+ * password, EMR Serverless's for a job run, X-Ray's for its traces. Which requests those are, and the members each
+ * sends, come from the generated table ({@link IamAuthorizedActions#forwarded},
+ * {@link IamAuthorizedActions#jobRunKey}); only the key is the service's to name. The holder, the workspace,
+ * environment, connection, application or setting the key is for, gives the Region the requests are sent from and the
+ * account and Region a key named by its ID is read in.
  */
 @ApplicationScoped
 public class CallerKeyRequests {

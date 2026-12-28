@@ -1,8 +1,10 @@
 package io.floci.aws.services.xray;
 
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.xray.model.XrayEncryption;
 import io.floci.aws.services.xray.model.XrayGroup;
 import io.floci.aws.services.xray.model.XrayResourcePolicy;
@@ -15,6 +17,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -85,9 +88,12 @@ public class XraySettingsController {
 
     @POST
     @Path("/PutEncryptionConfig")
-    public Response putEncryptionConfig(@Context HttpHeaders headers, String body) {
+    public Response putEncryptionConfig(@Context HttpHeaders headers, @Context UriInfo uriInfo, String body) {
+        Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
         // The change is in effect at once; AWS's answer to the call that makes it says UPDATING.
-        return encryptionResponse(encryption.put(read(body), regionResolver.resolveRegion(headers)), "UPDATING");
+        return encryptionResponse(encryption.put(read(body), regionResolver.resolveRegion(headers), caller),
+                "UPDATING");
     }
 
     @POST

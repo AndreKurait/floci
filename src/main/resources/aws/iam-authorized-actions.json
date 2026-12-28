@@ -10006,6 +10006,30 @@
         }
       ]
     },
+    "xray": {
+      "PutEncryptionConfig": [
+        {
+          "action": "kms:CreateGrant",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "xray",
+          "request": {
+            "GranteePrincipal": null,
+            "GranteeServicePrincipal": null,
+            "RetiringPrincipal": null,
+            "RetiringServicePrincipal": null,
+            "Constraints": null,
+            "Operations": null
+          }
+        },
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "xray"
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {

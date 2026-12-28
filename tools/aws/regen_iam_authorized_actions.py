@@ -549,6 +549,9 @@ APS_KAFKA_EXPORTER_ACCESS = REPO_ROOT / "tools/aws/sources/aps-kafka-exporter-ac
 # and the name it sends its requests from: the MWAA user guide's and the AWS KMS developer guide's pages, as
 # tools/aws/fetch_mwaa_kms_permissions.py copies them.
 MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
+# What the user who has X-Ray encrypt its traces with a customer managed key needs of AWS KMS: the X-Ray developer
+# guide's section, as tools/aws/fetch_xray_kms_permissions.py copies it.
+XRAY_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/xray-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2476,6 +2479,13 @@ def load_mwaa_kms_permissions(source: Path = MWAA_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_xray_kms_permissions(source: Path = XRAY_KMS_PERMISSIONS) -> dict:
+    """The vendored X-Ray developer guide's sentences on what the user who configures a customer managed key needs of AWS
+    KMS, and the operation that does. The file is required: without it a caller could have X-Ray use a key that caller
+    may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3010,6 +3020,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **aps_forwarded(documents, aps),
             **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
             **glue_forwarded(documents, via_services),
+            **xray_forwarded(documents, load_xray_kms_permissions(), via_services),
             **route53_forwarded(documents)}
 
 
@@ -8067,6 +8078,48 @@ def glue_forwarded(documents: list[dict], via_services: dict[str, str], model: d
     return {"glue": {name: [use] for name in sorted(operations)}}
 
 
+XRAY_VIA_SERVICE_NAME = "AWS X-Ray"
+XRAY_VIA_SERVICE_RE = re.compile(r"(?P<endpoint>[a-z0-9-]+)\.AWS_region\.amazonaws\.com")
+
+
+def xray_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                   ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests the X-Ray operation changing the encryption configuration has X-Ray make as the caller, on
+    the customer managed key it names, from the developer guide (`source`, `load_xray_kms_permissions`): "User who
+    configures the key in X-Ray has permission to call kms:CreateGrant and kms:DescribeKey", in that order, and "Anyone
+    with access to PutEncryptionConfig [...] can change the encryption configuration".
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the endpoint the AWS KMS guide's row for X-Ray names (`via_services`, `load_via_services`). No page says
+    what the grant holds, its operations and its grantee included, so each of those members is None, which leaves a
+    condition on it undecided. None carries `calledVia`: no page names the principal X-Ray makes the request as.
+
+    What a user reading encrypted traces needs is not read here: the guide names no operation for it. An operation the
+    reference does not list for X-Ray, or an action it does not give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    xray = by_name.get("xray")
+    if xray is None or "kms" not in by_name:
+        return {}
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(XRAY_VIA_SERVICE_NAME, ""))
+    if via is None:
+        raise ValueError(f"the AWS KMS guide gives {XRAY_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(XRAY_VIA_SERVICE_NAME)}, not an endpoint in the Region")
+    name = source["operation"]["name"]
+    if name not in {operation.get("Name") for operation in xray.get("Operations") or []}:
+        raise ValueError(f"the X-Ray developer guide says {name} changes the encryption configuration, which the "
+                         f"Service Reference does not list for X-Ray")
+    uses = []
+    for action in source["configures"]["actions"]:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"X-Ray makes {action} as the caller, an action the Service Reference does not give a key "
+                             f"alone")
+        use = _forwarded_use(action, listed, kinds[0], via.group("endpoint"))
+        uses.append({**use, "request": dict.fromkeys((*UNDOCUMENTED_GRANT, "Operations"))}
+                    if action == CREATE_GRANT else use)
+    return {"xray": {name: uses}}
+
+
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
     """What a Parameter Store read of a parameter referencing a Secrets Manager secret needs of the caller on the
     secret, from the vendored pages (`source`, `load_ssm_secret_references`). The Systems Manager user guide: "When you
@@ -10757,13 +10810,17 @@ GRANTEE = "GranteePrincipal"
 
 def _forwarded_request_holds(action: str, request) -> bool:
     """Whether what a forwarded request's body gives beside its context is members each holding a string, a list of
-    them, or a structure whose members each hold pairs of them (a grant's encryption context constraint). A grant's must list its operations, as "If the Operations parameter is missing or has a null value, the
-    CreateGrant request fails", and give its one grantee, or None: a policy limiting either would otherwise be decided
-    without it, and `ForAllValues` holds for a request that carries no value. Any other member of a grant may be None
-    too, which leaves a condition on it undecided."""
+    them, or a structure whose members each hold pairs of them (a grant's encryption context constraint). A grant's must
+    list its operations, as "If the Operations parameter is missing or has a null value, the CreateGrant request fails",
+    and give its one grantee, or None: a policy limiting either would otherwise be decided without it, and
+    `ForAllValues` holds for a request that carries no value. Any other member of a grant may be None too, and its
+    operations where every member is, a grant AWS documents nothing of. None leaves a condition on the member
+    undecided."""
     if not isinstance(request, dict):
         return False
     if action == CREATE_GRANT:
+        if {GRANTEE, "Operations"} <= set(request) and not any(value is not None for value in request.values()):
+            return True
         grantee = request.get(GRANTEE, [])
         if not isinstance(request.get("Operations"), list) or not (grantee is None or isinstance(grantee, str)):
             return False
@@ -12346,6 +12403,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
                 import fetch_kinesis_kms_permissions
+                import fetch_xray_kms_permissions
                 for vendored_source, fetcher, path, authority in (
                         (load_stepfunctions_task_permissions(), fetch_stepfunctions_task_permissions,
                          STEPFUNCTIONS_TASK_PERMISSIONS, "Step Functions developer guide"),
@@ -12361,6 +12419,8 @@ def main(argv: list[str] | None = None) -> int:
                          "MWAA user guide and the AWS KMS developer guide"),
                         (load_emr_serverless_kms_permissions(), fetch_emr_serverless_kms_permissions,
                          EMR_SERVERLESS_KMS_PERMISSIONS, "EMR Serverless user guide"),
+                        (load_xray_kms_permissions(), fetch_xray_kms_permissions, XRAY_KMS_PERMISSIONS,
+                         "X-Ray developer guide"),
                         (load_kinesis_kms_permissions(), fetch_kinesis_kms_permissions, KINESIS_KMS_PERMISSIONS,
                          "Kinesis Data Streams developer guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
