@@ -55,8 +55,6 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
         try {
             pauseUpdate();
 
-            assertEquals("60", visibilityTimeout(firstQueue));
-            assertEquals("30", visibilityTimeout(lastQueue));
             assertEquals("true", CfnRequests.describe(stackName, null)
                     .getString("**.find { it.name() == 'DisableRollback' }"));
             CfnRequests.cfn("DescribeStackEvents", stackName).when().post("/").then().statusCode(200)
@@ -148,6 +146,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
             String keyId = CfnRequests.physicalIdUnauthenticated(stackName, "Key");
             update(template(firstQueue, 60, true, 60), "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            assertEquals("60", visibilityTimeout(firstQueue));
             assertEquals("stable", keyDescription(keyId));
 
             deleteLogGroup();
@@ -253,6 +252,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
                     .formParam("DisableRollback", "true")
                     .when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "CREATE_FAILED");
+            queueUrl(firstQueue);
 
             rollbackStack().statusCode(200);
             CfnStackWaits.awaitStackDeleted(stackName);
@@ -306,6 +306,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
                 .formParam("DisableRollback", "true")
                 .when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_FAILED");
+        queueUrl(firstQueue);
     }
 
     /** Creates the stack, then fails an update of it: the first queue is updated, the last one is not reached. */
@@ -313,6 +314,8 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
         createStack();
         update(template(firstQueue, 60, true, 60), "true").statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+        assertEquals("60", visibilityTimeout(firstQueue));
+        assertEquals("30", visibilityTimeout(lastQueue));
     }
 
     private void createStack() {
@@ -346,9 +349,15 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
         return CfnRequests.cfn("RollbackStack", stackName).when().post("/").then();
     }
 
+    /**
+     * A name the template gives itself is checked before anything is updated, and one that is taken fails the whole
+     * operation there. So the log group gets its name from another resource, and fails on it by itself.
+     */
     private String template(String firstQueueName, int firstTimeout, boolean withTaken, int lastTimeout) {
         String taken = withTaken ? """
-                "Taken":{"Type":"AWS::Logs::LogGroup","DependsOn":"First","Properties":{"LogGroupName":"%s"}},
+                "Name":{"Type":"AWS::SSM::Parameter","Properties":{"Type":"String","Value":"%s"}},
+                "Taken":{"Type":"AWS::Logs::LogGroup","DependsOn":"First",
+                  "Properties":{"LogGroupName":{"Fn::GetAtt":["Name","Value"]}}},
                 """.formatted(logGroup) : "";
         return """
                 {"Resources":{
