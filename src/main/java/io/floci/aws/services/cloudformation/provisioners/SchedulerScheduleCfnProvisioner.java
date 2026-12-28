@@ -300,6 +300,12 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 .equals(other.getAttributes().getOrDefault(GROUP_ATTR, "default"));
     }
 
+    /** What the cleanup names is the address with the group; Ref and the physical ID are the name. */
+    @Override
+    public String publicPhysicalId(String physicalId) {
+        return physicalId == null ? null : physicalId.substring(physicalId.indexOf('/') + 1);
+    }
+
     private static String address(String group, String name) {
         return group + "/" + name;
     }

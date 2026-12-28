@@ -169,6 +169,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         return cleanup;
     }
 
+    @Override
+    public String publicPhysicalId(String physicalId) {
+        return childPhysicalId(physicalId);
+    }
+
     private static String childPhysicalId(String identity) {
         return identity == null ? null : identity.substring(identity.indexOf('/') + 1);
     }

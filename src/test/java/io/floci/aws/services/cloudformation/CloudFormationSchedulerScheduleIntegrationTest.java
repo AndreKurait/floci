@@ -554,6 +554,8 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(FAILURE, queue),
                 Map.of("Name", replacementName, "Payload", "first-failed"));
         outputs(stack, "UPDATE_ROLLBACK_COMPLETE");
+        cloudFormationRequest(stack, "DescribeStackEvents", null, Map.of()).post("/").then().body(
+                "**.findAll { it.ResourceStatus == 'DELETE_FAILED' }.PhysicalResourceId", equalTo(replacementName));
         Instant firstCreation = scheduler.getSchedule(replacementName, "default", "us-east-1").getCreationDate();
         doCallRealMethod().when(scheduler).deleteSchedule(replacementName, "default", "us-east-1");
         given().delete("/schedules/" + replacementName).then().statusCode(200);
