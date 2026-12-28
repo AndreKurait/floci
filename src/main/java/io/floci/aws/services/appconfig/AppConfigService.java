@@ -27,6 +27,7 @@ import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersionSummary;
 import io.floci.aws.services.appconfig.model.Monitor;
 import io.floci.aws.services.appconfig.model.Validator;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageJson;
@@ -73,6 +74,7 @@ public class AppConfigService implements Resettable {
     private final AppConfigStorage<Deployment> deploymentStore;
     private final StorageBackend<String, ConfigurationContent> sourceContentStore;
     private final StorageBackend<String, String> activeConfigStore; // envId::profileId -> versionNumber
+    private final StorageBackend<String, Integer> activeDeployments; // envId::profileId -> deployment number
     private final HostedVersionIndex hostedVersionIndex;
     private final DeletionProtection deletionProtection;
     private final Clock clock;
@@ -82,10 +84,12 @@ public class AppConfigService implements Resettable {
     private volatile boolean validationPaused;
     private final AppConfigAlarmMonitor alarms;
     private final AppConfigS3Source s3Source;
+    private final AppConfigKeys keys;
     private final Map<String, DeploymentPageToken> deploymentPageTokens = new ConcurrentHashMap<>();
     private final Map<AppConfigStorage.ScopedKey, String> monitorFailures = new ConcurrentHashMap<>();
     private static final int MAX_DEPLOYMENT_PAGE_TOKENS = 1000;
     static final String HOSTED = "hosted";
+    private static final String KMS_KEY_IDENTIFIER = "KmsKeyIdentifier";
     private static final int MAX_MONITORS = 5;
     private static final int MAX_VERSION_LABEL_LENGTH = 64;
     private static final int MAX_ARN_LENGTH = 2048;
@@ -107,30 +111,33 @@ public class AppConfigService implements Resettable {
     @Inject
     AppConfigService(StorageFactory storageFactory, RegionResolver regions,
                      @Identifier("appconfig") Clock clock, AppConfigAlarmMonitor alarms,
-                     AppConfigS3Source s3Source, EmulatorConfig config, AppConfigLambdaValidator lambdaValidator) {
+                     AppConfigS3Source s3Source, EmulatorConfig config, AppConfigLambdaValidator lambdaValidator,
+                     AppConfigKeys keys) {
         this(storageFactory, regions, clock, alarms, s3Source,
-                config.services().appconfig().deploymentTimeScale(), lambdaValidator);
+                config.services().appconfig().deploymentTimeScale(), lambdaValidator, keys);
     }
 
     AppConfigService(StorageFactory storageFactory, RegionResolver regions, Clock clock,
                      AppConfigAlarmMonitor alarms, AppConfigS3Source s3Source) {
-        this(storageFactory, regions, clock, alarms, s3Source, 1.0, null);
+        this(storageFactory, regions, clock, alarms, s3Source, 1.0, null, null);
     }
 
     AppConfigService(StorageFactory storageFactory, RegionResolver regions, Clock clock,
                      AppConfigAlarmMonitor alarms, AppConfigS3Source s3Source, AppConfigLambdaValidator lambdaValidator) {
-        this(storageFactory, regions, clock, alarms, s3Source, 1.0, lambdaValidator);
+        this(storageFactory, regions, clock, alarms, s3Source, 1.0, lambdaValidator, null);
     }
 
     AppConfigService(StorageFactory storageFactory, RegionResolver regions, Clock clock,
                      AppConfigAlarmMonitor alarms, AppConfigS3Source s3Source, double deploymentTimeScale) {
-        this(storageFactory, regions, clock, alarms, s3Source, deploymentTimeScale, null);
+        this(storageFactory, regions, clock, alarms, s3Source, deploymentTimeScale, null, null);
     }
 
+    /** {@code keys} checks customer managed keys: a service made without it serves no data encrypted with one. */
     AppConfigService(StorageFactory storageFactory, RegionResolver regions, Clock clock,
                      AppConfigAlarmMonitor alarms, AppConfigS3Source s3Source, double deploymentTimeScale,
-                     AppConfigLambdaValidator lambdaValidator) {
+                     AppConfigLambdaValidator lambdaValidator, AppConfigKeys keys) {
         this.lambdaValidator = lambdaValidator;
+        this.keys = keys;
         if (!Double.isFinite(deploymentTimeScale) || deploymentTimeScale <= 0 || deploymentTimeScale > 1) {
             throw new IllegalArgumentException(
                     "floci.services.appconfig.deployment-time-scale must be greater than zero and at most one");
@@ -159,6 +166,8 @@ public class AppConfigService implements Resettable {
                         "appconfig-last-version-numbers.json", new TypeReference<>() {}), versionCounters);
         this.activeConfigStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfig", "appconfig-active-configs.json", new TypeReference<>() {});
+        this.activeDeployments = new RegionScopedStorage<>(storageFactory, regions,
+                "appconfig", "appconfig-active-deployments.json", new TypeReference<>() {});
         this.sourceContentStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfig", "appconfig-source-content.json", new TypeReference<>() {});
 
@@ -534,6 +543,7 @@ public class AppConfigService implements Resettable {
     private void removeEnvironment(String appId, String envId) {
         StorageOperations.deleteByPrefix(deploymentStore, appId + "::" + envId + "::");
         StorageOperations.deleteByPrefix(activeConfigStore, envId + "::");
+        StorageOperations.deleteByPrefix(activeDeployments, envId + "::");
 
         String deploymentScope = deploymentScope(appId, envId);
         deploymentPageTokens.entrySet().removeIf(entry -> entry.getValue().scope().equals(deploymentScope));
@@ -705,7 +715,7 @@ public class AppConfigService implements Resettable {
             throw new AwsException("BadRequestException", "RetrievalRoleArn must be a string.", 400);
         }
         profile.setRetrievalRoleArn((String) role);
-        setKmsKey(profile, profileText(request, "KmsKeyIdentifier", 1, 2048, true));
+        setKmsKey(profile, requestText(request, KMS_KEY_IDENTIFIER, 1, 2048, true));
         AppConfigS3Source.validateProfile(profile);
         profile.setValidators(AppConfigValidators.parse(request.get("Validators"), profile.getType()));
         profile.setTags(tags);
@@ -787,19 +797,19 @@ public class AppConfigService implements Resettable {
         String appId = pinnedApplication(applicationIdentifier, pins).getId();
         ConfigurationProfile profile = copy(pinnedProfile(appId, applicationIdentifier, profileIdentifier, pins));
         if (request.containsKey("Name")) {
-            profile.setName(profileText(request, "Name", 1, 128, false));
+            profile.setName(requestText(request, "Name", 1, 128, false));
         }
         if (request.containsKey("Description")) {
-            profile.setDescription(profileText(request, "Description", 0, 1024, true));
+            profile.setDescription(requestText(request, "Description", 0, 1024, true));
         }
         if (request.containsKey("RetrievalRoleArn")) {
-            profile.setRetrievalRoleArn(profileText(request, "RetrievalRoleArn", 1, 2048, true));
+            profile.setRetrievalRoleArn(requestText(request, "RetrievalRoleArn", 1, 2048, true));
         }
         if (request.containsKey("Validators")) {
             profile.setValidators(AppConfigValidators.parse(request.get("Validators"), profile.getType()));
         }
-        if (request.containsKey("KmsKeyIdentifier")) {
-            setKmsKey(profile, profileText(request, "KmsKeyIdentifier", 0, 2048, true));
+        if (request.containsKey(KMS_KEY_IDENTIFIER)) {
+            setKmsKey(profile, requestText(request, KMS_KEY_IDENTIFIER, 0, 2048, true));
         }
         AppConfigS3Source.validateProfile(profile);
         profileStore.put(profile.getId(), profile);
@@ -820,13 +830,13 @@ public class AppConfigService implements Resettable {
         profile.setDescription((String) properties.get("Description"));
         profile.setRetrievalRoleArn((String) properties.get("RetrievalRoleArn"));
         profile.setValidators(AppConfigValidators.parse(properties.get("Validators"), profile.getType()));
-        setKmsKey(profile, (String) properties.get("KmsKeyIdentifier"));
+        setKmsKey(profile, (String) properties.get(KMS_KEY_IDENTIFIER));
         AppConfigS3Source.validateProfile(profile);
         profileStore.put(profile.getId(), profile);
         return profile;
     }
 
-    private static String profileText(Map<String, Object> request, String field, int minimum,
+    private static String requestText(Map<String, Object> request, String field, int minimum,
                                       int maximum, boolean nullable) {
         Object value = request.get(field);
         if (value == null && nullable) {
@@ -846,10 +856,22 @@ public class AppConfigService implements Resettable {
             profile.setKmsKeyArn(null);
             return;
         }
+        if (!HOSTED.equals(profile.getLocationUri())) {
+            throw new AwsException("BadRequestException", "KmsKeyIdentifier applies only to AppConfig hosted "
+                    + "configuration data. For non-hosted configuration sources, configure encryption in the "
+                    + "corresponding service.", 400);
+        }
         profile.setKmsKeyIdentifier(identifier);
+        profile.setKmsKeyArn(kmsKeyArn(identifier));
+    }
+
+    /** The ARN an answer gives for the key a request names by its ID or ARN, or by an alias, which stays one. */
+    private String kmsKeyArn(String identifier) {
+        if (AwsArnUtils.looksLikeArn(identifier)) {
+            return identifier;
+        }
         String resource = identifier.startsWith("alias/") ? identifier : "key/" + identifier;
-        profile.setKmsKeyArn(AwsArnUtils.looksLikeArn(identifier)
-                ? identifier : regions.buildArn("kms", regions.getRegion(), resource));
+        return regions.buildArn("kms", regions.getRegion(), resource);
     }
 
     /** Refuses the version of the profile that a validator of the profile refuses. */
@@ -1071,7 +1093,20 @@ public class AppConfigService implements Resettable {
                                                                          String versionLabel,
                                                                          Integer latestVersionNumber) {
         return createHostedConfigurationVersion(applicationIdentifier, profileIdentifier, content, contentType,
-                description, versionLabel, latestVersionNumber, false);
+                description, versionLabel, latestVersionNumber, null);
+    }
+
+    /** Creates the version for {@code caller}, who has AppConfig encrypt it where the profile names a key. */
+    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(String applicationIdentifier,
+                                                                         String profileIdentifier,
+                                                                         byte[] content,
+                                                                         String contentType,
+                                                                         String description,
+                                                                         String versionLabel,
+                                                                         Integer latestVersionNumber,
+                                                                         Caller caller) {
+        return createHostedConfigurationVersion(applicationIdentifier, profileIdentifier, content, contentType,
+                description, versionLabel, latestVersionNumber, false, caller);
     }
 
     /** {@link #createHostedConfigurationVersion} for a request's already resolved application and profile IDs. */
@@ -1081,9 +1116,10 @@ public class AppConfigService implements Resettable {
                                                                          String contentType,
                                                                          String description,
                                                                          String versionLabel,
-                                                                         Integer latestVersionNumber) {
+                                                                         Integer latestVersionNumber,
+                                                                         Caller caller) {
         return createHostedConfigurationVersion(applicationId, profileId, content, contentType,
-                description, versionLabel, latestVersionNumber, true);
+                description, versionLabel, latestVersionNumber, true, caller);
     }
 
     private HostedConfigurationVersion createHostedConfigurationVersion(String applicationIdentifier,
@@ -1093,17 +1129,24 @@ public class AppConfigService implements Resettable {
                                                                          String description,
                                                                          String versionLabel,
                                                                          Integer latestVersionNumber,
-                                                                         boolean pinned) {
+                                                                         boolean pinned, Caller caller) {
         String appId = application(applicationIdentifier, pinned).getId();
-        String profileId = profile(appId, profileIdentifier, pinned).getId();
+        ConfigurationProfile profile = profile(appId, profileIdentifier, pinned);
+        String profileId = profile.getId();
         String key = appId + "::" + profileId;
         String prefix = key + "::";
         if (versionLabel != null) {
             validateNewVersionLabel(versionLabel);
         }
-        int nextVersion = hostedVersionIndex.reserve(appId, profileId, latestVersionNumber, versionLabel);
-
         HostedConfigurationVersion version = new HostedConfigurationVersion();
+        int nextVersion = hostedVersionIndex.reserve(appId, profileId, latestVersionNumber, versionLabel, number -> {
+            if (profile.getKmsKeyArn() != null) {
+                version.setKmsKeyArn(profile.getKmsKeyArn());
+                version.setDataKeyArn(keys().encryptVersion(profile.getKmsKeyArn(),
+                        hostedVersionArn(appId, profileId, number), caller));
+            }
+        });
+
         version.setApplicationId(appId);
         version.setConfigurationProfileId(profileId);
         version.setVersionNumber(nextVersion);
@@ -1120,13 +1163,39 @@ public class AppConfigService implements Resettable {
     public HostedConfigurationVersion getHostedConfigurationVersion(String applicationIdentifier,
                                                                       String profileIdentifier,
                                                                       int versionNumber) {
-        return getHostedConfigurationVersion(applicationIdentifier, profileIdentifier, versionNumber, false);
+        return decrypted(getHostedConfigurationVersion(applicationIdentifier, profileIdentifier, versionNumber,
+                false), null);
     }
 
-    /** {@link #getHostedConfigurationVersion} for a request's already resolved application and profile IDs. */
+    /**
+     * {@link #getHostedConfigurationVersion} for a request's already resolved application and profile IDs, and for
+     * {@code caller}, who has AppConfig decrypt a version encrypted with a customer managed key.
+     */
     public synchronized HostedConfigurationVersion getHostedConfigurationVersionById(String applicationId,
-                                                                      String profileId, int versionNumber) {
-        return getHostedConfigurationVersion(applicationId, profileId, versionNumber, true);
+                                                                      String profileId, int versionNumber,
+                                                                      Caller caller) {
+        return decrypted(getHostedConfigurationVersion(applicationId, profileId, versionNumber, true), caller);
+    }
+
+    private HostedConfigurationVersion decrypted(HostedConfigurationVersion version, Caller caller) {
+        if (version.getDataKeyArn() != null) {
+            keys().decryptVersion(version.getDataKeyArn(), hostedVersionArn(version), caller);
+        }
+        return version;
+    }
+
+    private String hostedVersionArn(HostedConfigurationVersion version) {
+        return hostedVersionArn(version.getApplicationId(), version.getConfigurationProfileId(),
+                version.getVersionNumber());
+    }
+
+    private String hostedVersionArn(String appId, String profileId, int number) {
+        return regions.buildArn("appconfig", regions.getRegion(), AppConfigResourceType.HOSTED_CONFIGURATION_VERSION
+                .resource(appId, profileId, Integer.toString(number)));
+    }
+
+    private AppConfigKeys keys() {
+        return Objects.requireNonNull(keys, "A customer managed key is named and nothing here checks it");
     }
 
     private HostedConfigurationVersion getHostedConfigurationVersion(String applicationIdentifier,
@@ -1160,6 +1229,7 @@ public class AppConfigService implements Resettable {
                     s.setDescription(v.getDescription());
                     s.setContentType(v.getContentType());
                     s.setVersionLabel(v.getVersionLabel());
+                    s.setKmsKeyArn(v.getKmsKeyArn());
                     return s;
                 })
                 .toList();
@@ -1457,28 +1527,47 @@ public class AppConfigService implements Resettable {
     /** Starts the deployment once every validator of its profile accepts the version it deploys. */
     public Deployment startDeployment(String applicationIdentifier, String environmentIdentifier,
                                       Map<String, Object> request) {
-        return startDeployment(applicationIdentifier, environmentIdentifier, request, false);
+        return startDeployment(applicationIdentifier, environmentIdentifier, request, null);
+    }
+
+    /**
+     * {@link #startDeployment} for {@code caller}, who has AppConfig decrypt a version encrypted with a customer
+     * managed key and encrypt what is deployed with the one the request names.
+     */
+    public Deployment startDeployment(String applicationIdentifier, String environmentIdentifier,
+                                      Map<String, Object> request, Caller caller) {
+        return startDeployment(applicationIdentifier, environmentIdentifier, request, false, caller);
     }
 
     /**
      * {@link #startDeployment} for a request's already resolved application, environment and profile IDs; the
      * profile's ID is the request's {@code ConfigurationProfileId}.
      */
-    public Deployment startDeploymentById(String applicationId, String environmentId, Map<String, Object> request) {
-        return startDeployment(applicationId, environmentId, request, true);
+    public Deployment startDeploymentById(String applicationId, String environmentId, Map<String, Object> request,
+                                          Caller caller) {
+        return startDeployment(applicationId, environmentId, request, true, caller);
     }
 
     private Deployment startDeployment(String applicationIdentifier, String environmentIdentifier,
-                                       Map<String, Object> request, boolean pinned) {
+                                       Map<String, Object> request, boolean pinned, Caller caller) {
+        String keyIdentifier = requestText(request, KMS_KEY_IDENTIFIER, 1, 2048, true);
         SelectedVersion selected = selectVersion(applicationIdentifier, environmentIdentifier, request, pinned);
         ConfigurationProfile profile = selected.profile();
+        HostedConfigurationVersion hosted = selected.hosted();
+        if (hosted != null && hosted.getDataKeyArn() != null) {
+            if (keyIdentifier == null) {
+                throw new AwsException("BadRequestException", "KmsKeyIdentifier required when deploying a hosted "
+                        + "configuration version that is encrypted with a customer managed key (CMK)", 400);
+            }
+            keys().decryptDeployedVersion(hosted.getDataKeyArn(), hostedVersionArn(hosted), caller);
+        }
         if (selected.hosted() != null) {
             runValidators(profile, selected.hosted());
         } else if (profile.getValidators() != null && !profile.getValidators().isEmpty()) {
             AppConfigValidators.validate(profile.getValidators(),
                     validationContent((String) request.get("ConfigurationVersion"), selected.source()));
         }
-        return startValidatedDeployment(selected, request);
+        return startValidatedDeployment(selected, request, keyIdentifier, caller);
     }
 
     /** What a deployment deploys, and where: a hosted version, or the content read from another source. */
@@ -1514,7 +1603,8 @@ public class AppConfigService implements Resettable {
      * and the version are compared with {@code validated} first, and a change since is a conflict. The environment and
      * the profile are found by ID, so a rename since cannot move the deployment to another one.
      */
-    private synchronized Deployment startValidatedDeployment(SelectedVersion validated, Map<String, Object> request) {
+    private synchronized Deployment startValidatedDeployment(SelectedVersion validated, Map<String, Object> request,
+                                                             String keyIdentifier, Caller caller) {
         requireNoReset();
         String appId = requireApplicationById(validated.profile().getApplicationId()).getId();
         Environment environment = requireEnvironmentById(appId, validated.environment().getId());
@@ -1559,6 +1649,12 @@ public class AppConfigService implements Resettable {
                 .max()
                 .orElse(0) + 1;
         deployment.setDeploymentNumber(nextDeploymentNumber);
+        if (keyIdentifier != null) {
+            deployment.setKmsKeyIdentifier(keyIdentifier);
+            deployment.setKmsKeyArn(kmsKeyArn(keyIdentifier));
+            deployment.setDataKeyArn(keys().encryptDeployment(deployment.getKmsKeyArn(), deploymentArn(deployment),
+                    caller));
+        }
         Instant started = clock.instant();
         deployment.setStartedAt(started.toString());
         boolean gradual = strategy.getDeploymentDurationInMinutes() > 0;
@@ -1575,8 +1671,7 @@ public class AppConfigService implements Resettable {
         }
         deploymentStore.put(appId + "::" + envId + "::" + deployment.getDeploymentNumber(), deployment);
 
-        // Update active configuration
-        activeConfigStore.put(envId + "::" + profileId, version);
+        activate(deployment);
 
         LOG.infov("Started deployment for app {0}, env {1}, profile {2}, version {3}. State: {4}",
                 appId, envId, profileId, version, deployment.getState());
@@ -1683,11 +1778,12 @@ public class AppConfigService implements Resettable {
                         "The previous S3 configuration was not retrieved by a deployment.", 400);
             }
         }
-        String activeKey = deployment.getEnvironmentId() + "::" + deployment.getConfigurationProfileId();
         if (previous == null) {
+            String activeKey = activeKey(deployment.getEnvironmentId(), deployment.getConfigurationProfileId());
             activeConfigStore.delete(activeKey);
+            activeDeployments.delete(activeKey);
         } else {
-            activeConfigStore.put(activeKey, previous.getConfigurationVersion());
+            activate(previous);
         }
         deployment.setState(completed ? "REVERTED" : "ROLLED_BACK");
         deployment.setPercentageComplete(0.0f);
@@ -1713,6 +1809,24 @@ public class AppConfigService implements Resettable {
         deploymentStore.put(deployment.getApplicationId() + "::" + deployment.getEnvironmentId()
                 + "::" + deploymentNumber, deployment);
         return deployment;
+    }
+
+    /** Has the environment serve what {@code deployment} deployed. */
+    private void activate(Deployment deployment) {
+        String activeKey = activeKey(deployment.getEnvironmentId(), deployment.getConfigurationProfileId());
+        // The deployment first: a version is not to be served as one of the deployment before it, under its key.
+        activeDeployments.put(activeKey, deployment.getDeploymentNumber());
+        activeConfigStore.put(activeKey, deployment.getConfigurationVersion());
+    }
+
+    private static String activeKey(String envId, String profileId) {
+        return envId + "::" + profileId;
+    }
+
+    private String deploymentArn(Deployment deployment) {
+        return regions.buildArn("appconfig", regions.getRegion(), AppConfigResourceType.DEPLOYMENT.resource(
+                deployment.getApplicationId(), deployment.getEnvironmentId(),
+                Integer.toString(deployment.getDeploymentNumber())));
     }
 
     private Optional<AppConfigAlarmMonitor> deploymentAlarmMonitor(Environment environment) {
@@ -1955,7 +2069,25 @@ public class AppConfigService implements Resettable {
     }
 
     public synchronized String getActiveVersion(String envId, String profileId) {
-        return activeConfigStore.get(envId + "::" + profileId).orElse(null);
+        return activeConfigStore.get(activeKey(envId, profileId)).orElse(null);
+    }
+
+    /**
+     * {@link #getActiveVersion}, once {@code caller} may have AppConfig decrypt what is deployed, where the deployment
+     * that serves it named a customer managed key.
+     */
+    public synchronized String getActiveVersion(String appId, String envId, String profileId, Caller caller) {
+        String version = getActiveVersion(envId, profileId);
+        if (version != null) {
+            // Deployments of an earlier Floci name no key, and none is recorded as the active one.
+            activeDeployments.get(activeKey(envId, profileId))
+                    .map(number -> deploymentStore.get(appId + "::" + envId + "::" + number)
+                            .orElseThrow(() -> deploymentNotFound(appId, envId, number)))
+                    .filter(deployment -> deployment.getDataKeyArn() != null)
+                    .ifPresent(deployment -> keys().decryptDeployment(deployment.getDataKeyArn(),
+                            deploymentArn(deployment), caller));
+        }
+        return version;
     }
 
     /** Reads a deployment's admitted S3 content without using its retrieval role again. */

@@ -10551,6 +10551,87 @@
         }
       ]
     },
+    "appconfig": {
+      "CreateHostedConfigurationVersion": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "endpoint": "appconfig",
+          "undocumented": [
+            "kms:ViaService"
+          ],
+          "calledVia": "appconfig.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:appconfig:hostedconfigurationversion:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetHostedConfigurationVersion": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "endpoint": "appconfig",
+          "undocumented": [
+            "kms:ViaService"
+          ],
+          "calledVia": "appconfig.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:appconfig:hostedconfigurationversion:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetLatestConfiguration": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "endpoint": "appconfig",
+          "undocumented": [
+            "kms:ViaService"
+          ],
+          "calledVia": "appconfig.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:appconfig:deployment:arn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "StartDeployment": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "endpoint": "appconfig",
+          "undocumented": [
+            "kms:ViaService"
+          ],
+          "calledVia": "appconfig.amazonaws.com",
+          "source": true,
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:appconfig:hostedconfigurationversion:arn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "endpoint": "appconfig",
+          "undocumented": [
+            "kms:ViaService"
+          ],
+          "calledVia": "appconfig.amazonaws.com",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:appconfig:deployment:arn",
+            "arn": "resource"
+          }
+        }
+      ]
+    },
     "route53": {
       "ActivateKeySigningKey": [
         {

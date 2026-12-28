@@ -1,8 +1,10 @@
 package io.floci.aws.services.appconfig;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.appconfig.AppConfigDataService.ConfigurationData;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
@@ -11,8 +13,11 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 
@@ -59,8 +64,11 @@ public class AppConfigDataController {
     @GET
     @Path(AppConfigConfigurationRouteFilter.INTERNAL_PATH)
     public Response getLatestConfiguration(@QueryParam("configuration_token") String token,
-                                           @HeaderParam("Accept") String accept) {
-        ConfigurationData data = service.getLatestConfiguration(token, accept);
+                                           @HeaderParam("Accept") String accept,
+                                           @Context HttpHeaders headers, @Context UriInfo uriInfo) {
+        ConfigurationData data = service.getLatestConfiguration(token, accept,
+                Caller.signer(IamEnforcementFilter.requestAuthorization(
+                        headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters())));
         Response.ResponseBuilder response = Response.ok(data.content())
                 .header("Content-Type", data.contentType())
                 .header("Next-Poll-Configuration-Token", data.nextPollConfigurationToken())

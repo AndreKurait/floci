@@ -3921,6 +3921,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   [Tables encrypted with a KMS key](dynamodb.md#kms-keys).
   EventBridge Scheduler's come from its user guide's page on encryption at rest, with the encryption context its example
   event of a decryption shows: see [Customer managed keys](scheduler.md#kms-keys).
+  AppConfig's come from its user guide's page on security, whose AWS CloudTrail events show the encryption contexts. No
+  page gives its `kms:ViaService`, so the entries name that key as `undocumented`, and a condition on it is undecided:
+  see [Customer managed keys](appconfig.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

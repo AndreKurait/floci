@@ -576,6 +576,9 @@ XRAY_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/xray-kms-permissions.json"
 # What the principal calling EventBridge Scheduler and a schedule's execution role need of the customer managed key the
 # schedule is encrypted with: the user guide's page, as tools/aws/fetch_scheduler_kms_permissions.py copies it.
 SCHEDULER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/scheduler-kms-permissions.json"
+# What the identity calling an AWS AppConfig operation needs of the customer managed key configuration data is encrypted
+# with: the user guide's page and AWS's recorded check, as tools/aws/fetch_appconfig_kms_permissions.py copies them.
+APPCONFIG_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/appconfig-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2537,6 +2540,14 @@ def load_scheduler_kms_permissions(source: Path = SCHEDULER_KMS_PERMISSIONS) -> 
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_appconfig_kms_permissions(source: Path = APPCONFIG_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS AppConfig user guide's sentences and policies on the AWS KMS actions configuration data
+    encrypted with a customer managed key needs, and the encryption contexts AppConfig sends. The file is required:
+    without it a caller could read, or have AppConfig encrypt, data under a key that caller may not use, with nothing
+    beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3073,6 +3084,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **glue_forwarded(documents, via_services),
             **xray_forwarded(documents, load_xray_kms_permissions(), via_services),
             **scheduler_forwarded(documents, load_scheduler_kms_permissions()),
+            **appconfig_forwarded(documents, load_appconfig_kms_permissions(), via_services),
             **route53_forwarded(documents)}
 
 
@@ -8399,6 +8411,70 @@ def scheduler_forwarded(documents: list[dict], source: dict, model: dict | None 
     return {"scheduler": {name: [made(action) for action in actions] for name, actions in sorted(uses.items())}}
 
 
+def appconfig_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                        ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an AWS AppConfig operation has AppConfig make as the caller, on the customer managed key
+    configuration data is encrypted with, from the user guide (`source`, `load_appconfig_kms_permissions`):
+    CreateHostedConfigurationVersion generates a data key for the version, StartDeployment one for the deployment, and
+    the data is decrypted "either during the GetHostedConfigurationVersion or StartDeployment API operations" and by
+    GetLatestConfiguration. The guide gives the identity calling each of the operations that generate one, and
+    GetLatestConfiguration, a policy with the action, StartDeployment's as `kms:GenerateDataKey*`. It gives none for the
+    decryption of a version, which is GetLatestConfiguration's action, that of its AWS CloudTrail event: AWS's
+    evaluation suite records GetHostedConfigurationVersion refused for a caller without kms:Decrypt.
+    https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/appconfig__kms/check_hosted_version_read_by_a_caller_without_decrypt_rejected.py
+
+    `source` marks the decryption StartDeployment makes: it is on the key the version it deploys is encrypted with, not
+    on the one it encrypts the deployed data with. Each carries, as `forwarded`'s do, the one resource type the Service
+    Reference gives the action, AppConfig's principal in `aws:CalledVia`, which the guide's event names, and the
+    one-pair encryption context: the version's ARN or the deployment's. The AWS KMS guide has no row for AppConfig in
+    its list of what `kms:ViaService` names a service (`via_services`, `load_via_services`), so `undocumented` names the
+    key, which leaves a condition on it undecided. A row for it, a guide saying anything else, an operation the
+    reference does not list, or an action it does not give a key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    appconfig = by_name.get("appconfig")
+    if appconfig is None or "kms" not in by_name:
+        return {}
+    event, version = source["event"], source["versionContext"]
+    callers = {name: said["action"] for name, said in source["callers"].items()}
+    deployment = event["encryptionContext"]
+    (creates,), (reads, deploys) = source["versionEncrypted"]["operations"], source["versionDecrypted"]["operations"]
+    generates, decrypts = callers.get(creates), f"kms:{event['name']}"
+    latest = [name for name, action in callers.items() if action == decrypts]
+    if len(latest) != 1 or source["deploymentEncrypted"]["operations"] != [deploys] \
+            or callers != {creates: generates, deploys: f"{generates}*", latest[0]: decrypts}:
+        raise ValueError(f"the AWS AppConfig user guide gives the identities calling its operations {callers}, not one "
+                         f"generating a data key to {creates} and {deploys} and {decrypts} to one more")
+    types = {resource.get("Name") for resource in appconfig.get("Resources") or []}
+    if deployment["service"] != "appconfig" or not {deployment["resource"], version["resource"]} <= types:
+        raise ValueError(f"the encryption contexts of AWS AppConfig hold the ARNs of a {deployment['service']} "
+                         f"{deployment['resource']} and a {version['resource']}, not of two of its own resources")
+    unknown = {creates, reads, deploys, *latest} - {operation.get("Name")
+                                                    for operation in appconfig.get("Operations") or []}
+    if unknown:
+        raise ValueError(f"the AWS AppConfig user guide names {sorted(unknown)}, which the Service Reference does not "
+                         f"list for AppConfig")
+    named = [name for name in via_services if "AppConfig" in name]
+    if named or not event["invokedBy"].endswith(".amazonaws.com"):
+        raise ValueError(f"the AWS KMS guide gives {named} ViaService values, and the event of the AWS AppConfig user "
+                         f"guide is invoked by {event['invokedBy']}: read the value from the guide's row")
+
+    def made(action: str, context: dict, **held) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"AWS AppConfig makes {action} as the caller, an action the Service Reference does not "
+                             f"give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], event["invokedBy"].removesuffix(".amazonaws.com"))
+        via = use.pop("viaService", None)
+        return {**use, **({"undocumented": [via]} if via else {}), "calledVia": event["invokedBy"], **held,
+                "context": {"member": "EncryptionContext", "key": context["key"], "arn": "resource"}}
+
+    return {"appconfig": {name: uses for name, uses in sorted({
+        creates: [made(generates, version)],
+        reads: [made(decrypts, version)],
+        deploys: [made(decrypts, version, source=True), made(generates, deployment)],
+        latest[0]: [made(decrypts, deployment)]}.items())}}
+
+
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
     """What a Parameter Store read of a parameter referencing a Secrets Manager secret needs of the caller on the
     secret, from the vendored pages (`source`, `load_ssm_secret_references`). The Systems Manager user guide: "When you
@@ -11492,7 +11568,8 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
                         or set(use) - {"action", "type", "viaService", "calledVia", "endpoint", "source", "unless",
-                                       "when", "context", "request", "named", "of", "keyManager", "unnamed"} \
+                                       "when", "context", "request", "named", "of", "keyManager", "unnamed",
+                                       "undocumented"} \
                         or "calledVia" in use and not CALLED_VIA_RE.fullmatch(str(use["calledVia"])) \
                         or ("named" in use) != ("of" in use) \
                         or "named" in use and not MEMBER_PATH_RE.match(str(use["named"])) \
@@ -11512,9 +11589,13 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         or not HEADER_NAME_RE.match(str(use.get("endpoint"))) \
                         or "viaService" in use \
                         and use["viaService"] != str(use["action"]).split(":", 1)[0] + ":ViaService" \
+                        or "undocumented" in use \
+                        and ("viaService" in use
+                             or use["undocumented"] != [str(use["action"]).split(":", 1)[0] + ":ViaService"]) \
                         or use.get("source", True) is not True:
                     problems.append(f"{section} {namespace}:{operation} is not another namespace's action, the "
-                                    f"resource type it acts on, its ViaService key, the service it is called via, the "
+                                    f"resource type it acts on, its ViaService key, with the value it has or as one "
+                                    f"no page gives the value of, the service it is called via, the "
                                     f"endpoint it names, whether it acts on a copy's source, the request it is left "
                                     f"out for or made for alone, what it sends, and the member naming its resource "
                                     f"with the type whose variables it sends, the manager of the keys it is made on "
@@ -12812,6 +12893,7 @@ def main(argv: list[str] | None = None) -> int:
             principal_grants = load_service_principal_grants()
             if args.source_dir is None:
                 import fetch_apigateway_authorization
+                import fetch_appconfig_kms_permissions
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
                 import fetch_s3_api_permissions
@@ -12853,6 +12935,9 @@ def main(argv: list[str] | None = None) -> int:
                     (S3_POST_OBJECT_PERMISSIONS, post_object_permissions, fetch_s3_post_object_permissions,
                      lambda: (fetch_s3_post_object_permissions.fetch_all(),),
                      "Amazon S3 developer guide and user guide"),
+                    (APPCONFIG_KMS_PERMISSIONS, load_appconfig_kms_permissions(), fetch_appconfig_kms_permissions,
+                     fetch_appconfig_kms_permissions.fetch_all,
+                     "AWS AppConfig user guide and the AWS evaluation suite"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),
