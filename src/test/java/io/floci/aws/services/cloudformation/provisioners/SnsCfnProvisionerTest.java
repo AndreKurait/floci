@@ -491,7 +491,9 @@ class SnsCfnProvisionerTest {
 
     @Test
     void anUpdateThatDropsAPropertyResetsItToItsDefault() {
-        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        Topic topic = topic(TOPIC_ARN);
+        topic.setAttributes(Map.of("FifoThroughputScope", "MessageGroup", "ContentBasedDeduplication", "true"));
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic);
 
         // The template dropped both properties, so both go back to their create-time values.
         provisionUpdate("""
@@ -500,6 +502,18 @@ class SnsCfnProvisionerTest {
 
         verify(sns).setTopicAttributes(TOPIC_ARN, "FifoThroughputScope", "Topic", REGION);
         verify(sns).setTopicAttributes(TOPIC_ARN, "ContentBasedDeduplication", "false", REGION);
+    }
+
+    @Test
+    void anUpdateWritesNoThroughputScopeOnATopicWithoutOne() {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events.fifo", "FifoTopic": true, "DisplayName": "events"}
+                """);
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "events", REGION);
+        verify(sns, never()).setTopicAttributes(eq(TOPIC_ARN), eq("FifoThroughputScope"), any(), any());
     }
 
     @Test

@@ -443,7 +443,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
             if (fifo) {
                 desired.putIfAbsent("ContentBasedDeduplication", "false");
-                desired.putIfAbsent("FifoThroughputScope", "Topic");
+                // Written only over a scope the topic has, so that a topic without one stays as it was.
+                if (topic.getAttributes().containsKey("FifoThroughputScope")) {
+                    desired.putIfAbsent("FifoThroughputScope", "Topic");
+                }
             }
             // A dropped MaximumMessageSize goes back to the AWS default, but only where one was
             // set: writing the default onto a topic that never carried the attribute would make
