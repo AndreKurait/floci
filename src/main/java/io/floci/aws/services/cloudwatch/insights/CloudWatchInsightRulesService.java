@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.insights;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,6 +18,7 @@ import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsException;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleMetrics;
 import io.floci.aws.services.cloudwatch.metrics.InsightRuleNames;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -44,9 +46,10 @@ import static io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation.un
  * github.com/aws/aws-emulator-evaluation-suite, wire/cloudwatch.
  */
 @ApplicationScoped
-public class CloudWatchInsightRulesService implements Resettable {
+public class CloudWatchInsightRulesService implements InsightRuleMetrics, Resettable {
     private static final int DEFAULT_MAX_RULES = 100;
     private static final int MAX_TAGS = 50;
+    private static final String REPORT_ACTION = "cloudwatch:GetInsightRuleReport";
     private static final int MAX_PAGE = 500;
 
     private final StorageBackend<String, InsightRule> rules;
@@ -55,6 +58,8 @@ public class CloudWatchInsightRulesService implements Resettable {
     private final List<String> storedSchemas;
     private final int maxRules;
     private final SignedMarkers markers = new SignedMarkers();
+    @Inject
+    IamEnforcementFilter enforcement;
     private boolean paused;
 
     @Inject
@@ -194,6 +199,25 @@ public class CloudWatchInsightRulesService implements Resettable {
         }
         return InsightRuleReport.create(rule, start, end, period, maximum, order, metrics,
                 Instant.ofEpochMilli(clock.getAsLong()));
+    }
+
+    /**
+     * "To use this metric math function, you must be signed in to an account that has both the
+     * cloudwatch:GetMetricData and cloudwatch:GetInsightRuleReport permissions."
+     * (https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-GraphReportData.html)
+     */
+    @Override
+    public void requireReportAccess(String ruleName, String region) {
+        enforcement.operationRefusal(REPORT_ACTION, arn(ruleName, region)).ifPresent(refusal -> {
+            throw CloudWatchMetricsException.accessDenied(refusal);
+        });
+    }
+
+    @Override
+    public Map<Instant, Double> insightRuleMetric(String ruleName, String metric, Instant start, Instant end,
+                                                  int periodSeconds, String region) {
+        return find(ruleName, region).filter(rule -> InsightRuleEvaluation.of(rule).isPresent())
+                .map(rule -> InsightRuleReport.metric(rule, metric, start, end, periodSeconds)).orElse(Map.of());
     }
 
     public synchronized void ingest(LogEventsIngested batch) {

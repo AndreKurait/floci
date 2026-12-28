@@ -28,13 +28,20 @@ final class MetricMath {
     private static final int MAX_SERIES_POINTS = 100800;
     private static final long MAX_GENERATED_POINTS = 10L * MAX_SERIES_POINTS;
     private static final String BAND = "ANOMALY_DETECTION_BAND";
+    private static final String INSIGHT_RULE = "INSIGHT_RULE_METRIC";
+    private static final Set<String> INSIGHT_RULE_METRICS = Set.of("UniqueContributors", "MaxContributorValue",
+            "SampleCount", "Sum", "Minimum", "Maximum", "Average");
     private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^");
     private static final Pattern BAND_EXPRESSION = Pattern.compile("\\s*" + BAND + "\\s*\\(");
     private final Map<String, MetricDataQuery> queries = new LinkedHashMap<>();
     private final Map<String, Node> expressions = new HashMap<>();
     private final Map<String, Shape> shapes = new HashMap<>();
     private final Set<String> quotaMetrics = new HashSet<>();
-    private final Map<Node, Integer> fillPeriods = new IdentityHashMap<>();
+    private final Set<String> insightRules = new TreeSet<>();
+    /** The periods of the functions that make their own data points. */
+    private final Map<Node, Integer> periods = new IdentityHashMap<>();
+    /** The Period of the query whose expression is being checked, or null. */
+    private Integer queryPeriod;
     private int shapeDepth;
 
     MetricMath(List<MetricDataQuery> input) {
@@ -109,10 +116,21 @@ final class MetricMath {
         return quotaMetrics.stream().map(this::metric).toList();
     }
 
+    /** The Contributor Insights rules that the expressions read, also those of queries that return no data. */
+    Set<String> insightRules() {
+        return insightRules;
+    }
+
     List<MetricDataResult> evaluate(Instant start, Instant end,
                                     Function<MetricStat, Map<Instant, Double>> readMetric,
                                     ToDoubleFunction<MetricStat> readQuota) {
-        Evaluation evaluation = new Evaluation(start, end, readMetric, readQuota);
+        return evaluate(start, end, readMetric, readQuota, (rule, metric, from, period) -> Map.of());
+    }
+
+    List<MetricDataResult> evaluate(Instant start, Instant end,
+                                    Function<MetricStat, Map<Instant, Double>> readMetric,
+                                    ToDoubleFunction<MetricStat> readQuota, InsightRuleReader readInsightRule) {
+        Evaluation evaluation = new Evaluation(start, end, readMetric, readQuota, readInsightRule);
         List<MetricDataResult> results = new ArrayList<>();
         for (MetricDataQuery query : queries.values()) {
             if (query.returnData()) {
@@ -126,6 +144,11 @@ final class MetricMath {
         return results;
     }
 
+    /** Reads a metric of a Contributor Insights rule in the periods from {@code start} on. */
+    interface InsightRuleReader {
+        Map<Instant, Double> read(String rule, String metric, Instant start, int period);
+    }
+
     private Shape shape(String id, Set<String> visiting) {
         MetricDataQuery query = queries.get(id);
         if (query == null) {
@@ -137,8 +160,11 @@ final class MetricMath {
         if (!visiting.add(id)) {
             throw invalid("Metric queries contain a cycle at " + id);
         }
+        Integer outerPeriod = queryPeriod;
+        queryPeriod = query.period();
         Shape result = query.metricStat() == null
                 ? nodeShape(expressions.get(id), visiting) : new Shape(query.metricStat().period(), 1, false);
+        queryPeriod = outerPeriod;
         visiting.remove(id);
         shapes.put(id, result);
         return result;
@@ -320,6 +346,26 @@ final class MetricMath {
         public Value evaluate(Evaluation evaluation) {
             MetricStat metric = evaluation.metric(id);
             return "PERIOD".equals(name) ? Value.scalar(metric.period()) : evaluation.quota(metric);
+        }
+    }
+
+    /** INSIGHT_RULE_METRIC(rule, metric): it has the Period of its query, because a rule has none of its own. */
+    private record InsightRuleMetric(String rule, String metric) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            Integer period = plan.queryPeriod;
+            if (period == null || period < 60 || period > 86400 || period % 60 != 0) {
+                throw invalid(INSIGHT_RULE + " requires a query with a Period that is a multiple of 60 seconds, from 60 "
+                        + "to 86400.");
+            }
+            plan.periods.put(this, period);
+            plan.insightRules.add(rule);
+            return new Shape(period, 1, false);
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            return evaluation.insightRule(this);
         }
     }
 
@@ -507,14 +553,14 @@ final class MetricMath {
                 }
                 depth = Math.max(depth, fillerShape.depth());
             }
-            plan.fillPeriods.put(this, shape.period());
+            plan.periods.put(this, shape.period());
             return new Shape(shape.period(), depth + 1, false);
         }
 
         @Override
         public Value evaluate(Evaluation evaluation) {
             TreeMap<Instant, Double> actual = new TreeMap<>(series.evaluate(evaluation).samples());
-            List<Instant> grid = evaluation.grid(evaluation.fillPeriod(this));
+            List<Instant> grid = evaluation.grid(evaluation.period(this));
             Map<Instant, Double> result = new TreeMap<>(actual);
             double constant = mode == FillMode.CONSTANT ? filler.evaluate(evaluation).scalar() : Double.NaN;
             if (mode == FillMode.CONSTANT && !Double.isFinite(constant)) {
@@ -545,16 +591,18 @@ final class MetricMath {
         private final Instant end;
         private final Function<MetricStat, Map<Instant, Double>> readMetric;
         private final ToDoubleFunction<MetricStat> readQuota;
+        private final InsightRuleReader readInsightRule;
         private final Map<String, Value> values = new HashMap<>();
         private final Map<Integer, List<Instant>> grids = new HashMap<>();
         private long computedPoints;
 
         Evaluation(Instant start, Instant end, Function<MetricStat, Map<Instant, Double>> readMetric,
-                   ToDoubleFunction<MetricStat> readQuota) {
+                   ToDoubleFunction<MetricStat> readQuota, InsightRuleReader readInsightRule) {
             this.start = start;
             this.end = end;
             this.readMetric = readMetric;
             this.readQuota = readQuota;
+            this.readInsightRule = readInsightRule;
         }
 
         MetricStat metric(String id) {
@@ -565,8 +613,8 @@ final class MetricMath {
             return MetricMath.this.metricsWith(part);
         }
 
-        int fillPeriod(Fill fill) {
-            return fillPeriods.get(fill);
+        int period(Node node) {
+            return periods.get(node);
         }
 
         /** Every period start in [start, end) on the grid that metric buckets use, which begins at the start. */
@@ -615,6 +663,13 @@ final class MetricMath {
                     ? expressions.get(id).evaluate(this) : Value.series(readMetric.apply(query.metricStat()));
             values.put(id, result);
             return result;
+        }
+
+        Value insightRule(InsightRuleMetric node) {
+            int period = period(node);
+            List<Instant> grid = grid(period);
+            return charge(Value.series(grid.isEmpty() ? Map.of()
+                    : readInsightRule.read(node.rule(), node.metric(), grid.getFirst(), period)));
         }
 
         Value quota(MetricStat metric) {
@@ -774,6 +829,9 @@ final class MetricMath {
                     }
                     return node(new Metrics(part));
                 }
+                if (INSIGHT_RULE.equals(identifier)) {
+                    return insightRule();
+                }
                 for (Statistic statistic : Statistic.values()) {
                     if (statistic.name().equals(identifier)) {
                         Node input = expression();
@@ -801,6 +859,18 @@ final class MetricMath {
             }
             require(')');
             return node(new Band(series));
+        }
+
+        private Node insightRule() {
+            String rule = string();
+            require(',');
+            String metric = string();
+            require(')');
+            if (!INSIGHT_RULE_METRICS.contains(metric)) {
+                throw invalid(INSIGHT_RULE + " takes one of the metrics "
+                        + String.join(", ", new TreeSet<>(INSIGHT_RULE_METRICS)) + ".");
+            }
+            return node(new InsightRuleMetric(rule, metric));
         }
 
         private Node choice() {

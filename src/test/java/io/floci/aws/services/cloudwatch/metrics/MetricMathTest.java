@@ -431,6 +431,40 @@ class MetricMathTest {
     }
 
     @Test
+    void aMetricOfAnInsightRuleHasThePeriodOfItsQuery() {
+        MetricMath plan = new MetricMath(List.of(
+                new MetricDataQuery("rule", null, "INSIGHT_RULE_METRIC(\"busy-clients\", 'UniqueContributors')", null,
+                        false, 300, null),
+                expression("answer", "rule * 2", true)));
+
+        assertEquals(300, plan.alarmPeriod(null));
+        MetricDataResult result = plan.evaluate(START.plusSeconds(1), START.plusSeconds(600), metric -> Map.of(),
+                metric -> 100, (rule, metric, start, period) -> {
+                    assertEquals(List.of("busy-clients", "UniqueContributors", START, 300),
+                            List.of(rule, metric, start, period));
+                    return Map.of(start, 3.0, start.plusSeconds(period), 0.0);
+                }).getFirst();
+        assertEquals(List.of(START, START.plusSeconds(300)), result.timestamps());
+        assertEquals(List.of(6.0, 0.0), result.values());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "INSIGHT_RULE_METRIC(\"rule\", \"UniqueContributors\") |",
+            "INSIGHT_RULE_METRIC(\"rule\", \"UniqueContributors\") | 90",
+            "INSIGHT_RULE_METRIC(\"rule\", \"UniqueContributors\") | 0",
+            "INSIGHT_RULE_METRIC(\"rule\", \"Contributors\")       | 60",
+            "INSIGHT_RULE_METRIC(\"rule\")                         | 60",
+            "INSIGHT_RULE_METRIC(rule, \"Sum\")                    | 60"})
+    void anInsightRuleMetricNeedsAPeriodARuleAndOneOfItsMetrics(String expression, Integer period) {
+        MetricDataQuery query = new MetricDataQuery("answer", null, expression, null, true, period, null);
+
+        AwsException failure = assertThrows(AwsException.class, () -> new MetricMath(List.of(query)));
+
+        assertEquals("InvalidParameterValue", failure.getErrorCode());
+    }
+
+    @Test
     void fillRefusesAGridStartingBeforeTheSupportedTimeRange() {
         MetricMath plan = new MetricMath(List.of(expression("answer", "FILL(a, 0)", true), metric("a", 7)));
         AwsException failure = assertThrows(AwsException.class, () -> plan.evaluate(Instant.MIN,
