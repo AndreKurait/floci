@@ -8,7 +8,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.DbClusterNotFoundException;
@@ -113,26 +113,29 @@ class CloudFormationRdsClusterEngineSettingsIntegrationTest {
     }
 
     /**
-     * The first is refused before the cluster is made. The second takes its engine from its global cluster, so that
-     * the feature of its role is refused by the cluster, which then goes again.
+     * The first is refused before the cluster is made. The second takes its engine from the cluster it is a copy of, so
+     * that the feature of its role is refused by the cluster, which then goes again.
      */
     @ParameterizedTest
-    @ValueSource(strings = {
-            "\"Engine\": \"aurora-postgresql\", \"EnableGlobalWriteForwarding\": true",
-            "\"GlobalClusterIdentifier\": {\"Ref\": \"Global\"}, \"AssociatedRoles\": [{\"FeatureName\": \"unknown\", "
-                    + "\"RoleArn\": \"arn:aws:iam::000000000000:role/feature\"}]"})
-    void aRefusedCreateLeavesNoClusterBehind(String refused) {
+    @CsvSource(delimiter = '|', value = {
+            "\"Engine\": \"aurora-postgresql\", \"MasterUsername\": \"dbadmin\", "
+                    + "\"MasterUserPassword\": \"password123\", \"EnableGlobalWriteForwarding\": true"
+                    + "|EnableGlobalWriteForwarding is only supported",
+            "\"SourceDBClusterIdentifier\": {\"Ref\": \"Source\"}, \"UseLatestRestorableTime\": true, "
+                    + "\"AssociatedRoles\": [{\"FeatureName\": \"unknown\", "
+                    + "\"RoleArn\": \"arn:aws:iam::000000000000:role/feature\"}]"
+                    + "|The feature unknown is not supported"})
+    void aRefusedCreateLeavesNoClusterBehind(String refused, String reason) {
         stack.create("""
                 {"Resources": {
-                  "Global": {"Type": "AWS::RDS::GlobalCluster", "Properties": {"Engine": "aurora-postgresql"}},
-                  "Cluster": {"Type": "AWS::RDS::DBCluster", "DependsOn": "Global", "Properties": {
-                    "DBClusterIdentifier": "%s", "DeletionProtection": true, "MasterUsername": "dbadmin",
-                    "MasterUserPassword": "password123", %s}}}}
+                  "Source": {"Type": "AWS::RDS::DBCluster", "Properties": {"Engine": "aurora-postgresql",
+                    "MasterUsername": "dbadmin", "MasterUserPassword": "password123"}},
+                  "Cluster": {"Type": "AWS::RDS::DBCluster", "DependsOn": "Source", "Properties": {
+                    "DBClusterIdentifier": "%s", "DeletionProtection": true, %s}}}}
                 """.formatted(stack.name(), refused), "ROLLBACK_COMPLETE");
 
-        String reason = CfnStackWaits.failedResourceReason(stack.name());
-        assertTrue(reason.contains("EnableGlobalWriteForwarding is only supported")
-                || reason.contains("The feature unknown is not supported"), reason);
+        String failure = CfnStackWaits.failedResourceReason(stack.name());
+        assertTrue(failure.contains(reason), failure);
         assertThrows(DbClusterNotFoundException.class, () -> describe(stack.name()));
     }
 
