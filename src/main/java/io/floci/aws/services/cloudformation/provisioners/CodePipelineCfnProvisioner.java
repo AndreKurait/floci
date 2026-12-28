@@ -279,10 +279,15 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
             codePipelineService.handle("UntagResource", request, region, account);
         }, tags -> {
             ObjectNode request = mapper.createObjectNode().put("resourceArn", arn);
-            ArrayNode list = request.putArray("tags");
-            tags.forEach((key, value) -> list.addObject().put("key", key).put("value", value));
+            request.set("tags", tagList(tags));
             codePipelineService.handle("TagResource", request, region, account);
         });
+    }
+
+    private ArrayNode tagList(Map<String, String> tags) {
+        ArrayNode list = mapper.createArrayNode();
+        tags.forEach((key, value) -> list.addObject().put("key", key).put("value", value));
+        return list;
     }
 
     private static Set<String> declaredStages(JsonNode declaration) {
@@ -405,11 +410,24 @@ public class CodePipelineCfnProvisioner implements CfnResourceProvisioner {
         if (!kept && webhookExists(name, ctx)) {
             throw CfnExceptions.alreadyExists(WEBHOOK, name);
         }
-        JsonNode response = codePipelineService.handle("PutWebhook",
-                mapper.createObjectNode().set("webhook", webhook), ctx.region(), ctx.accountId());
+        JsonNode tags = webhook.remove("tags");
+        ObjectNode request = mapper.createObjectNode();
+        request.set("webhook", webhook);
+        String arn = AwsArnUtils.Arn.of("codepipeline", ctx.region(), ctx.accountId(),
+                CodePipelineResourceType.WEBHOOK.resource(name)).toString();
+        if (kept) {
+            // PutWebhook writes the webhook whole, so it is given the tags that the webhook has.
+            request.set("tags", tagList(codePipelineService.storedTags(arn)));
+        } else if (tags != null) {
+            request.set("tags", tags);
+        }
+        JsonNode response = codePipelineService.handle("PutWebhook", request, ctx.region(), ctx.accountId());
         if (register) {
             codePipelineService.handle("RegisterWebhookWithThirdParty",
                     mapper.createObjectNode().put("webhookName", name), ctx.region(), ctx.accountId());
+        }
+        if (kept) {
+            MovedTags.move(r, props, ctx, arn, this::tagCalls);
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Url", JsonNodes.asText(response.path("webhook").path("url"), ""));

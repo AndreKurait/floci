@@ -24,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -665,6 +666,30 @@ class CodePipelineCfnProvisionerTest {
 
         assertEquals("old-hook", r.getPhysicalId());
         assertEquals(List.of("new-hook"), deletedWebhooks());
+    }
+
+    @Test
+    void anUpdateOfAWebhookKeepsTheTagsGivenOutsideTheStack() {
+        String arn = "arn:aws:codepipeline:us-east-1:000000000000:webhook:hook";
+        when(service.handle(eq("PutWebhook"), any(), any(), any())).thenReturn(mapper.createObjectNode());
+        when(service.storedTags(arn)).thenReturn(Map.of("stack", "old", "outside", "yes"));
+        StackResource r = resource("AWS::CodePipeline::Webhook");
+        r.setPhysicalId("hook");
+        TagFixtures.gave(r, "stack");
+        ObjectNode props = mapper.createObjectNode().put("Name", "hook").put("TargetPipeline", "other");
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", "red");
+
+        provisioner.provision(r, props, new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1",
+                "000000000000", "cfn-stack", "hook"));
+
+        ArgumentCaptor<JsonNode> put = ArgumentCaptor.forClass(JsonNode.class);
+        verify(service).handle(eq("PutWebhook"), put.capture(), any(), any());
+        assertTrue(put.getValue().path("webhook").path("tags").isMissingNode());
+        assertEquals(2, put.getValue().path("tags").size());
+        verify(service).handle(eq("UntagResource"), argThat(request ->
+                "[\"stack\"]".equals(request.path("tagKeys").toString())), any(), any());
+        verify(service).handle(eq("TagResource"), argThat(request ->
+                "[{\"key\":\"team\",\"value\":\"red\"}]".equals(request.path("tags").toString())), any(), any());
     }
 
     // Catches: a create or a rename that writes over a webhook of the name, because PutWebhook takes one that is in use.
