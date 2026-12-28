@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
 import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbResourceType;
+import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
@@ -337,7 +338,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         boolean pitrDeclared = pitrSpec != null && !pitrSpec.isNull();
         boolean pitrManaged = pitrDeclared || ctx.previouslyDeclared("PointInTimeRecoverySpecification");
         PointInTimeRecovery desiredPitr = pitrDeclared
-                ? declaredPointInTimeRecovery(pitrSpec, engine) : POINT_IN_TIME_RECOVERY_OFF;
+                ? declaredPointInTimeRecovery(pitrSpec, ctx) : POINT_IN_TIME_RECOVERY_OFF;
         JsonNode kinesisSpec = props != null ? engine.resolveNode(props.get(KINESIS_STREAM_SPECIFICATION)) : null;
         boolean kinesisDeclared = kinesisSpec != null && !kinesisSpec.isNull();
         if (kinesisDeclared) {
@@ -1245,27 +1246,32 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The declared PointInTimeRecoverySpecification: whether recovery is on, and the period in days while it is.
+     * The declared PointInTimeRecoverySpecification: whether recovery is on, and the period in days while it is. A
+     * block that turns recovery on without a period asks for the default one.
      */
-    private static PointInTimeRecovery declaredPointInTimeRecovery(JsonNode spec, CloudFormationTemplateEngine engine) {
-        String enabledText = spec.has("PointInTimeRecoveryEnabled")
-                ? engine.resolve(spec.get("PointInTimeRecoveryEnabled")) : null;
-        if (enabledText != null && !"true".equalsIgnoreCase(enabledText) && !"false".equalsIgnoreCase(enabledText)) {
-            throw new AwsException("InvalidRequest", "Model validation failed (#/PointInTimeRecoverySpecification"
-                    + "/PointInTimeRecoveryEnabled: expected type: Boolean, found: String)", 400);
+    private static PointInTimeRecovery declaredPointInTimeRecovery(JsonNode spec, ProvisionContext ctx) {
+        CfnPropertyTypes.requireType("PointInTimeRecoverySpecification", spec, JsonNodeType.OBJECT);
+        requireScalar(spec, "PointInTimeRecoveryEnabled", "Boolean", ctx);
+        requireScalar(spec, "RecoveryPeriodInDays", "Integer", ctx);
+        boolean enabled = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(spec, "PointInTimeRecoveryEnabled"));
+        Integer period = ctx.resolveOptionalInt(spec, "RecoveryPeriodInDays");
+        if (period != null && (period < 1 || period > DynamoDbService.MAX_RECOVERY_PERIOD_DAYS)) {
+            throw CfnPropertyTypes.modelValidation("#/PointInTimeRecoverySpecification/RecoveryPeriodInDays: " + period
+                    + " is not between 1 and " + DynamoDbService.MAX_RECOVERY_PERIOD_DAYS + ")");
         }
-        boolean enabled = Boolean.parseBoolean(enabledText);
-        String periodText = spec.has("RecoveryPeriodInDays") ? engine.resolve(spec.get("RecoveryPeriodInDays")) : null;
-        Integer period = null;
-        if (periodText != null && !periodText.isBlank()) {
-            try {
-                period = Integer.valueOf(periodText.trim());
-            } catch (NumberFormatException e) {
-                throw new AwsException("ValidationError", "Value of property RecoveryPeriodInDays must be an integer.",
-                        400);
-            }
+        DynamoDbService.requireRecoveryPeriodOnlyWhenEnabled(enabled, period);
+        if (!enabled) {
+            return POINT_IN_TIME_RECOVERY_OFF;
         }
-        return new PointInTimeRecovery(enabled, enabled ? period : null);
+        return new PointInTimeRecovery(true, period != null ? period : DynamoDbService.DEFAULT_RECOVERY_PERIOD_DAYS);
+    }
+
+    /** Refuses a list or an object, which would otherwise resolve to blank and read as an omitted member. */
+    private static void requireScalar(JsonNode spec, String member, String type, ProvisionContext ctx) {
+        JsonNode value = ctx.engine().resolveNodeOmittingNoValue(spec.get(member));
+        if (value != null && value.isContainer()) {
+            throw CfnPropertyTypes.templateMismatch(member, type, value.isArray() ? "JSONArray" : "JSONObject");
+        }
     }
 
     /** Calls UpdateContinuousBackups only when the table's recovery setting differs from the desired one. */

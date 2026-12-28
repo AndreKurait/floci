@@ -812,6 +812,18 @@ class DynamoDbCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateThatDropsTheRecoveryPeriodGoesBackToTheDefaultPeriod() throws Exception {
+        existingTable(withPointInTimeRecovery(table(false), 14));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props(PITR_PROPS.replace(",\"RecoveryPeriodInDays\":14", "")),
+                updateCtx(TABLE_NAME, PITR_PROPS));
+
+        verify(dynamoDb).updateContinuousBackups(TABLE_NAME, true, 35, "us-east-1");
+    }
+
+    @Test
     void anUpdateThatRemovesThePointInTimeRecoveryBlockTurnsItOff() throws Exception {
         existingTable(withPointInTimeRecovery(table(false), 14));
         StackResource r = resource("AWS::DynamoDB::Table", "Orders");
