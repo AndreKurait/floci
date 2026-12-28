@@ -48,9 +48,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadInfo;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -1425,32 +1424,17 @@ class ElbV2ServiceTest {
                 List.of(forwardAction(fallback)), List.of(), Map.of()).getListenerArn();
         Rule rule = "create".equals(change) ? null : service.createRule(REGION, listener,
                 List.of(pathPattern("/app/*")), 10, List.of(forwardAction(first)), Map.of());
-        AtomicReference<Thread> writer = new AtomicReference<>();
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            Future<?> write;
-            synchronized (lb) {
-                write = worker.submit(() -> {
-                    writer.set(Thread.currentThread());
-                    switch (change) {
-                        case "create" -> service.createRule(REGION, listener, List.of(pathPattern("/app/*")), 10,
-                                List.of(forwardAction(first)), Map.of());
-                        case "modify" -> service.modifyRule(REGION, rule.getRuleArn(), null,
-                                List.of(forwardAction(second)));
-                        default -> service.deleteRule(REGION, rule.getRuleArn());
-                    }
-                });
-                ThreadStates.awaitBlockedOrDone(writer, write);
-                assertFalse(write.isDone(), "the rule changed without waiting for its load balancer");
-                ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(writer.get().threadId());
-                assertEquals(Thread.State.BLOCKED, info.getThreadState());
-                assertEquals(Thread.currentThread().threadId(), info.getLockOwnerId());
+
+        assertWaitsFor(lb, () -> {
+            switch (change) {
+                case "create" -> service.createRule(REGION, listener, List.of(pathPattern("/app/*")), 10,
+                        List.of(forwardAction(first)), Map.of());
+                case "modify" -> service.modifyRule(REGION, rule.getRuleArn(), null,
+                        List.of(forwardAction(second)));
+                default -> service.deleteRule(REGION, rule.getRuleArn());
             }
-            write.get(5, TimeUnit.SECONDS);
-        } finally {
-            worker.shutdownNow();
-            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
-        }
+        }, () -> { });
+
         assertEquals(List.of(lb.getLoadBalancerArn()), loadBalancersOf(fallback));
         assertEquals("create".equals(change) ? List.of(lb.getLoadBalancerArn()) : List.of(), loadBalancersOf(first));
         assertEquals("modify".equals(change) ? List.of(lb.getLoadBalancerArn()) : List.of(), loadBalancersOf(second));
@@ -1459,6 +1443,30 @@ class ElbV2ServiceTest {
     private List<String> loadBalancersOf(String targetGroupArn) {
         return service.describeTargetGroups(REGION, null, List.of(targetGroupArn), null).getFirst()
                 .getLoadBalancerArns();
+    }
+
+    /**
+     * Runs {@code change} on a worker while this thread holds {@code lock}, failing unless it blocks behind
+     * this one, and returns once it has gone through. {@code whileBlocked} runs with the worker still waiting.
+     */
+    private void assertWaitsFor(Object lock, Runnable change, Runnable whileBlocked) throws Exception {
+        AtomicReference<Thread> writer = new AtomicReference<>();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> write;
+            synchronized (lock) {
+                write = worker.submit(() -> {
+                    writer.set(Thread.currentThread());
+                    change.run();
+                });
+                ThreadStates.awaitBlockedBehind(writer::get, Thread.currentThread(), write, Duration.ofSeconds(5));
+                whileBlocked.run();
+            }
+            write.get(5, TimeUnit.SECONDS);
+        } finally {
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     @ParameterizedTest
@@ -2079,6 +2087,118 @@ class ElbV2ServiceTest {
         assertEquals("Target.NotRegistered", removed.getReason());
         assertEquals("9999", removed.getHealthCheckPort());
         verify(healthChecker, times(2)).removeTargets(eq(tgArn), eq(List.of(removal)), any(TargetGroup.class));
+    }
+
+    /** Overlapping registrations lose none of their targets, and a read beside them is of a whole list. */
+    @Test
+    void overlappingRegisterTargetsKeepEveryTargetAndLeaveNoHoleInTheList() throws Exception {
+        List<String> ids = List.of("10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5");
+        when(healthChecker.getHealth(anyString(), anyString(), anyInt()))
+                .thenReturn(new ElbV2HealthChecker.TargetHealthStatus("healthy", null, null));
+        ExecutorService workers = Executors.newFixedThreadPool(ids.size() + 1);
+        try {
+            for (int round = 0; round < 40; round++) {
+                String arn = createTargetGroup("overlapping-register-" + round);
+                CountDownLatch start = new CountDownLatch(1);
+                List<Future<?>> calls = new ArrayList<>();
+                for (String id : ids) {
+                    calls.add(workers.submit(() -> {
+                        start.await();
+                        service.registerTargets(REGION, arn, List.of(target(id, 9999)));
+                        return null;
+                    }));
+                }
+                Future<?> reads = workers.submit(() -> {
+                    start.await();
+                    for (int read = 0; read < 50; read++) {
+                        service.describeTargetHealth(REGION, arn, null);
+                    }
+                    return null;
+                });
+                start.countDown();
+                for (Future<?> call : calls) {
+                    call.get(10, TimeUnit.SECONDS);
+                }
+                reads.get(10, TimeUnit.SECONDS);
+                assertEquals(ids, storedGroup(arn).getTargets().stream()
+                        .map(TargetDescription::getId).sorted().toList(), "round " + round);
+            }
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"register", "deregister"})
+    void aTargetChangeWaitsForItsTargetGroup(String change) throws Exception {
+        String arn = createTargetGroup("target-lock-" + change);
+        TargetDescription registered = target("10.0.0.7", 9999);
+        service.registerTargets(REGION, arn, List.of(registered));
+        TargetGroup group = storedGroup(arn);
+        clearInvocations(healthChecker);
+
+        assertWaitsFor(group, () -> targetOperation(change, arn, List.of("register".equals(change)
+                ? target("10.0.0.8", 9999) : registered)), () -> verifyNoInteractions(healthChecker));
+
+        assertEquals("register".equals(change) ? 2 : 0, storedGroup(arn).getTargets().size());
+    }
+
+    /** A group saved with a hole in its list is restored without it, and the repaired list is saved. */
+    @Test
+    void aTargetGroupSavedWithAHoleInItsListIsRestoredWithoutIt(@TempDir Path dir) {
+        ElbV2Service first = serviceWithStorage(new PersistentStorageFactory(dir), dataPlane, healthChecker);
+        String arn = first.createTargetGroup(REGION, "saved-with-a-hole", "HTTP", "HTTP1", 9999,
+                "vpc-a", "instance", "HTTP", "traffic-port", true, "/v1/ready",
+                30, 5, 5, 2, "200", "ipv4", Map.of()).getTargetGroupArn();
+        first.registerTargets(REGION, arn, List.of(target("10.0.0.9", 9999)));
+        first.describeTargetGroups(REGION, null, List.of(arn), null).getFirst().getTargets().add(null);
+        first.modifyTargetGroup(REGION, arn, null, null, null, "/changed", null, null, null, null, null);
+
+        ElbV2HealthChecker reloadedHealthChecker = mock(ElbV2HealthChecker.class);
+        when(reloadedHealthChecker.getHealth(arn, "10.0.0.9", 9999))
+                .thenReturn(new ElbV2HealthChecker.TargetHealthStatus("healthy", null, null));
+        ElbV2Service reloaded = serviceWithStorage(new PersistentStorageFactory(dir),
+                mock(ElbV2DataPlane.class), reloadedHealthChecker);
+        reloaded.restorePersistedRuntime();
+
+        assertEquals(List.of("10.0.0.9"), registeredIds(reloaded, arn));
+        assertEquals(1, reloaded.describeTargetHealth(REGION, arn, null).size());
+        ArgumentCaptor<List<TargetDescription>> restored = ArgumentCaptor.captor();
+        verify(reloadedHealthChecker).addTargets(eq(arn), restored.capture(), any(TargetGroup.class));
+        assertFalse(restored.getValue().contains(null));
+
+        ElbV2Service afterRepair = serviceWithStorage(new PersistentStorageFactory(dir),
+                mock(ElbV2DataPlane.class), mock(ElbV2HealthChecker.class));
+        assertEquals(List.of("10.0.0.9"), registeredIds(afterRepair, arn));
+    }
+
+    /** A start restores the groups of every account, whoever's it is. */
+    @Test
+    void aHoleInAListOfAnotherAccountIsRepairedToo(@TempDir Path dir) {
+        String account = "111111111111";
+        ElbV2Service first = serviceWithStorage(new PersistentStorageFactory(dir), dataPlane, healthChecker);
+        String arn = RequestScopes.callAs(account, () -> {
+            String created = first.createTargetGroup(REGION, "another-hole", "HTTP", "HTTP1", 9999,
+                    "vpc-a", "instance", "HTTP", "traffic-port", true, "/v1/ready",
+                    30, 5, 5, 2, "200", "ipv4", Map.of()).getTargetGroupArn();
+            first.registerTargets(REGION, created, List.of(target("10.0.0.9", 9999)));
+            first.describeTargetGroups(REGION, null, List.of(created), null).getFirst().getTargets().add(null);
+            first.modifyTargetGroup(REGION, created, null, null, null, "/changed", null, null, null, null, null);
+            return created;
+        });
+
+        serviceWithStorage(new PersistentStorageFactory(dir), mock(ElbV2DataPlane.class),
+                mock(ElbV2HealthChecker.class)).restorePersistedRuntime();
+
+        ElbV2Service afterRepair = serviceWithStorage(new PersistentStorageFactory(dir),
+                mock(ElbV2DataPlane.class), mock(ElbV2HealthChecker.class));
+        assertEquals(List.of("10.0.0.9"), RequestScopes.callAs(account, () -> registeredIds(afterRepair, arn)));
+    }
+
+    private static List<String> registeredIds(ElbV2Service service, String targetGroupArn) {
+        return service.describeTargetGroups(REGION, null, List.of(targetGroupArn), null).getFirst()
+                .getTargets().stream().map(TargetDescription::getId).toList();
     }
 
     @ParameterizedTest
