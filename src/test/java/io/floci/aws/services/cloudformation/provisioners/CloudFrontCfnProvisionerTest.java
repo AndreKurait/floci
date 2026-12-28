@@ -297,7 +297,9 @@ class CloudFrontCfnProvisionerTest {
         when(cloudFront.updateDistribution(eq(existing.getId()), eq(ETAG), any())).thenReturn(existing);
         when(cloudFront.listTagsForResource(existing.getArn())).thenReturn(Map.of("Env", "test", "Old", "x"));
 
-        provisioner.provision(resource(DISTRIBUTION), json("""
+        StackResource r = resource(DISTRIBUTION);
+        TagFixtures.gave(r, "Old");
+        provisioner.provision(r, json("""
                 {"DistributionConfig": {}, "Tags": [{"Key": "Env", "Value": "prod"}]}
                 """), distributionCtx(existing.getId()));
 
@@ -306,13 +308,15 @@ class CloudFrontCfnProvisionerTest {
     }
 
     @Test
-    void updateThatDropsTagsUntagsEveryKeyTheDistributionHad() throws Exception {
+    void updateThatDropsTagsUntagsEveryKeyTheStackGave() throws Exception {
         Distribution existing = distribution("E1DIST", "d111.cloudfront.net");
         when(cloudFront.getDistribution(existing.getId())).thenReturn(existing);
         when(cloudFront.updateDistribution(eq(existing.getId()), eq(ETAG), any())).thenReturn(existing);
         when(cloudFront.listTagsForResource(existing.getArn())).thenReturn(Map.of("Env", "test"));
 
-        provisioner.provision(resource(DISTRIBUTION), json("{\"DistributionConfig\": {}}"),
+        StackResource r = resource(DISTRIBUTION);
+        TagFixtures.gave(r, "Env");
+        provisioner.provision(r, json("{\"DistributionConfig\": {}}"),
                 distributionCtx(existing.getId()));
 
         verify(cloudFront).untagResource(existing.getArn(), List.of("Env"));
@@ -1288,6 +1292,7 @@ class CloudFrontCfnProvisionerTest {
         when(cloudFront.listTagsForResource(FUNCTION_ARN)).thenReturn(Map.of("Env", "test", "Old", "x"));
         StackResource r = resource(FUNCTION, FUNCTION_ARN, Map.of("FunctionARN", FUNCTION_ARN));
 
+        TagFixtures.gave(r, "Old");
         r = ProvisionContexts.provisionUpdate(provisioner, r, json("""
                 {"Name": "my-function", "AutoPublish": true, "FunctionCode": "new code",
                  "FunctionConfig": {"Comment": "second", "Runtime": "cloudfront-js-2.0"},
@@ -1547,7 +1552,7 @@ class CloudFrontCfnProvisionerTest {
 
         assertEquals("cg_new", r.getPhysicalId());
         verify(cloudFront, never()).updateConnectionGroup(any(), any(), any(), any(), any(), any(),
-                any(), any());
+                any());
     }
 
     private static ConnectionGroup connectionGroup(String id, String etag) {
@@ -1567,7 +1572,7 @@ class CloudFrontCfnProvisionerTest {
         prior.setLastModifiedTime(MODIFIED);
         when(cloudFront.getConnectionGroup("cg_prior")).thenReturn(prior);
         when(cloudFront.updateConnectionGroup(eq("cg_prior"), eq(ETAG), eq("aip_prior"), eq(Boolean.FALSE),
-                eq(Boolean.TRUE), eq("E12X3MPWexample"), ArgumentMatchers.isNull(), any()))
+                eq(Boolean.TRUE), eq("E12X3MPWexample"), ArgumentMatchers.isNull()))
                 .thenAnswer(inv -> withIdentity(prior, g -> g.setEtag(NEW_ETAG)));
 
         StackResource r = resource(CONNECTION_GROUP_TYPE, "cg_prior", Map.of("Id", "cg_prior"));
@@ -1589,19 +1594,17 @@ class CloudFrontCfnProvisionerTest {
         when(cloudFront.getConnectionGroup("cg_prior")).thenReturn(prior);
         when(cloudFront.updateConnectionGroup(eq("cg_prior"), eq(ETAG), ArgumentMatchers.isNull(),
                 ArgumentMatchers.isNull(), ArgumentMatchers.isNull(), ArgumentMatchers.isNull(),
-                ArgumentMatchers.isNull(), any())).thenReturn(prior);
+                ArgumentMatchers.isNull())).thenReturn(prior);
 
         StackResource r = resource(CONNECTION_GROUP_TYPE, "cg_prior", Map.of("Id", "cg_prior"));
         provisioner.provision(r, json("""
                 {"Name": "edge-group", "Tags": [{"Key": "Env", "Value": "test"}]}
                 """), connectionCtx("cg_prior"));
 
-        ArgumentCaptor<Map<String, String>> tags =
-                ArgumentCaptor.forClass((Class<Map<String, String>>) (Class<?>) Map.class);
         verify(cloudFront).updateConnectionGroup(eq("cg_prior"), eq(ETAG), ArgumentMatchers.isNull(),
                 ArgumentMatchers.isNull(), ArgumentMatchers.isNull(), ArgumentMatchers.isNull(),
-                ArgumentMatchers.isNull(), tags.capture());
-        assertEquals(Map.of("Env", "test"), tags.getValue());
+                ArgumentMatchers.isNull());
+        verify(cloudFront).tagResource(prior.getArn(), Map.of("Env", "test"));
     }
 
     @Test
@@ -1612,7 +1615,7 @@ class CloudFrontCfnProvisionerTest {
         when(cloudFront.getConnectionGroup("cg_prior")).thenReturn(prior);
         when(cloudFront.updateConnectionGroup(eq("cg_prior"), eq(ETAG), ArgumentMatchers.isNull(),
                 ArgumentMatchers.isNull(), ArgumentMatchers.isNull(), ArgumentMatchers.isNull(),
-                eq(Boolean.TRUE), any())).thenReturn(prior);
+                eq(Boolean.TRUE))).thenReturn(prior);
 
         StackResource r = resource(CONNECTION_GROUP_TYPE, "cg_prior", Map.of("Id", "cg_prior"));
         provisioner.provision(r, json("""
@@ -1621,7 +1624,7 @@ class CloudFrontCfnProvisionerTest {
 
         verify(cloudFront).updateConnectionGroup(eq("cg_prior"), eq(ETAG), ArgumentMatchers.isNull(),
                 ArgumentMatchers.isNull(), ArgumentMatchers.isNull(), ArgumentMatchers.isNull(),
-                eq(Boolean.TRUE), any());
+                eq(Boolean.TRUE));
     }
 
     @Test
@@ -1642,7 +1645,7 @@ class CloudFrontCfnProvisionerTest {
                 """), connectionCtx("cg_prior"));
 
         verify(cloudFront, never()).updateConnectionGroup(any(), any(), any(), any(), any(), any(),
-                any(), any());
+                any());
         assertEquals("cg_new", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r), "the old group is owed a cleanup");
         assertEquals("cg_prior", provisioner.updateCleanupPhysicalId(r));
@@ -1791,6 +1794,7 @@ class CloudFrontCfnProvisionerTest {
                 eq(Boolean.TRUE), isNull())).thenReturn(tenant("dt_prior", NEW_ETAG, "acme"));
         StackResource r = resource(TENANT_TYPE, "dt_prior", Map.of("Id", "dt_prior"));
 
+        TagFixtures.gave(r, "stale");
         provisioner.provision(r, json("""
                 {"DistributionId": "EDIST", "Name": "acme", "Domains": ["b.example.com"],
                  "Tags": [{"Key": "env", "Value": "test"}]}

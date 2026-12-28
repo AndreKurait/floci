@@ -181,6 +181,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                     MAPPER.convertValue(snapshot, ConnectionGroup.class)));
             resource.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
         }
+        MovedTags.restore(resource, this::tagCalls);
         return true;
     }
 
@@ -250,7 +251,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * {@code IsDefault}, {@code ETag} and the two timestamps) travel to {@code Fn::GetAtt} from the
      * provisioned object.
      *
-     * <p>An update drives the tags to the template's desired set and treats a present
+     * <p>An update treats a present
      * {@code ViewerFallback} property as authoritative, so removing it clears the group's fallback
      * distribution; an update whose template drops the property keeps the prior one.
      */
@@ -298,7 +299,9 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                     enabled != null ? enabled : prior.getEnabled(),
                     ipv6Enabled != null ? ipv6Enabled : prior.getIpv6Enabled(),
                     leavesFallback ? null : viewerFallbackDistributionId,
-                    leavesFallback ? null : clearViewerFallback, ctx.leavesTags(r) ? null : tags);
+                    leavesFallback ? null : clearViewerFallback);
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackUpdate(r),
+                    () -> MovedTags.move(r, tags, ctx, prior.getArn(), this::tagCalls));
         }
         connectionGroupAttributes(r, provisioned);
     }
@@ -392,9 +395,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                     ctx.leaves(DISTRIBUTION_TENANT, props, "ManagedCertificateRequest")
                             || Objects.equals(managedCertificate, prior.getManagedCertificateRequest()) ? null
                             : managedCertificate);
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(provisioned.getArn(), tags);
-            }
+            MovedTags.move(r, props, ctx, provisioned.getArn(), this::tagCalls);
         }
         r.setPhysicalId(provisioned.getId());
         r.getAttributes().put("Id", provisioned.getId());
@@ -625,8 +626,12 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             if (autoPublish && !leavesFunction) {
                 cloudFrontService.publishFunction(name, provisioned.getEtag());
             }
-            if (prior == null || !ctx.leavesTags(r)) {
-                reconcileTags(arn, tags);
+            if (prior == null) {
+                // A function made outside the stack and deleted left its tags under this ARN.
+                CfnRollback.reconcileTags(cloudFrontService.listTagsForResource(arn).keySet(), tags,
+                        tagCalls(arn, ctx.region()).untag(), tagCalls(arn, ctx.region()).tag());
+            } else {
+                MovedTags.move(r, props, ctx, arn, this::tagCalls);
             }
         } catch (RuntimeException failure) {
             if (prior == null) {
@@ -662,14 +667,9 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         return AwsArnUtils.afterLastSlash(arn);
     }
 
-    private void reconcileTags(String arn, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(cloudFrontService.listTagsForResource(arn), desired);
-        if (!stale.isEmpty()) {
-            cloudFrontService.untagResource(arn, stale);
-        }
-        if (!desired.isEmpty()) {
-            cloudFrontService.tagResource(arn, desired);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> cloudFrontService.listTagsForResource(arn),
+                keys -> cloudFrontService.untagResource(arn, keys), tags -> cloudFrontService.tagResource(arn, tags));
     }
 
     /**
@@ -852,9 +852,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             // What the update leaves is not written again: it may have been changed outside the stack since.
             dist = ctx.changesTagsAlone(r) ? existing : cloudFrontService.updateDistribution(
                     existing.getId(), existing.getEtag(), dist);
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(dist.getArn(), tags);
-            }
+            MovedTags.move(r, props, ctx, dist.getArn(), this::tagCalls);
         }
 
         r.setPhysicalId(dist.getId());
