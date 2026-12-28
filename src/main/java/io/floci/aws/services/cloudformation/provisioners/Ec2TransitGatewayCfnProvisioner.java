@@ -267,6 +267,7 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> current = Ec2Tags.current(ec2, region, id);
         snapshot.put("region", region).put("id", id);
         Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             if (!ctx.leavesTags(r)) {
@@ -284,7 +285,15 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = CfnRollback.snapshotText(before, "region");
         String id = CfnRollback.snapshotText(before, "id");
-        if (GATEWAY.equals(r.getResourceType())) {
+        if (!CfnRollback.takeTagsAlone(before)) {
+            restoreSettings(r.getResourceType(), region, id, before);
+        }
+        Ec2Tags.restoreOwned(ec2, region, id, r, TAG_KEYS_ATTR, before);
+        r.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    private void restoreSettings(String type, String region, String id, JsonNode before) {
+        if (GATEWAY.equals(type)) {
             TransitGatewayOptions options = MAPPER.treeToValue(before.path("options"), TransitGatewayOptions.class);
             String description = CfnRollback.snapshotText(before, "description");
             settleGateway(region, id, description == null ? "" : description, options,
@@ -294,8 +303,6 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
             settleAttachment(region, id, subnets, without(attachment(region, id).getSubnetIds(), subnets),
                     MAPPER.treeToValue(before.path("options"), TransitGatewayVpcAttachmentOptions.class));
         }
-        Ec2Tags.restoreOwned(ec2, region, id, r, TAG_KEYS_ATTR, before);
-        r.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
     private static List<Tag> newTags(Map<String, String> tags) {

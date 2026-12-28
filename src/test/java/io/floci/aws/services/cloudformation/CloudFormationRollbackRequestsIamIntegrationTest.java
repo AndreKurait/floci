@@ -617,6 +617,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             AWS::StepFunctions::StateMachine | "StateMachineName": "NAME", "RoleArn": "arn:aws:iam::ACCOUNT:role/none", "DefinitionString": "{\\"StartAt\\":\\"A\\",\\"States\\":{\\"A\\":{\\"Type\\":\\"Succeed\\"}}}" | "Tags": [{"Key": "team", "Value": "red"}] | states:UntagResource | "StateMachineType": "EXPRESS" | sns:Publish | states AWSStepFunctions.ListTagsForResource {"resourceArn": "PHYSICAL"}
             AWS::ApiGatewayV2::DomainName | "DomainName": "NAME.example.com", "DomainNameConfigurations": [{"EndpointType": "REGIONAL"}] | "Tags": {"team": "red"} | apigateway:DELETE | "RoutingMode": "x" | sns:Publish | apigateway /v2/domainnames/NAME.example.com
             AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" | sns:Publish | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
+            AWS::Batch::JobQueue | "JobQueueName": "NAME", "Priority": 1 | "Tags": {"team": "red"} | batch:UntagResource | "State": "DISABLED" | batch:UpdateJobQueue | batch /v1/tags/arn:aws:batch:us-east-1:ACCOUNT:job-queue%2FNAME
             """)
     void theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(
             String type, String properties, String left, String undo, String more, String refused, String read) {
@@ -1070,7 +1071,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                     .body(parts[1]).post("/").asString();
         }
         if (parts[1].startsWith("/")) {
-            RequestSpecification call = given().header("Authorization", token);
+            RequestSpecification call = given().urlEncodingEnabled(false).header("Authorization", token);
             return parts.length == 2 ? call.get(parts[1]).asString()
                     : call.contentType("application/json").body(parts[2]).post(parts[1]).asString();
         }

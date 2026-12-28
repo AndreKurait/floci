@@ -500,7 +500,7 @@ public class CfnResourceDispatcher {
             resource.setStatusReason(e.getMessage());
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
             if (!restores && ProvisionContext.isUpdate(existingPhysicalId)
-                    && wroteNothing(resource, existingPhysicalId, found.get())) {
+                    && wroteNothing(resource, existingPhysicalId, existingAttributes, found.get())) {
                 // What an earlier update left is there as before, and to undo that takes what that one did, not this.
                 resource.setAttributes(new HashMap<>(existingAttributes));
                 resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, CfnRollback.WROTE_NOTHING);
@@ -519,18 +519,20 @@ public class CfnResourceDispatcher {
     /**
      * Whether a failed update is known to have written nothing: its provisioner did not run, or keeps a record of what
      * it changes before it does, and has none but that of an earlier update. One that leaves the undo to the stack may
-     * have dropped that one first.
+     * have dropped that one first, as the record of the tags is before it runs. Any such record is of this update.
      *
-     * @param found what the provisioner found, or null where it did not run
+     * @param existing what the resource had, with what an earlier update is undone from
+     * @param found    what the provisioner found, or null where it did not run
      */
-    private boolean wroteNothing(StackResource resource, String existingPhysicalId, Map<String, String> found) {
+    private boolean wroteNothing(StackResource resource, String existingPhysicalId, Map<String, String> existing,
+                                 Map<String, String> found) {
         if (found == null) {
             return true;
         }
         StackResource before = new StackResource();
         before.setResourceType(resource.getResourceType());
-        before.setAttributes(found);
-        return existingPhysicalId.equals(resource.getPhysicalId())
+        before.setAttributes(existing);
+        return existingPhysicalId.equals(resource.getPhysicalId()) && !MovedTags.recorded(resource)
                 && registry.forType(resource.getResourceType())
                         .filter(owner -> owner.retainsFailedUpdateState(resource)
                                 ? CfnHandlerWork.recordedNothing(resource, found)

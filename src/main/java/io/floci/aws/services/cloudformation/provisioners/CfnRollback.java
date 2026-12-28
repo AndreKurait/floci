@@ -414,6 +414,8 @@ public final class CfnRollback {
      * the restored resource through {@code mergeFailedUpdateResourceTracking}.
      */
     public static final String REST_API_UPDATE_SNAPSHOT_ATTR = "__FlociRestApiUpdateSnapshot";
+    /** The field of a snapshot that {@link #noteTagsAlone} gives it. */
+    private static final String TAGS_ALONE = "tagsAlone";
 
     /**
      * Holds the tags a web function or the mutable configuration a web function endpoint carried
@@ -1063,6 +1065,25 @@ public final class CfnRollback {
     public static String snapshotText(JsonNode snapshot, String field) {
         JsonNode value = snapshot.get(field);
         return value == null || value.isNull() ? null : JsonNodes.asText(value);
+    }
+
+    /**
+     * Notes in the {@code snapshot} of an update whether it changes the tags alone. Whoever rolls such an update back
+     * is asked for the right to the tags alone, so its undo leaves the rest as it is by then. {@link #takeTagsAlone}
+     * reads the note.
+     */
+    static void noteTagsAlone(ObjectNode snapshot, StackResource resource, ProvisionContext ctx) {
+        if (ctx.changesTagsAlone(resource)) {
+            snapshot.put(TAGS_ALONE, true);
+        }
+    }
+
+    /**
+     * Whether {@code snapshot} is one of an update that changed the tags alone. The note goes from it, as a snapshot
+     * can be the JSON of a service's model.
+     */
+    static boolean takeTagsAlone(JsonNode snapshot) {
+        return snapshot instanceof ObjectNode noted && noted.remove(TAGS_ALONE) != null;
     }
 
     /**

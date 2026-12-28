@@ -198,9 +198,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return;
         }
-        String region = JsonNodes.asText(snapshot.get("region"));
-        EcsCluster before = MAPPER.convertValue(snapshot.get("cluster"), EcsCluster.class);
-        ecsService.restoreCluster(before, region);
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            String region = JsonNodes.asText(snapshot.get("region"));
+            EcsCluster before = MAPPER.convertValue(snapshot.get("cluster"), EcsCluster.class);
+            ecsService.restoreCluster(before, region);
+        }
         resource.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
     }
 
@@ -210,7 +212,12 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        restoreService(MAPPER.convertValue(snapshot.get("service"), PriorService.class));
+        PriorService prior = MAPPER.convertValue(snapshot.get("service"), PriorService.class);
+        if (CfnRollback.takeTagsAlone(snapshot)) {
+            restoreServiceTags(prior);
+        } else {
+            restoreService(prior);
+        }
         endServiceUndo(resource);
         return true;
     }
@@ -303,6 +310,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
             snapshot.set("cluster", MAPPER.valueToTree(cluster));
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
             r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         }
         // Settings the previous template declared and this one drops go back to none, which is what a cluster
@@ -593,6 +601,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             if (prior != null) {
                 ObjectNode snapshot = MAPPER.createObjectNode();
                 snapshot.set("service", MAPPER.valueToTree(undo));
+                CfnRollback.noteTagsAlone(snapshot, r, ctx);
                 snapshot.put("tagKeys", r.getAttributes().get(SERVICE_TAG_KEYS_ATTR));
                 r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             }

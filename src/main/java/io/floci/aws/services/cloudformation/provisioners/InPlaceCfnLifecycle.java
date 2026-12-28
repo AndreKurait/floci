@@ -24,8 +24,6 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
     static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static final String SNAPSHOT_ATTR = "__FlociDefinitionUpdateSnapshot";
-    /** In the snapshot of an update that changed the tags alone, whose undo leaves the definition, too. */
-    private static final String TAGS_ALONE = "tagsAlone";
     static final String TAG_KEYS_ATTR = "__FlociDefinitionTagKeys";
 
     /** As {@link #left}, for what writes every property: a create and a rollback. */
@@ -47,6 +45,11 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
 
     /** Puts back {@code held}, a definition {@link #held} gave before an update. */
     abstract void restore(String resourceType, String physicalId, JsonNode held, String region);
+
+    /** As {@link #restore} after an update of the tags alone, for a type whose tags are part of the definition. */
+    void restoreTags(String resourceType, String physicalId, JsonNode held, String region) {
+        restore(resourceType, physicalId, held, region);
+    }
 
     /** Lets go of what {@link #held} kept apart from {@code held}, a definition whose snapshot is dropped. */
     void release(JsonNode held) {
@@ -190,11 +193,9 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
         String region = ctx.region();
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
         snapshot.set("held", MAPPER.valueToTree(heldOf(r, region)));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         if (arn != null) {
             snapshot.put("arn", arn);
-            if (ctx.changesTagsAlone(r)) {
-                snapshot.put(TAGS_ALONE, true);
-            }
             CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), heldTags(arn, region));
             owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         }
@@ -274,10 +275,12 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
             return;
         }
         String region = CfnRollback.snapshotText(snapshot, "region");
-        if (!snapshot.has(TAGS_ALONE)) {
-            restore(r.getResourceType(), r.getPhysicalId(), snapshot.path("held"), region);
-        }
         String arn = CfnRollback.snapshotText(snapshot, "arn");
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restore(r.getResourceType(), r.getPhysicalId(), snapshot.path("held"), region);
+        } else if (arn == null) {
+            restoreTags(r.getResourceType(), r.getPhysicalId(), snapshot.path("held"), region);
+        }
         if (arn != null) {
             retag(arn, region, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
             r.getAttributes().put(TAG_KEYS_ATTR, snapshot.path("ownedTagKeys").toString());

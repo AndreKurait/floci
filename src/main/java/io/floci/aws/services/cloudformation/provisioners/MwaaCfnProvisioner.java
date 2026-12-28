@@ -208,7 +208,9 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = strings(template.path("Tags"));
         UpdateEnvironmentRequest request = updateRequest(live, template);
         ArrayNode managed = managedTags(r);
-        r.getAttributes().put(SNAPSHOT_ATTR, snapshot(live, managed, tags.keySet()).toString());
+        ObjectNode snapshot = snapshot(live, managed, tags.keySet());
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         publish(r, live);
         CfnRollback.guarded(r, ctx, false, () -> { },
                 () -> restore(r, CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR)), () -> {
@@ -292,9 +294,11 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         String arn = JsonNodes.asText(snapshot.path("arn"));
         String name = JsonNodes.asText(snapshot.path("name"));
         Environment live = awaitNotBusy(name);
-        ObjectNode settings = settings(snapshot.path("settings"));
-        changeTeams(settings, live);
-        mwaaService.updateEnvironment(name, MAPPER.convertValue(settings, UpdateEnvironmentRequest.class));
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            ObjectNode settings = settings(snapshot.path("settings"));
+            changeTeams(settings, live);
+            mwaaService.updateEnvironment(name, MAPPER.convertValue(settings, UpdateEnvironmentRequest.class));
+        }
         reconcileTags(AwsArnUtils.parse(arn).region(), arn,
                 texts(snapshot.path("newTags")), strings(snapshot.path("tags")));
         recordManagedTags(r, texts(snapshot.path("managedTags")));

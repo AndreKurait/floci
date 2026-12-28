@@ -136,8 +136,8 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
 
         CfnRollback.guarded(r, ctx, !reused, () -> ec2Service.deleteVpc(region, vpcId), () -> undoInPlace(r), () -> {
             if (reused) {
-                snapshotInPlace(r, vpc, desiredTenancy, dnsSupport, dnsHostnames, ownedTags, desiredTags,
-                        priorTagKeys, region);
+                snapshotInPlace(r, ctx, vpc, desiredTenancy, dnsSupport, dnsHostnames, ownedTags, desiredTags,
+                        priorTagKeys);
             }
             if (reused && isDedicatedToDefault(vpc, desiredTenancy)) {
                 ec2Service.modifyVpcTenancy(region, vpcId, desiredTenancy);
@@ -279,9 +279,10 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
      * unchanged reuse leaves no snapshot and rolls back as complete. The tags come from
      * DescribeTags, the same source {@link Ec2Tags#reconcileOwned} compares against.
      */
-    private void snapshotInPlace(StackResource r, Vpc vpc, String desiredTenancy, boolean dnsSupport,
-                                 boolean dnsHostnames, Set<String> ownedTags, Map<String, String> desiredTags,
-                                 String priorTagKeys, String region) {
+    private void snapshotInPlace(StackResource r, ProvisionContext ctx, Vpc vpc, String desiredTenancy,
+                                 boolean dnsSupport, boolean dnsHostnames, Set<String> ownedTags,
+                                 Map<String, String> desiredTags, String priorTagKeys) {
+        String region = ctx.region();
         Map<String, String> currentTags = Ec2Tags.current(ec2Service, region, vpc.getVpcId());
         boolean tenancyChanges = isDedicatedToDefault(vpc, desiredTenancy);
         boolean changed = tenancyChanges
@@ -300,6 +301,7 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         prior.put("enableDnsSupport", vpc.isEnableDnsSupport());
         prior.put("enableDnsHostnames", vpc.isEnableDnsHostnames());
         Ec2Tags.snapshotOwned(prior, ownedTags, desiredTags, currentTags, priorTagKeys);
+        CfnRollback.noteTagsAlone(prior, r, ctx);
         r.getAttributes().put(IN_PLACE_PRIOR_ATTR, prior.toString());
     }
 
@@ -323,8 +325,12 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = JsonNodes.asText(prior.path("region"));
         String vpcId = JsonNodes.asText(prior.path("vpcId"));
-        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", JsonNodes.asText(prior.path("enableDnsSupport")));
-        ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", JsonNodes.asText(prior.path("enableDnsHostnames")));
+        if (!CfnRollback.takeTagsAlone(prior)) {
+            ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport",
+                    JsonNodes.asText(prior.path("enableDnsSupport")));
+            ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames",
+                    JsonNodes.asText(prior.path("enableDnsHostnames")));
+        }
         Ec2Tags.restoreOwned(ec2Service, region, vpcId, resource, TAG_KEYS_ATTR, prior);
         if (prior.hasNonNull("instanceTenancy")) {
             ec2Service.modifyVpcTenancy(region, vpcId, JsonNodes.asText(prior.get("instanceTenancy")));

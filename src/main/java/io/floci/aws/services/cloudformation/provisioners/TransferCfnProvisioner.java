@@ -115,7 +115,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     existing.getSecurityPolicyName(), previousTags, new ArrayList<>(tags.keySet()),
                     previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()),
                     existing.getSettings());
-            resource.getAttributes().put(UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
+            ObjectNode snapshot = MAPPER.valueToTree(previous);
+            CfnRollback.noteTagsAlone(snapshot, resource, ctx);
+            resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot.toString());
             try {
                 server = ctx.changesTagsAlone(resource) ? existing
                         : transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
@@ -188,16 +190,21 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         ConfigurationSnapshot previous;
+        boolean tagsAlone;
         try {
-            previous = MAPPER.readValue(saved, ConfigurationSnapshot.class);
+            JsonNode snapshot = MAPPER.readTree(saved);
+            tagsAlone = CfnRollback.takeTagsAlone(snapshot);
+            previous = MAPPER.treeToValue(snapshot, ConfigurationSnapshot.class);
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read Transfer server update snapshot", e);
         }
-        Server server = transferService.replaceServerConfiguration(previous.serverId(), previous.protocols(),
+        Server server = tagsAlone ? transferService.getServer(previous.serverId())
+                : transferService.replaceServerConfiguration(previous.serverId(), previous.protocols(),
                 previous.endpointType(), previous.endpointDetails(), previous.identityProviderType(),
                 previous.identityProviderDetails(), previous.loggingRole(), previous.securityPolicyName(),
                 previous.settings());
-        if (previous.endpointSecurityGroupIds() != null && !previous.endpointSecurityGroupIds().isEmpty()) {
+        if (!tagsAlone && previous.endpointSecurityGroupIds() != null
+                && !previous.endpointSecurityGroupIds().isEmpty()) {
             transferService.restoreVpcEndpointSecurityGroups(previous.serverId(), previous.endpointSecurityGroupIds());
         }
         reconcileTags(server.getArn(), previous.newTagKeys(), previous.tags());
@@ -343,7 +350,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 ctx.requireMove(resource, IMPORT_KEY, DELETE_KEY, request);
             }
         }
-        resource.getAttributes().put(USER_UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
+        ObjectNode snapshot = MAPPER.valueToTree(previous);
+        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
+        resource.getAttributes().put(USER_UPDATE_SNAPSHOT, snapshot.toString());
         try {
             // The keys and the tags have actions of their own, so each is written only where the update changes it.
             User user = ctx.leavesAllBut(USER_TYPE, props, "SshPublicKeys", "Tags") ? existing
@@ -399,11 +408,23 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreUser(StackResource resource) {
         UserSnapshot previous;
+        boolean tagsAlone;
         try {
-            previous = MAPPER.readValue(resource.getAttributes().get(USER_UPDATE_SNAPSHOT), UserSnapshot.class);
+            JsonNode snapshot = MAPPER.readTree(resource.getAttributes().get(USER_UPDATE_SNAPSHOT));
+            tagsAlone = CfnRollback.takeTagsAlone(snapshot);
+            previous = MAPPER.treeToValue(snapshot, UserSnapshot.class);
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read Transfer user update snapshot", e);
         }
+        User user = tagsAlone ? transferService.getUser(previous.serverId(), previous.userName())
+                : restoreUserSettings(previous);
+        reconcileTags(user.getArn(), previous.newTagKeys(), previous.tags());
+        restoreAttribute(resource, TEMPLATE_TAG_KEYS, previous.previousTemplateTagKeys());
+        restoreAttribute(resource, TEMPLATE_SSH_KEYS, previous.previousTemplateSshKeys());
+        resource.getAttributes().remove(USER_UPDATE_SNAPSHOT);
+    }
+
+    private User restoreUserSettings(UserSnapshot previous) {
         List<HomeDirectoryMapping> mappings = new ArrayList<>();
         for (SnapshotMapping mapping : previous.mappings()) {
             mappings.add(new HomeDirectoryMapping(mapping.entry(), mapping.target()));
@@ -431,10 +452,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                 key.dateImported() != null ? Instant.parse(key.dateImported()) : Instant.now()));
             }
         }
-        reconcileTags(user.getArn(), previous.newTagKeys(), previous.tags());
-        restoreAttribute(resource, TEMPLATE_TAG_KEYS, previous.previousTemplateTagKeys());
-        restoreAttribute(resource, TEMPLATE_SSH_KEYS, previous.previousTemplateSshKeys());
-        resource.getAttributes().remove(USER_UPDATE_SNAPSHOT);
+        return user;
     }
 
     private static void restoreAttribute(StackResource resource, String name, String value) {

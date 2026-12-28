@@ -66,10 +66,12 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
         }
         CodeSigningConfig config = updating
                 ? configs.withConfigLock(prior, () -> {
-                    r.getAttributes().put(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR,
-                            MAPPER.valueToTree(configs.get(ctx.region(), prior)).toString());
-                    CodeSigningConfig updated = ctx.changesTagsAlone(r) ? configs.get(ctx.region(), prior)
-                            : configs.update(ctx.region(), prior, description, publishers, policies);
+                    CodeSigningConfig updated = configs.get(ctx.region(), prior);
+                    if (!ctx.changesTagsAlone(r)) {
+                        r.getAttributes().put(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR,
+                                MAPPER.valueToTree(updated).toString());
+                        updated = configs.update(ctx.region(), prior, description, publishers, policies);
+                    }
                     MovedTags.move(r, props, ctx, prior, this::tagCalls);
                     return updated;
                 })
@@ -107,6 +109,8 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
         }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR);
         if (snapshot == null) {
+            // An update of the tags alone records only those.
+            MovedTags.restore(resource, this::tagCalls);
             return true;
         }
         CodeSigningConfig prior = MAPPER.convertValue(snapshot, CodeSigningConfig.class);

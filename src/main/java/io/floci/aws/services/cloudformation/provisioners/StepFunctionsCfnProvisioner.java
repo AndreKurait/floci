@@ -275,7 +275,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                         "The original state machine no longer exists: " + previousArn);
             }
             if (!JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
-                if (!stateMachineConfigurationMatches(
+                if (!CfnRollback.takeTagsAlone(snapshot) && !stateMachineConfigurationMatches(
                         current,
                         previous.getDefinition(),
                         previous.getRoleArn(),
@@ -396,7 +396,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                     existing,
                     replacement,
                     replacement ? desiredArn : null,
-                    replacementRevisionId);
+                    replacementRevisionId,
+                    ctx);
             if (replacement) {
                 sm = stepFunctionsService.createStateMachineWithRevisionId(
                         name, definition, roleArn, type, region, tags,
@@ -743,7 +744,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             StateMachine existing,
             boolean replacement,
             String replacementArn,
-            String replacementRevisionId) {
+            String replacementRevisionId,
+            ProvisionContext ctx) {
         if (hasReplacementUpdate(resource)) {
             // A rollback skipped the resource: only this tells which state machine it displaced. Written again it is the
             // record of this update as well.
@@ -754,6 +756,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("physicalId", resource.getPhysicalId());
         snapshot.put("replacement", replacement);
+        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
         if (replacementArn != null) {
             snapshot.put("replacementArn", replacementArn);
         }

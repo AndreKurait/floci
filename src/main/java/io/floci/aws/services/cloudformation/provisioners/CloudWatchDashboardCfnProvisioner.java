@@ -99,12 +99,13 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
             throw CfnExceptions.alreadyExists(TYPE, name);
         }
 
-        if (inPlace) {
+        boolean tagsAlone = inPlace && ctx.changesTagsAlone(r);
+        if (inPlace && !tagsAlone) {
             snapshotBeforeUpdate(r, props, name, ctx);
         }
         try {
             // PutDashboard creates or replaces the body in full, and applies the tags on create only.
-            Dashboard dashboard = inPlace && ctx.changesTagsAlone(r)
+            Dashboard dashboard = tagsAlone
                     ? dashboardsService.getDashboard(name, ctx.region())
                     : dashboardsService.putDashboard(name, body, tags, ctx.region());
             if (inPlace) {
@@ -225,6 +226,8 @@ public class CloudWatchDashboardCfnProvisioner implements CfnResourceProvisioner
         // place for the next attempt instead of reporting a rollback that never happened.
         String raw = resource.getAttributes().get(CfnRollback.DASHBOARD_UPDATE_SNAPSHOT_ATTR);
         if (raw == null) {
+            // An update of the tags alone records only those.
+            MovedTags.restore(resource, this::tagCalls);
             return true;
         }
         JsonNode snapshot;

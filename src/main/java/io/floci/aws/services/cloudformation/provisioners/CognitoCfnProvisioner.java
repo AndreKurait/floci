@@ -14,6 +14,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -204,11 +205,16 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         try {
-            switch (resource.getResourceType()) {
-                case USER_POOL -> cognitoService.restoreUserPoolSettings(MAPPER.readValue(raw, UserPool.class));
-                case USER_POOL_DOMAIN ->
-                        cognitoService.restoreUserPoolDomain(MAPPER.readValue(raw, UserPoolDomain.class));
-                default -> cognitoService.restoreUserPoolClientSettings(MAPPER.readValue(raw, UserPoolClient.class));
+            JsonNode snapshot = MAPPER.readTree(raw);
+            if (!CfnRollback.takeTagsAlone(snapshot)) {
+                switch (resource.getResourceType()) {
+                    case USER_POOL ->
+                            cognitoService.restoreUserPoolSettings(MAPPER.treeToValue(snapshot, UserPool.class));
+                    case USER_POOL_DOMAIN ->
+                            cognitoService.restoreUserPoolDomain(MAPPER.treeToValue(snapshot, UserPoolDomain.class));
+                    default -> cognitoService.restoreUserPoolClientSettings(
+                            MAPPER.treeToValue(snapshot, UserPoolClient.class));
+                }
             }
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the Cognito update snapshot for "
@@ -226,9 +232,11 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 keys -> cognitoService.untagResource(arn, keys), tags -> cognitoService.tagResource(arn, tags));
     }
 
-    private static void snapshot(StackResource r, Object settings) {
+    private static void snapshot(StackResource r, ProvisionContext ctx, Object settings) {
         try {
-            r.getAttributes().put(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(settings));
+            ObjectNode snapshot = MAPPER.valueToTree(settings);
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
+            r.getAttributes().put(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not snapshot " + r.getLogicalId() + " before its update", e);
         }
@@ -262,7 +270,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             if (!left.test(MFA_MODE)) {
                 requireMfaMode(r, enabledMfasManaged, req.get(MFA_MODE), ctx);
             }
-            snapshot(r, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
+            snapshot(r, ctx, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
             putDefaultsOfDroppedSettings(req, ctx);
             Object mode = req.get(MFA_MODE);
             if (ctx.leavesAllBut(USER_POOL, props, POOL_NOT_UPDATED)) {
@@ -441,7 +449,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         UserPoolClient client;
         if (prior != null && Objects.equals(userPoolId, prior.getUserPoolId())
                 && generateSecret == prior.isGenerateSecret()) {
-            snapshot(r, cognitoService.userPoolClientSettings(userPoolId, prior.getClientId()));
+            snapshot(r, ctx, cognitoService.userPoolClientSettings(userPoolId, prior.getClientId()));
             List<String> identityProviders = supportedIdentityProviders;
             if (identityProviders.isEmpty()) {
                 // Null is the default, COGNITO, for a list the template dropped. One it never had stays as it is.
@@ -510,7 +518,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         UserPoolDomain existing = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId()) : null;
         UserPoolDomain provisioned;
         if (existing != null && ctx.reusesPriorEntity(domain) && userPoolId.equals(existing.getUserPoolId())) {
-            snapshot(r, existing);
+            snapshot(r, ctx, existing);
             provisioned = cognitoService.updateUserPoolDomain(domain, userPoolId, customDomainConfig, managedLoginVersion);
         } else {
             ctx.requireCreate(r, props, existing != null);

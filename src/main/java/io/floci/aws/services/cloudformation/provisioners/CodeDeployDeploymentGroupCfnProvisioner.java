@@ -252,6 +252,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", ctx.region());
         snapshot.set("group", MAPPER.valueToTree(codeDeployService.getDeploymentGroup(ctx.region(), application, name)));
+        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
         Ec2Tags.snapshotOwned(snapshot, owned, tags, current, resource.getAttributes().get(TAG_KEYS_ATTR));
         resource.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(resource, ctx, false, () -> { }, () -> {
@@ -273,15 +274,17 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         JsonNode group = snapshot.path("group");
         String application = JsonNodes.asText(group.path("applicationName"));
         String name = JsonNodes.asText(group.path("deploymentGroupName"));
-        Map<String, Object> fields = new HashMap<>();
-        for (String member : FIELDS.values()) {
-            if (group.hasNonNull(member)) {
-                fields.put(member, MAPPER.treeToValue(group.get(member), Object.class));
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            Map<String, Object> fields = new HashMap<>();
+            for (String member : FIELDS.values()) {
+                if (group.hasNonNull(member)) {
+                    fields.put(member, MAPPER.treeToValue(group.get(member), Object.class));
+                }
             }
+            codeDeployService.replaceDeploymentGroupSettings(region, application, name,
+                    JsonNodes.asText(group.path("deploymentConfigName"), null),
+                    JsonNodes.asText(group.path("serviceRoleArn"), null), fields);
         }
-        codeDeployService.replaceDeploymentGroupSettings(region, application, name,
-                JsonNodes.asText(group.path("deploymentConfigName"), null),
-                JsonNodes.asText(group.path("serviceRoleArn"), null), fields);
         reconcileTags(codeDeployService.deploymentGroupArn(region, application, name), Ec2Tags.touchedKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot));
     }

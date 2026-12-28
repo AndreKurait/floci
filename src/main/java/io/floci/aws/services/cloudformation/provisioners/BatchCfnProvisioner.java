@@ -193,7 +193,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean leavesUndoToTheStack(StackResource resource) {
         return "AWS::Batch::JobQueue".equals(resource.getResourceType())
-                && resource.getAttributes().containsKey(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR);
+                && (resource.getAttributes().containsKey(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR)
+                        || MovedTags.recorded(resource));
     }
 
     @Override
@@ -235,7 +236,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         }
         String raw = resource.getAttributes().get(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR);
         if (raw == null || raw.isBlank()) {
-            return false;
+            // An update of the tags alone records only those.
+            return MovedTags.restore(resource, this::tagCalls);
         }
         JsonNode snapshot;
         try {
@@ -495,17 +497,20 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             // UpdateJobQueue is the schema's update handler; JobQueueName and JobQueueType are
             // createOnly, so only the rest are pushed through. The scheduling policy and the two
             // lists are sent when the template declares them: a dropped one is left as it is.
-            snapshotBeforeUpdate(r, "AWS::Batch::JobQueue", ctx.priorPhysicalId(),
-                    "jobQueues", req -> batchService.describeJobQueues(req),
-                    "state", "priority", "computeEnvironmentOrder", "schedulingPolicyArn",
-                    "jobStateTimeLimitActions", "serviceEnvironmentOrder");
+            boolean tagsAlone = ctx.changesTagsAlone(r);
+            if (!tagsAlone) {
+                snapshotBeforeUpdate(r, "AWS::Batch::JobQueue", ctx.priorPhysicalId(),
+                        "jobQueues", req -> batchService.describeJobQueues(req),
+                        "state", "priority", "computeEnvironmentOrder", "schedulingPolicyArn",
+                        "jobStateTimeLimitActions", "serviceEnvironmentOrder");
+            }
             ObjectNode update = JsonNodeFactory.instance.objectNode();
             update.put("jobQueue", ctx.priorPhysicalId());
             putResolvedText(update, "state", props, "State", ctx);
             update.put("priority", priorityValue);
             update.set("computeEnvironmentOrder", computeEnvironmentOrder(props, ctx));
             putJobQueueSettings(update, props, ctx);
-            if (!ctx.changesTagsAlone(r)) {
+            if (!tagsAlone) {
                 batchService.updateJobQueue(update);
             }
             arn = ctx.priorPhysicalId();

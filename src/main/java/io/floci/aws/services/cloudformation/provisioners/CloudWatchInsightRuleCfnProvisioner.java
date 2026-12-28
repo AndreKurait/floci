@@ -71,6 +71,7 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
                         ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region())
                                 .put("name", name).put("owner", owner);
                         snapshot.set("previous", MAPPER.valueToTree(previous));
+                        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
                         snapshot.set("attributes", MAPPER.valueToTree(priorAttributes));
                         resource.getAttributes().put(SNAPSHOT, snapshot.toString());
                     }
@@ -144,10 +145,15 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
         }
         try {
             JsonNode snapshot = MAPPER.readTree(raw);
+            String name = snapshot.path("name").asString();
+            String region = snapshot.path("region").asString();
             InsightRule previous = snapshot.path("previous").isNull() ? null
                     : MAPPER.treeToValue(snapshot.path("previous"), InsightRule.class);
-            service.restoreOwned(snapshot.path("name").asString(), previous, snapshot.path("owner").asString(),
-                    snapshot.path("region").asString());
+            boolean tagsAlone = previous != null && CfnRollback.takeTagsAlone(snapshot);
+            service.restoreOwned(name, !tagsAlone ? previous
+                    : service.find(name, region).map(held -> held.withTags(previous.tags()))
+                            .orElseThrow(() -> CfnExceptions.notFound(TYPE, resource.getPhysicalId())),
+                    snapshot.path("owner").asString(), region);
             resource.getAttributes().clear();
             snapshot.path("attributes").properties().forEach(entry ->
                     resource.getAttributes().put(entry.getKey(), entry.getValue().textValue()));

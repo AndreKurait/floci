@@ -82,6 +82,7 @@ public class CognitoIdentityPoolCfnProvisioner implements CfnResourceProvisioner
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)
                     .put("ownedTagKeys", r.getAttributes().get(TAG_KEYS_ATTR));
             snapshot.set("pool", CognitoIdentityJsonHandler.identityPoolNode(current));
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
             pool = update(request, region);
             r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         }
@@ -193,9 +194,14 @@ public class CognitoIdentityPoolCfnProvisioner implements CfnResourceProvisioner
             return true;
         }
         String region = CfnRollback.snapshotText(snapshot, "region");
+        IdentityPool current = pools.describeIdentityPool(resource.getPhysicalId(), region);
         ObjectNode request = (ObjectNode) snapshot.path("pool").deepCopy();
-        String developerProvider = pools.describeIdentityPool(resource.getPhysicalId(), region)
-                .getDeveloperProviderName();
+        if (CfnRollback.takeTagsAlone(snapshot)) {
+            JsonNode tags = request.path("IdentityPoolTags");
+            request = CognitoIdentityJsonHandler.identityPoolNode(current);
+            request.set("IdentityPoolTags", tags);
+        }
+        String developerProvider = current.getDeveloperProviderName();
         if (developerProvider != null) {
             request.put("DeveloperProviderName", developerProvider);
         }

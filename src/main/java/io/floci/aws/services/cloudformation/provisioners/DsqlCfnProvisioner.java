@@ -126,9 +126,8 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
                 if (!left.test("PolicyDocument")) {
                     dsqlService.replaceClusterPolicy(region, identifier, policy);
                 }
-                MovedTags.move(resource, tags, ctx, dsqlService.getCluster(region, identifier).getArn(),
-                        this::tagCalls);
-            });
+            }, () -> MovedTags.move(resource, tags, ctx, dsqlService.getCluster(region, identifier).getArn(),
+                    this::tagCalls));
             cluster = dsqlService.getCluster(region, identifier);
         } else {
             ObjectNode request =

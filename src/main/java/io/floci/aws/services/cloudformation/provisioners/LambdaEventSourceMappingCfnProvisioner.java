@@ -171,14 +171,12 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
         if (uuid != null && (existing == null || readsDeclaredSource(existing, req))) {
             nameDropped(req, ctx);
             r.setPhysicalId(uuid);
-            change(r, ctx, () -> {
-                EventSourceMapping updated = existing != null && ctx.changesTagsAlone(r) ? existing
-                        : lambdaService.updateEventSourceMapping(uuid, req, operationCaller.caller(ctx.region()));
-                String esmArn = LambdaArnUtils.eventSourceMappingArn(updated.getRegion(), updated.getAccountId(), uuid);
-                MovedTags.move(r, props, ctx, esmArn, this::tagCalls);
-                r.getAttributes().put("Id", uuid);
-                r.getAttributes().put("EventSourceMappingArn", esmArn);
-            });
+            String esmArn = LambdaArnUtils.eventSourceMappingArn(ctx.region(), ctx.accountId(), uuid);
+            change(r, ctx, () -> lambdaService.updateEventSourceMapping(uuid, req,
+                            operationCaller.caller(ctx.region())),
+                    () -> MovedTags.move(r, props, ctx, esmArn, this::tagCalls));
+            r.getAttributes().put("Id", uuid);
+            r.getAttributes().put("EventSourceMappingArn", esmArn);
         } else {
             if (!tags.isEmpty()) {
                 req.put("Tags", tags);

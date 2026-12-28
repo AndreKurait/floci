@@ -67,6 +67,8 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(SNAPSHOT_ATTR);
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         switch (r.getResourceType()) {
             case PRIVATE_DNS_NAMESPACE, PUBLIC_DNS_NAMESPACE, HTTP_NAMESPACE -> provisionNamespace(r, props, ctx);
@@ -92,9 +94,9 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             // The zone's own record is put back only after an update that writes it.
             Long zoneSoaTtl = soaTtl == null || tagsAlone ? null
                     : cloudMapService.zoneSoaTtl(ctx.priorPhysicalId(), ctx.region()).orElse(null);
-            snapshot(r, current.getDescription(), null, null, dns ? current.getSoaTtl() : null, zoneSoaTtl, null,
-                    ctx.region());
             if (!tagsAlone) {
+                snapshot(r, current.getDescription(), null, null, dns ? current.getSoaTtl() : null, zoneSoaTtl, null,
+                        ctx.region());
                 cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl, ctx.region());
             }
             MovedTags.move(r, props, ctx, r.getAttributes().get("Arn"), this::tagCalls);
@@ -146,12 +148,15 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             if (writesAttributes) {
                 requireDeletes(r, current, attributes, ctx);
             }
-            snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(), null, null,
-                    attributes == null ? null : current.getAttributes(), ctx.region());
-            // The attributes and the tags have actions of their own, so each is written only where it changes.
+            // The attributes and the tags have actions of their own, so each is written only where it changes, by the
+            // rollback of the update too.
             if (!ctx.leavesAllBut(SERVICE, props, "ServiceAttributes", "Tags")) {
+                snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(), null,
+                        null, writesAttributes ? current.getAttributes() : null, ctx.region());
                 cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
                         json(healthCheckConfig), ctx.region());
+            } else if (writesAttributes) {
+                snapshotAttributes(r, current.getAttributes(), ctx.region());
             }
             if (writesAttributes) {
                 replaceAttributes(current, attributes);
@@ -208,6 +213,13 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         if (attributes != null) {
             snapshot.set("Attributes", MAPPER.valueToTree(attributes));
         }
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /** As above, for an update that writes the attributes of a service alone: its rollback leaves the settings. */
+    private static void snapshotAttributes(StackResource r, Map<String, String> attributes, String region) {
+        ObjectNode snapshot = MAPPER.createObjectNode().put("Region", region);
+        snapshot.set("Attributes", MAPPER.valueToTree(attributes));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -321,7 +333,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean leavesUndoToTheStack(StackResource resource) {
-        return resource.getAttributes().containsKey(SNAPSHOT_ATTR);
+        return resource.getAttributes().containsKey(SNAPSHOT_ATTR) || MovedTags.recorded(resource);
     }
 
     @Override
@@ -333,11 +345,11 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * A replacement is undone through the cleanup record, an in-place update from the snapshot taken
-     * before it. With neither, the provision failed before changing anything (every in-place
-     * mutation is preceded by the snapshot, and the dispatcher records a replacement once
-     * provisioning succeeds), so there is nothing to undo. {@link ReplacementCleanup} leaves
-     * {@code __Floci} attributes alone, so the createOnly record of the prior entity is put back here.
-     * A restore that throws leaves the snapshot for the next attempt.
+     * before it, and the tags from the record of their own. With none of these, the provision failed
+     * before changing anything (every other in-place mutation is preceded by the snapshot, and the
+     * dispatcher records a replacement once provisioning succeeds), so there is nothing to undo.
+     * {@link ReplacementCleanup} leaves {@code __Floci} attributes alone, so the createOnly record of
+     * the prior entity is put back here. A restore that throws leaves the snapshot for the next attempt.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -351,8 +363,11 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         String snapshot = resource.getAttributes().get(SNAPSHOT_ATTR);
-        if (!replaced && snapshot != null) {
-            restore(resource, snapshot);
+        if (!replaced) {
+            if (snapshot != null) {
+                restore(resource, snapshot);
+            }
+            MovedTags.restore(resource, this::tagCalls);
         }
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
@@ -374,8 +389,11 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         }
         String description = snapshot.path("Description").stringValue(null);
         if (SERVICE.equals(resource.getResourceType())) {
-            cloudMapService.updateService(resource.getPhysicalId(), description,
-                    snapshot.path("DnsConfig").stringValue(null), snapshot.path("HealthCheckConfig").stringValue(null), region);
+            if (snapshot.has("Description")) {
+                cloudMapService.updateService(resource.getPhysicalId(), description,
+                        snapshot.path("DnsConfig").stringValue(null),
+                        snapshot.path("HealthCheckConfig").stringValue(null), region);
+            }
             if (snapshot.path("Attributes").isObject()) {
                 Map<String, String> attributes = new LinkedHashMap<>();
                 for (Map.Entry<String, JsonNode> entry : snapshot.path("Attributes").properties()) {
@@ -388,6 +406,5 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             cloudMapService.restoreNamespace(resource.getPhysicalId(), description, number(snapshot.path("SoaTtl")),
                     number(snapshot.path("ZoneSoaTtl")), region);
         }
-        MovedTags.restore(resource, this::tagCalls);
     }
 }

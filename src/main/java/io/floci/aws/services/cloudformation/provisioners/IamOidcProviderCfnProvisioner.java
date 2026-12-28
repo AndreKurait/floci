@@ -120,6 +120,7 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
         snapshot.set("context", MAPPER.valueToTree(held.context()));
         CfnRollback.putTagSnapshot(snapshot, managed, current.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
                 () -> settle(current.getArn(), desired, MovedTags.dropped(managed, tags),
@@ -128,9 +129,10 @@ public class IamOidcProviderCfnProvisioner implements CfnResourceProvisioner {
 
     private void restore(StackResource r, JsonNode snapshot) {
         JsonNode context = snapshot.path("context");
-        Settings held = new Settings(texts(snapshot, "clientIds"), texts(snapshot, "thumbprints"),
-                context.isObject() ? MAPPER.treeToValue(context, ContextProvider.class) : null,
-                CfnRollback.snapshotText(snapshot, "instanceArn"));
+        Settings held = CfnRollback.takeTagsAlone(snapshot) ? Settings.of(iam.getOidcProvider(r.getPhysicalId()))
+                : new Settings(texts(snapshot, "clientIds"), texts(snapshot, "thumbprints"),
+                        context.isObject() ? MAPPER.treeToValue(context, ContextProvider.class) : null,
+                        CfnRollback.snapshotText(snapshot, "instanceArn"));
         settle(r.getPhysicalId(), held, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));
         r.getAttributes().put(TAG_KEYS_ATTR, snapshot.path("ownedTagKeys").toString());
         publish(r, CfnRollback.snapshotText(snapshot, "accountId"));

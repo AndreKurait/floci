@@ -136,7 +136,13 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
         if (stream != null) {
             Settings desired = new Settings(streamMode, blankToNull(shards) == null ? null : shardCount, retention,
                     maxRecordSize, onDemand, metrics, tags, encryptionType, encryptionKeyId);
-            change(r, ctx, () -> update(r, name, prior, desired, props, ctx));
+            Runnable update = () -> update(r, name, prior, desired, props, ctx);
+            if (ctx.changesTagsAlone(r)) {
+                // Its undo puts back the tags, and leaves the settings as they are by then.
+                update.run();
+            } else {
+                change(r, ctx, update);
+            }
             stream = kinesisService.describeStream(name, ctx.region());
         } else {
             ctx.requireCreate(r, props);

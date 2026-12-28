@@ -249,6 +249,7 @@ public class LogsDeliveryCfnProvisioner implements CfnResourceProvisioner {
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("arn", arn).put("region", region);
         snapshot.set("before", before);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), deliveries.listTags(arn, region));
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
@@ -269,9 +270,10 @@ public class LogsDeliveryCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = text(snapshot, "region");
         JsonNode before = snapshot.path("before");
-        if (SOURCE.equals(r.getResourceType())) {
+        boolean tagsAlone = CfnRollback.takeTagsAlone(snapshot);
+        if (!tagsAlone && SOURCE.equals(r.getResourceType())) {
             publishSource(r, putSource(before, null, region));
-        } else if (DELIVERY.equals(r.getResourceType())) {
+        } else if (!tagsAlone && DELIVERY.equals(r.getResourceType())) {
             deliveries.restoreDeliveryConfiguration(r.getPhysicalId(), fields(before), text(before, "fieldDelimiter"),
                     hive(before), text(before, "suffixPath"), region);
         }

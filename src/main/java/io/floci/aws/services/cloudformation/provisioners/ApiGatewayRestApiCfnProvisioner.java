@@ -659,6 +659,10 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         RestApi api;
         if (existing != null) {
             snapshotBeforeUpdate(r, existing, region);
+            if (tagsAlone && !writesDocument) {
+                // The update leaves the settings, so its rollback has none to put back.
+                markRestored(r, PATCH_RESTORED_KEY);
+            }
             List<Map<String, String>> operations = new ArrayList<>(nameAndDescription);
             if (endpoint != null) {
                 operations.addAll(endpointPatchOps(existing.getEndpointConfiguration(),

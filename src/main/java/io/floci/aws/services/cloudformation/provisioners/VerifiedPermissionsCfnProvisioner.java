@@ -183,6 +183,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         snapshot.put("schema", current.schema());
         Ec2Tags.snapshotOwned(snapshot, owned, tags, verifiedPermissions.listTags(current.arn(), region),
                 r.getAttributes().get(TAG_KEYS_ATTR));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
 
         request.put("policyStoreId", policyStoreId);
@@ -383,21 +384,9 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         String policyStoreId = JsonNodes.asText(snapshot.path("policyStoreId"));
         switch (resource.getResourceType()) {
             case POLICY_STORE -> {
-                ObjectNode settings = MAPPER.createObjectNode();
-                settings.put("policyStoreId", policyStoreId);
-                settings.putObject("validationSettings").put("mode", JsonNodes.asText(snapshot.path("mode")));
-                settings.set("description", snapshot.path("description"));
-                settings.put("deletionProtection", JsonNodes.asText(snapshot.path("deletionProtection")));
-                PolicyStore restored = verifiedPermissions.updatePolicyStore(settings, region);
-                if (snapshot.path("description").isNull() && restored.description() != null) {
-                    verifiedPermissions.clearDescription(policyStoreId, region);
-                }
-                String schema = CfnRollback.snapshotText(snapshot, "schema");
-                if (!Objects.equals(schema, restored.schema())) {
-                    // Verified Permissions has no call that removes a schema; an empty one is the nearest.
-                    verifiedPermissions.putSchema(schemaRequest(policyStoreId, schema == null ? EMPTY_SCHEMA : schema),
-                            region);
-                }
+                PolicyStore restored = CfnRollback.takeTagsAlone(snapshot)
+                        ? verifiedPermissions.getPolicyStore(policyStoreId, region)
+                        : restorePolicyStore(policyStoreId, snapshot, region);
                 Map<String, String> priorTags = new LinkedHashMap<>();
                 snapshot.path("tags").properties().forEach(tag -> priorTags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
                 reconcileTags(restored.arn(), Ec2Tags.touchedKeys(snapshot), priorTags, region);
@@ -422,6 +411,24 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
                     "VerifiedPermissionsCfnProvisioner cannot restore " + resource.getResourceType());
         }
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    private PolicyStore restorePolicyStore(String policyStoreId, JsonNode snapshot, String region) {
+        ObjectNode settings = MAPPER.createObjectNode();
+        settings.put("policyStoreId", policyStoreId);
+        settings.putObject("validationSettings").put("mode", JsonNodes.asText(snapshot.path("mode")));
+        settings.set("description", snapshot.path("description"));
+        settings.put("deletionProtection", JsonNodes.asText(snapshot.path("deletionProtection")));
+        PolicyStore restored = verifiedPermissions.updatePolicyStore(settings, region);
+        if (snapshot.path("description").isNull() && restored.description() != null) {
+            verifiedPermissions.clearDescription(policyStoreId, region);
+        }
+        String schema = CfnRollback.snapshotText(snapshot, "schema");
+        if (!Objects.equals(schema, restored.schema())) {
+            // Verified Permissions has no call that removes a schema; an empty one is the nearest.
+            verifiedPermissions.putSchema(schemaRequest(policyStoreId, schema == null ? EMPTY_SCHEMA : schema), region);
+        }
+        return restored;
     }
 
     private static ObjectNode entitySnapshot(String region, String policyStoreId, String statement, String description,

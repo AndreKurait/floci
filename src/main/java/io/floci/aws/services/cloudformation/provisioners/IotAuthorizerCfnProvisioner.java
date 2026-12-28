@@ -115,9 +115,12 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         IotAuthorizer authorizer;
         if (inPlace) {
             IotAuthorizer prior = authorizerService.describeAuthorizer(ctx.priorPhysicalId(), ctx.region());
-            snapshotBeforeUpdate(r, prior, ctx.region());
-            authorizer = ctx.changesTagsAlone(r) ? prior
-                    : authorizerService.updateAuthorizer(name, declared, ctx.region());
+            if (ctx.changesTagsAlone(r)) {
+                authorizer = prior;
+            } else {
+                snapshotBeforeUpdate(r, prior, ctx.region());
+                authorizer = authorizerService.updateAuthorizer(name, declared, ctx.region());
+            }
             try {
                 MovedTags.move(r, tags, ctx, prior.getAuthorizerName(), this::tagCalls);
             } catch (RuntimeException failure) {
@@ -263,6 +266,8 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         // place for the next attempt instead of reporting a rollback that never happened.
         String raw = resource.getAttributes().get(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
         if (raw == null) {
+            // An update of the tags alone records only those.
+            MovedTags.restore(resource, this::tagCalls);
             return true;
         }
         JsonNode snapshot;

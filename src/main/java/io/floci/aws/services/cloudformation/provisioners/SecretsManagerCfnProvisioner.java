@@ -242,12 +242,18 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
             if (!leavesReplicas) {
                 requireReplicas(r, prior, missing(prior, replicas), ctx);
             }
-            change(r, ctx, () -> {
+            Runnable update = () -> {
                 reconcileExisting(r, prior, props, description, kmsKeyId, tags, generate, generateIdentity, ctx);
                 if (!leavesReplicas) {
                     reconcileReplicas(prior, replicas, ctx);
                 }
-            });
+            };
+            if (ctx.changesTagsAlone(r)) {
+                // Its undo puts back the tags, and leaves the settings as they are by then.
+                update.run();
+            } else {
+                change(r, ctx, update);
+            }
         } else {
             ctx.requireCreate(r, props, prior != null);
             String value = resolveSecretValue(props, ctx);
@@ -393,7 +399,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
         String secretString = ctx.resolveOptional(props, "SecretString");
         if (secretString != null && !left.test("SecretString") && !secretString.equals(currentValue(arn, region))) {
             putValue(r, arn, secretString, region);
-        } else if (secretString == null && generate != null
+        } else if (secretString == null && generate != null && !ctx.changesTagsAlone(r)
                 && generateConfigChanged(generateIdentity, r.getAttributes().get(GENERATE_IDENTITY_ATTR))) {
             putValue(r, arn, generateSecretString(generate), region);
         }

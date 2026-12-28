@@ -80,6 +80,8 @@ class CognitoCfnProvisionerTest {
     @BeforeEach
     void theAccountHasThePoolThatIsUpdated() {
         when(cognito.describeUserPool(POOL_ID)).thenReturn(pool(POOL_ID, "users"));
+        when(cognito.userPoolSettings(POOL_ID)).thenReturn(pool(POOL_ID, "users"));
+        when(cognito.userPoolClientSettings(any(), any())).thenReturn(new UserPoolClient());
     }
 
     private ProvisionContext ctx() {

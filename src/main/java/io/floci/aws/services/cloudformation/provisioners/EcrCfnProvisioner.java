@@ -112,6 +112,11 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return ReplacementCleanup.rollback(resource, this::delete);
         }
+        if (CfnRollback.takeTagsAlone(snapshot)) {
+            MovedTags.restore(resource, this::tagCalls);
+            resource.getAttributes().remove(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR);
+            return true;
+        }
         String name = resource.getPhysicalId();
         String region = snapshot.path("region").asText();
         // Only a setting the update changed is put back, and mutability, with its exclusion filters, last: a
@@ -281,6 +286,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("lifecyclePolicy", current.getLifecyclePolicyText());
         snapshot.put("repositoryPolicy", current.getRepositoryPolicyText());
         snapshot.put("emptyOnDelete", Boolean.parseBoolean(r.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         MovedTags.moveAll(r, tags, ctx, repoName, this::tagCalls);
         Repository repo = current;

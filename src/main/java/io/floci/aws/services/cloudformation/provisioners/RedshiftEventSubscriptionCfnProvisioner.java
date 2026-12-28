@@ -62,7 +62,9 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         EventSubscription subscription;
         if (inPlace) {
             EventSubscription prior = redshift.describeEventSubscriptions(name, null, null, null, null).items().getFirst();
-            resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot(prior, attributesBefore).toString());
+            ObjectNode snapshot = snapshot(prior, attributesBefore);
+            CfnRollback.noteTagsAlone(snapshot, resource, ctx);
+            resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot.toString());
             subscription = ctx.changesTagsAlone(resource)
                     ? redshift.reconcileEventSubscription(name, prior.getSnsTopicArn(), prior.getSourceType(),
                             prior.getSourceIdsList(), prior.getEventCategoriesList(), prior.getSeverity(),
@@ -131,12 +133,14 @@ public class RedshiftEventSubscriptionCfnProvisioner implements CfnResourceProvi
         try {
             JsonNode snapshot = MAPPER.readTree(raw);
             MovedTags.restore(resource, this::tagCalls);
-            redshift.restoreEventSubscription(resource.getPhysicalId(), JsonNodes.asText(snapshot.path("topic")),
-                    JsonNodes.asText(snapshot.path("type"), null), readStrings(snapshot.path("ids")),
-                    readStrings(snapshot.path("categories")), JsonNodes.asText(snapshot.path("severity"), null),
-                    JsonNodes.asBoolean(snapshot.path("enabled"), false),
-                    redshift.storedTags(redshift.eventSubscriptionArn(resource.getPhysicalId())),
-                    JsonNodes.asText(snapshot.path("status")));
+            if (!CfnRollback.takeTagsAlone(snapshot)) {
+                redshift.restoreEventSubscription(resource.getPhysicalId(), JsonNodes.asText(snapshot.path("topic")),
+                        JsonNodes.asText(snapshot.path("type"), null), readStrings(snapshot.path("ids")),
+                        readStrings(snapshot.path("categories")), JsonNodes.asText(snapshot.path("severity"), null),
+                        JsonNodes.asBoolean(snapshot.path("enabled"), false),
+                        redshift.storedTags(redshift.eventSubscriptionArn(resource.getPhysicalId())),
+                        JsonNodes.asText(snapshot.path("status")));
+            }
             resource.getAttributes().clear();
             snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
                     resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));

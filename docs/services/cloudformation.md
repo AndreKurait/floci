@@ -1973,6 +1973,8 @@ tag propagation [will be updated accordingly](https://docs.aws.amazon.com/AWSClo
 An update gives a resource the tags the template adds or changes, and takes away those the template no longer has, all
 of them where it drops `Tags`. The tags of the stack stay. An update that changes only other properties leaves the tags
 as they are, also those given outside the stack. Where the rollback puts the resource back, it puts back its tags too.
+An update that changed nothing but the tags is rolled back with the service's tag actions alone, but for a type whose
+update always writes every setting, as that of an `AWS::Amplify::App` does.
 With IAM enforcement on, [giving a tag and taking one away](#permissions-for-a-stacks-resources) need their actions.
 
 - A type whose tags only a new resource can have, such as `AWS::EC2::KeyPair` or `AWS::Batch::ComputeEnvironment`, is

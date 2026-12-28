@@ -284,6 +284,9 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props);
             provisioned = cloudFrontService.createConnectionGroup(name, anycastIpListId,
                     enabled, ipv6Enabled, viewerFallbackDistributionId, tags);
+        } else if (ctx.changesTagsAlone(r)) {
+            MovedTags.move(r, tags, ctx, prior.getArn(), this::tagCalls);
+            provisioned = prior;
         } else {
             // What the update leaves is not written again: it may have been changed outside the stack since.
             JsonNode written = ctx.written(CONNECTION_GROUP, props);
