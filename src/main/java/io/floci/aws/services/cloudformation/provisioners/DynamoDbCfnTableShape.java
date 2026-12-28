@@ -23,7 +23,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * The part of a table that UpdateTable changes in several calls: its global secondary and vector indexes, with the
@@ -147,11 +146,13 @@ final class DynamoDbCfnTableShape {
 
     static Shape fromSnapshot(JsonNode snapshot) {
         JsonNode capacity = snapshot.path("capacity");
+        List<GlobalSecondaryIndex> indexes = MAPPER.convertValue(snapshot.path("indexes"), INDEXES);
+        indexes.forEach(index -> index.setKeySchema(hashFirst(index.getKeySchema())));
         return new Shape(snapshot.path("onDemand").asBoolean(false),
                 capacity.isObject() ? new CapacityUnits(capacity.path("ReadCapacityUnits").asLong(),
                         capacity.path("WriteCapacityUnits").asLong()) : null,
                 MAPPER.convertValue(snapshot.path("attributes"), ATTRIBUTES),
-                MAPPER.convertValue(snapshot.path("indexes"), INDEXES), snapshot.has("vectorIndexes")
+                indexes, snapshot.has("vectorIndexes")
                 ? MAPPER.convertValue(snapshot.get("vectorIndexes"), VECTOR_INDEXES) : List.of());
     }
 
@@ -278,10 +279,16 @@ final class DynamoDbCfnTableShape {
                         .equals(Set.copyOf(Objects.requireNonNullElse(other.getNonKeyAttributes(), List.of())));
     }
 
-    /** The HASH keys, then the RANGE keys: an index made before Floci checked their order may have them mixed. */
     private static List<String> keys(List<KeySchemaElement> keySchema) {
-        return keySchema.stream().sorted(Comparator.comparing(key -> !"HASH".equals(key.getKeyType())))
-                .map(key -> key.getKeyType() + " " + key.getAttributeName()).collect(Collectors.toList());
+        return hashFirst(keySchema).stream().map(key -> key.getKeyType() + " " + key.getAttributeName()).toList();
+    }
+
+    /**
+     * The keys in the order that a request has to give them in. An index made before Floci checked it may have them in
+     * another one.
+     */
+    private static List<KeySchemaElement> hashFirst(List<KeySchemaElement> keySchema) {
+        return keySchema.stream().sorted(Comparator.comparing(key -> !"HASH".equals(key.getKeyType()))).toList();
     }
 
     private static String projectionType(GlobalSecondaryIndex index) {

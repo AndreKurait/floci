@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -163,6 +164,24 @@ class CloudFormationDynamoDbTableShapeIntegrationTest {
                     table().tableArn())).tags().stream().map(Tag::value).toList());
             assertEquals(1, client.scan(request -> request.tableName(name)).count(), next.getValue());
         }
+    }
+
+    /** UpdateTable takes the keys in one order, and the index an older Floci made may have them in the other. */
+    @Test
+    void aDroppedIndexWithItsRangeKeyFirstIsBackAfterTheRollback() {
+        String template = withIndexes(
+                "'KeySchema':[{'AttributeName':'pk','KeyType':'HASH'},{'AttributeName':'%s','KeyType':'RANGE'}]", "one");
+        stack.create(template);
+        tables.describeTable(id("Table"), "us-east-1").getGlobalSecondaryIndexes()
+                .forEach(index -> index.setKeySchema(index.getKeySchema().reversed()));
+        String without = template.replaceFirst(",\"GlobalSecondaryIndexes\":.*?],\"Tags\"", ",\"Tags\"");
+
+        update(without.substring(0, without.length() - 2) + CfnStackWaits.failingResourceAfter("Table") + "}}",
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(List.of("all-by-size [HASH, RANGE]"), table().globalSecondaryIndexes().stream()
+                .map(index -> index.indexName() + " " + index.keySchema().stream().map(key -> key.keyTypeAsString())
+                        .toList()).toList());
     }
 
     private static String withIndexes(String keys, String tag) {
