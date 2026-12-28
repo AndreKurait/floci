@@ -277,16 +277,19 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         boolean replaced = ctx.isUpdate() && !sameRuleBackend(physicalId, priorPhysicalId);
         boolean exists = eventBridgeService.ruleExists(ruleName, busName, ctx.region());
         boolean kept = exists && ctx.isUpdate() && !replaced;
+        // Read before putRule, which changes the stored rule in place.
+        Rule before = exists ? eventBridgeService.describeRule(ruleName, busName, ctx.region()) : null;
+        JsonNode settingsBefore = MAPPER.valueToTree(before);
         if (!kept) {
             // PutRule writes over a rule of the same name, which this resource did not make or still has to delete.
             if (exists && !ReplacementCleanup.owes(r, owed -> sameRuleBackend(owed, physicalId))) {
                 throw CfnExceptions.alreadyExists(r.getResourceType(), physicalId);
             }
             ctx.requireCreate(r, props);
+            if (exists) {
+                requireClearing(r, before, busName, targets, ctx.resolveTags(props, "Tags").keySet(), ctx);
+            }
         }
-        // Read before putRule, which changes the stored rule in place.
-        Rule before = exists ? eventBridgeService.describeRule(ruleName, busName, ctx.region()) : null;
-        JsonNode settingsBefore = MAPPER.valueToTree(before);
         // CloudFormation makes no call for what the update leaves: the rule's role is not checked again, and what
         // was changed outside the stack stays.
         boolean leavesTargets = kept && ctx.leaves(r.getResourceType(), props, "Targets");
@@ -674,13 +677,41 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
      * A template that declares no Targets at all means no targets, so the sweep runs either way.
      */
     private void removeStaleTargets(String ruleName, String busName, List<Target> desired, String region) {
+        List<String> stale = staleTargets(ruleName, busName, desired, region);
+        if (!stale.isEmpty()) {
+            eventBridgeService.removeTargets(ruleName, busName, stale, region);
+        }
+    }
+
+    private List<String> staleTargets(String ruleName, String busName, List<Target> desired, String region) {
         Set<String> desiredIds = desired.stream().map(Target::getId).collect(Collectors.toSet());
-        List<String> stale = eventBridgeService.listTargetsByRule(ruleName, busName, region).stream()
+        return eventBridgeService.listTargetsByRule(ruleName, busName, region).stream()
                 .map(Target::getId)
                 .filter(id -> !desiredIds.contains(id))
                 .toList();
-        if (!stale.isEmpty()) {
-            eventBridgeService.removeTargets(ruleName, busName, stale, region);
+    }
+
+    /**
+     * Requires what taking the targets and tags of the template that made it off a rule needs that is taken back: the
+     * requests of a create give a rule those it is to have and remove none.
+     */
+    private void requireClearing(StackResource r, Rule rule, String busName, List<Target> desired, Set<String> tagKeys,
+                                 ProvisionContext ctx) {
+        List<String> targets = staleTargets(rule.getName(), busName, desired, ctx.region());
+        if (!targets.isEmpty()) {
+            ObjectNode request = MAPPER.createObjectNode().put("Rule", rule.getName());
+            if (busName != null && !busName.isBlank()) {
+                request.put("EventBusName", busName);
+            }
+            request.set("Ids", MAPPER.valueToTree(targets));
+            ctx.requireUpdateCall(r, "events:RemoveTargets", request);
+        }
+        List<String> tags = eventBridgeService.storedTags(rule.getArn()).keySet().stream()
+                .filter(key -> !key.startsWith("aws:") && !tagKeys.contains(key)).toList();
+        if (!tags.isEmpty()) {
+            ObjectNode request = MAPPER.createObjectNode().put("ResourceARN", rule.getArn());
+            request.set("TagKeys", MAPPER.valueToTree(tags));
+            ctx.requireUpdateCall(r, "events:UntagResource", request);
         }
     }
 

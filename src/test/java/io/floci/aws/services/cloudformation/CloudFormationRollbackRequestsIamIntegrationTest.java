@@ -266,6 +266,41 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** A rule that a rollback left is taken back by the next update, which clears it of what the failed one gave. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            events:UntagResource | "Tags": [{"Key": "failed", "Value": "x"}]
+            events:RemoveTargets | "Targets": [{"Id": "failed", "Arn": "arn:aws:sqs:us-east-1:000000000000:orders"}]
+            """)
+    void aRuleTakenBackIsClearedOnlyByWhoMay(String take, String setting) {
+        String type = "AWS::Events::Rule";
+        String rule = "\"ScheduleExpression\": \"rate(1 day)\", \"State\": \"DISABLED\", \"Name\": \"" + stack;
+        String cleared = resource(type, rule + "-b\"");
+        deploy("CreateStack", root, resource(type, rule + "-a\""), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(ALL, NO_TOPIC, statement("Deny", "events:DeleteRule", "*")),
+                failingAfter("Resource", resource(type, rule + "-b\", " + setting)), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(tagsAndTargets(stack + "-b"), containsString("failed"));
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", take, "*")), cleared, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + take));
+        assertThat(tagsAndTargets(stack + "-b"), containsString("failed"));
+
+        deploy("UpdateStack", root, cleared, "UPDATE_COMPLETE");
+        assertThat(tagsAndTargets(stack + "-b"), not(containsString("failed")));
+        deleteStack(root);
+    }
+
+    private String tagsAndTargets(String rule) {
+        return events("ListTagsForResource", "{\"ResourceARN\": \"arn:aws:events:us-east-1:" + account + ":rule/" + rule
+                + "\"}") + events("ListTargetsByRule", "{\"Rule\": \"" + rule + "\"}");
+    }
+
+    private String events(String operation, String body) {
+        return given().header("Authorization", auth(account, "events")).header("X-Amz-Target", "AWSEvents." + operation)
+                .contentType("application/x-amz-json-1.1").body(body)
+                .when().post("/").then().statusCode(200).extract().asString();
+    }
+
     /** With rollback disabled the half that is there stays too where it may not be undone, until an operation may. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
