@@ -223,10 +223,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             "MasterUserPassword", "PreferredBackupWindow", "PreferredMaintenanceWindow",
             "ServerlessV2ScalingConfiguration", "VpcSecurityGroupIds");
 
-    /** The instance properties that an update changes without ModifyDBInstance, each by actions of its own. */
+    /**
+     * The instance properties that an update changes without ModifyDBInstance, each by actions of its own: one that
+     * drops the source of a read replica sends PromoteReadReplica.
+     */
     private static final String[] DB_INSTANCE_NOT_MODIFIED = {"AssociatedRoles", "AutomaticBackupReplicationKmsKeyId",
             "AutomaticBackupReplicationRegion", "AutomaticBackupReplicationRetentionPeriod",
-            "DeleteAutomatedBackups", "Tags"};
+            "DeleteAutomatedBackups", "SourceDBClusterIdentifier", "SourceDBInstanceIdentifier", "Tags"};
 
     private static final List<String> BACKUP_REPLICATION = List.of("AutomaticBackupReplicationRegion",
             "AutomaticBackupReplicationRetentionPeriod", "AutomaticBackupReplicationKmsKeyId");

@@ -105,19 +105,25 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
         neptune.close();
     }
 
-    /** Dropping the source of a read replica promotes it, which is a right of its own. */
+    /**
+     * Dropping the source of a read replica promotes it, which is a right of its own, and the only one an update that
+     * does nothing else needs.
+     */
     @ParameterizedTest
-    @CsvSource({"SourceDBInstanceIdentifier,AWS::RDS::DBInstance,DBInstanceClass",
-            "SourceDBClusterIdentifier,AWS::RDS::DBCluster,DBClusterInstanceClass"})
-    void aPromotionAsksForItsRight(String source, String sourceType, String classProperty) {
+    @CsvSource({"SourceDBInstanceIdentifier,AWS::RDS::DBInstance,DBInstanceClass,true",
+            "SourceDBClusterIdentifier,AWS::RDS::DBCluster,DBClusterInstanceClass,true",
+            "SourceDBInstanceIdentifier,AWS::RDS::DBInstance,DBInstanceClass,false",
+            "SourceDBClusterIdentifier,AWS::RDS::DBCluster,DBClusterInstanceClass,false"})
+    void aPromotionAsksForItsRight(String source, String sourceType, String classProperty, boolean modifies) {
         String template = "{\"Resources\":{\"Source\":{\"Type\":\"" + sourceType + "\",\"Properties\":{" + LOGIN
                 + "\"Engine\":\"postgres\",\"AllocatedStorage\":\"100\",\"" + classProperty
                 + "\":\"db.m5d.large\"}},\"Resource\":{\"Type\":\"AWS::RDS::DBInstance\",\"Properties\":{"
                 + "\"DBInstanceClass\":\"db.m5d.large\"%s}}}}";
         deploy("CreateStack", root, template.formatted(",\"" + source + "\":{\"Ref\":\"Source\"}"),
                 "CREATE_COMPLETE");
-        String promoted = template.formatted(",\"BackupRetentionPeriod\":2");
-        String everyOther = allow("rds:ModifyDBInstance", "rds:AddRoleToDBInstance");
+        String promoted = template.formatted(modifies ? ",\"BackupRetentionPeriod\":2" : "");
+        String everyOther = modifies ? allow("rds:ModifyDBInstance", "rds:AddRoleToDBInstance")
+                : allow("rds:AddRoleToDBInstance") + "," + statement("Deny", "rds:ModifyDBInstance", "*");
         try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
             Supplier<List<DBInstance>> replicas = () -> rds.describeDBInstances().dbInstances().stream()
                     .filter(instance -> instance.readReplicaSourceDBInstanceIdentifier() != null
