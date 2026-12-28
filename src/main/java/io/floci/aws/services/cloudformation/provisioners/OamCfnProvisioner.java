@@ -86,7 +86,7 @@ public class OamCfnProvisioner extends InPlaceCfnLifecycle {
                     resourceTypes, configuration, tags, ctx.region()).getArn());
         } else {
             change(r, r.getPhysicalId(), tags, ctx,
-                    () -> oam.updateLink(r.getPhysicalId(), resourceTypes, configuration));
+                    () -> oam.updateLink(r.getPhysicalId(), resourceTypes, configuration, ctx.region()));
         }
         r.getAttributes().put("Arn", r.getPhysicalId());
         r.getAttributes().put("Label", oam.getLink(r.getPhysicalId()).getLabel());

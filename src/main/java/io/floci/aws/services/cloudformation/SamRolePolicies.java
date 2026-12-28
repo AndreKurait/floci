@@ -50,28 +50,13 @@ final class SamRolePolicies {
     }
 
     /** The trust policy of a role that {@code service} assumes. */
-    ObjectNode trust(String service) {
-        ObjectNode trust = mapper.createObjectNode().put("Version", "2012-10-17");
-        ObjectNode statement = trust.putArray("Statement").addObject().put("Effect", "Allow");
-        statement.putObject("Principal").put("Service", ServicePrincipals.of(service));
-        statement.put("Action", "sts:AssumeRole");
-        return trust;
+    JsonNode trust(String service) {
+        return SamPolicies.trustPolicy(ServicePrincipals.of(service));
     }
 
     /** What delivering to a destination of {@code type} takes, one of SQS, SNS, EventBridge, Lambda and S3. */
     ObjectNode delivery(String type, String logicalId, JsonNode destination) {
-        return policy(logicalId + type + "Policy", switch (type) {
-            case "SQS" -> List.of(allow("sqs:SendMessage", destination));
-            // SAM's own policy template spells the action in lower case.
-            case "SNS" -> List.of(allow("sns:publish", destination));
-            case "EventBridge" -> List.of(allow("events:PutEvents", destination));
-            case "Lambda" -> List.of(allow("lambda:InvokeFunction", destination));
-            default -> {
-                ObjectNode objects = mapper.createObjectNode();
-                objects.putArray("Fn::Join").add("/").addArray().add(destination.deepCopy()).add("*");
-                yield List.of(allow("s3:PutObject", objects), allow("s3:ListBucket", destination));
-            }
-        });
+        return (ObjectNode) SamPolicies.destinationPolicy("S3".equals(type) ? "S3Bucket" : type, logicalId, destination);
     }
 
     /** Adds an inline policy, unless the role has one with the same document. */

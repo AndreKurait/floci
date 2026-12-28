@@ -33,6 +33,8 @@ import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -73,10 +75,17 @@ import java.util.function.UnaryOperator;
  *
  * <p>A table's {@code TimeToLiveSpecification} is reconciled against what DescribeTimeToLive
  * reports, so UpdateTimeToLive is called only when the setting differs. Its
- * {@code KinesisStreamSpecification} is reconciled against active streaming destinations.
- * In-place updates retain tags, stream, TTL, deletion protection and Kinesis destinations
- * for rollback. Stack deletion uses the public DynamoDB operation and respects protection
- * enabled either by the stack or through the DynamoDB API.
+ * {@code KinesisStreamSpecification} is reconciled against the table's active Kinesis streaming
+ * destinations the same way. An in-place update of an {@code AWS::DynamoDB::Table} or
+ * {@code AWS::DynamoDB::GlobalTable} keeps the settings it replaces, including a global table's
+ * replica regions, so a failed stack update can put them back.
+ * {@code PointInTimeRecoverySpecification} is reconciled and restored too; a global table takes it
+ * from its replica in the stack's region. A destination a {@code KinesisStreamSpecification} enables
+ * has DynamoDB create the service-linked roles of the operation the generated table records the
+ * property putting into force ({@link IamAuthorizedActions#stackPropertyAction}) where the account
+ * has none yet, as that operation made directly does ({@link CreatedServiceLinkedRoles}).
+ * Stack deletion uses the public DynamoDB operation and respects protection enabled either by the
+ * stack or through the DynamoDB API.
  */
 @ApplicationScoped
 public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
@@ -84,6 +93,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     static final String TABLE = "AWS::DynamoDB::Table";
     static final String GLOBAL_TABLE = "AWS::DynamoDB::GlobalTable";
     static final String REPLICA = "Custom::DynamoDBReplica";
+    private static final String CREATE_ROLE = "iam:CreateServiceLinkedRole";
 
     private static final Logger LOG = Logger.getLogger(DynamoDbCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -123,20 +133,22 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private final DynamoDbCfnCapacityScaling capacityScaling;
     private final DynamoDbCfnTableImport tableImport;
     private final CfnResourceAccess access;
+    private final CreatedServiceLinkedRoles createdRoles;
 
     @Inject
     public DynamoDbCfnProvisioner(DynamoDbFacade dynamoDb, DynamoDbOperations operations,
                                   ApplicationAutoScalingService scaling, DynamoDbCfnTableImport tableImport,
-                                  CfnResourceAccess access) {
+                                  CfnResourceAccess access, CreatedServiceLinkedRoles createdRoles) {
         this.dynamoDb = dynamoDb;
         this.operations = operations;
         this.tableShape = new DynamoDbCfnTableShape(dynamoDb,
                 (scope, request) -> callDynamoDb(scope, "UpdateTable", request));
-        this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callDynamoDb, access);
+        this.tableSettings = new DynamoDbCfnTableSettings(tableShape::update, this::callCreatingRoles, access);
         this.replicas = new DynamoDbCfnReplicas(dynamoDb);
         this.capacityScaling = new DynamoDbCfnCapacityScaling(scaling);
         this.tableImport = tableImport;
         this.access = access;
+        this.createdRoles = createdRoles;
     }
 
     @Override
@@ -679,7 +691,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
 
             if (kinesisManaged && !left.test(KINESIS_STREAM_SPECIFICATION)) {
-                table = reconcileKinesisDestinations(scope, tableName, table, desiredKinesis, true);
+                table = reconcileKinesisDestinations(scope, r.getResourceType(), tableName, table, desiredKinesis,
+                        true);
             }
 
             r.setPhysicalId(tableName);
@@ -689,7 +702,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // rejects. DescribeTable reports the same value, so Fn::GetAtt and the API agree.
             if (GLOBAL_TABLE.equals(r.getResourceType())) {
                 r.getAttributes().put("TableId", table.getTableId());
+                List<String> added = DynamoDbCfnReplicas.changes(table, regions).added();
                 replicas.reconcile(scope, tableName, regions);
+                createReplicationRole(tableName, added);
                 reportUnattachedReplicaPolicies(tableName, props, ctx);
             }
             if (protectionManaged && !left.test("DeletionProtectionEnabled")) {
@@ -995,6 +1010,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         } catch (Exception failure) {
             throw new IllegalStateException("DynamoDB " + action + " failed", failure);
         }
+    }
+
+    /**
+     * As {@link #callDynamoDb}, with the service-linked role the request has DynamoDB create as the caller where the
+     * account has none yet: that of Contributor Insights with the first request that enables them.
+     */
+    private void callCreatingRoles(Scope scope, String action, ObjectNode request) {
+        String operation = "dynamodb:" + action;
+        access.requireAction(CREATE_ROLE, operation, request, scope.region());
+        callDynamoDb(scope, action, request);
+        createdRoles.create(operation, request);
     }
 
     private void reconcileDeletionProtection(Scope scope, String tableName, TableDefinition table, boolean enabled) {
@@ -1340,14 +1366,18 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * or not the table already forwards to it; a rollback restores destinations the table already had
      * and enables them as they were.
      */
-    private TableDefinition reconcileKinesisDestinations(Scope scope, String tableName, TableDefinition table,
-                                                         List<KinesisDestinationSpec> desired, boolean fromTemplate) {
+    private TableDefinition reconcileKinesisDestinations(Scope scope, String type, String tableName,
+                                                         TableDefinition table, List<KinesisDestinationSpec> desired,
+                                                         boolean fromTemplate) {
+        List<KinesisDestinationSpec> active = activeKinesisDestinations(table);
         if (fromTemplate) {
             for (KinesisDestinationSpec destination : desired) {
                 requireUsableStreamArn(tableName, destination.streamArn());
+                if (!containsStream(active, destination.streamArn())) {
+                    requireKinesisStreamingRoles(scope, type, tableName, destination);
+                }
             }
         }
-        List<KinesisDestinationSpec> active = activeKinesisDestinations(table);
         for (KinesisDestinationSpec destination : active) {
             if (!containsStream(desired, destination.streamArn())) {
                 table = dynamoDb.tables().disableKinesisStreamingDestination(scope, tableName,
@@ -1363,12 +1393,80 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         destination.streamArn(), destination.precision());
             } else if (fromTemplate) {
                 table = enableKinesisDestination(scope, tableName, destination);
+                createKinesisStreamingRoles(type, tableName, destination);
             } else {
                 table = dynamoDb.tables().enableKinesisStreamingDestination(scope, tableName,
                         destination.streamArn(), destination.precision());
+                recreateKinesisStreamingRoles(scope, type, tableName, destination);
             }
         }
         return table;
+    }
+
+    /**
+     * Has DynamoDB create each service-linked role of the operation the generated table records a
+     * {@code KinesisStreamSpecification} of a resource of {@code type} putting into force, where the
+     * stack's account has none yet, as that operation's request made directly has it made once it
+     * succeeds. Nothing for a type the table records no such operation for.
+     */
+    private void createKinesisStreamingRoles(String type, String tableName, KinesisDestinationSpec destination) {
+        String operation = IamAuthorizedActions.stackPropertyAction(type, KINESIS_STREAM_SPECIFICATION);
+        if (operation != null) {
+            createdRoles.create(operation, kinesisStreamingRequest(tableName, destination));
+        }
+    }
+
+    /**
+     * Requires {@code iam:CreateServiceLinkedRole} on each role {@link #createKinesisStreamingRoles} would have made,
+     * which the resource type's schema gives its create and update handlers, as the operation's request made directly
+     * needs it. Asked before anything of the table's destinations changes.
+     */
+    private void requireKinesisStreamingRoles(Scope scope, String type, String tableName,
+                                              KinesisDestinationSpec destination) {
+        String operation = IamAuthorizedActions.stackPropertyAction(type, KINESIS_STREAM_SPECIFICATION);
+        if (operation != null) {
+            access.requireAction(CREATE_ROLE, operation, kinesisStreamingRequest(tableName, destination),
+                    scope.region());
+        }
+    }
+
+    /**
+     * Has the roles of a destination a rollback turned on again made where the account no longer has them. The
+     * rollback of a stack that may not have them made goes on without: the table had its destination before.
+     */
+    private void recreateKinesisStreamingRoles(Scope scope, String type, String tableName,
+                                               KinesisDestinationSpec destination) {
+        try {
+            requireKinesisStreamingRoles(scope, type, tableName, destination);
+        } catch (AwsException refused) {
+            if (!"AccessDenied".equals(refused.getErrorCode())) {
+                throw refused;
+            }
+            LOG.warnv("The rollback of table {0} does not have the role of its Kinesis destination made: {1}",
+                    tableName, refused.getMessage());
+            return;
+        }
+        createKinesisStreamingRoles(type, tableName, destination);
+    }
+
+    private static ObjectNode kinesisStreamingRequest(String tableName, KinesisDestinationSpec destination) {
+        ObjectNode request = MAPPER.createObjectNode().put("TableName", tableName)
+                .put("StreamArn", destination.streamArn());
+        request.putObject("EnableKinesisStreamingConfiguration")
+                .put("ApproximateCreationDateTimePrecision", destination.precision());
+        return request;
+    }
+
+    /**
+     * Has DynamoDB create the service-linked role that replicates a table to the Regions {@code added}, where the
+     * account has none yet, as the {@code UpdateTable} request that adds them does. What the stack is asked for with
+     * that request ({@link #requireReplicaChanges}, {@link #requireReplicaUpdates}) has the role's creation in it.
+     */
+    private void createReplicationRole(String tableName, List<String> added) {
+        if (!added.isEmpty()) {
+            createdRoles.create("dynamodb:UpdateTable",
+                    replicaUpdates(tableName, added, List.of(), DynamoDbConsistencyChange.NONE));
+        }
     }
 
     /**
@@ -1412,11 +1510,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Keeps the tags, stream setting, TTL setting, active Kinesis streaming destinations and the
-     * capacity of the table and its indexes the table has before an in-place update changes them, with
-     * the account and region that address it, its resource policy when the update writes it, and its stream's policy
-     * when the stack manages it, so {@link #rollbackUpdate} can put them back. Warm
-     * throughput is not kept, as it cannot be lowered.
+     * Keeps the tags, stream setting, TTL setting, recovery setting, active Kinesis streaming
+     * destinations, deletion protection, indexes, billing mode, encryption and capacity a table or
+     * global table has before an in-place update changes them, plus the replica regions and scaled
+     * capacities of a global table, with the account and region that address it, its resource policy
+     * when the update writes it, and its stream's policy when the stack manages it, so
+     * {@link #rollbackUpdate} can put them back. Warm throughput is not kept, as it cannot be lowered.
      */
     private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, TableDefinition table,
                                              Map<String, String> tags, TimeToLive ttl, PointInTimeRecovery pitr,
@@ -1431,6 +1530,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         tags.forEach(tagsNode::put);
         snapshot.put("streamEnabled", table.isStreamEnabled());
         snapshot.put("streamViewType", table.getStreamViewType());
+        snapshot.put("streamArn", table.getStreamArn());
         snapshot.put("ttlEnabled", ttl.enabled());
         snapshot.put("ttlAttributeName", ttl.attributeName());
         snapshot.put("pitrEnabled", pitr.enabled());
@@ -1520,14 +1620,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts back the tags, indexes, billing mode, encryption, capacity, stream setting, TTL setting, resource policy,
-     * stream policy and Kinesis streaming destinations an in-place table update changed. All of them go back or none is
-     * claimed: restoring one alone would
-     * report a rollback while the others stayed changed. A snapshot without destinations leaves them as they
-     * are. Only an in-place update takes the snapshot; a replacing update is
-     * undone by its recorded replacement. The replica Regions of a global table go back too. The
-     * snapshot is spent only once the restore succeeded: a restore that throws leaves it in place for the
-     * next attempt.
+     * Puts back the tags, indexes, billing mode, encryption, capacity, deletion protection, stream
+     * setting, TTL setting, recovery setting, resource policy, stream policy, Kinesis streaming
+     * destinations and replica regions an in-place {@code AWS::DynamoDB::Table} or
+     * {@code AWS::DynamoDB::GlobalTable} update changed. All of them go back or none is claimed:
+     * restoring one alone would report a rollback while the others stayed changed. A snapshot without
+     * destinations or replica regions leaves them as they are. A replacing update is undone by its
+     * recorded replacement. The snapshot is spent only once the restore succeeded: a restore that
+     * throws leaves it in place for the next attempt.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -1574,7 +1674,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
 
         if (JsonNodes.asBoolean(snapshot.path("streamEnabled"), false)) {
-            table = dynamoDb.tables().enableStream(scope, tableName, snapshot.path("streamViewType").stringValue(null));
+            String priorStream = snapshot.path("streamArn").stringValue(null);
+            table = dynamoDb.tables().restoreStream(scope, tableName, priorStream,
+                    snapshot.path("streamViewType").stringValue(null));
+            if (priorStream != null && !priorStream.equals(table.getStreamArn())) {
+                LOG.warnv("The rollback of table {0} left it with stream {1}. A trigger that reads the earlier stream {2} "
+                        + "gets no new records until it is replaced", tableName, table.getStreamArn(), priorStream);
+            }
         } else if (table.isStreamEnabled()) {
             table = dynamoDb.tables().disableStream(scope, tableName);
         }
@@ -1615,7 +1721,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 priorDestinations.add(new KinesisDestinationSpec(JsonNodes.asText(destination.path("streamArn")),
                         JsonNodes.asText(destination.path("precision"))));
             }
-            table = reconcileKinesisDestinations(scope, tableName, table, priorDestinations, false);
+            table = reconcileKinesisDestinations(scope, resource.getResourceType(), tableName, table,
+                    priorDestinations, false);
         }
 
         if (snapshot.has("deletionProtectionEnabled")) {
@@ -1660,6 +1767,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         requireReplicaUpdates(tableName, List.of(replicaRegion), removeRegions, ctx.region());
         dynamoDb.tables().applyReplicaUpdates(
                 new Scope(ctx.accountId(), ctx.region()), tableName, List.of(replicaRegion), removeRegions);
+        createReplicationRole(tableName, List.of(replicaRegion));
         r.setPhysicalId(tableName + "-" + replicaRegion);
         r.getAttributes().put(REPLICA_TABLE_NAME_ATTR, tableName);
         r.getAttributes().put(REPLICA_REGION_ATTR, replicaRegion);

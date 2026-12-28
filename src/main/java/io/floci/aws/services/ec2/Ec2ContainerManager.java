@@ -964,6 +964,14 @@ public class Ec2ContainerManager {
     }
 
     /**
+     * Whether the work {@link #stop()} interrupted has ended. Until then a worker can still write an instance back
+     * to the store, as {@link #stop()} interrupts the work without waiting for it.
+     */
+    boolean workersStopped() {
+        return executor.isTerminated() && serviceNetworkRetryExecutor.isTerminated();
+    }
+
+    /**
      * Launches a Docker container for the given EC2 instance.
      * The instance starts in pending state; an async thread transitions it to running
      * and handles SSH key injection and UserData execution. With no Docker daemon
@@ -5800,6 +5808,30 @@ public class Ec2ContainerManager {
                 "printf '%s\\n%s\\t%s%s\\n' \"$hosts\" \"$1\" \"${2:+$2 ${2%%.*} }\" \"$name\" > \"$3\"");
         return new String[] {"sh", "-c", script, "own-name", privateAddress,
                 privateDnsName == null ? "" : privateDnsName, hostsFile};
+    }
+
+    /**
+     * Drops from {@code hostsFile} the lines that give the container's host name one of {@code otherAddresses}, and
+     * leaves every other line, one that gives that name a loopback address included. Changes nothing, and fails, when
+     * no line gives the name {@code privateAddress}, which would leave the name without an address. Run from a
+     * container that joins the instance's network namespace, which has its hosts file and host name too. Docker mounts
+     * the file, so it is written in place.
+     */
+    static String ownNameScript(String hostsFile, String privateAddress, List<String> otherAddresses) {
+        return String.join("\n",
+                "set -eu",
+                "hosts=$(awk -v name=\"$(uname -n)\" -v own='" + privateAddress + "' -v others=' "
+                        + String.join(" ", otherAddresses) + " ' '",
+                // As text: awk reads a container id such as 41e981025755 as a number otherwise.
+                "  { named = 0; for (i = 2; i <= NF && $i !~ /^#/; i++) if ($i \"\" == name \"\") named = 1 }",
+                "  named && index(others, \" \" $1 \" \") { next }",
+                "  named && $1 == own { found = 1 }",
+                "  { print }",
+                "  END { exit !found }' '" + hostsFile + "') || {",
+                "  echo 'the hosts file does not name " + privateAddress + "' >&2",
+                "  exit 1",
+                "}",
+                "[ \"$hosts\" = \"$(cat '" + hostsFile + "')\" ] || printf '%s\\n' \"$hosts\" > '" + hostsFile + "'");
     }
 
     /** The primary interface when guest IPv6 is enabled and it holds an IPv6 address, else null. */

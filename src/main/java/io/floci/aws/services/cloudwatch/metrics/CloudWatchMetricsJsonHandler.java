@@ -74,6 +74,9 @@ public class CloudWatchMetricsJsonHandler {
     private final ObjectMapper objectMapper;
     private final CloudWatchInsightRulesHandler insightRules;
     private final CloudWatchAnomalyDetectorsHandler anomalyDetectors;
+    private final OTelEnrichmentService otelEnrichment;
+    private final ResourceMetricsConfigurationService resourceMetrics;
+    private final InsightRuleReportService insightRuleReports;
 
     public CloudWatchMetricsJsonHandler(CloudWatchMetricsService metricsService,
                                         CloudWatchDashboardsService dashboardsService,
@@ -81,23 +84,23 @@ public class CloudWatchMetricsJsonHandler {
                                         ObjectMapper objectMapper) {
         this(metricsService, dashboardsService, metricStreamsService, objectMapper, null);
     }
-    private final OTelEnrichmentService otelEnrichment;
-    private final ResourceMetricsConfigurationService resourceMetrics;
 
     public CloudWatchMetricsJsonHandler(CloudWatchMetricsService metricsService,
                                         CloudWatchDashboardsService dashboardsService,
                                         CloudWatchMetricStreamsService metricStreamsService,
                                         ObjectMapper objectMapper, CloudWatchInsightRulesHandler insightRules) {
-        this(metricsService, dashboardsService, metricStreamsService, objectMapper, insightRules, null, null, null);
+        this(metricsService, dashboardsService, metricStreamsService, objectMapper, insightRules, null, null, null,
+                null);
     }
 
     public CloudWatchMetricsJsonHandler(CloudWatchMetricsService metricsService,
                                         CloudWatchDashboardsService dashboardsService,
                                         CloudWatchMetricStreamsService metricStreamsService,
                                         ObjectMapper objectMapper, OTelEnrichmentService otelEnrichment,
-                                        ResourceMetricsConfigurationService resourceMetrics) {
+                                        ResourceMetricsConfigurationService resourceMetrics,
+                                        InsightRuleReportService insightRuleReports) {
         this(metricsService, dashboardsService, metricStreamsService, objectMapper, null, null, otelEnrichment,
-                resourceMetrics);
+                resourceMetrics, insightRuleReports);
     }
 
     @Inject
@@ -108,7 +111,8 @@ public class CloudWatchMetricsJsonHandler {
                                         CloudWatchInsightRulesHandler insightRules,
                                         CloudWatchAnomalyDetectorsHandler anomalyDetectors,
                                         OTelEnrichmentService otelEnrichment,
-                                        ResourceMetricsConfigurationService resourceMetrics) {
+                                        ResourceMetricsConfigurationService resourceMetrics,
+                                        InsightRuleReportService insightRuleReports) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
@@ -117,11 +121,14 @@ public class CloudWatchMetricsJsonHandler {
         this.anomalyDetectors = anomalyDetectors;
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
+        this.insightRuleReports = insightRuleReports;
     }
 
     public Response handle(String action, JsonNode request, String region) {
         String normalizedAction = action.substring(0, 1).toUpperCase() + action.substring(1);
-        if (insightRules != null && insightRules.handles(normalizedAction, JsonNodes.asText(request.path("ResourceARN"), null))) {
+        if (insightRules != null
+                && insightRules.handles(normalizedAction, JsonNodes.asText(request.path("ResourceARN"), null))
+                && !isReportOfAServiceRule(normalizedAction, request, region)) {
             return insightRules.json(normalizedAction, request, region);
         }
         if (anomalyDetectors != null && CloudWatchAnomalyDetectorsHandler.handles(normalizedAction)) {
@@ -131,6 +138,7 @@ public class CloudWatchMetricsJsonHandler {
             case "PutMetricData" -> handlePutMetricData(request, MetricValues.MAX_VALUES, region);
             case "ListMetrics" -> handleListMetrics(request, region);
             case "GetMetricStatistics" -> handleGetMetricStatistics(request, false, region);
+            case "GetInsightRuleReport" -> handleGetInsightRuleReport(request, region);
             case "PutMetricAlarm" -> handlePutMetricAlarm(request, region);
             case "PutCompositeAlarm" -> handlePutCompositeAlarm(request, region);
             case "DescribeAlarms" -> handleDescribeAlarms(request, region);
@@ -412,6 +420,46 @@ public class CloudWatchMetricsJsonHandler {
         return Response.ok(response).build();
     }
 
+    /** Whether the report is for a rule that no caller stored: one that another service keeps, or none at all. */
+    private boolean isReportOfAServiceRule(String action, JsonNode request, String region) {
+        return insightRuleReports != null && "GetInsightRuleReport".equals(action)
+                && !insightRules.holds(JsonNodes.asText(request.path("RuleName"), null), region);
+    }
+
+    private Response handleGetInsightRuleReport(JsonNode request, String region) {
+
+        List<String> metrics = nameListMember(request, "Metrics");
+        InsightRuleReportService.Report report = insightRuleReports.report(new InsightRuleReportService.ReportRequest(
+                JsonNodes.asText(request.path("RuleName"), null), parseInstantNode(request.path("StartTime")),
+                parseInstantNode(request.path("EndTime")), integer(request, "Period"),
+                integer(request, "MaxContributorCount"), metrics == null ? List.of() : metrics,
+                JsonNodes.asText(request.path("OrderBy"), null)), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode keyLabels = response.putArray("KeyLabels");
+        report.keyLabels().forEach(keyLabels::add);
+        response.put("AggregationStatistic", report.aggregationStatistic());
+        response.put("AggregateValue", report.aggregateValue());
+        response.put("ApproximateUniqueCount", report.uniqueCount());
+        ArrayNode contributors = response.putArray("Contributors");
+        for (InsightRuleReportService.Contributor contributor : report.contributors()) {
+            ObjectNode node = contributors.addObject();
+            ArrayNode keys = node.putArray("Keys");
+            contributor.keys().forEach(keys::add);
+            node.put("ApproximateAggregateValue", contributor.value());
+            ArrayNode datapoints = node.putArray("Datapoints");
+            contributor.datapoints().forEach((timestamp, value) -> datapoints.addObject()
+                    .put("Timestamp", timestamp.getEpochSecond()).put("ApproximateValue", value));
+        }
+        if (report.metricDatapoints() != null) {
+            ArrayNode datapoints = response.putArray("MetricDatapoints");
+            for (InsightRuleReportService.MetricDatapoint datapoint : report.metricDatapoints()) {
+                ObjectNode node = datapoints.addObject().put("Timestamp", datapoint.timestamp().getEpochSecond());
+                datapoint.statistics().forEach(node::put);
+            }
+        }
+        return Response.ok(response).build();
+    }
+
     private Response handlePutMetricAlarm(JsonNode request, String region) {
         MetricAlarm alarm = new MetricAlarm();
         parseAlarmFields(request, alarm);
@@ -459,7 +507,7 @@ public class CloudWatchMetricsJsonHandler {
         return node == null || node.isNull() ? null : objectMapper.convertValue(node, type);
     }
 
-    /** An integer member of a PutMetricAlarm request: null when absent or null, an integer otherwise. */
+    /** An integer member of a request: null when absent or null, an integer otherwise. */
     private static BigInteger integer(JsonNode request, String member) {
         JsonNode node = request.get(member);
         if (node == null || node.isNull()) {
@@ -512,7 +560,6 @@ public class CloudWatchMetricsJsonHandler {
             tagsNode.forEach(t -> tags.put(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value"))));
             alarm.setTags(tags);
         }
-
     }
 
     private Response handleDescribeAlarms(JsonNode request, String region) {

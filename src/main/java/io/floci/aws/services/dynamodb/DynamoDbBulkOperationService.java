@@ -13,6 +13,7 @@ import io.floci.aws.services.dynamodb.model.BulkOperation;
 import io.floci.aws.services.dynamodb.model.BulkOperationDescription;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
@@ -108,6 +109,7 @@ public class DynamoDbBulkOperationService implements Resettable {
 
     private final DynamoDbService dynamoDbService;
     private final S3Service s3Service;
+    private final DynamoDbCallerAccess callerAccess;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final ObjectReader strictReader;
@@ -125,19 +127,21 @@ public class DynamoDbBulkOperationService implements Resettable {
 
     @Inject
     public DynamoDbBulkOperationService(DynamoDbService dynamoDbService, S3Service s3Service,
-                                        RegionResolver regionResolver, ObjectMapper objectMapper,
-                                        StorageFactory storageFactory) {
-        this(dynamoDbService, s3Service, regionResolver, objectMapper,
+                                        DynamoDbCallerAccess callerAccess, RegionResolver regionResolver,
+                                        ObjectMapper objectMapper, StorageFactory storageFactory) {
+        this(dynamoDbService, s3Service, callerAccess, regionResolver, objectMapper,
                 storageFactory.create("dynamodb", "dynamodb-bulk-operations.json",
                         new TypeReference<Map<String, BulkOperation>>() {}),
                 Clock.systemUTC());
     }
 
     DynamoDbBulkOperationService(DynamoDbService dynamoDbService, S3Service s3Service,
-                                 RegionResolver regionResolver, ObjectMapper objectMapper,
-                                 AccountAwareStorageBackend<BulkOperation> store, Clock clock) {
+                                 DynamoDbCallerAccess callerAccess, RegionResolver regionResolver,
+                                 ObjectMapper objectMapper, AccountAwareStorageBackend<BulkOperation> store,
+                                 Clock clock) {
         this.dynamoDbService = dynamoDbService;
         this.s3Service = s3Service;
+        this.callerAccess = callerAccess;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.strictReader = objectMapper.reader()
@@ -155,13 +159,19 @@ public class DynamoDbBulkOperationService implements Resettable {
 
     // --- StartBulkPutItems ---
 
+    /** As the four-argument form, for the current request's caller ({@link DynamoDbCallerAccess#currentCaller}). */
+    BulkOperationDescription start(JsonNode request, String region, Consumer<JsonNode> recordValidator) {
+        return start(request, region, recordValidator, callerAccess.currentCaller());
+    }
+
     /**
      * Starts an operation. {@code recordValidator} checks each record as a PutItem request carrying the same
-     * members is checked, and throws for one that PutItem would refuse. {@code s3Access} reads the input and writes the
-     * output for the request's caller.
+     * members is checked, and throws for one that PutItem would refuse. The operation makes each of its requests to
+     * Amazon S3 as {@code caller}, whom {@link DynamoDbCallerAccess#callerOf} gives on the request's thread, and as
+     * nobody else, also once the request has been answered.
      */
-    BulkOperationDescription start(JsonNode request, String region, Consumer<JsonNode> recordValidator,
-                                   DynamoDbS3Access.Requests s3Access) {
+    public BulkOperationDescription start(JsonNode request, String region, Consumer<JsonNode> recordValidator,
+                                          DynamoDbCallerAccess.Caller caller) {
         validateStart(request);
         String accountId = regionResolver.getAccountId();
         String clientToken = JsonNodes.asText(request.path("ClientToken"), null);
@@ -222,8 +232,9 @@ public class DynamoDbBulkOperationService implements Resettable {
 
             // The worker gets its own copy, so the description in this response never changes under the handler.
             BulkOperation worker = objectMapper.convertValue(operation, BulkOperation.class);
-            Job job = new Job(worker, region, accountId, table.getTableId(), recordValidator, startedIn, s3Access,
-                    new DynamoDbS3InputReader(s3Service, s3Access));
+            // No worker outlives the emulator, so the caller is held in the job alone and never stored.
+            Job job = new Job(worker, region, accountId, table.getTableId(), table.getTableArn(), recordValidator,
+                    startedIn, caller, new DynamoDbS3InputReader(s3Service, caller));
             workers.execute(() -> RequestScopes.runAs(accountId, region, () -> resetFence.run(() -> run(job))));
             return desc;
         }
@@ -562,13 +573,21 @@ public class DynamoDbBulkOperationService implements Resettable {
     /** What reading one object did: its manifest status, the records it read, and the bytes it consumed. */
     private record ObjectResult(String status, long processed, long bytes, String etag) {}
 
-    /** One operation's run: the worker's copy of it, and what its records are checked and written against. */
-    private record Job(BulkOperation operation, String region, String accountId, String tableId,
-                       Consumer<JsonNode> recordValidator, int startedIn, DynamoDbS3Access.Requests s3Access,
+    /**
+     * One operation's run: the worker's copy of it, what its records are checked and written against, and the caller
+     * it reads and writes Amazon S3 as, its input through {@code s3Input}.
+     */
+    private record Job(BulkOperation operation, String region, String accountId, String tableId, String tableArn,
+                       Consumer<JsonNode> recordValidator, int startedIn, DynamoDbCallerAccess.Caller caller,
                        DynamoDbS3InputReader s3Input) {
         String tableName() {
             return operation.getTableName();
         }
+    }
+
+    /** The partition of the Region the operation runs in, which its Amazon S3 ARNs name. */
+    private String partition(Job job) {
+        return regionResolver.partitionForRegion(job.region());
     }
 
     private boolean stale(Job job) {
@@ -595,6 +614,8 @@ public class DynamoDbBulkOperationService implements Resettable {
         String bucketOwner = JsonNodes.asText(input.path("S3BucketOwner"), null);
         Set<String> outputTypes = outputTypes(desc);
         try {
+            job.caller().requireAllowed(DynamoDbCallerAccess.INPUT, S3ResourceArns.bucket(partition(job), bucket),
+                    DynamoDbCallerAccess.S3Request.listing(prefix));
             List<S3Object> objects = job.s3Input().list(bucket, prefix, bucketOwner, accountId);
             if (objects.isEmpty()) {
                 fail(desc, "ValidationException", "No objects found under s3://" + bucket + "/" + prefix);
@@ -605,6 +626,9 @@ public class DynamoDbBulkOperationService implements Resettable {
             }
         } catch (TableGoneException e) {
             fail(desc, "DynamoDBResourceNotFoundException", e.getMessage());
+        } catch (DynamoDbCallerAccess.OperationFailure e) {
+            LOG.infov("Bulk operation {0} failed: S3 may not make a request as its caller: {1}", arn, e.getMessage());
+            fail(desc, e.getErrorCode(), e.getMessage());
         } catch (AwsException e) {
             Optional<DynamoDbS3InputReader.Failure> failure = DynamoDbS3InputReader.bucketFailure(e, bucket);
             if (failure.isPresent()) {
@@ -650,9 +674,22 @@ public class DynamoDbBulkOperationService implements Resettable {
             if (stale(job)) {
                 return;
             }
+            boolean cancelled = cancelRequested.contains(desc.getBulkOperationArn());
+            Optional<AwsException> lost = cancelled ? Optional.empty() : lostPermission(job);
+            if (lost.isPresent()) {
+                // Decided under the lock cancel takes, so a cancel accepted while the caller was checked again ends
+                // the operation CANCELLED, as one accepted while the reports are written does.
+                synchronized (lock) {
+                    cancelled = cancelRequested.contains(desc.getBulkOperationArn());
+                    if (!cancelled) {
+                        fail(desc, lost.get().getErrorCode(), lost.get().getMessage());
+                        return;
+                    }
+                }
+            }
             String sourceArn = AwsArnUtils.Arn.global(partition, "s3", "", bucket + "/" + object.getKey()).toString();
             ObjectNode manifestLine = objectMapper.createObjectNode().put("inputSourceArn", sourceArn);
-            ObjectResult result = cancelRequested.contains(desc.getBulkOperationArn())
+            ObjectResult result = cancelled
                     ? new ObjectResult("NOT_PROCESSED", 0, 0, object.getETag())
                     : readObject(job, bucket, object, sourceArn, outputTypes, report);
             manifestLine.put("fileProcessingStatus", result.status());
@@ -664,6 +701,21 @@ public class DynamoDbBulkOperationService implements Resettable {
             report.manifest.add(manifestLine.toString());
             desc.setProcessedInputBytes(desc.getProcessedInputBytes() + result.bytes());
             persist(job);
+        }
+    }
+
+    /**
+     * What the caller has lost of what DynamoDB checks again before each input object is read, with the code the table
+     * gives it, which fails the operation, the items already written staying in the table; nothing while it holds all.
+     */
+    private Optional<AwsException> lostPermission(Job job) {
+        try {
+            job.caller().requireStillAllowed(job.tableArn());
+            return Optional.empty();
+        } catch (AwsException e) {
+            LOG.infov("Bulk operation {0}: its caller no longer holds what it started with: {1}",
+                    job.operation().getDescription().getBulkOperationArn(), e.getMessage());
+            return Optional.of(e);
         }
     }
 
@@ -680,7 +732,7 @@ public class DynamoDbBulkOperationService implements Resettable {
         long index = 0;
         long consumed = 0;
         String etag = listed.getETag();
-        try (DynamoDbS3InputReader.ObjectLines lines = job.s3Input().open(bucket, listed.getKey(), gzip)) {
+        try (DynamoDbS3InputReader.ObjectLines lines = open(job, bucket, listed.getKey(), gzip)) {
             etag = lines.object().getETag();
             while (true) {
                 String text;
@@ -719,7 +771,8 @@ public class DynamoDbBulkOperationService implements Resettable {
             }
             return new ObjectResult("FULLY_PROCESSED", index, lines.object().getSize(), etag);
         } catch (AwsException e) {
-            if (DynamoDbS3InputReader.bucketFailure(e, bucket).isPresent()) {
+            if (e instanceof DynamoDbCallerAccess.OperationFailure
+                    || DynamoDbS3InputReader.bucketFailure(e, bucket).isPresent()) {
                 throw e;
             }
             // The object went away after it was listed, or S3 would not serve it: it is reported and left unread.
@@ -733,6 +786,22 @@ public class DynamoDbBulkOperationService implements Resettable {
             report(report.errors, outputTypes, "ERROR", sourceArn, null, String.valueOf(e.getMessage()), null, null);
             return new ObjectResult("PARTIALLY_PROCESSED", index, consumed, etag);
         }
+    }
+
+    /**
+     * Opens an input object once the caller may read it, and use the KMS key the snapshot read is encrypted under, in
+     * the order S3's GetObject decides them; a refusal fails the operation, the read's with S3's {@code AccessDenied}
+     * as a bucket's does, the key's with the code the table gives it.
+     */
+    private DynamoDbS3InputReader.ObjectLines open(Job job, String bucket, String key, boolean gzip)
+            throws IOException {
+        String arn = S3ResourceArns.object(partition(job), bucket, key);
+        job.caller().requireAllowed(DynamoDbCallerAccess.INPUT, arn);
+        // S3 asks AWS KMS for the key as it opens the object, and refuses with AccessDenied, not the key's own code.
+        job.caller().requireKeyAllowed(DynamoDbCallerAccess.INPUT, arn,
+                () -> s3Service.objectKmsKey(bucket, key, null));
+        return job.s3Input().open(bucket, key, gzip, object -> job.caller()
+                .requireKeyAllowed(DynamoDbCallerAccess.INPUT, arn, () -> s3Service.objectKmsKey(object)));
     }
 
     /** A line that is not a record: it is reported with its index and stops its object, as AWS stops it. */
@@ -837,35 +906,42 @@ public class DynamoDbBulkOperationService implements Resettable {
     /**
      * Writes the manifest and any report files under
      * {@code <prefix>/AWSDynamoDB/BulkOperation/<account>:<operation id>}, the layout AWS documents.
-     * A report file is written only when at least one record belongs to its type.
+     * A report file is written only when at least one record belongs to its type, and each once the caller may write
+     * it.
      */
     private void writeOutput(Job job, Report report) {
         BulkOperationDescription desc = job.operation().getDescription();
+        String accountId = job.accountId();
         JsonNode output = desc.getOutputS3Configuration();
         String bucket = JsonNodes.asText(output.path("S3Bucket"));
         String prefix = JsonNodes.asText(output.path("S3KeyPrefix"), null);
         String root = (prefix == null || prefix.isEmpty() ? "" : prefix.endsWith("/") ? prefix : prefix + "/")
-                + "AWSDynamoDB/BulkOperation/" + job.accountId() + ":" + operationId(desc);
-        PutObjectOptions options = DynamoDbS3Access.encryption(JsonNodes.asText(output.path("S3SseAlgorithm"), null),
+                + "AWSDynamoDB/BulkOperation/" + accountId + ":" + operationId(desc);
+        PutObjectOptions options = DynamoDbCallerAccess.encryption(
+                JsonNodes.asText(output.path("S3SseAlgorithm"), null),
                 JsonNodes.asText(output.path("S3SseKmsKeyId"), null));
         try {
-            if (!job.s3Input().ownedAsExpected(bucket, JsonNodes.asText(output.path("S3BucketOwner"), null),
-                    job.accountId())) {
+            String owner = JsonNodes.asText(output.path("S3BucketOwner"), null);
+            if (!job.s3Input().decidable(owner, accountId)
+                    || !job.s3Input().ownedByExpectedOwner(bucket, owner, accountId)) {
                 throw new AwsException("AccessDenied", DynamoDbS3InputReader.ACCESS_DENIED, 403);
             }
             if (!report.errors.isEmpty()) {
-                putObject(job, bucket, root + "-0/output/errors/output-00000.json.gz",
+                put(job, bucket, root + "-0/output/errors/output-00000.json.gz",
                         report.errors.finish(), "application/octet-stream", options);
             }
             if (!report.conditionCheckFailures.isEmpty()) {
-                putObject(job, bucket, root + "-0/output/condition-check-failures/output-00000.json.gz",
+                put(job, bucket, root + "-0/output/condition-check-failures/output-00000.json.gz",
                         report.conditionCheckFailures.finish(), "application/octet-stream", options);
             }
             if (!report.manifest.isEmpty()) {
-                putObject(job, bucket, root + "/manifest-files.json",
+                put(job, bucket, root + "/manifest-files.json",
                         String.join("\n", report.manifest).concat("\n").getBytes(StandardCharsets.UTF_8),
                         "application/json", options);
             }
+        } catch (DynamoDbCallerAccess.OperationFailure e) {
+            LOG.warnv("Bulk operation {0} could not write its output: {1}", desc.getBulkOperationArn(), e.getMessage());
+            fail(desc, e.getErrorCode(), "Manifest is not available. " + e.getMessage());
         } catch (AwsException e) {
             String code = "NoSuchBucket".equals(e.getErrorCode()) ? "S3NoSuchBucket" : "S3" + e.getErrorCode();
             LOG.warnv("Bulk operation {0} could not write its output: {1}", desc.getBulkOperationArn(), e.getMessage());
@@ -877,10 +953,21 @@ public class DynamoDbBulkOperationService implements Resettable {
         }
     }
 
-    private void putObject(Job job, String bucket, String key, byte[] data, String contentType,
-                           PutObjectOptions options) {
-        job.s3Access().write(DynamoDbS3Access.BULK_OUTPUT, bucket, key, options,
-                () -> s3Service.putObject(bucket, key, data, contentType, Map.of(), options));
+    /**
+     * Writes one output object once the caller may write it, and use the KMS key it is encrypted under, its own
+     * ({@code options}) or the bucket's default, with the S3 Bucket Key the write uses, in the order S3's PutObject
+     * decides them; a refusal throws, the write's S3's {@code AccessDenied}, the key's the failure with the code the
+     * table gives it.
+     */
+    private void put(Job job, String bucket, String key, byte[] body, String contentType, PutObjectOptions options) {
+        String arn = S3ResourceArns.object(partition(job), bucket, key);
+        job.caller().requireAllowed(DynamoDbCallerAccess.OUTPUT, arn,
+                DynamoDbCallerAccess.S3Request.writing(options));
+        job.caller().requireKeyAllowed(DynamoDbCallerAccess.OUTPUT, arn, () -> s3Service.creationKmsKey(bucket,
+                key, options.getServerSideEncryption(), options.getSseKmsKeyId(), false,
+                options.getBucketKeyEnabled(), Map.of()));
+        job.caller().s3().write(options,
+                written -> s3Service.putObject(bucket, key, body, contentType, Map.of(), written));
     }
 
     private static String unquoted(String etag) {

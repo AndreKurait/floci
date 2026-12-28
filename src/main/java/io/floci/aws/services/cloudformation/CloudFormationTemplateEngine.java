@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
@@ -29,7 +30,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -536,6 +536,17 @@ public class CloudFormationTemplateEngine {
     /** Resolves optional structured properties, omitting only selected AWS::NoValue expressions. */
     public JsonNode resolveNodeOmittingNoValue(JsonNode node) {
         return resolveNode(omitNoValue(node));
+    }
+
+    /** Returns null if a reference did not resolve and leaves the unresolved list as it was. */
+    JsonNode resolveKnownNode(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        try {
+            JsonNode resolved = resolveNodeOmittingNoValue(node);
+            return unresolvedIntrinsics.size() == before ? resolved : null;
+        } finally {
+            unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size()).clear();
+        }
     }
 
     /**
@@ -1417,7 +1428,6 @@ public class CloudFormationTemplateEngine {
      * reference: the service's message followed by the SDK's description of the call.
      */
     static String sdkErrorMessage(String message, String service, int status, String errorCode) {
-        return message + " (Service: " + service + "; Status Code: " + status + "; Error Code: " + errorCode
-                + "; Request ID: " + UUID.randomUUID() + "; Proxy: null)";
+        return AwsErrorMessages.relayedBySdkV1(message, service, status, errorCode);
     }
 }

@@ -16,6 +16,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -27,26 +28,29 @@ final class DynamoDbS3InputReader {
     // Floci's bound on one input line, so a malformed object cannot fill the heap. A DynamoDB item holds at most
     // 400 KB, which its DynamoDB JSON with a condition stays well within.
     static final int MAX_RECORD_BYTES = 2 * 1024 * 1024;
-    static final String ACCESS_DENIED = "Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)";
+    static final String ACCESS_DENIED =
+            "Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)";
 
     /** The failure code and message ImportTable and bulk operations report for a bucket-level S3 error. */
     record Failure(String code, String message) {}
 
     private final S3Service s3Service;
-    private final DynamoDbS3Access.Requests access;
+    private final DynamoDbCallerAccess.Caller caller;
 
-    DynamoDbS3InputReader(S3Service s3Service, DynamoDbS3Access.Requests access) {
+    /** {@code caller} is whom S3 is asked as for an object, whose AWS KMS key it then uses. */
+    DynamoDbS3InputReader(S3Service s3Service, DynamoDbCallerAccess.Caller caller) {
         this.s3Service = s3Service;
-        this.access = access;
+        this.caller = caller;
     }
 
     /**
-     * The objects under {@code prefix}, without folder markers. A bucket the caller may not list, or that is not
-     * {@link #ownedAsExpected}, throws {@code AccessDenied}, and a missing one {@code NoSuchBucket}.
+     * The objects under {@code prefix}, without folder markers. A bucket the expected owner does not own
+     * ({@link #ownedByExpectedOwner}) throws {@code AccessDenied}, and a missing one {@code NoSuchBucket}. So does
+     * another account's bucket where no policies are decided, though the request names its owner: AWS reads one only
+     * when its bucket policy grants it. The caller decides beforehand whether it may list the bucket.
      */
     List<S3Object> list(String bucket, String prefix, String expectedOwner, String accountId) {
-        access.requireMayList(bucket, prefix);
-        if (!ownedAsExpected(bucket, expectedOwner, accountId)) {
+        if (!decidable(expectedOwner, accountId) || !ownedByExpectedOwner(bucket, expectedOwner, accountId)) {
             throw new AwsException("AccessDenied", ACCESS_DENIED, 403);
         }
         return s3Service.listObjects(bucket, prefix, null, Integer.MAX_VALUE).stream()
@@ -55,25 +59,44 @@ final class DynamoDbS3InputReader {
     }
 
     /**
-     * Whether the bucket belongs to {@code expectedOwner}, which "defaults to the current user's account ID" where the
-     * request names none. Another account's bucket is one only where policies are decided, as AWS reads or writes it
-     * only when its bucket policy grants it; a bucket name can resolve to one with {@code global-bucket-namespace} on.
-     * A missing bucket throws {@code NoSuchBucket}.
+     * Whether the bucket belongs to the account the request expects to own it: {@code expectedOwner}, the request's
+     * {@code S3BucketOwner}, and the caller's account {@code accountId} where it names none. The bulk page: "DynamoDB
+     * sends x-amz-expected-bucket-owner, which defaults to the caller's account", and S3AccessDenied "also occurs when
+     * S3BucketOwner does not match the bucket owner". Another account's bucket, which a bucket name resolves to with
+     * {@code global-bucket-namespace} on, is read and written once the request names its owner, each request made on
+     * it as the caller decided across accounts, by the caller's policies and the bucket's ("If another account owns a
+     * bucket, the caller's identity policy and the bucket policy must both allow the access"): the bucket's account
+     * owns it even without a policy, which then grants the caller nothing. A missing bucket throws
+     * {@code NoSuchBucket}.
      */
-    boolean ownedAsExpected(String bucket, String expectedOwner, String accountId) {
-        String owner = expectedOwner == null ? accountId : expectedOwner;
-        return (access.checked() || owner.equals(accountId))
-                && owner.equals(s3Service.getBucketOwnerAccountId(bucket));
+    boolean ownedByExpectedOwner(String bucket, String expectedOwner, String accountId) {
+        return (expectedOwner == null ? accountId : expectedOwner).equals(s3Service.getBucketOwnerAccountId(bucket));
+    }
+
+    /** Whether the bucket is to be the caller's own, or policies say who may use another account's. */
+    boolean decidable(String expectedOwner, String accountId) {
+        return caller.checked() || expectedOwner == null || expectedOwner.equals(accountId);
     }
 
     /**
      * Opens one snapshot of the object, refusing what an ordinary GetObject without extra headers would refuse: an
-     * object the caller may not read, and an archived or SSE-C one.
+     * object whose AWS KMS key the caller may not use, and an archived or SSE-C one. Whether the caller may read the
+     * object is decided beforehand ({@link DynamoDbCallerAccess.Caller}).
      */
     ObjectLines open(String bucket, String key, boolean gzip) throws IOException {
-        S3Service.ObjectRead read = access.open(bucket, key);
+        return open(bucket, key, gzip, object -> { });
+    }
+
+    /**
+     * {@link #open(String, String, boolean)}, {@code readable} deciding the snapshot before anything else is read of
+     * it, as S3's GetObject decides the KMS key of the version it serves: one a concurrent overwrite cannot swap for
+     * another's. What it throws closes the snapshot and is thrown.
+     */
+    ObjectLines open(String bucket, String key, boolean gzip, Consumer<S3Object> readable) throws IOException {
+        S3Service.ObjectRead read = caller.s3().open(s3Service, bucket, key);
         try {
             S3Object object = read.object();
+            readable.accept(object);
             s3Service.requireArchivedObjectReadable(object);
             if (object.getSseCustomerAlgorithm() != null) {
                 throw new AwsException("InvalidRequest",

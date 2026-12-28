@@ -569,11 +569,9 @@ private boolean applicationExists(String region, String name) {
         }
     }
 
-private void restoreTags(JsonNode snapshot) {
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
+    private void restoreTags(JsonNode snapshot) {
         String arn = service.applicationArn(JsonNodes.asText(snapshot.path("region")), JsonNodes.asText(snapshot.path("name")));
-        reconcileTags(arn, touched, CfnRollback.snapshotTags(snapshot));
+        reconcileTags(arn, Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
     }
 
 private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {
