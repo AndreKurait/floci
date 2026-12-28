@@ -147,6 +147,18 @@ class JwtClaimsWireFormatTest {
     }
 
     @Test
+    void audienceMatches_noConfiguredAudience_doesNotMatch() {
+        for (String claim : List.of("\"aud\": \"any\"", "\"aud\": []", "\"client_id\": \"any\"", "\"scope\": \"a\"")) {
+            ApiGatewayExecuteController.JwtClaims claims =
+                    controller.parseJwtClaims(unsignedToken("{\"sub\": \"u\", " + claim + "}"));
+
+            assertNotNull(claims, claim);
+            assertFalse(ApiGatewayExecuteController.audienceMatches(null, claims), claim);
+            assertFalse(ApiGatewayExecuteController.audienceMatches(List.of(), claims), claim);
+        }
+    }
+
+    @Test
     void derivesScopesFromScpArrayFirst() {
         ApiGatewayExecuteController.JwtClaims claims = controller.parseJwtClaims(unsignedToken("""
                 {"sub": "u", "scp": ["orders/read", "orders/write"], "scope": "ignored"}

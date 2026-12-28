@@ -331,6 +331,36 @@ class HttpApiJwtAuthorizerQuerystringTest {
                 .then().statusCode(401);
     }
 
+    @Test
+    @Order(70)
+    void anAuthorizerWithoutAnAudienceAdmitsNoToken() throws Exception {
+        // JWTConfiguration's audience: "A valid JWT must provide an aud that matches at least one entry in this list."
+        String token = signedJwt(ISSUER, AUDIENCE);
+        for (String audience : List.of("\"audience\":[],", "")) {
+            setJwtConfiguration(audience);
+
+            given()
+                    .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + token)
+                    .then().statusCode(401)
+                    .body("message", equalTo("Unauthorized"));
+        }
+
+        setJwtConfiguration("\"audience\":[\"" + AUDIENCE + "\"],");
+
+        given()
+                .when().get("/execute-api/" + httpApiId + "/test/hello?token=" + token)
+                .then().statusCode(502);
+    }
+
+    /** Gives the authorizer the test issuer and {@code audience}, a member of the JSON object with its comma. */
+    private static void setJwtConfiguration(String audience) {
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"jwtConfiguration\":{" + audience + "\"issuer\":\"" + ISSUER + "\"}}")
+                .when().patch("/v2/apis/" + httpApiId + "/authorizers/" + authorizerId)
+                .then().statusCode(200);
+    }
+
     private static String signedJwt(String issuer, String audience) throws Exception {
         return signedJwt(issuer, audience, privateKey, 9999999999L);
     }

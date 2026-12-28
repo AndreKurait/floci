@@ -69,6 +69,13 @@ bundle Floci gives the containers it launches (see [TLS](../configuration/tls.md
 authorizer on a Floci user pool verifies its tokens, as one on a Cognito user pool does on AWS. Its
 address is still a private one, so it also needs `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`.
 
+## JWT audience
+
+An HTTP API JWT authorizer admits a token whose `aud`, or whose `client_id` when it has no `aud`, is in the
+authorizer's `audience`. The API reference requires the list for a JWT authorizer, so a request to a
+route whose authorizer has none is answered `401 {"message":"Unauthorized"}` whatever token it carries.
+Give the authorizer the client ID of its user pool client, or the audience your issuer writes.
+
 ## JWT signing keys
 
 The consumers the network policy covers choose the key a token is verified with from the issuer's
