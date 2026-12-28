@@ -107,7 +107,11 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         assertThat(send(gone.read, made), containsString(made.fill(gone.outside)));
     }
 
-    /** An update of a deployment makes another one and deletes the one before. */
+    /**
+     * AWS's page of {@code AWS::ApiGateway::Deployment} has "Update requires: No interruption" for its description, and
+     * the update handler of its public schema no {@code apigateway:POST}. For another stage, Floci makes another
+     * deployment and deletes the one before.
+     */
     @Test
     void anUpdateMakesAnotherDeploymentOnlyWithTheRightTo() {
         String template = """
@@ -116,11 +120,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                 "ResourceId":{"Fn::GetAtt":["Api","RootResourceId"]},"HttpMethod":"GET","AuthorizationType":"NONE",
                 "Integration":{"Type":"MOCK"}}},
                 "Resource":{"Type":"AWS::ApiGateway::Deployment","DependsOn":"Method","Properties":{
-                "RestApiId":{"Ref":"Api"},"Description":"first"}}},
+                "RestApiId":{"Ref":"Api"},"Description":"first","StageName":"live",
+                "StageDescription":{"Description":"before"}}}},
                 "Outputs":{"Id":{"Value":{"Ref":"Resource"}}}}""";
-        String changed = template.replace("first", "second");
+        String described = template.replace("first", "second");
+        String changed = described.replace("before", "after");
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
         String first = physicalId();
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH")), described, "UPDATE_COMPLETE");
+        assertEquals(first, physicalId());
 
         deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH", "apigateway:DELETE")), changed,
                 "UPDATE_ROLLBACK_COMPLETE");

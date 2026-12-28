@@ -32,6 +32,7 @@ import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -96,6 +97,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             "LoggingLevel", "loggingLevel", "MetricsEnabled", "metricsEnabled",
             "ThrottlingBurstLimit", "throttlingBurstLimit", "ThrottlingRateLimit", "throttlingRateLimit");
     private static final String STAGE_SNAPSHOT_ATTR = CfnRollback.APIGW_STAGE_UPDATE_SNAPSHOT_ATTR;
+    /** The description a deployment had before an update that changed it, which the rollback puts back. */
+    private static final String DEPLOYMENT_SNAPSHOT_ATTR = "__FlociApiGatewayDeploymentUpdateSnapshot";
     /** The stage a RestApiId change left on the old API, owed a delete once the update commits. */
     private static final String STAGE_CLEANUP_ATTR = "__FlociApiGatewayStageCleanup";
     /** The stage a Deployment's StageName made or moved in an update, which its rollback puts back. */
@@ -295,6 +298,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(MODEL_SNAPSHOT_ATTR);
         resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
         resource.getAttributes().remove(INLINE_STAGE_ATTR);
+        resource.getAttributes().remove(DEPLOYMENT_SNAPSHOT_ATTR);
         ObjectNode pendingStage = readStageCleanup(resource);
         UpdateCleanupResult movedStage = pendingStage == null ? UpdateCleanupResult.notApplicable()
                 : CfnLifecycleRecords.completePending(resource, STAGE_CLEANUP_ATTR, STAGE_SNAPSHOT_ATTR,
@@ -322,6 +326,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(VALIDATOR_SNAPSHOT_ATTR);
         resource.getAttributes().remove(STAGE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(INLINE_STAGE_ATTR);
+        resource.getAttributes().remove(DEPLOYMENT_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -344,8 +349,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
      * Puts a replaced RestApi, Resource, Method, Authorizer or Stage back when a later resource fails the
      * update, a RestApi patched in place back to its snapshot, and an Authorizer patched in place, or
      * created because the prior was gone, back through its own snapshot, and the same for a Stage.
-     * An in-place Method update restores the complete method it replaced. Without a replacement, a
-     * Resource update changed nothing, since all its properties are createOnly.
+     * An in-place Method update restores the complete method it replaced, and one of a Deployment the
+     * description. Without a replacement, a Resource update changed nothing, since all its properties are
+     * createOnly, and a Deployment update nothing but that description.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -395,6 +401,15 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         if (DEPLOYMENT.equals(resource.getResourceType())) {
+            JsonNode deploymentSnapshot = CfnRollback.updateSnapshot(resource, DEPLOYMENT_SNAPSHOT_ATTR);
+            if (deploymentSnapshot != null) {
+                apiGatewayService.updateDeploymentDescription(JsonNodes.asText(deploymentSnapshot.path("region")),
+                        JsonNodes.asText(deploymentSnapshot.path("apiId")),
+                        JsonNodes.asText(deploymentSnapshot.path("deploymentId")),
+                        CfnRollback.snapshotText(deploymentSnapshot, "description"));
+                resource.getAttributes().remove(DEPLOYMENT_SNAPSHOT_ATTR);
+                return true;
+            }
             undoInlineStage(resource);
         }
         if (ReplacementCleanup.rollback(resource,
@@ -404,7 +419,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (REST_API.equals(resource.getResourceType())) {
             return rollbackRestApiUpdate(resource);
         }
-        return RESOURCE.equals(resource.getResourceType());
+        return RESOURCE.equals(resource.getResourceType()) || DEPLOYMENT.equals(resource.getResourceType());
     }
 
     /**
@@ -1657,11 +1672,11 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Every update makes another deployment, whose id replaces the old one on the resource, so the old
-     * deployment is deleted once the update commits, unless {@code UpdateReplacePolicy: Retain} keeps it or
-     * a stage still serves it. A rollback deletes the new one and names the old one again, after it has put
-     * back a stage that StageName made or moved, which would otherwise keep serving the new one and refuse
-     * that delete.
+     * An update that changes only the description keeps the deployment ({@link #keepDeployment}). Any other makes
+     * another one, whose id replaces the old one on the resource, so the old deployment is deleted once the update
+     * commits, unless {@code UpdateReplacePolicy: Retain} keeps it or a stage still serves it. A rollback deletes the
+     * new one and names the old one again, after it has put back a stage that StageName made or moved, which would
+     * otherwise keep serving the new one and refuse that delete.
      */
     private void provisionDeployment(StackResource r, JsonNode props, ProvisionContext ctx) {
         if (ctx.isUpdate()) {
@@ -1669,9 +1684,14 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         // A record describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(INLINE_STAGE_ATTR);
+        r.getAttributes().remove(DEPLOYMENT_SNAPSHOT_ATTR);
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String region = ctx.region();
         String apiId = ctx.resolveOptional(props, "RestApiId");
+        if (keepDeployment(r, props, ctx, apiId)) {
+            ReplacementCleanup.record(r, ctx, attributesBefore);
+            return;
+        }
         Map<String, Object> req = new HashMap<>();
         req.put("description", ctx.resolveOptional(props, "Description"));
         // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
@@ -1692,7 +1712,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             req.put("canarySettings", canary);
         }
 
-        // An update makes another deployment, too.
+        // An update that comes here makes another deployment, too.
         ctx.requireCreate(r, props);
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
         r.setPhysicalId(deployment.id());
@@ -1733,6 +1753,39 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
+    }
+
+    /**
+     * Describes the standing deployment as the template does, and says whether that is all the update has to do. A
+     * deployment that is gone, or whose API, canary release or stage the update changes, is made again instead. AWS
+     * lists no interruption for StageName and StageDescription as well, but not what becomes of the stage.
+     */
+    private boolean keepDeployment(StackResource r, JsonNode props, ProvisionContext ctx, String apiId) {
+        if (!ctx.isUpdate()) {
+            return false;
+        }
+        PropertyChanges changes = ctx.changes(DEPLOYMENT, props);
+        if (changes.requiresReplacement()
+                || !Collections.disjoint(changes.written(), Set.of("StageName", "StageDescription"))) {
+            return false;
+        }
+        String id = ctx.priorPhysicalId();
+        Deployment live = findPrior("API deployment", id,
+                () -> apiGatewayService.getDeployment(ctx.region(), apiId, id));
+        if (live == null) {
+            return false;
+        }
+        if (changes.written().contains("Description") || ctx.writesAll()) {
+            apiGatewayService.updateDeploymentDescription(ctx.region(), apiId, id,
+                    ctx.resolveOptional(props, "Description"));
+            r.getAttributes().put(DEPLOYMENT_SNAPSHOT_ATTR, objectMapper.createObjectNode()
+                    .put("region", ctx.region()).put("apiId", apiId).put("deploymentId", id)
+                    .put("description", live.description()).toString());
+        }
+        r.setPhysicalId(id);
+        r.getAttributes().put("DeploymentId", id);
+        recordLocation(r, ctx, new Location(apiId, id, DEPLOYMENT_KIND));
+        return true;
     }
 
     /** Records the stage an update's StageName made ({@code prior} null) or moved, with what it had before. */
