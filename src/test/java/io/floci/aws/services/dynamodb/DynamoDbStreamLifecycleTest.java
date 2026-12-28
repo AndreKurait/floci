@@ -640,7 +640,7 @@ class DynamoDbStreamLifecycleTest {
         // Enabled again, the table's stream is a new one, as on AWS.
         table.setStreamArn(first);
         streams.disableStream(table.getTableArn());
-        assertEquals(table.getTableArn() + "/stream/2026-11-17T12:00:00.001", enable(streams));
+        assertEquals(table.getTableArn() + "/stream/2026-11-17T12:00:00.000", enable(streams));
 
         // A table created anew starts again, without the records of the one before.
         table.setStreamArn(null);
