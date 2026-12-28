@@ -936,11 +936,15 @@ public class CfnResourceDispatcher {
 
     /**
      * Has the cleanup of {@code resource} keep what another resource of {@code stack} took over from it: two webhooks
-     * that change names in one update, where the old name of the first is the new one of the second.
+     * that change names in one update, where the old name of the first is the new one of the second, or two rules of a
+     * security group that change places, where each claims the rule of the other.
      */
     public void releaseTakenOver(StackResource resource, Stack stack) {
         if (ReplacementCleanup.hasReplacement(resource)) {
-            ReplacementCleanup.release(resource, takenOver(resource, stack).keySet());
+            Set<String> written = takenOver(resource, stack).keySet();
+            List<Map<String, String>> peers = CfnWrittenPolicy.attributesOf(claimingPeers(resource, stack));
+            ReplacementCleanup.release(resource, physicalId -> written.contains(physicalId)
+                    || CfnWrittenPolicy.isClaimed(peers, physicalId));
         }
     }
 

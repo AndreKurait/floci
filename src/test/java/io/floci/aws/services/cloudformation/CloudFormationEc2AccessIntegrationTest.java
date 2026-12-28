@@ -38,6 +38,7 @@ import static io.floci.aws.testing.Ec2Ipv6Fixtures.subnetPrefix;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
@@ -192,6 +193,27 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16", "10.4.0.0/16"), sources(id, egress));
         deleteStack(caller(STACKS_ONLY, allow(revoke)));
         assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16"), sources(id, egress));
+    }
+
+    /** Each has the rule that the other one had, so none is left to revoke and no delete is reported. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Ingress", "Egress"})
+    void twoRulesThatChangePlacesTakeNoRightToRevoke(String direction) {
+        boolean egress = "Egress".equals(direction);
+        String id = ec2.createSecurityGroup(request -> request.groupName("shared-" + suffix).description("shared"))
+                .groupId();
+        String rule = """
+                {"Type": "AWS::EC2::SecurityGroup%s", "Properties": {"GroupId": "%s", "IpProtocol": "tcp",
+                  "FromPort": 443, "ToPort": 443, "CidrIp": "10.%%d.0.0/16"}}""".formatted(direction, id);
+        String rules = "{\"Resources\": {\"First\": " + rule + ", \"Second\": " + rule + "}}";
+        Map<String, String> caller = caller(STACKS_ONLY, allow("ec2:AuthorizeSecurityGroup" + direction));
+        deploy("CreateStack", caller, rules.formatted(1, 2), "CREATE_COMPLETE");
+
+        deploy("UpdateStack", caller, rules.formatted(2, 1), "UPDATE_COMPLETE");
+        assertThat(stackEvents(), not(containsString("DELETE_")));
+        assertEquals(Set.of("10.1.0.0/16", "10.2.0.0/16"), sources(id, egress));
+        deleteStack(root);
+        assertEquals(Set.of(), sources(id, egress));
     }
 
     /** The last update left the resource's other rule behind, as its caller may not revoke it. */

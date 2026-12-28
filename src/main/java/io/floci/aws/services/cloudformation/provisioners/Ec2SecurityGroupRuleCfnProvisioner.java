@@ -244,7 +244,7 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
             // of the stack has stays when it fails, and the group's default one goes with this resource.
             ReplacementCleanup.record(r, ctx, priorAttributes, true, created || groupsDefault);
             if (held) {
-                ReplacementCleanup.release(r, Set.of(previousRuleId));
+                ReplacementCleanup.release(r, previousRuleId::equals);
             }
         } else if (leavesPrevious && !held) {
             revoke(ctx.region(), previousRuleId);
