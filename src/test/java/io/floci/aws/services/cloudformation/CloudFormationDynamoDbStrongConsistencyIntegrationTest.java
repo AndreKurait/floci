@@ -24,7 +24,7 @@ class CloudFormationDynamoDbStrongConsistencyIntegrationTest {
     private static final String TTL =
             "\"TimeToLiveSpecification\": {\"AttributeName\": \"expires\", \"Enabled\": true},";
     private static final String WITH_WITNESS = "STRONG [us-east-1, us-east-2] witness us-west-2 ttl DISABLED";
-    private static final String SINGLE = "null null witness null ttl ENABLED";
+    private static final String SINGLE = "null [] witness null ttl ENABLED";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-mrsc");
