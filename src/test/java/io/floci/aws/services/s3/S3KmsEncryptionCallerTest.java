@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -126,13 +127,17 @@ class S3KmsEncryptionCallerTest {
         assertEquals("form-token", request.getSessionToken());
     }
 
-    /** A read made as a session is decided by its policies, not by those of whoever signed the request being served. */
+    /**
+     * A read made as a session is decided by its policies, not by those of whoever signed the request being served, and
+     * called via the service that has S3 read for the session.
+     */
     @ParameterizedTest
     @CsvSource({"true", "false"})
     void aReadAsASessionAsksKmsAsThatSession(boolean denied) {
         RequestContext request = new RequestContext();
         request.setAccountId("111111111111");
         request.setAccessKeyId("111111111111");
+        request.setForwardedVia("dynamodb.amazonaws.com");
         KmsService kms = mock(KmsService.class);
         IamEnforcementFilter authorization = mock(IamEnforcementFilter.class);
         when(authorization.enforces()).thenReturn(true);
@@ -144,7 +149,7 @@ class S3KmsEncryptionCallerTest {
         ArgumentCaptor<IamAuthorizedActions.Forwarded> use = ArgumentCaptor.captor();
         ArgumentCaptor<JsonNode> asked = ArgumentCaptor.captor();
         when(roleAccess.forwardedSessionRefusal(eq(reader.policies()), eq(reader.session()), use.capture(),
-                eq(ROLE_KEY), eq("us-east-1"), asked.capture()))
+                eq(ROLE_KEY), eq("us-east-1"), asked.capture(), eq("dynamodb.amazonaws.com")))
                 .thenReturn(denied ? Optional.of("denied") : Optional.empty());
         when(kms.decryptAndResolveKey(any(), any(), eq("us-east-1"), eq(ROLE_KEY)))
                 .thenReturn(new KmsService.DecryptResult(new byte[32], ROLE_KEY, "SYMMETRIC_DEFAULT"));
@@ -436,7 +441,7 @@ class S3KmsEncryptionCallerTest {
             IamService.CallerArns.accountRoot("arn:aws:iam::222222222222:root", "222222222222"));
         ArgumentCaptor<IamAuthorizedActions.Forwarded> use = ArgumentCaptor.captor();
         when(roleAccess.forwardedSessionRefusal(eq(writer.policies()), eq(writer.session()), use.capture(),
-            eq(ROLE_KEY), eq("us-east-1"), any(JsonNode.class)))
+            eq(ROLE_KEY), eq("us-east-1"), any(JsonNode.class), isNull()))
             .thenReturn(denied ? Optional.of("denied") : Optional.empty());
         S3KmsEncryption encryption = encryptionOf(kms, authorization, taskRequest(), roleAccess);
 

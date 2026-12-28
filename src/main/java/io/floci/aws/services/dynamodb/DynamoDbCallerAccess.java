@@ -5,6 +5,7 @@ import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
@@ -60,6 +61,7 @@ public class DynamoDbCallerAccess {
     static final String INPUT = "InputS3Configuration";
     static final String OUTPUT = "OutputS3Configuration";
     private static final String NAMESPACE = "dynamodb";
+    private static final String PRINCIPAL = ServicePrincipals.of(NAMESPACE);
     private static final String LIST_BUCKET = "s3:ListBucket";
     private static final String GET_OBJECT = "s3:GetObject";
     private static final String PUT_OBJECT = "s3:PutObject";
@@ -299,12 +301,16 @@ public class DynamoDbCallerAccess {
         }
     }
 
-    /** The signer of the current request, whose credentials go with it to the thread that asks. */
+    /**
+     * The signer of the current request, whose credentials go with it to the thread that asks, with the address the
+     * request came from. What S3 asks AWS KMS for the signer is called via DynamoDB first and then S3.
+     */
     private final class SignerS3Caller extends DecidedS3Caller {
 
         private final String accountId = requestContext.getAccountId();
         private final String region = requestContext.getRegion();
         private final String sessionToken = requestContext.getSessionToken();
+        private final Map<String, List<String>> connectionKeys = requestContext.getForwardedConnectionKeys();
         private final String accessKeyId;
 
         private SignerS3Caller(String accessKeyId) {
@@ -322,7 +328,9 @@ public class DynamoDbCallerAccess {
         }
 
         private <T> T asSigner(Supplier<T> call) {
-            return RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken, call);
+            return RequestScopes.callAsCaller(accountId, region, accessKeyId, sessionToken,
+                    () -> requestContext.callServing(null, PRINCIPAL,
+                            () -> requestContext.callWithForwardedConnectionKeys(connectionKeys, call)));
         }
     }
 
@@ -352,7 +360,8 @@ public class DynamoDbCallerAccess {
         }
 
         private <T> T withoutCredential(Supplier<T> call) {
-            return RequestScopes.callAsService(null, null, call);
+            return RequestScopes.callAsService(null, null,
+                    () -> requestContext.callServing(null, PRINCIPAL, call));
         }
     }
 

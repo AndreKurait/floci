@@ -799,9 +799,19 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> forwardedSessionRefusal(CallerContext caller, IamService.CallerArns session,
                                                     IamAuthorizedActions.Forwarded use, String target, String region,
                                                     JsonNode request) {
+        return forwardedSessionRefusal(caller, session, use, target, region, request, null);
+    }
+
+    /**
+     * As above, for a request the service {@code forwardedBy}, a principal, had the service of {@code use} make for the
+     * session, null for one no service did ({@link IamConditionContextResolver#calledViaChain}).
+     */
+    public Optional<String> forwardedSessionRefusal(CallerContext caller, IamService.CallerArns session,
+                                                    IamAuthorizedActions.Forwarded use, String target, String region,
+                                                    JsonNode request, String forwardedBy) {
         return sessionRefusal(caller, session, use.action(), target, region,
                 conditionContext.forwardedConditions(use, target, region, AwsArnUtils.parse(target).partition(),
-                        AwsArnUtils.parse(session.principalArn()).accountId(), request), request);
+                        AwsArnUtils.parse(session.principalArn()).accountId(), request, forwardedBy), request);
     }
 
     /**
