@@ -88,7 +88,9 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                         ctx.resolveStringList(props, "SecurityGroups"), scheme, ctx.resolveTags(props, "Tags"));
                 resource.setPhysicalId(loadBalancer.getLoadBalancerName());
             } else {
-                requireNetwork(resource, prior, props, ctx);
+                Predicate<String> left = property -> ctx.leaves(TYPE, properties, property);
+                requireNetwork(resource, prior, props, left, ctx);
+                requireEntries(resource, prior, props, listeners, left, ctx);
                 resource.getAttributes().put(SNAPSHOT, snapshot(prior, ctx.region(),
                         resource.getAttributes().get(ElbClassicCfnPolicies.MANAGED)).toString());
             }
@@ -234,7 +236,7 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                             : dropped.contains("ConnectionSettings") ? defaults.getIdleTimeout() : null,
                     Map.of()));
         }
-        if (!left.test("Instances") && (props.hasNonNull("Instances") || dropped.contains("Instances"))) {
+        if (writesInstances(props, left, ctx)) {
             List<String> wanted = ctx.resolveStringList(props, "Instances");
             List<String> current = List.copyOf(service.requireLoadBalancer(region, name).getInstanceIds());
             List<String> added = difference(wanted, current);
@@ -271,9 +273,9 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
 
     /** Requires the requests that give the load balancer other subnets and security groups, before it is changed. */
     private static void requireNetwork(StackResource resource, ClassicLoadBalancer prior, JsonNode props,
-                                       ProvisionContext ctx) {
+                                       Predicate<String> left, ProvisionContext ctx) {
         String name = prior.getLoadBalancerName();
-        if (props.hasNonNull("Subnets")) {
+        if (props.hasNonNull("Subnets") && !left.test("Subnets")) {
             List<String> wanted = ctx.resolveStringList(props, "Subnets");
             List<String> added = difference(wanted, prior.getSubnets());
             if (!added.isEmpty()) {
@@ -284,13 +286,45 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
                 ctx.undoneBy(resource, ATTACH_SUBNETS, request(name, "Subnets", removed));
             }
         }
-        if (props.hasNonNull("SecurityGroups")) {
+        if (props.hasNonNull("SecurityGroups") && !left.test("SecurityGroups")) {
             List<String> wanted = ctx.resolveStringList(props, "SecurityGroups");
             if (!Set.copyOf(wanted).equals(Set.copyOf(prior.getSecurityGroups()))) {
                 ctx.requireUpdateCall(resource, APPLY_GROUPS, request(name, "SecurityGroups", wanted));
                 ctx.undoneBy(resource, APPLY_GROUPS, request(name, "SecurityGroups", prior.getSecurityGroups()));
             }
         }
+    }
+
+    /** Requires the requests that give the load balancer the instances, zones and listeners it lacks or take others. */
+    private static void requireEntries(StackResource resource, ClassicLoadBalancer prior, JsonNode props,
+                                       List<ClassicListener> listeners, Predicate<String> left,
+                                       ProvisionContext ctx) {
+        ObjectNode request = MAPPER.createObjectNode().put("LoadBalancerName", prior.getLoadBalancerName());
+        if (writesInstances(props, left, ctx)) {
+            ctx.requireMoves(resource, prior.getInstanceIds(), ctx.resolveStringList(props, "Instances"),
+                    "elasticloadbalancing:RegisterInstancesWithLoadBalancer",
+                    "elasticloadbalancing:DeregisterInstancesFromLoadBalancer", request);
+        }
+        if (props.hasNonNull("AvailabilityZones") && !left.test("AvailabilityZones")) {
+            ctx.requireMoves(resource, prior.getAvailabilityZones(),
+                    ctx.resolveStringList(props, "AvailabilityZones"),
+                    "elasticloadbalancing:EnableAvailabilityZonesForLoadBalancer",
+                    "elasticloadbalancing:DisableAvailabilityZonesForLoadBalancer", request);
+        }
+        if (!left.test("Listeners")) {
+            ObjectNode listening = request.deepCopy();
+            listening.set("Listeners", props.path("Listeners"));
+            ctx.requireMoves(resource, prior.getListeners().stream().map(MAPPER::<JsonNode>valueToTree).toList(),
+                    listeners.stream().map(MAPPER::<JsonNode>valueToTree).toList(),
+                    "elasticloadbalancing:CreateLoadBalancerListeners",
+                    "elasticloadbalancing:DeleteLoadBalancerListeners", listening);
+        }
+    }
+
+    /** Not those of a load balancer whose template never had any: an Auto Scaling group may have registered them. */
+    private static boolean writesInstances(JsonNode props, Predicate<String> left, ProvisionContext ctx) {
+        return !left.test("Instances")
+                && (props.hasNonNull("Instances") || ctx.droppedProperties(props).contains("Instances"));
     }
 
     private static ObjectNode request(String name, String member, List<String> values) {
