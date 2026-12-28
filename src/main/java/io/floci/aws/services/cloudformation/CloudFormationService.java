@@ -36,6 +36,7 @@ import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudformation.provisioners.ReplacementCleanup;
+import io.floci.aws.services.cloudformation.provisioners.UndeletedReplacement;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.services.lambda.LambdaResourceType;
@@ -7145,8 +7146,15 @@ public class CloudFormationService implements ResourceProvider {
                             resource.getPhysicalId()));
         }
         List<StackResource> peers = dispatcher.claimingPeers(resource, stack);
-        return peers.isEmpty() ? dispatcher.rollbackUpdate(resource, region, progress)
+        boolean undone = peers.isEmpty() ? dispatcher.rollbackUpdate(resource, region, progress)
                 : dispatcher.rollbackUpdate(resource, region, progress, peers);
+        UndeletedReplacement.take(resource).ifPresent(replacement -> {
+            addEvent(stack, resource.getLogicalId(), replacement.getPhysicalId(), resource.getResourceType(),
+                    "DELETE_FAILED", replacement.getStatusReason());
+            leaveUndeleted(stack, replacement, replacement.getStatusReason(), region);
+            stack.getUndeletedResources().add(replacement);
+        });
+        return undone;
     }
 
     /** Stores that the resource is owed no rollback any more, so one that a restart cuts off does not repeat it. */

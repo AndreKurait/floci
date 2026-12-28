@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Objects;
 import java.util.Set;
 
 /** Log streams have a name-only Ref, but their lifecycle identity also includes the log group. */
@@ -174,19 +175,31 @@ public class LogsLogStreamCfnProvisioner implements CfnResourceProvisioner {
         Identity replacement = identity(resource, resource.getPhysicalId());
         Identity prior = identity(snapshot);
         boolean replaced = JsonNodes.asBoolean(snapshot.path("replacement"), false);
-        // Restore the old address before a delete can fail; retain the new address for a retry, which finds the
-        // resource at the old one and must not take that for the replacement.
+        // One that an earlier version could not roll back is at the old address already and owes the new one's delete.
+        ObjectNode owed = replacement.equals(prior) ? read(resource, CLEANUP_ATTR)
+                : address(replacement, JsonNodes.asText(snapshot.path("region")));
+        StackResource left = new StackResource();
+        left.getAttributes().putAll(resource.getAttributes());
+        left.getAttributes().keySet().removeAll(Set.of(UPDATE_ATTR, CLEANUP_ATTR));
+        // Before a delete can fail: the resource is what it was then, whatever becomes of the new stream.
         setIdentity(resource, prior, JsonNodes.asText(snapshot.path("nameMode")));
-        if (!replaced) {
-            resource.getAttributes().remove(CLEANUP_ATTR);
-        } else {
-            if (!replacement.equals(prior)) {
-                setCleanup(resource, replacement, JsonNodes.asText(snapshot.path("region")), false);
-            }
-            deletePending(resource);
-        }
+        resource.getAttributes().remove(CLEANUP_ATTR);
         resource.getAttributes().remove(UPDATE_ATTR);
+        if (replaced && owed != null) {
+            try {
+                delete(identity(owed), JsonNodes.asText(owed.path("region")));
+            } catch (RuntimeException failure) {
+                setIdentity(left, identity(owed), left.getAttributes().get(NAME_MODE_ATTR));
+                UndeletedReplacement.leave(resource, left, failure);
+            }
+        }
         return true;
+    }
+
+    /** A stream is known by its name in its log group. */
+    @Override
+    public boolean isSameEntity(StackResource one, StackResource other) {
+        return Objects.equals(one.getAttributes().get(GROUP_ATTR), other.getAttributes().get(GROUP_ATTR));
     }
 
     @Override

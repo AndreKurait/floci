@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -34,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -879,6 +881,34 @@ class PipesCfnProvisionerTest {
                 "the resource names the prior pipe the refusal keeps");
         assertFalse(provisioner.hasReplacementUpdate(renamed),
                 "the rename cleanup is spent, so no later update deletes the prior pipe");
+    }
+
+    /** It is known by its name alone, so its creation time tells it from one somebody makes under that later. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aReplacementThatARollbackCannotDeleteIsLeftToTheStack(boolean madeAgain) {
+        provision(pipeTemplate("MyPipe", SOURCE_QUEUE_ARN, TARGET_QUEUE_ARN), null);
+        StackResource renamed = provision(
+                pipeTemplate("MyRenamedPipe", SOURCE_QUEUE_ARN, NEW_TARGET_QUEUE_ARN), "MyPipe");
+        doThrow(new AwsException("InternalException", "Not now", 500)).doNothing()
+                .when(pipes).deletePipe("MyRenamedPipe", REGION);
+
+        assertTrue(provisioner.rollbackUpdate(renamed));
+        assertEquals("MyPipe", renamed.getPhysicalId());
+        StackResource left = UndeletedReplacement.take(renamed).orElseThrow();
+        assertEquals("MyRenamedPipe", left.getPhysicalId());
+        assertEquals("Not now", left.getStatusReason());
+
+        if (madeAgain) {
+            Pipe another = new Pipe();
+            another.setName("MyRenamedPipe");
+            another.setCreationTime(Instant.ofEpochMilli(1_000_000L));
+            pipesOnFile.put("MyRenamedPipe", another);
+        }
+        clearInvocations(pipes);
+        provisioner.delete(left, REGION);
+        verify(pipes, times(madeAgain ? 0 : 1)).deletePipe("MyRenamedPipe", REGION);
+        verify(pipes, never()).deletePipe("MyPipe", REGION);
     }
 
     private static String pipeTemplateWith(String properties) {

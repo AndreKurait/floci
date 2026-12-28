@@ -12,6 +12,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -328,40 +329,49 @@ class LogsLogStreamCfnProvisionerTest {
     }
 
     @Test
-    void failedRollbackDeletionPreservesBothAddressesForStackDeletion() {
+    void aReplacementThatARollbackCannotDeleteIsLeftToTheStack() {
         StackResource resource = create("old-group", "events");
         update(resource, "new-group", "events");
         doThrow(new AwsException("ServiceUnavailableException", "retry", 500))
                 .when(logs).deleteLogStream("new-group", "events", REGION);
 
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
+        assertTrue(provisioner.rollbackUpdate(resource));
+        StackResource left = UndeletedReplacement.take(resource).orElseThrow();
+        assertTrue(UndeletedReplacement.take(resource).isEmpty());
         assertEquals("events", resource.getPhysicalId());
+        assertEquals("events", left.getPhysicalId());
+        assertEquals("retry", left.getStatusReason());
+        assertFalse(provisioner.isSameEntity(resource, left));
+        assertFalse(provisioner.hasReplacementUpdate(resource));
         doNothing().when(logs).deleteLogStream("new-group", "events", REGION);
         clearInvocations(logs);
 
-        provisioner.delete(resource, REGION);
-
+        provisioner.delete(left, REGION);
         verify(logs).deleteLogStream("new-group", "events", REGION);
+        verify(logs, never()).deleteLogStream("old-group", "events", REGION);
+
+        provisioner.delete(resource, REGION);
         verify(logs).deleteLogStream("old-group", "events", REGION);
     }
 
+    /** One that an earlier version left has its prior address already, and its record names the new stream. */
     @Test
-    void finishingFailedRollbackCleanupDoesNotForgetOwnershipOfThePriorStream() {
+    void aRollbackThatAnEarlierVersionCouldNotFinishDeletesTheNewStreamAlone() {
         StackResource resource = create("old-group", "events");
+        Map<String, String> before = Map.copyOf(resource.getAttributes());
         update(resource, "new-group", "events");
-        doThrow(new AwsException("ServiceUnavailableException", "retry", 500))
-                .when(logs).deleteLogStream("new-group", "events", REGION);
-        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(resource));
-        resource.setStatus("UPDATE_FAILED");
-        doNothing().when(logs).deleteLogStream("new-group", "events", REGION);
+        String record = resource.getAttributes().get("__FlociLogStreamUpdate");
+        resource.getAttributes().putAll(before);
+        resource.getAttributes().put("__FlociLogStreamUpdate", record);
+        resource.getAttributes().put("__FlociLogStreamCleanup", """
+                {"group": "new-group", "name": "events", "region": "%s", "retainable": false, "attempts": 0}"""
+                .formatted(REGION));
         clearInvocations(logs);
 
-        assertTrue(provisioner.completeUpdate(resource).complete());
-        provisioner.clearUpdate(resource);
+        assertTrue(provisioner.rollbackUpdate(resource));
 
-        provisioner.delete(resource, REGION);
         verify(logs).deleteLogStream("new-group", "events", REGION);
-        verify(logs).deleteLogStream("old-group", "events", REGION);
+        verify(logs, never()).deleteLogStream("old-group", "events", REGION);
     }
 
     @Test
