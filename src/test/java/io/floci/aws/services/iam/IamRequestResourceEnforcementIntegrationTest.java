@@ -9,6 +9,7 @@ import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudTrailRequests;
+import io.floci.aws.testing.CostAndUsageReportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
@@ -102,6 +103,7 @@ class IamRequestResourceEnforcementIntegrationTest {
             + "\"CloudWatchMetricsEnabled\":false,\"MetricName\":\"res\"}";
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
+    private static final String REPORT_BUCKET = "res-report-bucket";
     private static final String ELB = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT + ":";
     private static final String EVENTS = "arn:aws:events:" + REGION + ":" + ACCOUNT + ":";
     private static final String TARGETS = "arn:aws:application-autoscaling:" + REGION + ":" + ACCOUNT + ":scalable-target/";
@@ -4470,6 +4472,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aReportDefinitionIsCheckedOnTheArnItsNameGives() {
         String name = "res-report-" + suffix();
         String arn = "arn:aws:cur:" + REGION + ":" + ACCOUNT + ":definition/" + name;
+        EnforcementFixtures.createBucketWithPolicy(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), REPORT_BUCKET,
+                CostAndUsageReportFixtures.bucketPolicy(REPORT_BUCKET, ACCOUNT));
         User user = user("res-report");
         user.policy(allowOn("cur:PutReportDefinition", arn) + "," + allowOn("cur:ModifyReportDefinition", arn) + ","
                 + allowOn("cur:DeleteReportDefinition", arn));
@@ -5428,7 +5432,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     /** A daily Parquet report definition of the name, with a billing view ARN when one is given. */
     private static String reportDefinition(String name, String billingViewArn) {
         return "{\"ReportName\":\"" + name + "\",\"TimeUnit\":\"DAILY\",\"Format\":\"Parquet\",\"Compression\":\"Parquet\","
-                + "\"AdditionalSchemaElements\":[\"RESOURCES\"],\"S3Bucket\":\"my-bucket\",\"S3Prefix\":\"reports/\","
+                + "\"AdditionalSchemaElements\":[\"RESOURCES\"],\"S3Bucket\":\"" + REPORT_BUCKET + "\","
+                + "\"S3Prefix\":\"reports/\","
                 + "\"S3Region\":\"" + REGION + "\"" + (billingViewArn == null ? ""
                 : ",\"BillingViewArn\":\"" + billingViewArn + "\"") + "}";
     }

@@ -45,6 +45,8 @@ import java.util.Map;
  *   {@code EksKubeletRegistrationIntegrationTest} relies on it. Its one request through the HTTP
  *   layer signs with a 12-digit account id as the access key, which IAM enforcement lets act in its account,
  *   and it creates its cluster through the service directly, so enforcement never reaches it.</li>
+ *   <li>{@code floci.services.cur.emit-mode=synchronous} delivers a Cost and Usage Report when it is created, so its
+ *   bucket's policy decides at once. {@code ReportBucketPolicyIntegrationTest} relies on it.</li>
  *   <li>The HTTP port, {@code floci.port} and {@code floci.base-url} name one free port, chosen once
  *   when the class loads, so a Lambda container calls back to the port the application listens on.
  *   {@code LambdaExecutionRoleDockerIntegrationTest} relies on it. The other classes send to the
@@ -73,6 +75,7 @@ public class IamEnforcedServiceSettingsProfile extends IamEnforcementProfile {
         overrides.put("floci.services.lambda.ephemeral", "true");
         overrides.put("floci.services.s3.global-bucket-namespace", "true");
         overrides.put("floci.services.ec2.image-catalog-path", "src/test/resources/ec2/kubelet-image-catalog.yaml");
+        overrides.put("floci.services.cur.emit-mode", "synchronous");
         overrides.put("quarkus.http.test-port", String.valueOf(TEST_PORT));
         overrides.put("floci.port", String.valueOf(TEST_PORT));
         overrides.put("floci.base-url", "http://localhost:" + TEST_PORT);

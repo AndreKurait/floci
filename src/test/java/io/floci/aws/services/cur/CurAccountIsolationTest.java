@@ -15,6 +15,7 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.Mockito.mock;
 
 /**
  * Pure unit test for {@link CurService#listAllReportsByAccount} — no Quarkus
@@ -38,7 +39,7 @@ class CurAccountIsolationTest {
         aware.putForAccount("222222222222", "us-east-1::charlie", reportNamed("charlie", "222222222222"));
 
         CurService service = new CurService(aware,
-                new RegionResolver("us-east-1", "000000000000"));
+                new RegionResolver("us-east-1", "000000000000"), mock(ReportBucketAccess.class));
 
         Map<String, List<ReportDefinition>> grouped = service.listAllReportsByAccount();
         assertNotNull(grouped);
@@ -63,7 +64,7 @@ class CurAccountIsolationTest {
         aware.putForAccount("999988887777", "us-east-1::orphan", orphan);
 
         CurService service = new CurService(aware,
-                new RegionResolver("us-east-1", "999988887777"));
+                new RegionResolver("us-east-1", "999988887777"), mock(ReportBucketAccess.class));
 
         Map<String, List<ReportDefinition>> grouped = service.listAllReportsByAccount();
         assertThat(grouped, hasKey("999988887777"));

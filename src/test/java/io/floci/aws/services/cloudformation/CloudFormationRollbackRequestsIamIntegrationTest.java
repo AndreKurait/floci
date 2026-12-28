@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CostAndUsageReportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -28,6 +29,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.not;
@@ -123,6 +125,35 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 "TemplateBody": "{\\"Resources\\": {\\"Made\\": {\\"Type\\": \\"AWS::SQS::Queue\\"}}}",
                 "StackInstancesGroup": [{"DeploymentTargets": {"Accounts": ["%s"]}, "Regions": %s}]"""
                 .formatted(suffix, account, regions));
+    }
+
+    /** A report is put back as it was, whatever the policy of the bucket it had says by then. */
+    @Test
+    void aCostReportIsPutBackAlthoughItsBucketsPolicyIsGone() {
+        String owner = auth(account, "s3");
+        for (String bucket : List.of(stack + "-one", stack + "-two")) {
+            EnforcementFixtures.createBucketWithPolicy(cleanup, port(), owner, bucket,
+                    CostAndUsageReportFixtures.bucketPolicy(bucket, account));
+        }
+        deploy("CreateStack", root, report(stack + "-one"), "CREATE_COMPLETE");
+        given().header("Authorization", owner).queryParam("policy", "").delete("/" + stack + "-one")
+                .then().statusCode(204);
+
+        send("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", report(stack + "-two")), null);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+
+        given().header("Authorization", auth(account, "cur"))
+                .header("X-Amz-Target", "AWSOrigamiServiceGatewayService.DescribeReportDefinitions")
+                .contentType("application/x-amz-json-1.1").body("{}").post("/")
+                .then().statusCode(200).body("ReportDefinitions.S3Bucket", contains(stack + "-one"));
+        deleteStack(root);
+    }
+
+    private String report(String bucket) {
+        return resource("AWS::CUR::ReportDefinition", """
+                "ReportName": "%s", "TimeUnit": "DAILY", "S3Region": "us-east-1", "S3Bucket": "%s", "S3Prefix": "p",
+                "ReportVersioning": "CREATE_NEW_REPORT", "Compression": "Parquet", "Format": "Parquet",
+                "RefreshClosedReports": false""".formatted(stack, bucket));
     }
 
     /** Another caller may continue the rollback, who needs the action of CUR that an export of its table takes too. */

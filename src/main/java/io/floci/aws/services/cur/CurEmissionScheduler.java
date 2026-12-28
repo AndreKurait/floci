@@ -209,7 +209,7 @@ public class CurEmissionScheduler {
                     definition.getS3Prefix(),
                     region,
                     accountId,
-                    ParquetEmitter.Delivery.report(config.defaultRegion(), owner, definition.getReportName()));
+                    ParquetEmitter.Delivery.report(definition.getS3Region(), owner));
             if (accountId != null) {
                 curService.markReportStatusForAccount(accountId,
                         definition.getReportName(), region, "SUCCESS");

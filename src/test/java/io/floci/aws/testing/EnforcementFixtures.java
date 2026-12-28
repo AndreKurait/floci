@@ -495,6 +495,13 @@ public final class EnforcementFixtures {
         cleanup.register(() -> removeBucket(port, authorization, bucket));
     }
 
+    /** As {@link #createBucket}, for a bucket with the policy {@code document}. */
+    public static void createBucketWithPolicy(PartitionCleanup cleanup, int port, String authorization, String bucket,
+                                              String document) {
+        createBucket(cleanup, port, authorization, bucket);
+        s3(port, authorization).body(document).put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
     /** Enables versioning on a bucket, which replication needs on the source and the destination. */
     public static void enableVersioning(int port, String authorization, String bucket) {
         s3(port, authorization).contentType("application/xml")

@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CostAndUsageReportFixtures;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -41,11 +43,14 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
 
     @Test
     void aCostReport() {
+        String bucket = name + "-reports";
+        EnforcementFixtures.createBucketWithPolicy(cleanup, port(), auth(account, "s3"), bucket,
+                CostAndUsageReportFixtures.bucketPolicy(bucket, account));
         onlyThisOne("AWS::CUR::ReportDefinition", arn("cur", "definition/"), "cur:PutReportDefinition",
                 "cur:ModifyReportDefinition", "cur:TagResource", "cur:DeleteReportDefinition", """
-                "ReportName": "%s", "TimeUnit": "DAILY", "S3Region": "us-east-1", "S3Bucket": "reports",
+                "ReportName": "%s", "TimeUnit": "DAILY", "S3Region": "us-east-1",
                 "ReportVersioning": "CREATE_NEW_REPORT", "Compression": "Parquet", "Format": "Parquet",
-                "RefreshClosedReports": false, "S3Prefix": "%s"%s""");
+                "RefreshClosedReports": false, "S3Prefix": "%s"%s, "S3Bucket": \"""" + bucket + "\"");
     }
 
     @Test
