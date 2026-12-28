@@ -115,6 +115,8 @@ import java.util.stream.Stream;
  */
 final class TrinoSqlCompatibility {
 
+    /** What opens, and closes, DuckDB's dollar-quoted literal. */
+    private static final Pattern DOLLAR_QUOTE = Pattern.compile("\\$(?:[\\p{L}_][\\p{L}\\p{N}_]*)?\\$");
     private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
     private static final String ISO_8601_MILLIS = "%Y-%m-%dT%H:%M:%S.%g";
     private static final String PLAIN_TIMESTAMP_TYPES = "'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS', 'TIMESTAMP_NS'";
@@ -621,9 +623,9 @@ final class TrinoSqlCompatibility {
      * semicolon after a Hive {@code \'} escape in a literal separates statements on Athena too.
      *
      * <p>Trino ends a block comment at its first {@code *}{@code /}, but DuckDB, which runs the statement,
-     * nests them. A query is taken for several statements when either reading finds a second one, so text
-     * DuckDB would run as a second statement cannot pass for a comment or a literal here. Athena rejects such a
-     * query too, as a syntax error.
+     * nests them, and it has literals Trino lacks: {@code $$it's$$} and {@code E'it\'s'}. A query is taken for
+     * several statements when either reading finds a second one, so text DuckDB would run as a second statement
+     * cannot pass for a comment or a literal here. Athena rejects such a query of engine v3 too, as a syntax error.
      */
     static boolean holdsSeveralStatements(String sql) {
         return sql != null && (bounds(sql, false).several() || bounds(sql, true).several());
@@ -811,13 +813,13 @@ final class TrinoSqlCompatibility {
      * whitespace nor a semicolon, -1 when there is none, and {@code end} is just past its last such token: a
      * trailing comment included, the line break that ends a line comment not. {@code codeStart} is its first
      * token that is not a comment either, -1 when it is all comments. {@code several} is whether such a token
-     * follows a semicolon that follows one. With {@code nestedComments}, block comments are read as DuckDB
+     * follows a semicolon that follows one. With {@code asDuckDb}, comments and literals are read as DuckDB
      * reads them (see {@link #skipLiteralOrComment(String, int, boolean)}).
      */
     private record StatementBounds(int start, int end, int codeStart, boolean several) {
     }
 
-    private static StatementBounds bounds(String sql, boolean nestedComments) {
+    private static StatementBounds bounds(String sql, boolean asDuckDb) {
         int start = -1;
         int end = 0;
         int codeStart = -1;
@@ -837,7 +839,7 @@ final class TrinoSqlCompatibility {
             }
             several |= semicolonAfterStatement;
             start = start < 0 ? i : start;
-            int next = skipLiteralOrComment(sql, i, nestedComments);
+            int next = skipLiteralOrComment(sql, i, asDuckDb);
             boolean comment = sql.startsWith("--", i) || sql.startsWith("/*", i);
             if (next == i) {
                 next = i + 1;
@@ -3187,11 +3189,17 @@ final class TrinoSqlCompatibility {
      * Index just past the literal, quoted identifier or comment starting at {@code i}, or {@code i} when none
      * starts there. A backtick-quoted identifier is skipped like a double-quoted one: Trino's lexer reads it as
      * one token (and rejects it in a query), and Hive DDL names columns with it. A block comment ends at its
-     * first {@code *}{@code /}, as in Trino, or, with {@code nestedComments}, at the one matching its opening,
-     * as in DuckDB.
+     * first {@code *}{@code /}, as in Trino, or, with {@code asDuckDb}, at the one matching its opening. The
+     * literals only DuckDB has are then skipped too, and names, since a {@code $} inside one opens no literal.
      */
-    private static int skipLiteralOrComment(String sql, int i, boolean nestedComments) {
+    private static int skipLiteralOrComment(String sql, int i, boolean asDuckDb) {
         char c = sql.charAt(i);
+        if (asDuckDb && c == '$') {
+            return skipDollarQuoted(sql, i);
+        }
+        if (asDuckDb && (Character.isLetter(c) || c == '_')) {
+            return skipNameOrEscapeString(sql, i);
+        }
         if (c == '\'' || c == '"' || c == '`') {
             return skipQuoted(sql, i);
         }
@@ -3203,7 +3211,7 @@ final class TrinoSqlCompatibility {
             }
             return end < sql.length() ? end + 1 : sql.length();
         }
-        if (sql.startsWith("/*", i) && !nestedComments) {
+        if (sql.startsWith("/*", i) && !asDuckDb) {
             int end = sql.indexOf("*/", i + 2);
             return end < 0 ? sql.length() : end + 2;
         }
@@ -3226,6 +3234,33 @@ final class TrinoSqlCompatibility {
             return sql.length();
         }
         return i;
+    }
+
+    /** Index just past DuckDB's {@code $$...$$} or {@code $tag$...$tag$} starting at {@code i}, or {@code i}. */
+    private static int skipDollarQuoted(String sql, int i) {
+        Matcher opening = DOLLAR_QUOTE.matcher(sql).region(i, sql.length());
+        if (!opening.lookingAt()) {
+            return i;
+        }
+        int close = sql.indexOf(opening.group(), opening.end());
+        return close < 0 ? sql.length() : close + opening.group().length();
+    }
+
+    /** Index just past the name starting at {@code i}, or past DuckDB's {@code E'...'}, where a backslash escapes. */
+    private static int skipNameOrEscapeString(String sql, int i) {
+        int end = i + 1;
+        while (end < sql.length() && (Character.isLetterOrDigit(sql.charAt(end)) || sql.charAt(end) == '_'
+                || sql.charAt(end) == '$')) {
+            end++;
+        }
+        if (end > i + 1 || Character.toLowerCase(sql.charAt(i)) != 'e' || !sql.startsWith("'", end)) {
+            return end;
+        }
+        end++;
+        while (end < sql.length() && (sql.charAt(end) != '\'' || sql.startsWith("''", end))) {
+            end += sql.charAt(end) == '\\' || sql.charAt(end) == '\'' ? 2 : 1;
+        }
+        return Math.min(end + 1, sql.length());
     }
 
     /** Index just past the literal or quoted identifier starting at {@code i}, doubled quotes included. */
