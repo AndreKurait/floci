@@ -50,9 +50,13 @@ class GlueScriptRunTest {
 
     @BeforeEach
     void setUp() {
-        GlueServiceFixtures.Wiring wiring = GlueServiceFixtures.inMemory();
-        glueService = wiring.glue();
-        regionResolver = wiring.regions();
+        regionResolver = new RegionResolver(REGION, ACCOUNT_ID) {
+            @Override
+            public String getAccountId() {
+                return callingAccount;
+            }
+        };
+        glueService = GlueServiceFixtures.inMemory(regionResolver).glue();
         clock = new MutableClock();
         runStore = new InMemoryStorage<>();
         bookkeeping = new InMemoryStorage<>();

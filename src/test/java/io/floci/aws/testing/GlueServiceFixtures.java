@@ -31,8 +31,12 @@ public final class GlueServiceFixtures {
     }
 
     public static Wiring inMemory() {
+        return inMemory(new RegionResolver(REGION, ACCOUNT));
+    }
+
+    /** {@link #inMemory()} for a test whose calls come from the accounts {@code regions} answers. */
+    public static Wiring inMemory(RegionResolver regions) {
         StorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
-        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
         GlueSchemaRegistryService schemaRegistry = new GlueSchemaRegistryService(storage, regions);
         KmsService kms = new KmsService(storage, regions);
         GlueService glue = new GlueService(storage, schemaRegistry, regions,
