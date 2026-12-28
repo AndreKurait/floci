@@ -10,6 +10,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.batch.BatchClient;
 import software.amazon.awssdk.services.batch.model.CEState;
 import software.amazon.awssdk.services.batch.model.CEType;
+import software.amazon.awssdk.services.batch.model.ClientException;
 import software.amazon.awssdk.services.batch.model.ContainerDetail;
 import software.amazon.awssdk.services.batch.model.ContainerProperties;
 import software.amazon.awssdk.services.batch.model.JQState;
@@ -19,12 +20,14 @@ import software.amazon.awssdk.services.batch.model.LogDriver;
 import software.amazon.awssdk.services.batch.model.NodeRangeProperty;
 import software.amazon.awssdk.services.batch.model.ResourceRequirement;
 import software.amazon.awssdk.services.batch.model.ResourceType;
+import software.amazon.awssdk.services.batch.model.Secret;
 
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** What a job definition says about its container is what AWS SDKs get back for the definition and its jobs. */
 @QuarkusTest
@@ -69,6 +72,15 @@ class BatchContainerPropertiesIntegrationTest {
         assertEquals(container.command(), job.command());
         assertEquals("busybox:stable", job.image());
         assertNull(job.memory());
+    }
+
+    @Test
+    void aSecretWithoutANameOrASourceIsRefused() {
+        for (Secret incomplete : List.of(Secret.builder().name("TOKEN").build(),
+                Secret.builder().valueFrom("token").build())) {
+            ContainerProperties container = container().toBuilder().secrets(incomplete).build();
+            assertThrows(ClientException.class, () -> register(container));
+        }
     }
 
     @Test

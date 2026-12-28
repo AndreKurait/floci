@@ -1123,6 +1123,7 @@ public class BatchService {
                 throw client("containerProperties is required for container job definitions");
             }
             validateEnvironment(container.getEnvironment());
+            validateSecrets(container.getSecrets());
             def.setContainerProperties(container);
         }
         def.setParameters(stringMap(request.path("parameters")));
@@ -2455,6 +2456,16 @@ public class BatchService {
         }
     }
 
+    private void validateSecrets(List<Map<String, Object>> secrets) {
+        for (Map<String, Object> secret : secrets) {
+            for (String member : List.of("name", "valueFrom")) {
+                if (!(secret.get(member) instanceof String text) || text.isBlank()) {
+                    throw client("secrets " + member + " is required.");
+                }
+            }
+        }
+    }
+
     private void validateTimeout(BatchTimeout timeout) {
         if (timeout != null && timeout.getAttemptDurationSeconds() != null
                 && timeout.getAttemptDurationSeconds() < 60) {
@@ -2497,6 +2508,7 @@ public class BatchService {
                         + " must specify a container image");
             }
             validateEnvironment(range.getContainer().getEnvironment());
+            validateSecrets(range.getContainer().getSecrets());
             if (range.getConsumableResourceProperties() != null) {
                 range.setConsumableResourceProperties(
                         checkedConsumableResources(range.getConsumableResourceProperties()));

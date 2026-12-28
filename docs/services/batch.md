@@ -140,6 +140,9 @@ as ECS gives them to a task's container:
 - `volumes` at the `mountPoints`. A volume without a `host.sourcePath` is a Docker volume that is removed with the
   attempt's container; it can be mounted at one path. EFS and S3 Files volumes are not mounted.
 - `privileged`.
+- [`secrets`](#job-secrets), as environment variables.
+
+`repositoryCredentials` and `logConfiguration`, with its `secretOptions`, are returned but not applied.
 
 What reaches the Docker host fails the job, with the reason in its `statusReason`, unless you allow it:
 
@@ -152,6 +155,23 @@ What reaches the Docker host fails the job, with the reason in its `statusReason
 
 The settings of ECS with the same names do not apply to jobs. In `immediate` mode no container runs, and nothing is
 refused.
+
+### Job secrets
+
+In `docker` mode, each entry of a container's `secrets` becomes an environment variable, read when the attempt's
+container starts. `valueFrom` is one of:
+
+- The full ARN of a Secrets Manager secret, optionally followed by `:json-key:version-stage:version-id` as
+  [on AWS](https://docs.aws.amazon.com/batch/latest/userguide/specifying-sensitive-data-secrets.html).
+- The ARN of a Parameter Store parameter, or its name for one in the job's account and Region.
+
+A secret replaces a variable of the same name that Floci sets, such as `AWS_ACCESS_KEY_ID`, and a variable in
+`environment` replaces a secret. `DescribeJobs` returns the references, never the values.
+
+With IAM enforcement on, the values are read as the `executionRoleArn` of the job (each node range's own for a
+multi-node job), on EC2 too. The role needs the permissions that [ECS container secrets](ecs.md#container-secrets) need.
+A job without an execution role, whose role may not read a value, or whose secret or parameter does not exist fails
+before its container is created, with a `ResourceInitializationError` in its `statusReason`.
 
 ### VPC (`computeResources.subnets`)
 
