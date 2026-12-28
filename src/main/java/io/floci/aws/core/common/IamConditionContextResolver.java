@@ -614,16 +614,8 @@ public class IamConditionContextResolver {
     /** As {@link #resourceTags(String, String)}, with {@code own} for the tags of the resource itself. */
     private Map<String, List<String>> resourceTags(String action, String resource, Map<String, String> own,
                                                    List<StoredResourceArns> stored) {
-        String namespace = AwsArnUtils.parse(resource).service();
-        Map<String, List<String>> types = RequestResourceMembers.table().resourceTagKeys()
-                .getOrDefault(namespace, Map.of());
         Map<String, String> tags = withInheritedTags(resource, own, inherited -> storedTags(inherited, stored));
-        String actionNamespace = action != null && action.contains(":") ? action.substring(0, action.indexOf(':'))
-                : namespace;
-        List<String> underAction = actionNamespace.equals(namespace) ? List.of()
-                : resourceTagPrefixes(actionNamespace, resource, RequestResourceMembers.table().resourceTagKeys()
-                        .getOrDefault(actionNamespace, Map.of()));
-        List<String> prefixes = underAction.isEmpty() ? resourceTagPrefixes(namespace, resource, types) : underAction;
+        List<String> prefixes = resourceTagPrefixes(action, resource);
         Map<String, List<String>> conditions = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         tags.forEach((key, value) -> prefixes.forEach(prefix ->
                 conditions.computeIfAbsent(prefix + key, ignored -> new ArrayList<>()).add(value)));
@@ -1303,11 +1295,17 @@ public class IamConditionContextResolver {
         return result;
     }
 
-    /** The prefixes of the condition keys that the tags of {@code resource} give under its own service's types. */
-    public List<String> resourceTagPrefixes(String resource) {
+    /**
+     * The prefixes of the condition keys that a request for {@code action}, or null for none, reads the tags of {@code
+     * resource} under: those the action's own service gives its type, or else those of the resource's service.
+     */
+    public List<String> resourceTagPrefixes(String action, String resource) {
+        Map<String, Map<String, List<String>>> keys = RequestResourceMembers.table().resourceTagKeys();
         String namespace = AwsArnUtils.parse(resource).service();
-        return resourceTagPrefixes(namespace, resource,
-                RequestResourceMembers.table().resourceTagKeys().getOrDefault(namespace, Map.of()));
+        String asking = action == null || !action.contains(":") ? namespace : action.substring(0, action.indexOf(':'));
+        List<String> prefixes = resourceTagPrefixes(asking, resource, keys.getOrDefault(asking, Map.of()));
+        return !prefixes.isEmpty() || asking.equals(namespace) ? prefixes
+                : resourceTagPrefixes(namespace, resource, keys.getOrDefault(namespace, Map.of()));
     }
 
     /**

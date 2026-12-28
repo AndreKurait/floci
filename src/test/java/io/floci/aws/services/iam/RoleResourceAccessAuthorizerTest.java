@@ -143,6 +143,23 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(needed(policy, "kms:DisableKey", List.of()).isPresent(), equalTo(true));
     }
 
+    /** A tag that a held resource of another service does not have is absent under the keys of the action's service. */
+    @Test
+    void aTagTheInstanceOfANeededSsmActionDoesNotHaveIsAbsent() {
+        String instance = "arn:aws:ec2:us-east-1:" + ACCOUNT + ":instance/i-0123456789abcdef0";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ssm:CreateAssociation","Resource":"*",
+                   "Condition":{"StringEquals":{"ssm:resourceTag/Finance":"WebServer"}}}]}""";
+
+        assertThat(needed(policy, "ssm:CreateAssociation", List.of(instance)), equalTo(Optional.empty()));
+
+        when(conditionContext.holds(instance)).thenReturn(true);
+        when(conditionContext.resourceTagPrefixes("ssm:CreateAssociation", instance))
+                .thenReturn(List.of("aws:ResourceTag/", "ssm:resourceTag/"));
+        assertThat(needed(policy, "ssm:CreateAssociation", List.of(instance)).orElse(""), containsString(instance));
+    }
+
     @Test
     void aNeededActionNoTableReadsIsOpenAndOneWithoutAResourceTypeIsNot() {
         String policy = """

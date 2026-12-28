@@ -3705,6 +3705,7 @@ class IamConditionContextResolverTest {
         for (String action : List.of("ssm:SendCommand", "ssm:StartSession")) {
             assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
                     "ssm:resourceTag/Finance", List.of("WebServer")), stored.resourceTags(action, instance), action);
+            assertEquals(List.of("aws:ResourceTag/", "ssm:resourceTag/"), stored.resourceTagPrefixes(action, instance));
         }
         for (String action : List.of("ec2:StopInstances", "ec2-instance-connect:SendSSHPublicKey")) {
             assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
