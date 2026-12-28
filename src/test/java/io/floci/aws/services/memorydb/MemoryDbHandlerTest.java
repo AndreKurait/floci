@@ -158,7 +158,7 @@ class MemoryDbHandlerTest {
                 "{\"UserName\":\"tag-user\",\"AccessString\":\"on ~* +@all\","
                         + "\"AuthenticationMode\":{\"Type\":\"iam\"}," + tags + "}"), "us-east-1");
         handler.handle("CreateACL", objectMapper.readTree(
-                "{\"ACLName\":\"tag-acl\",\"UserNames\":[\"default\"]," + tags + "}"), "us-east-1");
+                "{\"ACLName\":\"tag-acl\",\"UserNames\":[\"app-user\"]," + tags + "}"), "us-east-1");
 
         ArgumentCaptor<User> user = ArgumentCaptor.forClass(User.class);
         verify(service).createUser(user.capture(), eq("us-east-1"));
@@ -166,6 +166,22 @@ class MemoryDbHandlerTest {
         ArgumentCaptor<Acl> acl = ArgumentCaptor.forClass(Acl.class);
         verify(service).createAcl(acl.capture(), eq("us-east-1"));
         assertEquals(Map.of("team", "red"), acl.getValue().getTags());
+    }
+
+    /** As in AWS's example of the answer, whose deleted user still has its ACL. */
+    @Test
+    void deleteUserAnswersWithTheAclsTheUserWasIn() throws Exception {
+        List<String> acls = new ArrayList<>(List.of("team"));
+        when(service.aclNamesForUser(any(), any())).thenAnswer(inv -> List.copyOf(acls));
+        when(service.deleteUser("a", "us-east-1")).thenAnswer(inv -> {
+            acls.clear();
+            return user("a");
+        });
+
+        JsonNode answer = body(handler.handle("DeleteUser",
+                objectMapper.readTree("{\"UserName\":\"a\"}"), "us-east-1"));
+
+        assertEquals("[\"team\"]", answer.path("User").path("ACLNames").toString());
     }
 
     @Test

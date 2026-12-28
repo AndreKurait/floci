@@ -921,6 +921,10 @@ class ResourceGroupsTaggingServiceTest {
         assertEquals(Map.of("k", "v"), service.getTagsForResource(REGION, IOT_ARN));
     }
 
+    private static ResourceGroupsTaggingService.ArnAuthorizer refusing(Map<String, AwsException> refusals) {
+        return arn -> Optional.ofNullable(refusals.get(arn));
+    }
+
     @Test
     void everyRegionsResourcesAreListedOnce() {
         String away = "arn:aws:sqs:eu-west-1:000000000000:q2";
@@ -936,10 +940,6 @@ class ResourceGroupsTaggingServiceTest {
                         ResourceGroupsTaggingService.TaggedResource::region)));
         assertEquals(List.of(INSTANCE_ARN), service.taggedResources(List.of("ec2:instance")).stream()
                 .map(ResourceGroupsTaggingService.TaggedResource::arn).toList());
-    }
-
-    private static ResourceGroupsTaggingService.ArnAuthorizer refusing(Map<String, AwsException> refusals) {
-        return arn -> Optional.ofNullable(refusals.get(arn));
     }
 
     private static ResourceGroupsTaggingService service(List<ResourceProvider> providers, List<TagHandler> handlers) {
@@ -1052,8 +1052,7 @@ class ResourceGroupsTaggingServiceTest {
 
     @Test
     void moveResourceTagsMovesTheMappingAndHoldsTheLockTagWritesTake() throws Exception {
-        ResourceGroupsTaggingService service =
-                new ResourceGroupsTaggingService(null, new RegionResolver(REGION, ACCOUNT));
+        ResourceGroupsTaggingService service = new ResourceGroupsTaggingService(null);
         service.tagResources(List.of("arn:old"), Map.of("a", "1"), "us-east-1");
         service.tagResources(List.of("arn:new"), Map.of("b", "2"), "us-east-1");
 

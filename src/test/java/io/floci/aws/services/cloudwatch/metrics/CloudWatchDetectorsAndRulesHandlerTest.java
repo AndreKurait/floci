@@ -3,6 +3,10 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
+import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -35,9 +39,12 @@ class CloudWatchDetectorsAndRulesHandlerTest {
              "Contribution":{"Keys":["$.ip"],"Filters":[]},"LogGroupNames":["/app"]}""";
 
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
-    private final InsightRuleService rules = new InsightRuleService(new InMemoryStorageFactory(ACCOUNT), regions);
+    private final CloudWatchInsightRulesService rules =
+            new CloudWatchInsightRulesService(AccountAwareStorageBackend.inMemory(ACCOUNT), regions);
     private final CloudWatchDetectorsAndRulesHandler handler = new CloudWatchDetectorsAndRulesHandler(
-            new AnomalyDetectorService(new InMemoryStorageFactory(ACCOUNT), regions), rules, regions, MAPPER);
+            new AnomalyDetectorService(new InMemoryStorageFactory(ACCOUNT), new CloudWatchMetricsService(
+                    new InMemoryStorage<>(), new InMemoryStorage<String, Alarm>(), regions), regions),
+            rules, regions, MAPPER);
 
     @Test
     void aDetectorIsDescribedInBothFormsOfItsMetric() {
@@ -198,7 +205,7 @@ class CloudWatchDetectorsAndRulesHandlerTest {
                 .put("ApplyOnTransformedLogs", false);
         assertEquals(MAPPER.createObjectNode().set("InsightRules", MAPPER.createArrayNode().add(rule)),
                 call("DescribeInsightRules", "{}"));
-        assertEquals("web", rules.listTagsForResource(
+        assertEquals("web", rules.listTags(
                 "arn:aws:cloudwatch:us-east-1:111122223333:insight-rule/top-ips", REGION).get("team"));
     }
 

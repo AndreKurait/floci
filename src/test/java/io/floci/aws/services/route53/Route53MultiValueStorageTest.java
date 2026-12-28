@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.route53.model.CidrCollection;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
@@ -65,6 +66,16 @@ class Route53MultiValueStorageTest {
         reader.load();
 
         assertEquals(routing, reader.get("zone").orElseThrow().getFirst().getCidrRoutingConfig());
+    }
+
+    /** Collections were stored without their ARN, and with the locations of the blocks as {@code blocks}. */
+    @Test
+    void aCidrCollectionOfTheFormerFormIsRead() {
+        CidrCollection read = JacksonConfig.jsonMapper().readValue("""
+                {"id":"id","name":"name","callerReference":"reference","version":4,"blocks":{"10.0.0.0/24":"edge"}}
+                """, CidrCollection.class);
+
+        assertEquals(new CidrCollection("id", null, "name", "reference", 4, Map.of("10.0.0.0/24", "edge")), read);
     }
 
     @Test

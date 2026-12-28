@@ -80,8 +80,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import vendored_sources
-from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html"
 PRINCIPAL_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"
@@ -217,6 +217,10 @@ def build(fetch) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> dict:
     """Every page the file is read from, by its URL."""
     return {url: fetch(url) for url in PAGES}
@@ -240,4 +244,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

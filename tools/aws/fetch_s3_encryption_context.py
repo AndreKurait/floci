@@ -60,7 +60,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 CONTEXT_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html"
 BUCKET_KEY_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-key.html"
@@ -155,6 +155,10 @@ def build(pages: dict[str, str]) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
     """Each page the file is built from, by its address."""
     return ({url: fetch(url) for url in PAGES},)
@@ -184,4 +188,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

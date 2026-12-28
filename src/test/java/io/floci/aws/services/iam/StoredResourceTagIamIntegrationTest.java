@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DataExportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -23,9 +24,9 @@ import software.amazon.awssdk.services.efs.EfsClient;
 
 import java.net.URI;
 import java.util.Locale;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -261,6 +262,31 @@ class StoredResourceTagIamIntegrationTest {
                 .statusCode(200);
     }
 
+    /** A policy limits the tags a DMS request can apply by the key the DMS User Guide prefixes with "req". */
+    @Test
+    void aDmsRequestIsCheckedWithTheTagsItAppliesUnderTheKeyTheGuideNames() {
+        String admin = auth(ACCOUNT, REGION.id(), "dms");
+        String create = """
+                {"EndpointIdentifier":"%s","EndpointType":"source","EngineName":"mysql",
+                 "Tags":[{"Key":"stage","Value":"%s"}]}""";
+        String caller = auth(userAllowedBy("""
+                {"Effect":"Allow","Action":["dms:CreateEndpoint","dms:AddTagsToResource"],"Resource":"*",
+                 "Condition":{"StringEquals":{"dms:req-tag/stage":["qa","beta"]}}}""").accessKeyId(), REGION.id(),
+                "dms");
+        json("AmazonDMSv20160101.CreateEndpoint", create.formatted("req-" + suffix(), "production"), caller)
+                .statusCode(400).body(containsString("not authorized to perform: dms:CreateEndpoint"));
+        String arn = json("AmazonDMSv20160101.CreateEndpoint", create.formatted("req-" + suffix(), "qa"), caller)
+                .statusCode(200).extract().path("Endpoint.EndpointArn");
+        cleanup.register(() -> json("AmazonDMSv20160101.DeleteEndpoint", "{\"EndpointArn\":\"" + arn + "\"}", admin));
+
+        String tag = "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"%s\",\"Value\":\"%s\"}]}";
+        json("AmazonDMSv20160101.AddTagsToResource", tag.formatted("stage", "beta"), caller).statusCode(200);
+        for (String refused : new String[]{tag.formatted("stage", "production"), tag.formatted("team", "qa")}) {
+            json("AmazonDMSv20160101.AddTagsToResource", refused, caller).statusCode(400)
+                    .body(containsString("not authorized to perform: dms:AddTagsToResource"));
+        }
+    }
+
     /**
      * A DMS subnet group a request names by its identifier, in any case, is the one DMS finds under it, and is checked
      * with its tags.
@@ -363,6 +389,8 @@ class StoredResourceTagIamIntegrationTest {
     @Test
     void aBcmDataExportIsCheckedWithItsTags() {
         String admin = auth(ACCOUNT, REGION.id(), "bcm-data-exports");
+        EnforcementFixtures.createBucketWithPolicy(cleanup, endpoint.getPort(), auth(ACCOUNT, REGION.id(), "s3"),
+                "tags-bucket", DataExportFixtures.bucketPolicy("tags-bucket", ACCOUNT));
         String[] arns = new String[2];
         for (int i = 0; i < 2; i++) {
             String team = i == 0 ? "blue" : "red";
@@ -413,9 +441,5 @@ class StoredResourceTagIamIntegrationTest {
     private static void denied(Runnable call) {
         AwsServiceException e = assertThrows(AwsServiceException.class, call::run);
         assertTrue(e.awsErrorDetails().errorCode().startsWith("AccessDenied"), e.awsErrorDetails().errorCode());
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

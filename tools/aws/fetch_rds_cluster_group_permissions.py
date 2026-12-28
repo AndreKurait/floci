@@ -32,7 +32,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 PAGE = "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html"
 # The section of the page holding the table of what each group action is authorized against.
@@ -102,6 +102,10 @@ def build(page: str) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[str]:
     """The Aurora User Guide's IAM page for database cluster groups."""
     return (fetch(PAGE),)
@@ -138,4 +142,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

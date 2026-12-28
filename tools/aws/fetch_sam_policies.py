@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import http_fetch
 import vendored_sources
 
 REPOSITORY = "https://github.com/aws/serverless-application-model"
@@ -372,11 +373,15 @@ def build(read: Callable[[str], bytes]) -> dict:
     }
 
 
-def main(argv: list[str] | None = None, fetch: Callable[[str], bytes] = vendored_sources.fetch_bytes) -> int:
+def fetch_url(url: str) -> bytes:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60)
+
+
+def main(argv: list[str] | None = None, fetch: Callable[[str], bytes] = fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, sources, FIELDS, fetch, build,
                                 "the SAM translator's source", None,
                                 lambda built: ", ".join(f"{len(built[field])} {field}" for field in FIELDS))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

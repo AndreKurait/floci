@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 ROOT = "https://docs.aws.amazon.com/systems-manager/latest"
 DEFAULT_PAGE = f"{ROOT}/userguide/getting-started-default-session-document.html"
@@ -87,6 +87,10 @@ def build(pages: Mapping[str, str]) -> dict[str, object]:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch: Callable[[str], str] = fetch_url) -> tuple[dict[str, str]]:
     return ({url: fetch(url) for url in PAGES},)
 
@@ -118,4 +122,4 @@ def main(argv: list[str] | None = None, fetch: Callable[[str], str] = fetch_url)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

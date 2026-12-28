@@ -46,8 +46,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+import http_fetch
 import vendored_sources
-from vendored_sources import fetch_url
 
 GUIDE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/"
 TARGETS = GUIDE + "eb-custom-bus-targets.html"
@@ -191,6 +191,10 @@ def build(fetch: Callable[[str], str]) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def stale(vendored: dict, fetch: Callable[[str], str] = fetch_url) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
     return vendored_sources.stale(vendored, build(read_all(fetch).__getitem__), FIELDS)
@@ -204,4 +208,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

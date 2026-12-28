@@ -39,8 +39,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import vendored_sources
-from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html"
 PAGES = (PAGE,)
@@ -131,6 +131,10 @@ def build(fetch) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def stale(vendored: dict, page: str) -> bool:
     """Whether the page now gives something other than the vendored file, its date aside."""
     return vendored_sources.stale(vendored, build({PAGE: page}.__getitem__), FIELDS)
@@ -144,4 +148,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

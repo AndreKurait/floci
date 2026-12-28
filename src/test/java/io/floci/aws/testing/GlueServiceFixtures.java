@@ -7,6 +7,8 @@ import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
+
 /**
  * A {@link GlueService} over in-memory storage for account 000000000000 in us-east-1, for unit tests that drive the
  * service directly.
@@ -29,12 +31,16 @@ public final class GlueServiceFixtures {
     }
 
     public static Wiring inMemory() {
+        return inMemory(new RegionResolver(REGION, ACCOUNT));
+    }
+
+    /** {@link #inMemory()} for a test whose calls come from the accounts {@code regions} answers. */
+    public static Wiring inMemory(RegionResolver regions) {
         StorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
-        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
         GlueSchemaRegistryService schemaRegistry = new GlueSchemaRegistryService(storage, regions);
         KmsService kms = new KmsService(storage, regions);
         GlueService glue = new GlueService(storage, schemaRegistry, regions,
-                new ResourceGroupsTaggingService(storage, regions), kms);
+                new ResourceGroupsTaggingService(storage), anyPasswordKey(kms));
         return new Wiring(glue, schemaRegistry, kms, regions);
     }
 }

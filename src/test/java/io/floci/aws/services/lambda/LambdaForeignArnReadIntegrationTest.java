@@ -12,10 +12,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.function.Function;
 
 import static io.floci.aws.services.lambda.LambdaRestFixtures.lambda;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -32,10 +32,9 @@ class LambdaForeignArnReadIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String OWNER = "444455556666";
     private static final String CALLER = "777788889999";
-    // The retry attempts and reserved concurrency LambdaCrossAccountOperations.createFunction gives each account's
-    // function for its count, which tell the reads apart.
+    // The reserved concurrency and retry attempts each account's function is given, which tell the reads apart.
+    private static final Map<String, Integer> RESERVED = Map.of(OWNER, 3, CALLER, 5);
     private static final Map<String, Integer> RETRIES = Map.of(OWNER, 1, CALLER, 2);
-    private static final Map<String, Integer> RESERVED = Map.of(OWNER, 4, CALLER, 5);
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -158,12 +157,17 @@ class LambdaForeignArnReadIntegrationTest {
         return lambda(account).get(read.path(), functionName);
     }
 
-    /** The function every operation is tried on, with the policy and URL the reads here answer with too. */
+    /** Creates the function with a published version, an alias of it, and each configuration a read answers with. */
     private void createFunction(String account, String name) {
-        LambdaCrossAccountOperations.createFunction(cleanup, account, name, RETRIES.get(account));
+        LambdaRestFixtures.createFunction(cleanup, account, name);
+        LambdaRestFixtures.publishVersionAndAlias(account, name, "live");
+        lambda(account).body("{\"ReservedConcurrentExecutions\":" + RESERVED.get(account) + "}")
+                .put("/2017-10-31/functions/{f}/concurrency", name).then().statusCode(200);
         lambda(account).body("""
                 {"StatementId":"read","Action":"lambda:GetFunction","Principal":"%s"}""".formatted(account))
                 .post("/2015-03-31/functions/{f}/policy", name).then().statusCode(201);
+        lambda(account).body("{\"MaximumRetryAttempts\":" + RETRIES.get(account) + "}")
+                .put("/2019-09-25/functions/{f}/event-invoke-config", name).then().statusCode(200);
         lambda(account).body("{\"AuthType\":\"NONE\"}")
                 .post("/2021-10-31/functions/{f}/url", name).then().statusCode(201);
     }
@@ -179,9 +183,5 @@ class LambdaForeignArnReadIntegrationTest {
     private static String keyOf(Map<String, Integer> byAccount, Object value) {
         return byAccount.entrySet().stream().filter(entry -> entry.getValue().equals(value))
                 .map(Map.Entry::getKey).findFirst().orElse(null);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

@@ -92,7 +92,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/bedrock/bedrock.json"
 API_PAGE = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_{operation}.html"
@@ -262,6 +262,11 @@ def operations(reference: dict) -> list[str]:
                 and len(operation.get("AuthorizedActions") or []) > 1):
             found.append(operation["Name"])
     return sorted(found)
+
+
+def specified_operations(reference: dict) -> list[str]:
+    """Compatibility name for the runtime operations whose pages identify inference targets."""
+    return runtime_operations(reference)
 
 
 def requirement(operation: str, page: str) -> list[str]:
@@ -637,6 +642,10 @@ def build(reference: dict, pages: dict[str, str]) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[dict, dict[str, str]]:
     """The Service Reference, the page of each operation of the bedrock-runtime client, the guide's page on inference
     and the page it links for each API it says needs no resource, its page on viewing an inference profile, and its
@@ -687,4 +696,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

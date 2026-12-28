@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 IDENTIFIERS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html"
 OPERATIONS_PAGE = "https://docs.aws.amazon.com/IAM/latest/APIReference/API_Operations.html"
@@ -182,6 +182,10 @@ def build(identifiers_page: str, operations_page: str, reference_pages: dict[str
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[str, str, dict[str, str]]:
     """The identifiers page, the actions page, and the API reference page of each operation it lists."""
     operations_page = fetch(OPERATIONS_PAGE)
@@ -224,4 +228,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

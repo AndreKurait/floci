@@ -5,6 +5,7 @@ import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SqsFifoQueues;
 import io.floci.core.storage.InMemoryStorage;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -133,7 +135,8 @@ class SnsTopicTypeServiceTest {
     }
 
     private SnsService openService() {
-        return new SnsService(topics, new InMemoryStorage<>(), regionResolver, sqs, null);
+        return new SnsService(topics, new InMemoryStorage<>(), regionResolver, sqs, null, allowServiceCalls(),
+                AllowingAuthorizers::allowQueueKeys);
     }
 
     private String createTopic(String name, Map<String, String> attributes) {

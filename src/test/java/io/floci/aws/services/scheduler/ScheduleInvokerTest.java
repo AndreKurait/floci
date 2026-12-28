@@ -11,6 +11,7 @@ import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.services.batch.BatchTagHandler;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudfront.model.Invalidation;
@@ -25,9 +26,11 @@ import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service.PutEventsResult;
+import io.floci.aws.services.eventbridgev2.EventBusV2KeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.fis.FisService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -45,8 +48,10 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.SqsParameters;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsJsonHandler;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsJsonHandler;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -66,7 +71,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
@@ -81,7 +85,6 @@ import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -93,6 +96,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -116,6 +120,8 @@ class ScheduleInvokerTest {
     private SnsService snsService;
     private EventBridgeService eventBridgeService;
     private EventBridgeV2Service eventBridgeV2Service;
+    private EventBusV2KeyAuthorizer busKeys;
+    private EventBusV2KeyAuthorizer.Checks roleKeyChecks;
     private EcsService ecsService;
     private StepFunctionsService stepFunctionsService;
     private KinesisService kinesisService;
@@ -136,7 +142,13 @@ class ScheduleInvokerTest {
         lambdaService = mock(LambdaService.class);
         snsService = mock(SnsService.class);
         eventBridgeService = mock(EventBridgeService.class);
+        when(eventBridgeService.putEvents(any(), any(), any()))
+                .thenReturn(new EventBridgeService.PutEventsResult(0, List.of()));
+
         eventBridgeV2Service = mock(EventBridgeV2Service.class);
+        busKeys = mock(EventBusV2KeyAuthorizer.class);
+        roleKeyChecks = mock(EventBusV2KeyAuthorizer.Checks.class);
+        when(busKeys.by(Caller.role(ROLE))).thenReturn(roleKeyChecks);
         ecsService = mock(EcsService.class);
         stepFunctionsService = mock(StepFunctionsService.class);
         kinesisService = mock(KinesisService.class);
@@ -169,7 +181,7 @@ class ScheduleInvokerTest {
         when(serviceRegistry.isServiceEnabled(anyString()))
                 .thenAnswer(call -> !disabledServices.contains(call.<String>getArgument(0)));
         return new ScheduleInvoker(sqsService, sqsJson, lambdaService, snsService,
-                eventBridgeService, eventBridgeV2Service, ecsService,
+                eventBridgeService, eventBridgeV2Service, busKeys, ecsService,
                 new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(), new HostVolumePolicy(config)),
                 stepFunctionsService, kinesisService, firehoseService, redshiftDataService, cloudWatchJson,
                 snsJson, batchTags, fisService, cloudFrontService,
@@ -206,11 +218,11 @@ class ScheduleInvokerTest {
         schedule.setTarget(target);
 
         chinaInvoker.invoke(schedule, SCHEDULED_AT);
-        verify(sqsJson).handle(eq("SendMessage"), any(), eq("cn-north-1"));
+        verify(sqsJson).handleAsRole(eq("SendMessage"), any(), eq("cn-north-1"), any());
 
         schedule.setArn("arn:aws:scheduler:eu-west-1:000000000000:schedule/default/nightly");
         chinaInvoker.invoke(schedule, SCHEDULED_AT);
-        verify(sqsJson).handle(eq("SendMessage"), any(), eq("eu-west-1"));
+        verify(sqsJson).handleAsRole(eq("SendMessage"), any(), eq("eu-west-1"), any());
     }
 
     @Test
@@ -362,6 +374,7 @@ class ScheduleInvokerTest {
     private static Target v2BusTarget(String input) {
         Target target = new Target();
         target.setArn(V2_BUS_ARN);
+        target.setRoleArn(ROLE);
         target.setInput(input);
         return target;
     }
@@ -372,7 +385,7 @@ class ScheduleInvokerTest {
 
     @Test
     void anEventBridgeV2BusTargetPutsAnEvent() {
-        when(eventBridgeV2Service.putEvents(any(), anyString())).thenReturn(List.of(published()));
+        when(eventBridgeV2Service.putEvents(any(), anyString(), any())).thenReturn(List.of(published()));
         Target target = v2BusTarget(null);
         target.setEventBridgePutEventsV2Parameters(new EventBridgePutEventsV2Parameters(
                 "d <aws.scheduler.scheduled-time>", "s.<aws.scheduler.attempt-number>"));
@@ -380,7 +393,7 @@ class ScheduleInvokerTest {
         String sent = invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(eventBridgeV2Service).putEvents(request.capture(), eq("us-east-1"));
+        verify(eventBridgeV2Service).putEvents(request.capture(), eq("us-east-1"), same(roleKeyChecks));
         String groupId = request.getValue().path("Entries").path(0).path("SystemMetadata").path("EventGroupId").asString();
         assertTrue(groupId.matches("[a-z2-7]{26}"), groupId);
         assertEquals("{\"Entries\":[{\"Detail\":\"{}\",\"DetailType\":\"d 2026-04-21T09:17:54Z\",\"Source\":\"s.1\","
@@ -391,7 +404,7 @@ class ScheduleInvokerTest {
 
     @Test
     void anEventBridgeV2BusTargetPutsARawEvent() throws Exception {
-        when(eventBridgeV2Service.putRawEvents(any(), anyString())).thenReturn(List.of(published()));
+        when(eventBridgeV2Service.putRawEvents(any(), anyString(), any())).thenReturn(List.of(published()));
         Target target = v2BusTarget("{\"a\": 1}");
         target.setEventBridgePutRawEventsParameters(new EventBridgePutRawEventsParameters(
                 Map.of("run", "<aws.scheduler.execution-id>", "app", "shop")));
@@ -399,7 +412,7 @@ class ScheduleInvokerTest {
         String sent = invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(eventBridgeV2Service).putRawEvents(request.capture(), eq("us-east-1"));
+        verify(eventBridgeV2Service).putRawEvents(request.capture(), eq("us-east-1"), same(roleKeyChecks));
         JsonNode entry = request.getValue().path("Entries").path(0);
         assertEquals("{\"a\": 1}", new String(entry.path("Data").binaryValue(), StandardCharsets.UTF_8));
         assertEquals("{\"Entries\":[{\"Data\":\"{\\\"a\\\": 1}\",\"Metadata\":{\"app\":\"shop\",\"run\":\"" + EXECUTION_ID
@@ -421,7 +434,7 @@ class ScheduleInvokerTest {
 
     @Test
     void anEntryTheEventBridgeV2BusRefusesFailsTheDelivery() {
-        when(eventBridgeV2Service.putEvents(any(), anyString())).thenReturn(List.of(
+        when(eventBridgeV2Service.putEvents(any(), anyString(), any())).thenReturn(List.of(
                 new PutEventsResult(null, null, null, "MalformedDetail", "Detail is malformed.")));
         Target target = v2BusTarget("[1]");
         target.setEventBridgePutEventsV2Parameters(new EventBridgePutEventsV2Parameters("d", "s"));
@@ -594,7 +607,7 @@ class ScheduleInvokerTest {
 
     private JsonNode sentRequest() throws Exception {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(sqsJson).handle(eq("SendMessage"), request.capture(), eq("us-east-1"));
+        verify(sqsJson).handleAsRole(eq("SendMessage"), request.capture(), eq("us-east-1"), any());
         return request.getValue();
     }
 
@@ -646,7 +659,7 @@ class ScheduleInvokerTest {
     void universalSqsSendMessageFailureReachesTheCallerUnchanged() throws Exception {
         AwsException refused = new AwsException("AWS.SimpleQueueService.UnsupportedOperation",
                 "Message attribute list values in SendMessage operation are not supported.", 400);
-        when(sqsJson.handle(eq("SendMessage"), any(), eq("us-east-1"))).thenThrow(refused);
+        when(sqsJson.handleAsRole(eq("SendMessage"), any(), eq("us-east-1"), any())).thenThrow(refused);
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
         target.setRoleArn("arn:aws:iam::000000000000:role/x");
@@ -714,6 +727,38 @@ class ScheduleInvokerTest {
         verify(executionRole).refusal(any(), eq("batch:TagResource"), request.capture(), eq("us-east-1"));
         assertEquals(arn, request.getValue().body().path("resourceArn").asString());
         assertEquals("v", request.getValue().body().path("tags").path("k").asString());
+    }
+
+    @Test
+    void universalStepFunctionsStartsTheStateMachineTheRoleIsCheckedOn() {
+        String arn = "arn:aws:states:us-east-1:000000000000:stateMachine:m";
+        String other = "arn:aws:states:us-east-1:000000000000:stateMachine:other";
+
+        invoke(universalTarget("sfn:startExecution", "{\"StateMachineArn\":\"" + arn + "\",\"stateMachineArn\":\""
+                + other + "\"}"), "us-east-1");
+
+        ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
+        verify(executionRole).refusal(any(), eq("states:StartExecution"), request.capture(), eq("us-east-1"));
+        assertEquals(arn, request.getValue().body().path("stateMachineArn").asString());
+        verify(stepFunctionsService).startExecution(arn, null, null, "us-east-1");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"batch,batch:TagResource,job-queue/", "fis,fis:TagResource,experiment-template/"})
+    void universalTagResourceTagsTheResourceTheRoleIsCheckedOnWithTheTagsItIsCheckedOn(
+            String service, String operation, String resource) {
+        String arn = "arn:aws:" + service + ":us-east-1:000000000000:" + resource;
+        TagHandler tagged = "batch".equals(service) ? batchTags : fisService;
+        when(tagged.tagsBodyKey()).thenReturn("tags");
+
+        invoke(universalTarget(service + ":tagResource", "{\"ResourceArn\":\"" + arn + "mine\",\"Tags\":{\"k\":\"v\"},"
+                + "\"resourceArn\":\"" + arn + "other\",\"tags\":{\"k\":\"w\"}}"), "us-east-1");
+
+        ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
+        verify(executionRole).refusal(any(), eq(operation), request.capture(), eq("us-east-1"));
+        assertEquals(arn + "mine", request.getValue().body().path("resourceArn").asString());
+        assertEquals("v", request.getValue().body().path("tags").path("k").asString());
+        verify(tagged).tagResource("us-east-1", arn + "mine", Map.of("k", "v"));
     }
 
     @Test
@@ -855,7 +900,8 @@ class ScheduleInvokerTest {
         invoke(universalTarget("sns:tagResource", input), "us-east-1");
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(snsJson).handle(eq("TagResource"), request.capture(), eq("us-east-1"));
+        verify(snsJson).handleAsRole(eq("TagResource"), request.capture(), eq("us-east-1"),
+                eq("arn:aws:iam::000000000000:role/x"));
         assertEquals(JacksonConfig.jsonMapper().readTree(input), request.getValue());
     }
 
@@ -1163,14 +1209,16 @@ class ScheduleInvokerTest {
         assertEquals("StateMachineDoesNotExist", error.getErrorCode());
     }
 
-    @Test
-    void qualifiedStateMachineTargetRemainsUnsupported() {
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "PROD"})
+    void stateMachineVersionOrAliasIsStarted(String qualifier) {
         Target target = new Target();
-        target.setArn("arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow:PROD");
+        target.setArn("arn:aws:states:us-east-1:000000000000:stateMachine:scheduled-workflow:" + qualifier);
+        target.setInput("{}");
 
-        assertThrows(UnsupportedOperationException.class,
-                () -> invoke(target, "us-east-1"));
-        verifyNoInteractions(stepFunctionsService);
+        invoke(target, "us-east-1");
+
+        verify(stepFunctionsService).startExecution(eq(target.getArn()), anyString(), eq("{}"), eq("us-east-1"));
     }
 
     @Test
@@ -1184,7 +1232,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), isNull());
         Map<String, Object> entry = captor.getValue().get(0);
         assertEquals("arn:aws:events:us-east-1:000000000000:event-bus/my-bus", entry.get("EventBusName"));
         assertEquals("my.app", entry.get("Source"));
@@ -1203,7 +1251,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), isNull());
         assertEquals(input, captor.getValue().get(0).get("Detail"));
     }
 
@@ -1226,10 +1274,36 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), isNull());
         Map<String, Object> entry = captor.getValue().get(0);
         assertEquals("aws.scheduler", entry.get("Source"));
         assertEquals("Scheduled Event", entry.get("DetailType"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void anEventForAnotherAccountsBusGoesToThatAccountAsTheSchedules() {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:111122223333:event-bus/my-bus");
+
+        invoke(target, "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), eq("111122223333"));
+        Map<String, Object> entry = captor.getValue().get(0);
+        assertEquals("arn:aws:events:us-east-1:111122223333:event-bus/my-bus", entry.get("EventBusName"));
+        assertEquals("000000000000", entry.get("Account"));
+    }
+
+    @Test
+    void anEventBusOfAnotherRegionThanTheSchedulesGetsNoEvent() {
+        Target target = new Target();
+        target.setArn("arn:aws:events:eu-west-1:000000000000:event-bus/my-bus");
+
+        AwsException refusal = assertThrows(AwsException.class, () -> invoke(target, "us-east-1"));
+
+        assertEquals("ValidationException", refusal.getErrorCode());
+        verifyNoInteractions(eventBridgeService);
     }
 
     @Test
@@ -1241,7 +1315,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"), isNull());
         assertEquals("{}", captor.getValue().get(0).get("Detail"));
     }
 
@@ -1315,6 +1389,25 @@ class ScheduleInvokerTest {
         assertEquals(List.of("echo"), container.getCommand());
         assertEquals(List.of(new KeyValuePair("ARN",
                 "arn:aws:scheduler:us-east-1:000000000000:schedule/default/test-schedule")), container.getEnvironment());
+    }
+
+    @Test
+    void legacyConstructorAppliesEcsOverridesThroughTheConfiguredParser() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        invoker = new ScheduleInvoker(sqsService, sqsJson, lambdaService, snsService, eventBridgeService, ecsService,
+                stepFunctionsService, redshiftDataService, JacksonConfig.jsonMapper(), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceRegistry.class));
+        Target target = ecsTarget();
+        target.setInput("{\"cpu\":\"256\",\"containerOverrides\":[{\"name\":\"app\",\"command\":[\"echo\"]}]}");
+
+        invoke(target, "us-east-1");
+
+        RunTaskRequest request = deliveredRunTask("us-east-1");
+        assertEquals("256", request.getOverrides().getCpu());
+        assertEquals("app", request.getOverrides().getContainerOverrides().get(0).getName());
+        assertEquals(List.of("echo"), request.getOverrides().getContainerOverrides().get(0).getCommand());
+        assertEquals("chronos-schedule/test-schedule", request.getStartedBy());
     }
 
     @Test
@@ -1509,7 +1602,7 @@ class ScheduleInvokerTest {
             }
         };
         List<RequestChecks.Check> checks = RequestChecks.of(operation, request.getValue().body(), "aws", "us-east-1",
-                "000000000000", operation.startsWith("sqs:") ? queues : null);
+                "000000000000", operation.startsWith("sqs:") ? queues : null, new PassedRoleLookups(null, List.of()));
         assertTrue(checks.stream().anyMatch(check -> check.action().equals(action)
                 && (resource == null || check.resource().equals(resource))), checks.toString());
     }
@@ -1529,14 +1622,33 @@ class ScheduleInvokerTest {
                 .thenAnswer(call -> allowed.contains(call.<String>getArgument(2)) ? Optional.empty()
                         : Optional.of("not allowed on " + call.getArgument(2)));
         when(roleAccess.requestRefusal(anyString(), anyString(), any(SentRequest.class), anyString(), anyString(),
-                anyString(), any())).thenAnswer(call -> RequestChecks.of(call.<String>getArgument(1),
-                        call.<SentRequest>getArgument(2), call.getArgument(3), call.getArgument(4),
-                        call.getArgument(5), null, null).stream()
+                anyString())).thenAnswer(call -> RequestChecks.of(call.<String>getArgument(1),
+                        call.<SentRequest>getArgument(2), call.getArgument(3), call.getArgument(4), call.getArgument(5),
+                        null, new PassedRoleLookups(null, List.of())).stream()
                 .map(check -> roleAccess.refusal(call.getArgument(0), check.action(), check.resource(),
                         call.getArgument(4), check.context(), call.<SentRequest>getArgument(2).body()))
                 .flatMap(Optional::stream).findFirst());
         RoleAccessMocks.decideRequestChecks(roleAccess, Map::of);
-        return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(PassedRoleLookups.class));
+        return new SchedulerExecutionRole(config, roleAccess, serviceRoles, mock(SqsKeyAuthorizer.class),
+                mock(SnsKeyAuthorizer.class));
+    }
+
+    /**
+     * Lambda runs another account's function in that account, so a role granted that function alone may invoke it,
+     * the templated target and the universal one alike: AWS checks the call on that function only.
+     */
+    @Test
+    void aLambdaTargetOfAnotherAccountIsCheckedOnThatFunctionAlone() {
+        String foreign = "arn:aws:lambda:us-east-1:111122223333:function:worker";
+        executionRole = roleAllowedOnly(Set.of(foreign));
+        invoker = invokerWithRedshiftEnabled(true, true);
+
+        invoke(roleTarget(foreign, null), "us-east-1");
+        invoke(roleTarget("arn:aws:scheduler:::aws-sdk:lambda:invoke",
+                "{\"FunctionName\":\"" + foreign + "\",\"Payload\":\"{}\"}"), "us-east-1");
+
+        verify(lambdaService).invokeArn(eq(foreign), any(), eq(InvocationType.Event));
+        verify(lambdaService).invoke(eq("us-east-1"), eq(foreign), isNull(), any(), eq(InvocationType.Event));
     }
 
     private static final String WORKER = "arn:aws:lambda:us-east-1:000000000000:function:worker";
@@ -1575,7 +1687,8 @@ class ScheduleInvokerTest {
         Schedule schedule = scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null));
         String queueUrl = "http://localhost:4566/111122223333/dead-letter";
 
-        assertEquals(Optional.empty(), invoker.deadLetterRefusal(schedule, queueUrl, "{}", "eu-west-1"));
+        assertEquals(Optional.empty(),
+                invoker.deadLetterRefusal(schedule, DEAD_LETTER_ARN, queueUrl, "{}", "eu-west-1"));
 
         ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
         verify(executionRole).refusal(eq(schedule), eq("sqs:SendMessage"), request.capture(), eq("eu-west-1"));
@@ -1584,7 +1697,7 @@ class ScheduleInvokerTest {
         when(executionRole.refusal(any(), eq("sqs:SendMessage"), any(), anyString()))
                 .thenReturn(Optional.of("User: x is not authorized to perform: sqs:SendMessage"));
         assertEquals(Optional.of("User: x is not authorized to perform: sqs:SendMessage"),
-                invoker.deadLetterRefusal(schedule, queueUrl, "{}", "eu-west-1"));
+                invoker.deadLetterRefusal(schedule, DEAD_LETTER_ARN, queueUrl, "{}", "eu-west-1"));
     }
 
     @Test
@@ -1592,9 +1705,80 @@ class ScheduleInvokerTest {
         when(executionRole.assumeRefusal(any())).thenReturn(Optional.of("The role does not trust Scheduler."));
 
         assertEquals(Optional.of("The role does not trust Scheduler."), invoker.deadLetterRefusal(
-                scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null)), "http://localhost:4566/000000000000/dlq", "{}",
-                "us-east-1"));
+                scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null)), DEAD_LETTER_ARN,
+                "http://localhost:4566/000000000000/dlq", "{}", "us-east-1"));
         verify(executionRole, never()).refusal(any(), anyString(), any(), anyString());
+        verify(executionRole, never()).queueKeyRefusal(any(), anyString());
+    }
+
+    private static final String DEAD_LETTER_ARN = "arn:aws:sqs:eu-west-1:111122223333:dead-letter";
+    private static final String SEALED_QUEUE_ARN = "arn:aws:sqs:us-east-1:000000000000:sealed";
+    private static final String KEY_REFUSAL = "User: r is not authorized to perform: kms:GenerateDataKey";
+
+    /** A queue encrypted with a customer managed key takes the execution role's key permissions as well. */
+    @Test
+    void aQueueTargetIsRefusedWhenTheExecutionRoleMayNotUseTheQueuesKey() {
+        when(executionRole.queueKeyRefusal(any(), eq(SEALED_QUEUE_ARN))).thenReturn(Optional.of(KEY_REFUSAL));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> invoke(roleTarget(SEALED_QUEUE_ARN, null), "us-east-1"));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(KEY_REFUSAL, refused.getMessage());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void aQueueTargetTheExecutionRoleMayUseTheKeyOfIsDelivered() {
+        invoke(roleTarget(SEALED_QUEUE_ARN, null), "us-east-1");
+
+        verify(executionRole).queueKeyRefusal(any(), eq(SEALED_QUEUE_ARN));
+        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/sealed"), anyString(), isNull(),
+                isNull(), isNull(), eq("us-east-1"));
+    }
+
+    /** A topic encrypted with a customer managed key takes the execution role's key permissions as well. */
+    @Test
+    void aTopicTargetIsRefusedWhenTheExecutionRoleMayNotUseTheTopicsKey() {
+        when(executionRole.topicKeyRefusal(any(), eq(TOPIC_ARN))).thenReturn(Optional.of(KEY_REFUSAL));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> invoke(roleTarget(TOPIC_ARN, null), "us-east-1"));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(KEY_REFUSAL, refused.getMessage());
+        verify(snsService, never()).publish(anyString(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void aTopicTargetTheExecutionRoleMayUseTheKeyOfIsDelivered() {
+        invoke(roleTarget(TOPIC_ARN, null), "us-east-1");
+
+        verify(executionRole).topicKeyRefusal(any(), eq(TOPIC_ARN));
+        verify(snsService).publish(eq(TOPIC_ARN), isNull(), anyString(), eq("Scheduler"), eq("us-east-1"));
+    }
+
+    @Test
+    void aDeadLetterIsRefusedWhenTheExecutionRoleMayNotUseTheQueuesKey() {
+        Schedule schedule = scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null));
+        when(executionRole.queueKeyRefusal(any(), eq(DEAD_LETTER_ARN))).thenReturn(Optional.of(KEY_REFUSAL));
+
+        assertEquals(Optional.of(KEY_REFUSAL), invoker.deadLetterRefusal(schedule, DEAD_LETTER_ARN,
+                "http://localhost:4566/111122223333/dead-letter", "{}", "eu-west-1"));
+    }
+
+    @Test
+    void aDeadLetterTheExecutionRoleMayNotSendToIsRefusedWithoutAskingAboutTheKey() {
+        Schedule schedule = scheduleIn("us-east-1", roleTarget(TOPIC_ARN, null));
+        when(executionRole.refusal(any(), eq("sqs:SendMessage"), any(), anyString()))
+                .thenReturn(Optional.of("User: x is not authorized to perform: sqs:SendMessage"));
+
+        assertEquals(Optional.of("User: x is not authorized to perform: sqs:SendMessage"),
+                invoker.deadLetterRefusal(schedule, DEAD_LETTER_ARN, "http://localhost:4566/111122223333/dead-letter",
+                        "{}", "eu-west-1"));
+        verify(executionRole, never()).queueKeyRefusal(any(), anyString());
     }
 
     private RunTaskRequest deliveredRunTask(String region) {
@@ -1760,7 +1944,7 @@ class ScheduleInvokerTest {
         invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
         ArgumentCaptor<List<Map<String, Object>>> entries = ArgumentCaptor.forClass(List.class);
-        verify(eventBridgeService).putEvents(entries.capture(), eq("us-east-1"));
+        verify(eventBridgeService).putEvents(entries.capture(), eq("us-east-1"), isNull());
         assertEquals("d 2026-04-21T09:17:54Z", entries.getValue().getFirst().get("DetailType"));
         assertEquals("s.1", entries.getValue().getFirst().get("Source"));
     }

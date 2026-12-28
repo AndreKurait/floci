@@ -58,7 +58,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 ARN_PAGE = "https://docs.aws.amazon.com/glue/latest/dg/glue-specifying-resource-arns.html"
 CATALOG_ID_PAGE = "https://docs.aws.amazon.com/glue/latest/dg/connect-glu-iceberg-rest.html"
@@ -210,6 +210,10 @@ def build(arn_page: str, catalog_id_page: str, command_page: str, statement_page
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[str, str, str, str]:
     """The Glue Developer Guide's pages on resource ARNs, on the Iceberg REST endpoint and on adding databases and
     tables to the S3 Tables catalog, and the Aurora User Guide's IAM policy reference."""
@@ -248,4 +252,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

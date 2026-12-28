@@ -43,7 +43,7 @@ import re
 import sys
 from pathlib import Path
 
-import vendored_sources
+import http_fetch
 from regen_iam_action_resources import read_only_actions_from
 from regen_partitions import resolve_botocore_data
 from request_shapes import REPO_ROOT, generator_name, load_model, render
@@ -149,8 +149,8 @@ def fetch_reference(source: Path | None, url: str = REFERENCE_URL) -> dict:
     """The service reference AWS publishes at `url`, S3's by default, from `source` when given."""
     if source is not None:
         return json.loads(source.read_text(encoding="utf-8"))
-    return json.loads(vendored_sources.fetch_bytes(url, headers={"Accept": "application/json"},
-                                                   timeout=FETCH_TIMEOUT_SECONDS))
+    body = http_fetch.get(url, headers={"Accept": "application/json"}, timeout=FETCH_TIMEOUT_SECONDS)
+    return json.loads(body.decode("utf-8"))
 
 
 def check(vendored: dict, model: dict, source: dict) -> list[str]:
@@ -220,4 +220,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

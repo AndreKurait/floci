@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 
+import http_fetch
 from vendored_sources import fetch_url
 
 API = "https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_"
@@ -183,4 +184,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

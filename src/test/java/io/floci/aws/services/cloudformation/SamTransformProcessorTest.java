@@ -117,6 +117,37 @@ class SamTransformProcessorTest {
     }
 
     @Test
+    void provisionedConcurrencyIsPreservedOnTheGeneratedAlias() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {"Transform":"AWS::Serverless-2016-10-31","Resources":{"Function":{
+              "Type":"AWS::Serverless::Function","Properties":{
+                "Runtime":"python3.12","Handler":"index.handler","InlineCode":"def handler(e,c): return e",
+                "AutoPublishAlias":"live",
+                "ProvisionedConcurrencyConfig":{"ProvisionedConcurrentExecutions":{"Ref":"WarmCount"}}
+              }}}}
+            """);
+        JsonNode expanded = processor.expandSamTemplate(template);
+        JsonNode aliasProperties = expanded.at("/Resources/FunctionAliaslive/Properties");
+        assertFalse(aliasProperties.isMissingNode());
+        assertEquals(template.at("/Resources/Function/Properties/ProvisionedConcurrencyConfig"),
+                aliasProperties.path("ProvisionedConcurrencyConfig"));
+        assertFalse(expanded.at("/Resources/Function/Properties").has("ProvisionedConcurrencyConfig"));
+    }
+
+    @Test
+    void provisionedConcurrencyRequiresAutoPublishAlias() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {"Transform":"AWS::Serverless-2016-10-31","Resources":{"Function":{
+              "Type":"AWS::Serverless::Function","Properties":{
+                "Runtime":"python3.12","Handler":"index.handler","InlineCode":"def handler(e,c): return e",
+                "ProvisionedConcurrencyConfig":{"ProvisionedConcurrentExecutions":1}
+              }}}}
+            """);
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertTrue(error.getMessage().contains("AutoPublishAlias"));
+    }
+
+    @Test
     void webFunctionUsesSuppliedRoleAndDefaultEndpoint() {
         JsonNode template = objectMapper.readTree("""
                 {"Transform":"AWS::Serverless-2016-10-31","Resources":{
@@ -364,18 +395,91 @@ class SamTransformProcessorTest {
         assertEquals("MyFunc",
                 resources.path(versionId).path("Properties").path("FunctionName").path("Ref").asString());
 
-        // Suffix is sanitize()d, so the logical id stays alphanumeric — see the alias-name case
-        // below, where the raw name would otherwise leak a '-' into it.
-        assertTrue(resources.has("MyFuncAliasProduction"));
-        JsonNode aliasProps = resources.path("MyFuncAliasProduction").path("Properties");
-        assertEquals("AWS::Lambda::Alias", resources.path("MyFuncAliasProduction").path("Type").asString());
-        // The alias NAME itself is untouched — only the logical id is sanitized.
+        JsonNode aliasProps = resources.path("MyFuncAliasproduction").path("Properties");
+        assertEquals("AWS::Lambda::Alias", resources.path("MyFuncAliasproduction").path("Type").asString());
         assertEquals("production", aliasProps.path("Name").asString());
         assertEquals("MyFunc", aliasProps.path("FunctionName").path("Ref").asString());
 
         assertEquals(objectMapper.readTree("[\"" + versionId + "\",\"Version\"]"),
                 aliasProps.path("FunctionVersion").path("Fn::GetAtt"));
     }
+
+    /** The ids that SAM's translator gives the same names. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', textBlock = """
+            "live"             | live       | FnAliaslive
+            "PROD"             | PROD       | FnAliasPROD
+            "blue-green_2"     | blue-green_2 | FnAliasblueDgreenU2
+            {"Ref": "Stage"}   | beta       | FnAliasbeta
+            {"Ref": "Default"} | gamma      | FnAliasgamma
+            """)
+    void theAliasHasTheLogicalIdThatSamGivesIt(String written, String name, String logicalId) throws Exception {
+        JsonNode template = objectMapper.readTree(ALIAS_TEMPLATE.formatted(written));
+
+        JsonNode resources = processor.expandSamTemplate(template, Map.of("Stage", "beta")).path("Resources");
+
+        assertEquals("AWS::Lambda::Alias", resources.path(logicalId).path("Type").asString(), resources.toString());
+        assertEquals(name, resources.path(logicalId).path("Properties").path("Name").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', textBlock = """
+            "123"                         | must contain only alphanumeric characters, hyphens, or underscores
+            "a b"                         | must contain only alphanumeric characters, hyphens, or underscores
+            {"Ref": "Unknown"}            | 'AutoPublishAlias' must be a string or a Ref to a template parameter
+            {"Fn::GetAtt": ["Fn", "Arn"]} | 'AutoPublishAlias' must be a string or a Ref to a template parameter
+            """)
+    void anAliasNameThatSamRefusesIsRefused(String written, String reason) throws Exception {
+        JsonNode template = objectMapper.readTree(ALIAS_TEMPLATE.formatted(written));
+
+        AwsException refused = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+
+        assertTrue(refused.getMessage().contains(reason), refused.getMessage());
+    }
+
+    /** What the template says of the alias under SAM's id leads to the deployed one. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', textBlock = """
+            FnAliasLive             | FnAliasLive
+            FnAliasLive,FnAliaslive | FnAliaslive
+            FnAliaslive             | FnAliaslive
+            OtherAliasLive          | FnAliaslive
+            """)
+    void anAliasThatAStackHasUnderFlocisEarlierIdKeepsIt(String deployed, String logicalId) throws Exception {
+        JsonNode template = objectMapper.readTree(ALIAS_TEMPLATE.formatted("\"live\""));
+        ((ObjectNode) template.path("Resources")).set("Topic", objectMapper.readTree("""
+            {"Type": "AWS::SNS::Topic", "DependsOn": ["FnAliaslive"], "Properties": {"DisplayName":
+             {"Fn::Join": ["", [{"Ref": "FnAliaslive"}, {"Ref": "Fn.Alias"}, {"Fn::Sub": "${FnAliaslive}"}]]}}}
+            """));
+
+        JsonNode resources = processor.expandSamTemplate(template, Map.of(), Set.of(deployed.split(","))).path("Resources");
+
+        assertEquals("AWS::Lambda::Alias", resources.path(logicalId).path("Type").asString(), resources.toString());
+        assertEquals(1, resources.propertyStream().filter(resource ->
+                "AWS::Lambda::Alias".equals(resource.getValue().path("Type").asString())).count());
+        assertEquals(objectMapper.readTree("""
+            {"Type": "AWS::SNS::Topic", "DependsOn": ["%1$s"], "Properties": {"DisplayName":
+             {"Fn::Join": ["", [{"Ref": "%1$s"}, {"Ref": "%1$s"}, {"Fn::Sub": "${%1$s}"}]]}}}
+            """.formatted(logicalId)), resources.path("Topic"));
+    }
+
+    private static final String ALIAS_TEMPLATE = """
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Parameters": {"Stage": {"Type": "String"}, "Default": {"Type": "String", "Default": "gamma"}},
+              "Resources": {
+                "Fn": {
+                  "Type": "AWS::Serverless::Function",
+                  "Properties": {
+                    "Handler": "index.handler",
+                    "Runtime": "nodejs22.x",
+                    "AutoPublishAlias": %s,
+                    "InlineCode": "exports.handler = async () => ({});"
+                  }
+                }
+              }
+            }
+            """;
 
     @Test
     void expandSamTemplate_autoPublishAliasResolvesReferenceableProperty() throws Exception {
@@ -409,12 +513,97 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode expanded = processor.expandSamTemplate(template);
-        assertEquals("FnAliasLive", expanded.path("Resources").path("FnPermission")
+        assertEquals("FnAliaslive", expanded.path("Resources").path("FnPermission")
                 .path("Properties").path("FunctionName").path("Ref").asString());
-        assertEquals("FnAliasLive", expanded.path("Outputs").path("AliasArn")
+        assertEquals("FnAliaslive", expanded.path("Outputs").path("AliasArn")
                 .path("Value").path("Ref").asString());
         assertEquals("Fn", expanded.path("Outputs").path("FunctionName")
                 .path("Value").path("Ref").asString());
+    }
+
+    @Test
+    void expandSamTemplate_namesOfGeneratedResourcesWorkInEveryReference() throws Exception {
+        JsonNode expanded = processor.expandSamTemplate(objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Fn": {"Type": "AWS::Serverless::Function", "Properties": {"Handler": "index.handler",
+                  "Runtime": "nodejs22.x", "AutoPublishAlias": "live", "InlineCode": "exports.handler = 1"}},
+                "Api": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "live"}}
+              },
+              "Outputs": {
+                "Version": {"Value": {"Ref": "Fn.Version"}},
+                "AliasId": {"Value": {"Ref": "FnAliaslive"}},
+                "Split": {"Value": {"Fn::GetAtt": ["Fn", "Version.Version"]}},
+                "Joined": {"Value": {"Fn::GetAtt": ["Fn.Version", "Version"]}},
+                "Text": {"Value": {"Fn::GetAtt": "Fn.Version.Version"}},
+                "Chosen": {"Value": {"Fn::GetAtt": ["Fn.Version", {"Ref": "Attribute"}]}},
+                "Sub": {"Value": {"Fn::Sub": "${Api}/${Api.Stage}/${Fn.Arn}/${!Api.Stage}"}},
+                "Variables": {"Value": {"Fn::Sub": ["${Api.Stage}/${Own}", {"Own": {"Ref": "Api.Stage"}}]}},
+                "Own": {"Value": {"Fn::Sub": ["${Api.Stage}", {"Api.Stage": "mine"}]}},
+                "Plain": {"Value": {"Fn::GetAtt": ["Fn", "Arn"]}},
+                "NoAttribute": {"Value": {"Fn::GetAtt": ["Api", "Stage"]}}
+              }
+            }
+            """));
+
+        JsonNode outputs = expanded.path("Outputs");
+        String version = outputs.at("/Version/Value/Ref").asString();
+        assertEquals("AWS::Lambda::Version", expanded.path("Resources").path(version).path("Type").asString());
+        assertEquals("FnAliaslive", outputs.at("/AliasId/Value/Ref").asString());
+        String attribute = "{\"Fn::GetAtt\":[\"" + version + "\",\"Version\"]}";
+        assertEquals(attribute, outputs.at("/Split/Value").toString());
+        assertEquals(attribute, outputs.at("/Joined/Value").toString());
+        assertEquals(version + ".Version", outputs.at("/Text/Value/Fn::GetAtt").asString());
+        assertEquals(version, outputs.at("/Chosen/Value/Fn::GetAtt/0").asString());
+        assertEquals("${Api}/${ApiStage}/${Fn.Arn}/${!Api.Stage}", outputs.at("/Sub/Value/Fn::Sub").asString());
+        assertEquals("[\"${ApiStage}/${Own}\",{\"Own\":{\"Ref\":\"ApiStage\"}}]",
+                outputs.at("/Variables/Value/Fn::Sub").toString());
+        assertEquals("[\"${Api.Stage}\",{\"Api.Stage\":\"mine\"}]", outputs.at("/Own/Value/Fn::Sub").toString());
+        assertEquals("[\"Fn\",\"Arn\"]", outputs.at("/Plain/Value/Fn::GetAtt").toString());
+        assertEquals("[\"Api\",\"Stage\"]", outputs.at("/NoAttribute/Value/Fn::GetAtt").toString());
+    }
+
+    @Test
+    void expandSamTemplate_apiEventsCallTheAliasOfTheirFunction() throws Exception {
+        JsonNode resources = processor.expandSamTemplate(objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Rest": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "live"}},
+                "Http": {"Type": "AWS::Serverless::HttpApi"},
+                "Written": {"Type": "AWS::Serverless::HttpApi", "Properties": {"DefinitionBody":
+                  {"openapi": "3.0.1", "info": {}, "paths": {"/a": {"get": {}}}}}},
+                "Fn": {"Type": "AWS::Serverless::Function", "Properties": {"Handler": "index.handler",
+                  "Runtime": "nodejs22.x", "AutoPublishAlias": "live", "InlineCode": "exports.handler = 1",
+                  "Events": {
+                    "A": {"Type": "Api", "Properties": {"RestApiId": {"Ref": "Rest"}, "Path": "/a", "Method": "get"}},
+                    "B": {"Type": "HttpApi", "Properties": {"ApiId": {"Ref": "Http"}, "Path": "/b", "Method": "get"}},
+                    "C": {"Type": "HttpApi", "Properties": {"ApiId": {"Ref": "Written"}, "Path": "/a", "Method": "get"}}
+                  }}},
+                "Plain": {"Type": "AWS::Serverless::Function", "Properties": {"Handler": "index.handler",
+                  "Runtime": "nodejs22.x", "InlineCode": "exports.handler = 1", "Events": {
+                    "A": {"Type": "Api", "Properties": {"RestApiId": {"Ref": "Rest"}, "Path": "/p", "Method": "get"}}
+                  }}}
+              }
+            }
+            """)).path("Resources");
+
+        String alias = "{\"FnArn\":{\"Ref\":\"FnAliaslive\"}}";
+        assertEquals("AWS::Lambda::Alias", resources.at("/FnAliaslive/Type").asString());
+        assertEquals(alias, resources.at("/Rest/Properties/Body/paths/~1a/get/x-amazon-apigateway-integration/uri"
+                + "/Fn::Sub/1").toString());
+        assertEquals(alias, resources.at("/HttpIntegrationFn/Properties/IntegrationUri/Fn::Sub/1").toString());
+        assertEquals(alias, resources.at("/Written/Properties/Body/paths/~1a/get/x-amazon-apigateway-integration/uri"
+                + "/Fn::Sub/1").toString());
+        assertEquals("{\"FnArn\":{\"Fn::GetAtt\":[\"Plain\",\"Arn\"]}}", resources.at("/Rest/Properties/Body/paths"
+                + "/~1p/get/x-amazon-apigateway-integration/uri/Fn::Sub/1").toString());
+        assertEquals("Plain", resources.at("/PlainApiPermissionRest/Properties/FunctionName/Ref").asString());
+        for (String permission : List.of("FnApiPermissionRest", "FnHttpApiPermissionHttp",
+                "FnHttpApiPermissionWritten")) {
+            assertEquals("FnAliaslive", resources.path(permission).at("/Properties/FunctionName/Ref").asString(),
+                    permission);
+        }
     }
 
     @Test
@@ -423,7 +612,7 @@ class SamTransformProcessorTest {
             {
               "Transform": "AWS::Serverless-2016-10-31",
               "Resources": {
-                "FnAliasLive": {"Type": "AWS::S3::Bucket"},
+                "FnAliaslive": {"Type": "AWS::S3::Bucket"},
                 "Fn": {
                   "Type": "AWS::Serverless::Function",
                   "Properties": {
@@ -442,9 +631,9 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        assertEquals("AWS::S3::Bucket", resources.path("FnAliasLive").path("Type").asString());
-        assertEquals("AWS::Lambda::Alias", resources.path("FnAliasLive2").path("Type").asString());
-        assertEquals("FnAliasLive2", resources.path("FnPermission").path("Properties")
+        assertEquals("AWS::S3::Bucket", resources.path("FnAliaslive").path("Type").asString());
+        assertEquals("AWS::Lambda::Alias", resources.path("FnAliaslive2").path("Type").asString());
+        assertEquals("FnAliaslive2", resources.path("FnPermission").path("Properties")
                 .path("FunctionName").path("Ref").asString());
     }
 
@@ -514,12 +703,12 @@ class SamTransformProcessorTest {
         String allProperties = ", \"AutoPublishAliasAllProperties\": true";
         // The SHA-1 of the properties the transform gives the function, as sorted compact JSON:
         // {"Code":{"ZipFile":"..."},"Handler":"index.handler","Role":{"Fn::GetAtt":["MyFuncRole","Arn"]},
-        // "Runtime":"java21"}
-        assertEquals("MyFuncVersionef5795a086", publishedVersionId(template.formatted(allProperties)));
-        assertEquals("MyFuncVersion60f02511cd",
+        // "Runtime":"java21","Tags":[{"Key":"lambda:createdBy","Value":"SAM"}]}
+        assertEquals("MyFuncVersiond341bb9465", publishedVersionId(template.formatted(allProperties)));
+        assertEquals("MyFuncVersion6746e8c31a",
                 publishedVersionId(template.formatted(allProperties + ", \"Timeout\": 9")),
                 "every property is hashed, Timeout included");
-        assertEquals("MyFuncVersion6c94e3ab8d",
+        assertEquals("MyFuncVersion8afb9169b1",
                 publishedVersionId(template.formatted(allProperties + ", \"SnapStart\": {\"ApplyOn\": \"None\"}")),
                 "SnapStart is hashed whatever its ApplyOn");
         assertEquals("MyFuncVersion102360dfc3",
@@ -844,9 +1033,35 @@ class SamTransformProcessorTest {
             """)).path("Resources");
 
         // Without AutoPublishAliasAllProperties the id is MyFuncVersion102360dfc3.
-        assertEquals("[\"MyFuncVersionb6788accf2\",\"Version\"]", resources.path("MyFuncAliasLive")
+        assertEquals("[\"MyFuncVersion47bfbbdee0\",\"Version\"]", resources.path("MyFuncAliaslive")
                 .path("Properties").path("FunctionVersion").path("Fn::GetAtt").toString());
-        assertEquals("Delete", resources.path("MyFuncVersionb6788accf2").path("DeletionPolicy").asString());
+        assertEquals("Delete", resources.path("MyFuncVersion47bfbbdee0").path("DeletionPolicy").asString());
+    }
+
+    /** A setting no resource would get, such as the Auth of a misspelled section, is refused as in SAM. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"HttpAPI":{"Auth":{"EnableIamAuthorizer":true}}} | 'HttpAPI' is not supported. Must be one of the following values - ['Api', '
+            {"GraphQLApi":{}} | 'GraphQLApi' is not supported. Must be one of the following values - ['Api', '
+            {"Api":{"Name":"shared","Auht":{}}} | 'Auht' is not a supported property of 'Api'.
+            {"Api":{"StageName":"live"}} | 'StageName' is not a supported property of 'Api'.
+            {"Function":{"Role":"arn"}} | 'Role' is not a supported property of 'Function'.
+            {"Api":[{"Auth":{}}]} | Value of 'Api' must be a dictionary
+            {"Api":null} | Value of 'Api' must be a dictionary
+            [{"Api":{}}] | It must be a non-empty dictionary
+            null | It must be a non-empty dictionary
+            """)
+    void globalsThatSamDoesNotSupportAreRefused(String globals, String message) {
+        for (String resources : List.of("", ",\"Resources\":{}")) {
+            JsonNode template = objectMapper.readTree("{\"Transform\":\"AWS::Serverless-2016-10-31\",\"Globals\":"
+                    + globals + resources + "}");
+
+            AwsException refused = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+
+            assertEquals("ValidationError", refused.getErrorCode());
+            assertTrue(refused.getMessage().startsWith("'Globals' section is invalid. " + message),
+                    refused.getMessage());
+        }
     }
 
     /** SAM's Globals do not take AutoPublishCodeSha256, which would name every function's version. */
@@ -1027,7 +1242,7 @@ class SamTransformProcessorTest {
         JsonNode retained = processor.expandSamTemplate(objectMapper.readTree(template.formatted("", "")))
                 .path("Resources");
         assertEquals("Retain", retained.path("MyFuncVersion102360dfc3").path("DeletionPolicy").asString());
-        assertTrue(retained.path("MyFuncAliasLive").path("DeletionPolicy").isMissingNode(),
+        assertTrue(retained.path("MyFuncAliaslive").path("DeletionPolicy").isMissingNode(),
                 "the alias takes only what the function declares");
         assertEquals("Delete", versionDeletionPolicy(template.formatted(
                 " \"DeletionPolicy\": \"Delete\",", ", \"VersionDeletionPolicy\": \"Retain\"")));
@@ -1068,7 +1283,7 @@ class SamTransformProcessorTest {
                 .path("Resources");
 
         assertEquals("[\"MyFuncVersionf3ad9caea0\",\"Version\"]",
-                resources.path("MyFuncAliasLive").path("Properties").path("FunctionVersion")
+                resources.path("MyFuncAliaslive").path("Properties").path("FunctionVersion")
                         .path("Fn::GetAtt").toString());
         // SAM writes the resolved value into the function's Code; floci keeps the Ref, which
         // CloudFormation resolves to the same value. Resolving for the hash must not rewrite it.
@@ -1127,7 +1342,7 @@ class SamTransformProcessorTest {
     private String publishedVersionId(String template, Map<String, String> parameterValues) throws Exception {
         JsonNode resources = processor.expandSamTemplate(objectMapper.readTree(template), parameterValues)
                 .path("Resources");
-        return resources.path("MyFuncAliasLive").path("Properties").path("FunctionVersion")
+        return resources.path("MyFuncAliaslive").path("Properties").path("FunctionVersion")
                 .path("Fn::GetAtt").get(0).asString();
     }
 
@@ -1154,16 +1369,15 @@ class SamTransformProcessorTest {
             }
             """);
 
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        JsonNode versionRef = resources.path("MyFuncAlias").path("Properties")
+        JsonNode resources = processor.expandSamTemplate(template, Map.of("StageName", "live")).path("Resources");
+        JsonNode versionRef = resources.path("MyFuncAliaslive").path("Properties")
                 .path("FunctionVersion").path("Fn::GetAtt");
         String generatedVersion = versionRef.get(0).asString();
         assertEquals("MyFuncVersion102360dfc32", generatedVersion);
         assertEquals("AWS::S3::Bucket", resources.path("MyFuncVersion102360dfc3").path("Type").asString());
         assertEquals("AWS::Lambda::Version", resources.path(generatedVersion).path("Type").asString());
         assertEquals("Version", versionRef.get(1).asString());
-        assertEquals("StageName", resources.path("MyFuncAlias").path("Properties")
-                .path("Name").path("Ref").asString());
+        assertEquals("live", resources.path("MyFuncAliaslive").path("Properties").path("Name").asString());
     }
 
     @Test
@@ -1193,76 +1407,6 @@ class SamTransformProcessorTest {
             assertNotEquals("AWS::Lambda::Version", type, name + " should not exist");
             assertNotEquals("AWS::Lambda::Alias", type, name + " should not exist");
         }
-    }
-
-    @Test
-    void expandSamTemplate_autoPublishAliasFromIntrinsicPassesNodeThrough() throws Exception {
-        // SAM allows an intrinsic alias name (e.g. !Ref StageName). The logical id needs a literal,
-        // so it drops the suffix, but the node itself is passed through to Name for the template
-        // engine to resolve at provision time.
-        JsonNode template = objectMapper.readTree("""
-            {
-              "Transform": "AWS::Serverless-2016-10-31",
-              "Parameters": {"StageName": {"Type": "String", "Default": "live"}},
-              "Resources": {
-                "MyFunc": {
-                  "Type": "AWS::Serverless::Function",
-                  "Properties": {
-                    "Handler": "index.handler",
-                    "Runtime": "nodejs20.x",
-                    "AutoPublishAlias": {"Ref": "StageName"},
-                    "InlineCode": "exports.handler = async () => ({});"
-                  }
-                }
-              }
-            }
-            """);
-
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-
-        assertTrue(resources.has("MyFuncAlias"));
-        assertEquals("StageName",
-                resources.path("MyFuncAlias").path("Properties").path("Name").path("Ref").asString());
-    }
-
-    @Test
-    void expandSamTemplate_autoPublishAliasWithSeparatorsYieldsAlphanumericLogicalId() throws Exception {
-        // '-' and '_' are legal in a Lambda alias name but not in a CloudFormation logical id, so
-        // the suffix has to be sanitized. Using the raw name emits "MyFuncAliasblue-green".
-        JsonNode template = objectMapper.readTree("""
-            {
-              "Transform": "AWS::Serverless-2016-10-31",
-              "Resources": {
-                "MyFunc": {
-                  "Type": "AWS::Serverless::Function",
-                  "Properties": {
-                    "Handler": "index.handler",
-                    "Runtime": "nodejs20.x",
-                    "AutoPublishAlias": "blue-green_2",
-                    "InlineCode": "exports.handler = async () => ({});"
-                  }
-                }
-              }
-            }
-            """);
-
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-
-        String aliasId = null;
-        Iterator<String> names = resources.propertyNames().iterator();
-        while (names.hasNext()) {
-            String name = names.next();
-            if ("AWS::Lambda::Alias".equals(resources.path(name).path("Type").asString())) {
-                aliasId = name;
-            }
-        }
-        assertNotNull(aliasId, "expansion emitted no AWS::Lambda::Alias");
-        assertTrue(aliasId.matches("[A-Za-z0-9]+"),
-                "logical id must be alphanumeric, was: " + aliasId);
-        assertEquals("MyFuncAliasBlueGreen2", aliasId);
-
-        // The alias name reaching Lambda keeps its separators — only the logical id is sanitized.
-        assertEquals("blue-green_2", resources.path(aliasId).path("Properties").path("Name").asString());
     }
 
     @Test
@@ -1478,6 +1622,40 @@ class SamTransformProcessorTest {
 
         assertEquals("my-bucket", code.path("S3Bucket").asString());
         assertEquals("code.zip", code.path("S3Key").asString());
+    }
+
+    @Test
+    void expandSamTemplate_functionTakesItsLocationAsALayerDoes() throws Exception {
+        assertEquals(objectMapper.readTree("""
+                {"S3Bucket": "my-bucket", "S3Key": "code.zip", "S3ObjectVersion": "v1"}
+                """), samCode("\"s3://my-bucket/code.zip?versionId=v1\""));
+        assertEquals(objectMapper.readTree("""
+                {"S3Bucket": "my-bucket", "S3Key": "code.zip?foo=1"}
+                """), samCode("\"s3://my-bucket/code.zip?foo=1\""));
+        assertEquals(objectMapper.readTree("""
+                {"S3Bucket": "packages", "S3Key": "a/b.zip", "S3ObjectVersion": "v2"}
+                """), samCode("{\"Ref\": \"Package\"}"));
+        assertEquals("// SAM local code: ./src", samCode("{\"Ref\": \"Local\"}").path("ZipFile").asString());
+
+        for (String unusable : List.of("\"s3://my-bucket\"", "\"s3://my-bucket/\"", "{\"Bucket\": \"my-bucket\"}",
+                "{\"Ref\": \"Unknown\"}")) {
+            AwsException refused = assertThrows(AwsException.class, () -> samCode(unusable), unusable);
+            assertTrue(refused.getMessage().contains("'CodeUri'"), refused.getMessage());
+        }
+    }
+
+    private JsonNode samCode(String codeUri) throws Exception {
+        return processor.expandSamTemplate(objectMapper.readTree("""
+                {
+                  "Transform": "AWS::Serverless-2016-10-31",
+                  "Parameters": {
+                    "Package": {"Type": "String", "Default": "s3://packages/a/b.zip?versionId=v2"},
+                    "Local": {"Type": "String", "Default": "./src"}
+                  },
+                  "Resources": {"MyFunc": {"Type": "AWS::Serverless::Function", "Properties": {
+                    "Handler": "index.handler", "Runtime": "nodejs20.x", "CodeUri": %s}}}
+                }
+                """.formatted(codeUri))).path("Resources").path("MyFunc").path("Properties").path("Code");
     }
 
     @Test
@@ -2057,29 +2235,14 @@ class SamTransformProcessorTest {
         assertEquals("AWS::ApiGateway::Deployment", resources.path("ServerlessRestApiDeployment").path("Type").asString());
         assertEquals("Prod", resources.path("ServerlessRestApiProdStage").path("Properties").path("StageName").asString());
 
-        // A /docs resource exists, and there is a Method with an AWS_PROXY integration + a Lambda permission
-        boolean hasDocsResource = false;
-        boolean hasProxyMethod = false;
-        boolean hasPermission = false;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
-        while (it.hasNext()) {
-            JsonNode n = it.next().getValue();
-            String type = n.path("Type").asString();
-            if ("AWS::ApiGateway::Resource".equals(type) && "docs".equals(n.path("Properties").path("PathPart").asString())) {
-                hasDocsResource = true;
-            }
-            if ("AWS::ApiGateway::Method".equals(type)
-                    && "AWS_PROXY".equals(n.path("Properties").path("Integration").path("Type").asString())) {
-                hasProxyMethod = true;
-            }
-            if ("AWS::Lambda::Permission".equals(type)
-                    && "apigateway.amazonaws.com".equals(n.path("Properties").path("Principal").asString())) {
-                hasPermission = true;
-            }
-        }
-        assertTrue(hasDocsResource, "expected an API Gateway Resource for /docs");
-        assertTrue(hasProxyMethod, "expected an API Gateway Method with AWS_PROXY integration");
-        assertTrue(hasPermission, "expected a Lambda permission for apigateway.amazonaws.com");
+        // Both operations call the function, which API Gateway is permitted to do
+        JsonNode paths = resources.at("/ServerlessRestApi/Properties/Body/paths");
+        String integration = "x-amazon-apigateway-integration";
+        assertEquals("aws_proxy", paths.path("/docs").path("get").path(integration).path("type").asString());
+        assertEquals("aws_proxy", paths.path("/{proxy+}").path("x-amazon-apigateway-any-method").path(integration)
+                .path("type").asString());
+        assertEquals("AWS::Lambda::Permission",
+                resources.path("FnApiPermissionServerlessRestApi").path("Type").asString());
     }
 
     @Test
@@ -2131,42 +2294,20 @@ class SamTransformProcessorTest {
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
 
-        JsonNode authorizer = resources.properties().iterator().next().getValue();
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
-            JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Authorizer".equals(candidate.path("Type").asString())) {
-                authorizer = candidate;
-                break;
-            }
-        }
-        assertEquals("REQUEST", authorizer.path("Properties").path("Type").asString());
-        assertEquals("MyAuth", authorizer.path("Properties").path("Name").asString());
-        assertEquals("method.request.header.Authorization,method.request.header.X-Tenant,"
-                        + "method.request.querystring.token",
-                authorizer.path("Properties").path("IdentitySource").asString());
-        assertEquals(60, authorizer.path("Properties").path("AuthorizerResultTtlInSeconds").asInt());
+        JsonNode body = resources.at("/ServerlessRestApi/Properties/Body");
 
-        boolean customMethod = false;
-        boolean authPermission = false;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
-            JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Method".equals(candidate.path("Type").asString())
-                    && "CUSTOM".equals(candidate.path("Properties").path("AuthorizationType").asString())
-                    && candidate.path("Properties").path("AuthorizerId").path("Ref").isString()) {
-                customMethod = true;
-            }
-            if ("AWS::Lambda::Permission".equals(candidate.path("Type").asString())
-                    && "AuthFn".equals(candidate.path("Properties").path("FunctionName")
-                            .path("Fn::GetAtt").path(0).asString())) {
-                authPermission = true;
-            }
-        }
-        assertTrue(customMethod, "expected the implicit method to reference the generated authorizer");
-        assertTrue(authPermission, "expected SAM to grant API Gateway permission to invoke the authorizer");
+        JsonNode authorizer = body.at("/securityDefinitions/MyAuth/x-amazon-apigateway-authorizer");
+        assertEquals("request", authorizer.path("type").asString());
+        assertEquals("method.request.header.Authorization, method.request.header.X-Tenant, "
+                + "method.request.querystring.token", authorizer.path("identitySource").asString());
+        assertEquals(60, authorizer.path("authorizerResultTtlInSeconds").asInt());
+        assertEquals("[{\"MyAuth\":[]}]", body.at("/paths/~1secret/get/security").toString());
+        assertEquals("AuthFn", resources.at("/ServerlessRestApiMyAuthAuthorizerPermission/Properties/FunctionName")
+                .path("Fn::GetAtt").path(0).asString());
     }
 
     @Test
-    void expandSamTemplate_implicitApiCognitoAuthorizerReportsUnsupportedCapability() throws Exception {
+    void expandSamTemplate_implicitApiCognitoAuthorizerGuardsTheOperations() throws Exception {
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2186,12 +2327,12 @@ class SamTransformProcessorTest {
             }
             """);
 
-        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        JsonNode body = resources.at("/ServerlessRestApi/Properties/Body");
 
-        assertEquals("ValidationError", error.getErrorCode());
-        assertEquals("SAM implicit REST API authorizer MyCognitoAuth configures a Cognito user pool "
-                + "authorizer, which Floci does not support for SAM implicit REST APIs yet.", error.getMessage());
-        assertFalse(error.getMessage().contains("FunctionPayloadType"));
+        assertEquals("cognito_user_pools", body.at("/securityDefinitions/MyCognitoAuth")
+                .path("x-amazon-apigateway-authorizer").path("type").asString());
+        assertEquals("[{\"MyCognitoAuth\":[]}]", body.at("/paths/~1x/get/security").toString());
     }
 
     @Test
@@ -2219,19 +2360,10 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        int iam = 0;
-        int none = 0;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
-            JsonNode candidate = it.next().getValue();
-            if (!"AWS::ApiGateway::Method".equals(candidate.path("Type").asString())) {
-                continue;
-            }
-            String authorizationType = candidate.path("Properties").path("AuthorizationType").asString();
-            if ("AWS_IAM".equals(authorizationType)) iam++;
-            if ("NONE".equals(authorizationType)) none++;
-        }
-        assertEquals(1, iam);
-        assertEquals(1, none);
+        JsonNode body = resources.at("/ServerlessRestApi/Properties/Body");
+
+        assertEquals("[{\"AWS_IAM\":[]}]", body.at("/paths/~1private/get/security").toString());
+        assertEquals("[]", body.at("/paths/~1public/get/security").toString());
     }
 
     @Test
@@ -2253,15 +2385,9 @@ class SamTransformProcessorTest {
             """);
 
         JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        boolean found = false;
-        for (Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator(); it.hasNext();) {
-            JsonNode candidate = it.next().getValue();
-            if ("AWS::ApiGateway::Method".equals(candidate.path("Type").asString())) {
-                assertEquals("AWS_IAM", candidate.path("Properties").path("AuthorizationType").asString());
-                found = true;
-            }
-        }
-        assertTrue(found);
+        JsonNode body = resources.at("/ServerlessRestApi/Properties/Body");
+
+        assertEquals("[{\"AWS_IAM\":[]}]", body.at("/paths/~1x/get/security").toString());
     }
 
     @Test
@@ -2290,7 +2416,7 @@ class SamTransformProcessorTest {
     }
 
     @Test
-    void expandSamTemplate_requestAuthorizerRejectsUnsupportedInvokeRole() throws Exception {
+    void expandSamTemplate_requestAuthorizerIsCalledWithItsInvokeRole() throws Exception {
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2312,8 +2438,11 @@ class SamTransformProcessorTest {
             }
             """);
 
-        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
-        assertTrue(error.getMessage().contains("FunctionInvokeRole"));
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals("arn:aws:iam::000000000000:role/auth-invoke",
+                resources.at("/ServerlessRestApi/Properties/Body/securityDefinitions/MyAuth")
+                        .path("x-amazon-apigateway-authorizer").path("authorizerCredentials").asString());
     }
 
     @Test
@@ -2366,7 +2495,7 @@ class SamTransformProcessorTest {
     }
 
     @Test
-    void expandSamTemplate_explicitServerlessApiAuthFailsInsteadOfBeingDropped() throws Exception {
+    void expandSamTemplate_explicitServerlessApiAuthNeedsADefinitionInTheTemplate() throws Exception {
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2375,6 +2504,7 @@ class SamTransformProcessorTest {
                   "Type": "AWS::Serverless::Api",
                   "Properties": {
                     "StageName": "Prod",
+                    "DefinitionUri": "s3://bucket/api.yaml",
                     "Auth": {"DefaultAuthorizer": "AWS_IAM"}
                   }
                 }
@@ -2384,12 +2514,12 @@ class SamTransformProcessorTest {
 
         AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
         assertEquals("ValidationError", error.getErrorCode());
-        assertTrue(error.getMessage().contains("Auth"));
+        assertTrue(error.getMessage().contains("Auth requires an inline DefinitionBody"));
     }
 
     @Test
-    void expandSamTemplate_dedupesDuplicateApiRoutes() throws Exception {
-        // Two events resolving to the same (path, method) must collapse to a single API Gateway Method.
+    void expandSamTemplate_refusesDuplicateApiRoutes() throws Exception {
+        // SAM refuses two events for one operation: only one of their functions and Auth could apply.
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2410,21 +2540,15 @@ class SamTransformProcessorTest {
             }
             """);
 
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        int methods = 0;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
-        while (it.hasNext()) {
-            if ("AWS::ApiGateway::Method".equals(it.next().getValue().path("Type").asString())) {
-                methods++;
-            }
-        }
-        assertEquals(1, methods, "duplicate (path, method) routes must collapse to a single Method");
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("API method \"get\" defined multiple times for path \"/docs\""));
     }
 
     @Test
-    void expandSamTemplate_skipsApiRouteWithNonLiteralPath() throws Exception {
+    void expandSamTemplate_refusesApiRouteWithNonLiteralPath() throws Exception {
         // A Path given as an intrinsic (Ref/Fn::Sub) can't be turned into a literal API Gateway
-        // resource path, so the route must be skipped rather than registered as the API root.
+        // resource path. SAM refuses one that is not a parameter of the template.
         JsonNode template = objectMapper.readTree("""
             {
               "Transform": "AWS::Serverless-2016-10-31",
@@ -2444,15 +2568,9 @@ class SamTransformProcessorTest {
             }
             """);
 
-        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
-        int methods = 0;
-        Iterator<Map.Entry<String, JsonNode>> it = resources.properties().iterator();
-        while (it.hasNext()) {
-            if ("AWS::ApiGateway::Method".equals(it.next().getValue().path("Type").asString())) {
-                methods++;
-            }
-        }
-        assertEquals(0, methods, "a route with a non-literal Path must not be registered");
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("Path"));
     }
 
     @Test
@@ -3595,7 +3713,8 @@ class SamTransformProcessorTest {
                 "MyApp": {
                   "Type": "AWS::Serverless::Application",
                   "Properties": {
-                    "Location": "s3://example-templates/app.yaml"
+                    "Location": {"ApplicationId": "arn:aws:serverlessrepo:us-east-1:1:applications/app",
+                                 "SemanticVersion": "1.0.0"}
                   }
                 }
               }

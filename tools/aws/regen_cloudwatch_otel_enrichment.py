@@ -50,12 +50,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/cloudwatch-otel-enrichment.json"
 PAGE = ("https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/"
         "CloudWatch-OTelEnrichment-SupportedMetrics.html")
+FETCH_TIMEOUT_SECONDS = 60
 
 # The id each namespace's section heading carries.
 SECTION_ID = "otel-enrichment-ns-"
@@ -234,6 +235,10 @@ def render(document: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=FETCH_TIMEOUT_SECONDS).decode("utf-8")
+
+
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="offline: the vendored file is well formed")
@@ -274,4 +279,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

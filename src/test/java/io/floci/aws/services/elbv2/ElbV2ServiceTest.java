@@ -3,14 +3,21 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.ElbV2CfnProvisioner;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
@@ -21,9 +28,9 @@ import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.services.elbv2.model.TargetHealth;
 import io.floci.aws.testing.ThreadStates;
-import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,9 +42,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -46,8 +55,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -61,17 +73,20 @@ import java.util.function.Supplier;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.allowPublications;
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -83,7 +98,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class ElbV2ServiceTest {
 
-    private static final String REGION = "us-west-2";
+    static final String REGION = "us-west-2";
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     // Application Load Balancers require subnets in at least two Availability Zones.
     private static final List<String> ALB_SUBNETS = List.of("subnet-a", "subnet-b");
@@ -117,7 +133,7 @@ class ElbV2ServiceTest {
         verify(healthChecker).startMonitoring(group);
         clearInvocations(healthChecker);
         service.modifyTargetGroup(REGION, arn, null, null, null, "/changed", null, null, null, null, null);
-        verifyNoInteractions(healthChecker);
+        verify(healthChecker).startMonitoring(group);
     }
 
     @BeforeEach
@@ -131,19 +147,67 @@ class ElbV2ServiceTest {
         stubAlbSubnets(ec2Service);
     }
 
+
+
+
+
+    @Test
+    void dnsLookupNormalizesNamesAndStopsFindingDeletedTargets() {
+        LoadBalancer balancer = service.createLoadBalancer(REGION, "dns-owned", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        String name = "DUALSTACK." + balancer.getDnsName().toUpperCase(Locale.ROOT) + ".";
+        assertEquals(List.of(balancer), service.findByDnsName(name));
+        assertTrue(service.findByDnsName(null).isEmpty());
+        assertTrue(service.findByDnsName(" ").isEmpty());
+        assertTrue(service.findByDnsName("unknown.example.test").isEmpty());
+        service.deleteLoadBalancer(REGION, balancer.getLoadBalancerArn());
+        assertTrue(service.findByDnsName(name).isEmpty());
+    }
+
+    @Test
+    void aLoadBalancerOfAnotherAccountPinsASubnetOnlyThatAccountDoesNotHoldItself() {
+        ElbV2Service stored = serviceWithStorage(sharedStorageFactory(), dataPlane, healthChecker);
+        stored.regionResolver = new RegionResolver(REGION, "111111111111");
+        RequestScopes.runAs("111111111111", () -> stored.createLoadBalancer(REGION, "pinning", "internal",
+                "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
+        stored.regionResolver = new RegionResolver(REGION, "000000000000");
+
+        assertTrue(stored.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-a", account -> false));
+        assertFalse(stored.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-a", "111111111111"::equals));
+        assertFalse(stored.hasSubnetDependencyOfOtherAccounts(REGION, "subnet-other", account -> false));
+    }
+
+    @Test
+    void dnsLookupIncludesForeignOwnersAndKeepsAmbiguousMatches() {
+        ElbV2Service stored = serviceWithStorage(sharedStorageFactory(), dataPlane, healthChecker);
+        String name = "shared.elb.example.test";
+        RequestScopes.runAs("111111111111", () -> {
+            LoadBalancer first = stored.createLoadBalancer(REGION, "first-owner", "internal", "application", "ipv4",
+                    ALB_SUBNETS, List.of(), Map.of());
+            first.setDnsName(name);
+        });
+        assertEquals(1, stored.findByDnsName(name).size());
+        RequestScopes.runAs("222222222222", () -> {
+            LoadBalancer second = stored.createLoadBalancer(REGION, "second-owner", "internal", "application", "ipv4",
+                    ALB_SUBNETS, List.of(), Map.of());
+            second.setDnsName(name);
+        });
+        assertEquals(2, stored.findByDnsName(name).size());
+    }
+
     @Test
     void rollbackRestoresLegacyDuplicateZoneSubnetsWhileNewRequestsRemainStrict() {
         LoadBalancer lb = service.createLoadBalancer(REGION, "legacy-subnets", "internal", "application", "ipv4",
                 ALB_SUBNETS, List.of(), Map.of());
         List<String> legacy = List.of("subnet-a", "subnet-b", "subnet-c");
-        when(ec2Service.describeSubnets(REGION, legacy, Map.of())).thenReturn(List.of(
+        when(ec2Service.describeSubnetsForNewResources(REGION, legacy)).thenReturn(List.of(
                 subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"),
                 subnet("subnet-c", REGION + "a")));
         assertThrows(AwsException.class, () -> service.setSubnetsFromRequest(REGION,
                 lb.getLoadBalancerArn(), legacy));
         StackResource resource = subnetRollbackResource(lb, legacy);
 
-        assertTrue(new ElbV2CfnProvisioner(service).rollbackUpdate(resource));
+        assertTrue(new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked()).rollbackUpdate(resource));
 
         assertEquals(legacy, lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
         assertFalse(resource.getAttributes().containsKey(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR));
@@ -159,19 +223,38 @@ class ElbV2ServiceTest {
         List<String> prior = List.of("subnet-a", "subnet-b", "subnet-c");
         Subnet other = subnet("subnet-c", REGION + "a");
         other.setVpcId("vpc-other");
-        when(ec2Service.describeSubnets(REGION, prior, Map.of())).thenReturn(foreignVpc
+        when(ec2Service.describeSubnetsForNewResources(REGION, prior)).thenReturn(foreignVpc
                 ? List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b"), other)
                 : List.of(subnet("subnet-a", REGION + "a"), subnet("subnet-b", REGION + "b")));
         StackResource resource = subnetRollbackResource(lb, prior);
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> new ElbV2CfnProvisioner(service).rollbackUpdate(resource));
+                () -> new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked()).rollbackUpdate(resource));
 
         assertEquals(foreignVpc ? "InvalidConfigurationRequest" : "SubnetNotFound", failure.getErrorCode());
         assertEquals(ALB_SUBNETS, lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
         assertEquals(String.join(",", prior), resource.getAttributes()
                 .get(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR));
         assertEquals("vpc-a", lb.getVpcId());
+    }
+
+    /** The groups go back although the subnets cannot, and only the subnets are owed to another attempt. */
+    @Test
+    void rollbackRestoresTheSecurityGroupsWhenThePriorSubnetsAreMissing() {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "rollback-groups", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-new"), Map.of());
+        List<String> prior = List.of("subnet-a", "subnet-gone");
+        when(ec2Service.describeSubnetsForNewResources(REGION, prior)).thenReturn(List.of(subnet("subnet-a", REGION + "a")));
+        StackResource resource = subnetRollbackResource(lb, prior);
+        resource.getAttributes().put(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR, "sg-old,sg-older");
+
+        assertThrows(AwsException.class,
+                () -> new ElbV2CfnProvisioner(service, CfnResourceAccesses.unchecked()).rollbackUpdate(resource));
+
+        assertEquals(List.of("sg-old", "sg-older"), lb.getSecurityGroups());
+        assertFalse(resource.getAttributes()
+                .containsKey(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(resource.getAttributes().containsKey(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR));
     }
 
     private static StackResource subnetRollbackResource(LoadBalancer lb, List<String> subnets) {
@@ -185,20 +268,34 @@ class ElbV2ServiceTest {
 
     @ParameterizedTest
     @CsvSource({
-        "ap-northeast-3,AWS,none,false",
-        "us-east-1,AWS,none,false",
-        "us-east-1,ALLOW_SINGLE_ZONE,none,true",
-        "us-east-1,AWS,ALLOW_SINGLE_ZONE,true",
-        "ap-northeast-3,ALLOW_SINGLE_ZONE,AWS,false",
-        "us-east-1,ALLOW_SINGLE_ZONE,AWS,false"
+        "ap-northeast-3,AWS,none,false,false",
+        "us-east-1,AWS,none,false,false",
+        "us-east-1,ALLOW_SINGLE_ZONE,none,true,false",
+        "us-east-1,AWS,ALLOW_SINGLE_ZONE,true,false",
+        "ap-northeast-3,ALLOW_SINGLE_ZONE,AWS,false,false",
+        "us-east-1,ALLOW_SINGLE_ZONE,AWS,false,false",
+        "ap-northeast-3,REQUIRE_TWO_ZONES,none,false,false",
+        "us-east-1,ALLOW_SINGLE_ZONE,REQUIRE_TWO_ZONES,false,false",
+        "us-east-1,REQUIRE_TWO_ZONES,ALLOW_SINGLE_ZONE,true,false",
+        "ap-northeast-3,REQUIRE_TWO_ZONES,AWS,false,false",
+        // A listed account: one zone unless an explicit regional rule says otherwise (fork #454 with #648).
+        "us-east-1,AWS,none,true,true",
+        "ap-northeast-3,AWS,none,true,true",
+        "us-east-1,REQUIRE_TWO_ZONES,none,true,true",
+        "us-east-1,ALLOW_SINGLE_ZONE,AWS,false,true",
+        "ap-northeast-3,ALLOW_SINGLE_ZONE,AWS,false,true",
+        "us-east-1,AWS,REQUIRE_TWO_ZONES,false,true"
     })
     void albZonePolicyAppliesToCreateAndSetSubnets(String region, EmulatorConfig.AlbZoneRule global,
-                                                  String regional, boolean allowed) {
+                                                  String regional, boolean allowed, boolean listed) {
         Map<String, EmulatorConfig.AlbZoneRule> overrides = "none".equals(regional) ? Map.of()
                 : Map.of(region, EmulatorConfig.AlbZoneRule.valueOf(regional));
         service.config = albZoneConfig(global, overrides);
+        when(service.config.services().elbv2().singleZoneAlbAccounts()).thenReturn(listed
+                ? Optional.of(List.of(" 000000000000 ", "", "111111111111")) : Optional.empty());
+        service.readSingleZoneAlbAccounts();
         service.regionResolver = new RegionResolver(region, "000000000000");
-        lenient().when(ec2Service.describeSubnets(eq(region), anyList(), eq(Map.of())))
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(region), anyList()))
                 .thenAnswer(invocation -> invocation.<List<String>>getArgument(1).stream()
                         .map(id -> subnet(id, region + ("subnet-a".equals(id) ? "a" : "b"))).toList());
         lenient().when(ec2Service.requireSubnet(eq(region), anyString()))
@@ -230,8 +327,8 @@ class ElbV2ServiceTest {
         service.config = albZoneConfig(EmulatorConfig.AlbZoneRule.ALLOW_SINGLE_ZONE, Map.of());
         Subnet first = subnet("subnet-a", region + "a");
         Subnet second = subnet("subnet-b", region + "a");
-        when(ec2Service.describeSubnets(region, ALB_SUBNETS, Map.of())).thenReturn(List.of(first, second));
-        when(ec2Service.describeSubnets(region, List.of("subnet-a"), Map.of())).thenReturn(List.of(first));
+        when(ec2Service.describeSubnetsForNewResources(region, ALB_SUBNETS)).thenReturn(List.of(first, second));
+        when(ec2Service.describeSubnetsForNewResources(region, List.of("subnet-a"))).thenReturn(List.of(first));
         AwsException rejected = assertThrows(AwsException.class, () -> service.createLoadBalancer(region,
                 "same-zone", "internal", "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
         assertEquals("InvalidConfigurationRequest", rejected.getErrorCode());
@@ -260,6 +357,52 @@ class ElbV2ServiceTest {
 
         verify(accessLogs, times(delivered ? 1 : 0)).requireDeliverable(any());
         assertEquals("true", lb.getAttributes().get("access_logs.s3.enabled"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLoadBalancerWithDeletionProtectionOnKeepsItsListenersUntilItIsOff(boolean requested) {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "protected", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of("team", "web"));
+        String arn = lb.getLoadBalancerArn();
+        Listener listener = service.createListener(REGION, arn, "HTTP", 8080, null, List.of(), List.of(), List.of(),
+                Map.of());
+        service.modifyLoadBalancerAttributes(REGION, arn, Map.of("deletion_protection.enabled", "true"));
+        Runnable deletion = () -> {
+            if (requested) {
+                service.startLoadBalancerDeletion(REGION, arn);
+            } else {
+                service.deleteLoadBalancer(REGION, arn);
+            }
+        };
+
+        AwsException refusal = assertThrows(AwsException.class, deletion::run);
+
+        assertEquals("OperationNotPermitted", refusal.getErrorCode());
+        assertEquals("Load balancer '" + arn + "' cannot be deleted because deletion protection is enabled",
+                refusal.getMessage());
+        assertEquals(400, refusal.getHttpStatus());
+        assertEquals(List.of(lb), service.describeLoadBalancers(REGION, List.of(arn), null, null, null));
+        assertEquals(List.of(listener), service.describeListeners(REGION, arn, List.of()));
+        assertEquals(Map.of("team", "web"), service.describeTags(List.of(arn)).get(arn));
+
+        service.modifyLoadBalancerAttributes(REGION, arn, Map.of("deletion_protection.enabled", "false"));
+        deletion.run();
+
+        assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
+    }
+
+    // Catches: a value that isn't read as on and leaves a load balancer unprotected without saying so.
+    @Test
+    void deletionProtectionTakesTrueOrFalseOnly() {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "protected", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+
+        AwsException refusal = assertThrows(AwsException.class, () -> service.modifyLoadBalancerAttributes(REGION,
+                lb.getLoadBalancerArn(), Map.of("deletion_protection.enabled", "True")));
+
+        assertEquals("ValidationError", refusal.getErrorCode());
+        assertFalse(lb.getAttributes().containsKey("deletion_protection.enabled"));
     }
 
     private static EmulatorConfig albZoneConfig(EmulatorConfig.AlbZoneRule global,
@@ -320,6 +463,101 @@ class ElbV2ServiceTest {
         assertTrue(service.describeListeners(REGION, null, List.of()).isEmpty());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"active", "provisioning", "failed", "active_impaired"})
+    void provisionedCapacityReadDoesNotConfuseLoadBalancerStateWithAReservation(String state) {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "capacity", null, "application", null,
+                ALB_SUBNETS, List.of(), Map.of());
+        lb.setState(state);
+        assertEquals(new ElbV2Service.ProvisionedCapacity(0, "disabled", 4),
+                service.describeProvisionedCapacity(REGION, lb.getLoadBalancerArn()));
+        assertEquals(state, lb.getState());
+        assertEquals(1, service.describeLoadBalancers(REGION, null, null, null, null).size());
+        assertEquals(new ElbV2Service.CapacityReservation(null, null, null),
+                service.describeCapacityReservation(REGION, lb.getLoadBalancerArn()));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "not-an-arn",
+            "arn:aws:s3:us-west-2:000000000000:loadbalancer/app/test/0123456789abcdef",
+            "arn:aws-cn:elasticloadbalancing:us-west-2:000000000000:loadbalancer/app/test/0123456789abcdef",
+            "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/test/0123456789abcdef",
+            "arn:aws:elasticloadbalancing:us-west-2:not-account:loadbalancer/app/test/0123456789abcdef",
+            "arn:aws:elasticloadbalancing:us-west-2:000000000000:loadbalancer/net/test/0123456789abcdef"})
+    void provisionedCapacityReadRejectsInvalidArnsWithoutAllocatingAnything(String arn) {
+        AwsException error = assertThrows(AwsException.class, () -> service.describeProvisionedCapacity(REGION, arn));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
+        verifyNoInteractions(dataPlane, healthChecker);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"network", "gateway"})
+    void provisionedCapacityReadRejectsExistingNonApplicationLoadBalancers(String type) {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "capacity", null, type, null,
+                ALB_SUBNETS, List.of(), Map.of());
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.describeProvisionedCapacity(REGION, lb.getLoadBalancerArn()));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("active", lb.getState());
+    }
+
+    @Test
+    void provisionedCapacityReadHidesDeletedAndForeignLoadBalancers() {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "capacity", null, "application", null,
+                ALB_SUBNETS, List.of(), Map.of());
+        String arn = lb.getLoadBalancerArn();
+        service.regionResolver = new RegionResolver(REGION, "111111111111");
+        assertEquals("LoadBalancerNotFound", assertThrows(AwsException.class,
+                () -> service.describeProvisionedCapacity(REGION, arn)).getErrorCode());
+        service.regionResolver = new RegionResolver(REGION, "000000000000");
+        service.deleteLoadBalancer(REGION, arn);
+        assertEquals("LoadBalancerNotFound", assertThrows(AwsException.class,
+                () -> service.describeProvisionedCapacity(REGION, arn)).getErrorCode());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "cn-north-1, aws-cn, local-test-1, aws",
+            "us-gov-west-1, aws-us-gov, local-test-1, aws",
+            "cn-north-1, aws-cn, us-east-1, aws",
+            "us-east-1, aws, cn-north-1, aws-cn",
+            "us-east-1, aws, us-gov-west-1, aws-us-gov"})
+    void provisionedCapacityReadsTheCreatedAndPersistedResourcePartition(
+            String deploymentRegion, String deploymentPartition, String requestRegion, String resourcePartition,
+            @TempDir Path directory) {
+        RegionResolver resolver = new RegionResolver(deploymentRegion, "000000000000", deploymentPartition);
+        StorageFactory storage = new PersistentStorageFactory(directory);
+        ElbV2Service first = serviceWithStorage(storage, dataPlane, healthChecker, ec2Service);
+        first.regionResolver = resolver;
+        lenient().when(ec2Service.requireSubnet(requestRegion, "subnet-a"))
+                .thenReturn(subnet("subnet-a", requestRegion + "a"));
+        lenient().when(ec2Service.requireSubnet(requestRegion, "subnet-b"))
+                .thenReturn(subnet("subnet-b", requestRegion + "b"));
+        when(ec2Service.describeSubnetsForNewResources(eq(requestRegion), eq(ALB_SUBNETS)))
+                .thenReturn(List.of(subnet("subnet-a", requestRegion + "a"),
+                        subnet("subnet-b", requestRegion + "b")));
+        LoadBalancer created = first.createLoadBalancer(requestRegion, "capacity", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of(), Map.of("owner", "capacity-test"));
+        String arn = created.getLoadBalancerArn();
+        assertTrue(arn.startsWith("arn:" + resourcePartition + ":elasticloadbalancing:" + requestRegion + ":"));
+        assertEquals(new ElbV2Service.ProvisionedCapacity(0, "disabled", 4),
+                first.describeProvisionedCapacity(requestRegion, arn));
+
+        ElbV2Service reloaded = serviceWithStorage(storage, dataPlane, healthChecker, ec2Service);
+        reloaded.regionResolver = resolver;
+        assertEquals(arn, reloaded.describeLoadBalancers(
+                requestRegion, List.of(arn), null, null, null).getFirst().getLoadBalancerArn());
+        assertEquals(new ElbV2Service.ProvisionedCapacity(0, "disabled", 4),
+                reloaded.describeProvisionedCapacity(requestRegion, arn));
+        reloaded.deleteLoadBalancer(requestRegion, arn);
+        assertEquals("LoadBalancerNotFound", assertThrows(AwsException.class,
+                () -> reloaded.describeProvisionedCapacity(requestRegion, arn)).getErrorCode());
+    }
+
     /**
      * Every type takes Subnets or SubnetMappings, so a balancer with neither is refused before a
      * subnet is looked up or anything is stored. The messages are the ones AWS gives an Application
@@ -341,7 +579,7 @@ class ElbV2ServiceTest {
             assertEquals(400, refusal.getHttpStatus());
         }
         assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /**
@@ -353,7 +591,7 @@ class ElbV2ServiceTest {
     @CsvSource(nullValues = "NONE", value = {"NONE", "application"})
     void anApplicationLoadBalancerOnOneSubnetIsRefusedBeforeTheSubnetIsLookedUp(String type) {
         // Stubbed so that a lookup before the count would reach the zone check, not a SubnetNotFound from the mock.
-        lenient().when(ec2Service.describeSubnets(REGION, List.of("subnet-a"), Map.of()))
+        lenient().when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-a")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancer(REGION,
                 "one-subnet", null, type, null, List.of("subnet-a"), List.of(), Map.of()));
@@ -362,7 +600,7 @@ class ElbV2ServiceTest {
                 refusal.getMessage());
         assertEquals(400, refusal.getHttpStatus());
         assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /**
@@ -379,14 +617,14 @@ class ElbV2ServiceTest {
                 + "Member must satisfy enum value set: [application, network, gateway]", refusal.getMessage());
         assertEquals(400, refusal.getHttpStatus());
         assertTrue(service.describeLoadBalancers(REGION, null, null, null, null).isEmpty());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /** A Network or Gateway Load Balancer can be in a single Availability Zone. */
     @ParameterizedTest
     @ValueSource(strings = {"network", "gateway"})
     void aNetworkOrGatewayLoadBalancerCanBeOnOneSubnet(String type) {
-        when(ec2Service.describeSubnets(REGION, List.of("subnet-a"), Map.of()))
+        when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-a")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         LoadBalancer created = service.createLoadBalancer(REGION, "one-subnet", null, type, null,
                 List.of("subnet-a"), List.of(), Map.of());
@@ -445,7 +683,29 @@ class ElbV2ServiceTest {
                 null).getFirst();
         assertEquals(ALB_SUBNETS, kept.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
         assertEquals("vpc-a", kept.getVpcId());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
+    }
+
+    /** Both refusals as AWS answers them; the load balancer keeps the groups it has. */
+    @Test
+    void setSecurityGroupsRefusesNoGroupAndANetworkLoadBalancerCreatedWithoutOne() {
+        LoadBalancer application = service.createLoadBalancer(REGION, "grouped", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of());
+        LoadBalancer network = service.createLoadBalancer(REGION, "ungrouped", "internal", "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+
+        AwsException empty = assertThrows(AwsException.class,
+                () -> service.setSecurityGroups(REGION, application.getLoadBalancerArn(), List.of()));
+        AwsException added = assertThrows(AwsException.class,
+                () -> service.setSecurityGroups(REGION, network.getLoadBalancerArn(), List.of("sg-a")));
+
+        assertEquals("ValidationError", empty.getErrorCode());
+        assertEquals("A security group must be specified", empty.getMessage());
+        assertEquals(List.of("sg-a"), application.getSecurityGroups());
+        assertEquals("InvalidConfigurationRequest", added.getErrorCode());
+        assertEquals("You cannot set security groups on a Network Load Balancer which was created without any security"
+                + " groups.", added.getMessage());
+        assertEquals(List.of(), network.getSecurityGroups());
     }
 
     /**
@@ -465,6 +725,29 @@ class ElbV2ServiceTest {
         assertTrue(xml.contains("<Code>LoadBalancerNotFound</Code>"), xml);
     }
 
+    /** The response tells what the request did, whatever happens to the load balancer before it is written. */
+    @Test
+    void setSubnetsAnswersForABalancerDeletedOnceItIsChanged() {
+        LoadBalancer lb = service.createLoadBalancer(REGION, "set-then-deleted", "internal", "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        doAnswer(invocation -> {
+            invocation.<Runnable>getArgument(1).run();
+            service.deleteLoadBalancer(REGION, lb.getLoadBalancerArn());
+            return null;
+        }).when(ec2Service).runWithSubnetReferencesHeld(anyString(), any());
+        MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("LoadBalancerArn", lb.getLoadBalancerArn());
+        params.add("Subnets.member.1", ALB_SUBNETS.getFirst());
+        params.add("Subnets.member.2", ALB_SUBNETS.getLast());
+
+        Response response = new ElbV2QueryHandler(service).handle("SetSubnets", params, REGION);
+
+        String xml = (String) response.getEntity();
+        assertEquals(200, response.getStatus(), xml);
+        ALB_SUBNETS.forEach(subnet -> assertTrue(xml.contains("<SubnetId>" + subnet + "</SubnetId>"), xml));
+        assertNull(service.getLoadBalancer(REGION, lb.getLoadBalancerArn()));
+    }
+
     /**
      * A taken name is reported before missing subnets: a CloudFormation stack update finds the
      * balancer it keeps through DuplicateLoadBalancerName, whatever subnets its template names.
@@ -479,6 +762,22 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void repeatedCreateReturnsThePersistedLoadBalancer(@TempDir Path directory) {
+        ElbV2Service first = serviceWithStorage(new PersistentStorageFactory(directory), dataPlane, healthChecker);
+        LoadBalancer original = first.createLoadBalancerRequest(REGION, "persisted-retry", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of("sg-a"), Map.of("owner", "retry"));
+        ElbV2Service restored = serviceWithStorage(new PersistentStorageFactory(directory), dataPlane, healthChecker);
+
+        LoadBalancer repeated = assertDoesNotThrow(() -> restored.createLoadBalancerRequest(REGION, "persisted-retry",
+                "internal", "application", "ipv4", ALB_SUBNETS, List.of("sg-a"), Map.of("owner", "retry")));
+
+        assertEquals(original.getLoadBalancerArn(), repeated.getLoadBalancerArn());
+        assertEquals(original.getDnsName(), repeated.getDnsName());
+        assertEquals(original.getCreatedTime(), repeated.getCreatedTime());
+        assertEquals(1, restored.describeLoadBalancers(REGION, null, List.of("persisted-retry"), null, null).size());
+    }
+
+    @Test
     void aRequestRepeatingTheSameSettingsGetsTheExistingLoadBalancer() {
         LoadBalancer first = service.createLoadBalancerRequest(REGION, "replayed", "internal", "application",
                 "ipv4", ALB_SUBNETS, List.of("sg-1"), Map.of("env", "dev"));
@@ -489,14 +788,14 @@ class ElbV2ServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"scheme", "type", "ipAddressType", "subnets", "securityGroups", "tags"})
+    @ValueSource(strings = {"scheme", "ipAddressType", "subnets", "securityGroups", "tags"})
     void aRequestChangingASettingOfAnExistingNameIsRefused(String changed) {
         service.createLoadBalancerRequest(REGION, "replayed", "internal", "application", "ipv4", ALB_SUBNETS,
                 List.of("sg-1"), Map.of("env", "dev"));
         AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
                 "replayed",
                 "scheme".equals(changed) ? "internet-facing" : "internal",
-                "type".equals(changed) ? "network" : "application",
+                "application",
                 "ipAddressType".equals(changed) ? "dualstack" : "ipv4",
                 "subnets".equals(changed) ? List.of("subnet-a") : ALB_SUBNETS,
                 "securityGroups".equals(changed) ? List.of("sg-2") : List.of("sg-1"),
@@ -524,6 +823,144 @@ class ElbV2ServiceTest {
         AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancer(REGION,
                 "taken", "internal", "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
         assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+    }
+
+    @Test
+    void theIpv6PrefixSettingIsStoredOnCreateForADualstackLoadBalancerOnly() {
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "prefixed", null, "network", "ipv4", ALB_SUBNETS, List.of(), Map.of(), "on"));
+        assertEquals("InvalidConfigurationRequest", refusal.getErrorCode());
+        assertEquals(400, refusal.getHttpStatus());
+        LoadBalancer created = service.createLoadBalancerRequest(REGION, "prefixed", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of(), "on");
+        assertEquals("on", created.getEnablePrefixForIpv6SourceNat());
+        assertEquals("on", service.enablePrefixForIpv6SourceNat(REGION, created.getLoadBalancerArn()));
+        LoadBalancer unset = service.createLoadBalancerRequest(REGION, "unset", null, "network", null,
+                ALB_SUBNETS, List.of(), Map.of());
+        assertNull(unset.getEnablePrefixForIpv6SourceNat());
+    }
+
+    @Test
+    void aValueOutsideOnAndOffIsAValidationError() {
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "prefixed", null, "network", "dualstack", ALB_SUBNETS, List.of(), Map.of(), "maybe"));
+        assertEquals("ValidationError", refusal.getErrorCode());
+        LoadBalancer created = service.createLoadBalancerRequest(REGION, "prefixed", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of());
+        assertThrows(AwsException.class, () -> service.setEnablePrefixForIpv6SourceNat(REGION,
+                created.getLoadBalancerArn(), "maybe"));
+        assertNull(created.getEnablePrefixForIpv6SourceNat());
+    }
+
+    @Test
+    void theIpv6PrefixSettingCanBeSetAndRestoredAndOnNeedsDualstack() {
+        LoadBalancer plain = service.createLoadBalancerRequest(REGION, "plain", null, "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.setEnablePrefixForIpv6SourceNat(REGION,
+                plain.getLoadBalancerArn(), "on"));
+        assertEquals("InvalidConfigurationRequest", refusal.getErrorCode());
+        assertNull(plain.getEnablePrefixForIpv6SourceNat());
+        service.setEnablePrefixForIpv6SourceNat(REGION, plain.getLoadBalancerArn(), "off");
+        assertEquals("off", plain.getEnablePrefixForIpv6SourceNat());
+
+        LoadBalancer dual = service.createLoadBalancerRequest(REGION, "dual", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of());
+        service.setEnablePrefixForIpv6SourceNat(REGION, dual.getLoadBalancerArn(), "on");
+        assertEquals("on", dual.getEnablePrefixForIpv6SourceNat());
+        service.restoreEnablePrefixForIpv6SourceNat(REGION, dual.getLoadBalancerArn(), null);
+        assertNull(dual.getEnablePrefixForIpv6SourceNat());
+    }
+
+    @Test
+    void setIpAddressTypeChecksTheIpv6PrefixSettingBeforeChangingEither() {
+        LoadBalancer created = service.createLoadBalancerRequest(REGION, "typed", null, "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.setIpAddressType(REGION,
+                created.getLoadBalancerArn(), "ipv4", "on"));
+        assertEquals("InvalidConfigurationRequest", refusal.getErrorCode());
+        assertEquals("ipv4", created.getIpAddressType());
+        assertNull(created.getEnablePrefixForIpv6SourceNat());
+        service.setIpAddressType(REGION, created.getLoadBalancerArn(), "dualstack", "on");
+        assertEquals("dualstack", created.getIpAddressType());
+        assertEquals("on", created.getEnablePrefixForIpv6SourceNat());
+        service.setIpAddressType(REGION, created.getLoadBalancerArn(), "dualstack");
+        assertEquals("on", created.getEnablePrefixForIpv6SourceNat());
+    }
+
+    /** An earlier version made such load balancers: one keeps its subnets, but gets no other one without a block. */
+    @Test
+    void aDualstackLoadBalancerOnSubnetsWithoutAnIpv6BlockKeepsThem() {
+        LoadBalancer legacy = service.createLoadBalancerRequest(REGION, "legacy", null, "network", "dualstack",
+                List.of("subnet-a", "subnet-b"), List.of(), Map.of());
+        String arn = legacy.getLoadBalancerArn();
+        when(ec2Service.describeSubnetsForNewResources(eq(REGION), anyList())).thenAnswer(invocation ->
+                invocation.<List<String>>getArgument(1).stream().map(id -> {
+                    Subnet ipv4Only = subnet(id, REGION + id.charAt(id.length() - 1));
+                    ipv4Only.getIpv6CidrBlockAssociationSet().clear();
+                    return ipv4Only;
+                }).toList());
+
+        service.setIpAddressType(REGION, arn, "dualstack", "on");
+        service.setSubnets(REGION, arn, List.of("subnet-a"));
+        assertEquals("on", legacy.getEnablePrefixForIpv6SourceNat());
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> service.setSubnets(REGION, arn, List.of("subnet-a", "subnet-c")));
+        assertEquals("ValidationError", refusal.getErrorCode());
+        assertEquals(List.of("subnet-a"),
+                legacy.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
+
+        service.setIpAddressType(REGION, arn, "ipv4", "off");
+        assertThrows(AwsException.class, () -> service.setIpAddressType(REGION, arn, "dualstack"));
+        assertEquals("ipv4", legacy.getIpAddressType());
+        service.restoreIpAddressType(REGION, arn, "dualstack");
+        assertEquals("dualstack", legacy.getIpAddressType());
+        service.restoreSubnetSnapshot(REGION, arn, List.of("subnet-a", "subnet-c"), Map.of());
+        assertEquals(2, legacy.getAvailabilityZones().size());
+    }
+
+    @Test
+    void aRetryMustRepeatTheIpv6PrefixSettingToGetTheExistingLoadBalancer() {
+        LoadBalancer first = service.createLoadBalancerRequest(REGION, "replayed", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of(), "on");
+        LoadBalancer again = service.createLoadBalancerRequest(REGION, "replayed", null, "network", "dualstack",
+                ALB_SUBNETS, List.of(), Map.of(), "on");
+        assertEquals(first.getLoadBalancerArn(), again.getLoadBalancerArn());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "replayed", null, "network", "dualstack", ALB_SUBNETS, List.of(), Map.of()));
+        assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+    }
+
+    @Test
+    void aTargetGroupStoresTheTargetControlPortItWasCreatedWith() {
+        TargetGroup with = service.createTargetGroup(REGION, "with-control", "HTTP", "HTTP1", 80, "vpc-a",
+                "instance", null, null, null, null, null, null, null, null, null, null, null, Map.of(), 8081);
+        assertEquals(8081, with.getTargetControlPort());
+        assertEquals(8081, service.targetControlPort(REGION, with.getTargetGroupArn()));
+        TargetGroup without = service.createTargetGroup(REGION, "without-control", "HTTP", "HTTP1", 80, "vpc-a",
+                "instance", null, null, null, null, null, null, null, null, null, null, Map.of());
+        assertNull(without.getTargetControlPort());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 65536})
+    void aTargetControlPortOutsideTheRangeIsRefusedBeforeTheTargetGroupExists(int port) {
+        AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(REGION,
+                "bad-control", "HTTP", "HTTP1", 80, "vpc-a", "instance", null, null, null, null, null, null, null,
+                null, null, null, null, Map.of(), port));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(service.describeTargetGroups(REGION, null, List.of(), List.of()).isEmpty());
+    }
+
+    @Test
+    void theTargetControlPortCanBeSetRefusedAndRestored() {
+        String arn = createTargetGroup("settable-control");
+        assertNull(service.targetControlPort(REGION, arn));
+        service.setTargetControlPort(REGION, arn, 9000);
+        assertEquals(9000, service.targetControlPort(REGION, arn));
+        assertThrows(AwsException.class, () -> service.setTargetControlPort(REGION, arn, 0));
+        assertEquals(9000, service.targetControlPort(REGION, arn));
+        service.restoreTargetControlPort(REGION, arn, null);
+        assertNull(service.targetControlPort(REGION, arn));
     }
 
     @ParameterizedTest
@@ -570,6 +1007,26 @@ class ElbV2ServiceTest {
         assertNull(listener.getSslPolicy());
         assertTrue(listener.servedCertificates().isEmpty());
         verifyNoInteractions(dataPlane);
+    }
+
+    @Test
+    void aListenersCreateMoveAndRestoreEndOnceItsPortIsOpen() {
+        String lb = service.createLoadBalancer(REGION, "listener-open", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of()).getLoadBalancerArn();
+        InOrder order = inOrder(dataPlane);
+
+        Listener listener = service.createListener(REGION, lb, "HTTP", 8080, null,
+                List.of(), List.of(), List.of(), Map.of());
+        order.verify(dataPlane).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
+        order.verify(dataPlane).awaitPort(8080);
+
+        service.modifyListener(REGION, listener.getListenerArn(), null, 9090, null, null, null, null);
+        order.verify(dataPlane).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
+        order.verify(dataPlane).awaitPort(9090);
+
+        service.restorePersistedRuntime();
+        order.verify(dataPlane).publishListener(any(Listener.class), eq(REGION), any(), any(), any(), any());
+        order.verify(dataPlane).awaitPort(9090);
     }
 
     @ParameterizedTest
@@ -1084,6 +1541,45 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void aRestoredGatewayListenerGetsItsEarlierActionsBack() {
+        String lbArn = service.createLoadBalancer(REGION, "gateway-restore", "internal", "gateway", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of()).getLoadBalancerArn();
+        String oldTarget = createTargetGroup("gateway-restore-old");
+        String listenerArn = service.createListener(REGION, lbArn, null, null, null,
+                List.of(), List.of(forwardAction(oldTarget)), List.of(), Map.of()).getListenerArn();
+        Listener prior = copy(listenerArn);
+        service.modifyListener(REGION, listenerArn, null, null, null, null,
+                List.of(forwardAction(createTargetGroup("gateway-restore-new"))), null);
+
+        service.restoreListenerSettings(REGION, listenerArn, prior);
+
+        assertEquals(JSON.valueToTree(prior), JSON.valueToTree(copy(listenerArn)));
+        assertEquals(oldTarget, service.describeRules(REGION, listenerArn, null).getFirst()
+                .getActions().getFirst().getTargetGroupArn());
+    }
+
+    /** ModifyListener has no way to take these off a listener whose protocol stays. */
+    @Test
+    void aRestoredListenerLosesTheSecuritySettingsAndAlpnPolicyItDidNotHave() {
+        String lbArn = service.createLoadBalancer(REGION, "restore-security", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of()).getLoadBalancerArn();
+        String listenerArn = service.createListener(REGION, lbArn, "HTTP", 80, null, List.of(),
+                List.of(), List.of(), Map.of()).getListenerArn();
+        Listener prior = copy(listenerArn);
+        service.modifyListener(REGION, listenerArn, "HTTP", 8080, "ELBSecurityPolicy-2016-08",
+                List.of(HELD_CERTIFICATE), List.of(), List.of("HTTP1Only"));
+
+        service.restoreListenerSettings(REGION, listenerArn, prior);
+
+        assertEquals(JSON.valueToTree(prior), JSON.valueToTree(copy(listenerArn)));
+    }
+
+    private Listener copy(String listenerArn) {
+        return JSON.convertValue(service.describeListeners(REGION, null, List.of(listenerArn)).getFirst(),
+                Listener.class);
+    }
+
+    @Test
     void modifyListenerPortRestartsListener() {
         String lbArn = service.createLoadBalancer(
                 REGION, "sample-lb", "internal", "application", "ipv4",
@@ -1217,6 +1713,34 @@ class ElbV2ServiceTest {
                 ALB_SUBNETS, List.of("sg-a"), Map.of()).getDnsName();
 
         assertTrue(dnsName.endsWith(".elb.floci"));
+    }
+
+    @Test
+    void theAwsFormUsesTheRegionAndTheSuffixOfItsPartition() {
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
+        EmulatorConfig.ElbV2ServiceConfig elbv2 = mock(EmulatorConfig.ElbV2ServiceConfig.class);
+        when(config.services()).thenReturn(services);
+        when(services.elbv2()).thenReturn(elbv2);
+        when(elbv2.dnsNameStrategy()).thenReturn(EmulatorConfig.ElbV2ServiceConfig.DnsNameStrategy.AWS);
+        service.config = config;
+        String china = "cn-north-1";
+        Subnet subnetA = subnet("subnet-a", china + "a");
+        Subnet subnetB = subnet("subnet-b", china + "b");
+        lenient().when(ec2Service.requireSubnet(china, "subnet-a")).thenReturn(subnetA);
+        lenient().when(ec2Service.requireSubnet(china, "subnet-b")).thenReturn(subnetB);
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(china), anyList()))
+                .thenAnswer(invocation -> invocation.<List<String>>getArgument(1).size() == 2
+                        ? List.of(subnetA, subnetB) : List.of(subnetA));
+
+        String alb = service.createLoadBalancer(china, "web", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of()).getDnsName();
+        LoadBalancer nlb = service.createLoadBalancer(china, "tcp", "internet-facing", "network", "ipv4",
+                List.of("subnet-a"), List.of(), Map.of());
+
+        assertTrue(alb.matches("internal-web-\\d{10}\\.cn-north-1\\.elb\\.amazonaws\\.com\\.cn"), alb);
+        String id = nlb.getLoadBalancerArn().substring(nlb.getLoadBalancerArn().lastIndexOf('/') + 1);
+        assertEquals("tcp-" + id + ".elb.cn-north-1.amazonaws.com.cn", nlb.getDnsName());
     }
 
     @Test
@@ -1478,6 +2002,39 @@ class ElbV2ServiceTest {
         assertEquals(List.of(address), service.describeTargetGroups(REGION, null,
                 List.of(group.getTargetGroupArn()), null).getFirst().getTargets().stream()
                 .map(TargetDescription::getId).toList());
+    }
+
+    /** The hosts of an ECS service come up together. A target that got lost, or a hole in the list, failed every later call. */
+    @Test
+    void targetsThatRegisterAtTheSameTimeAreAllKept() throws Exception {
+        String tgArn = createTargetGroup("busy-tg");
+        when(healthChecker.getHealth(eq(tgArn), any(), anyInt()))
+                .thenReturn(new ElbV2HealthChecker.TargetHealthStatus("healthy", null, null));
+        int callers = 8;
+        int each = 50;
+        CountDownLatch begin = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newFixedThreadPool(callers)) {
+            List<Future<?>> calls = new ArrayList<>();
+            for (int caller = 0; caller < callers; caller++) {
+                int first = 1 + caller * each;
+                calls.add(pool.submit(() -> {
+                    begin.await();
+                    for (int port = first; port < first + each; port++) {
+                        service.registerTargets(REGION, tgArn, List.of(target("i-shared", port), target("i-all", 9999)));
+                        service.describeTargetHealth(REGION, tgArn, null);
+                    }
+                    return null;
+                }));
+            }
+            begin.countDown();
+            for (Future<?> call : calls) {
+                call.get(60, TimeUnit.SECONDS);
+            }
+        }
+        List<TargetDescription> registered = service.describeTargetGroups(REGION, null, List.of(tgArn), null)
+                .getFirst().getTargets();
+        assertEquals(callers * each + 1, registered.size());
+        assertEquals(1, registered.stream().filter(t -> "i-all".equals(t.getId())).count());
     }
 
     @ParameterizedTest
@@ -2023,6 +2580,68 @@ class ElbV2ServiceTest {
         return service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
     }
 
+    @ParameterizedTest
+    @CsvSource({"HTTP,ip,HTTP", "HTTPS,ip,HTTP", "TCP,ip,TCP", "TLS,ip,TCP", "UDP,ip,TCP",
+            "TCP_UDP,ip,TCP", "GENEVE,ip,TCP", "TCP,alb,HTTP"})
+    void healthCheckProtocolDefaultsFollowTheTargetProtocol(String protocol, String targetType, String expected) {
+        TargetGroup group = service.createTargetGroup(REGION, "default-check", protocol, null,
+                "GENEVE".equals(protocol) ? 6081 : 8080, "vpc-a", targetType, null, null, null, null,
+                null, null, null, null, null, null, Map.of());
+        assertEquals(expected, group.getHealthCheckProtocol());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"HTTP,ip,TCP", "HTTPS,ip,TCP", "TCP,ip,TLS", "TCP,ip,UDP", "TCP,alb,TCP"})
+    void invalidHealthCheckProtocolIsRejectedBeforePublication(String protocol, String targetType, String check) {
+        AwsException error = assertThrows(AwsException.class, () -> service.createTargetGroup(REGION,
+                "invalid-check", protocol, null, 8080, "vpc-a", targetType, check, null, null,
+                null, null, null, null, null, null, null, Map.of()));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(service.describeTargetGroups(REGION, null, List.of(), List.of()).isEmpty());
+        verifyNoInteractions(healthChecker, dataPlane);
+    }
+
+    @Test
+    void rejectedHealthProtocolChangeDoesNotChangeThePort() {
+        String arn = createTargetGroup("modify-check");
+        TargetGroup group = service.getTargetGroup(REGION, arn);
+        String originalPort = group.getHealthCheckPort();
+        clearInvocations(healthChecker, dataPlane);
+        assertThrows(AwsException.class, () -> service.modifyTargetGroup(REGION, arn,
+                "TCP", "8081", null, null, null, null, null, null, null));
+        assertEquals("HTTP", group.getHealthCheckProtocol());
+        assertEquals(originalPort, group.getHealthCheckPort());
+        verifyNoInteractions(healthChecker, dataPlane);
+    }
+
+    @ParameterizedTest
+    @CsvSource({",", "/,", ",200"})
+    void switchingTcpHealthToHttpRequiresExplicitPathAndMatcher(String path, String matcher) {
+        TargetGroup group = createTcpHealthGroup();
+        String originalPort = group.getHealthCheckPort();
+        AwsException error = assertThrows(AwsException.class, () -> service.modifyTargetGroup(REGION,
+                group.getTargetGroupArn(), "HTTPS", "8081", null, path, null, null, null, null, matcher));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("TCP", group.getHealthCheckProtocol());
+        assertEquals(originalPort, group.getHealthCheckPort());
+    }
+
+    @Test
+    void switchingTcpHealthToHttpAcceptsExplicitPathAndMatcher() {
+        TargetGroup group = createTcpHealthGroup();
+        service.modifyTargetGroup(REGION, group.getTargetGroupArn(), "HTTPS", "8081", null,
+                "/ready", null, null, null, null, "200");
+        assertEquals("HTTPS", group.getHealthCheckProtocol());
+        assertEquals("8081", group.getHealthCheckPort());
+        assertEquals("/ready", group.getHealthCheckPath());
+        assertEquals("200", group.getMatcher());
+    }
+
+    private TargetGroup createTcpHealthGroup() {
+        return service.createTargetGroup(REGION, "tcp-health", "TCP", null, 8080, "vpc-a", "ip",
+                "TCP", null, null, null, null, null, null, null, null, null, Map.of());
+    }
+
     private String createTargetGroup(String name) {
         return service.createTargetGroup(
                 REGION, name, "HTTP", "HTTP1", 9999, "vpc-a", "instance",
@@ -2108,6 +2727,58 @@ class ElbV2ServiceTest {
         return new SharedStorageFactory();
     }
 
+    /**
+     * Floci sends NLB health checks and connections from its own address, so the firewall admits that
+     * address wherever a target admits an NLB's group. An ALB sends from its own VPC interfaces and
+     * reports nothing. The firewall reads these off the request thread, so it must see every account.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void networkLoadBalancerSecurityGroupsInEveryAccountAreEmulatorOriginsAndAlbsAreNot() {
+        SharedStorageFactory storageFactory = new SharedStorageFactory();
+        ElbV2Service service = serviceWithStorage(storageFactory, mock(ElbV2DataPlane.class),
+                mock(ElbV2HealthChecker.class));
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        Instance<SecurityGroupFirewallManager> firewalls = mock(Instance.class);
+        when(firewalls.isResolvable()).thenReturn(true);
+        when(firewalls.get()).thenReturn(firewall);
+        service.securityGroupFirewall = firewalls;
+
+        // An ALB reaches its targets from its own VPC interfaces, so it grants Floci's address nothing.
+        String alb = service.createLoadBalancer(REGION, "alb", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-alb"), Map.of()).getLoadBalancerArn();
+        String nlb = service.createLoadBalancer(REGION, "nlb", "internal", "network", "ipv4",
+                ALB_SUBNETS, List.of("sg-nlb"), Map.of()).getLoadBalancerArn();
+        service.createLoadBalancer(REGION, "no-groups", "internal", "network", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of());
+        LoadBalancer foreign = new LoadBalancer();
+        foreign.setLoadBalancerArn("arn:aws:elasticloadbalancing:" + REGION
+                + ":222222222222:loadbalancer/net/other/0123456789abcdef");
+        foreign.setRegion(REGION);
+        foreign.setVpcId("vpc-b");
+        foreign.setType("network");
+        foreign.setSecurityGroups(new ArrayList<>(List.of("sg-foreign")));
+        AccountAwareStorageBackend<Map<String, LoadBalancer>> store = storageFactory.create("elbv2",
+                "elbv2-load-balancers.json", new TypeReference<Map<String, Map<String, LoadBalancer>>>() {});
+        store.putForAccount("222222222222", REGION,
+                new ConcurrentHashMap<>(Map.of(foreign.getLoadBalancerArn(), foreign)));
+
+        assertEquals(Set.of(
+                        new SecurityGroupNftCompiler.EmulatorOrigin("000000000000", REGION, "vpc-a", Set.of("sg-nlb")),
+                        new SecurityGroupNftCompiler.EmulatorOrigin("222222222222", REGION, "vpc-b", Set.of("sg-foreign"))),
+                Set.copyOf(service.emulatorOrigins()));
+
+        service.setSecurityGroups(REGION, nlb, List.of("sg-nlb", "sg-extra"));
+        assertTrue(service.emulatorOrigins().contains(new SecurityGroupNftCompiler.EmulatorOrigin(
+                "000000000000", REGION, "vpc-a", Set.of("sg-nlb", "sg-extra"))));
+        service.setSecurityGroups(REGION, alb, List.of("sg-alb", "sg-extra"));
+        service.deleteLoadBalancer(REGION, nlb);
+        service.deleteLoadBalancer(REGION, alb);
+        assertTrue(service.emulatorOrigins().stream().noneMatch(origin -> "vpc-a".equals(origin.vpcId())));
+        // NLB create (twice), SetSecurityGroups and delete re-evaluate the protected targets; ALB calls do not.
+        verify(firewall, times(4)).emulatorOriginsChanged();
+    }
+
     static ElbV2Service serviceWithStorage(StorageFactory storageFactory,
                                                    ElbV2DataPlane dataPlane,
                                                    ElbV2HealthChecker healthChecker) {
@@ -2131,7 +2802,7 @@ class ElbV2ServiceTest {
         return service;
     }
 
-    private static void stubAlbSubnets(Ec2Service ec2Service) {
+    static void stubAlbSubnets(Ec2Service ec2Service) {
         lenient().when(ec2Service.supplyWithSubnetReferencesHeld(anyString(), any()))
                 .thenAnswer(invocation -> invocation.<Supplier<?>>getArgument(1).get());
         lenient().doAnswer(invocation -> {
@@ -2142,8 +2813,20 @@ class ElbV2ServiceTest {
         Subnet subnetB = subnet("subnet-b", REGION + "b");
         lenient().when(ec2Service.requireSubnet(REGION, "subnet-a")).thenReturn(subnetA);
         lenient().when(ec2Service.requireSubnet(REGION, "subnet-b")).thenReturn(subnetB);
-        lenient().when(ec2Service.describeSubnets(eq(REGION), eq(ALB_SUBNETS), eq(Map.of())))
+        lenient().when(ec2Service.describeSubnetsForNewResources(eq(REGION), eq(ALB_SUBNETS)))
                 .thenReturn(List.of(subnetA, subnetB));
+        stubSecurityGroups(ec2Service, "vpc-a");
+    }
+
+    /** Every group asked for exists, in {@code vpcId}. */
+    static void stubSecurityGroups(Ec2Service ec2Service, String vpcId) {
+        lenient().when(ec2Service.describeSecurityGroups(anyString(), anyList(), anyList(), eq(Map.of())))
+                .thenAnswer(invocation -> invocation.<List<String>>getArgument(1).stream().map(id -> {
+                    SecurityGroup group = new SecurityGroup();
+                    group.setGroupId(id);
+                    group.setVpcId(vpcId);
+                    return group;
+                }).toList());
     }
 
     private static Subnet subnet(String subnetId, String availabilityZone) {
@@ -2151,6 +2834,8 @@ class ElbV2ServiceTest {
         subnet.setSubnetId(subnetId);
         subnet.setAvailabilityZone(availabilityZone);
         subnet.setVpcId("vpc-a");
+        subnet.getIpv6CidrBlockAssociationSet().add(
+                new VpcIpv6CidrBlockAssociation("subnet-cidr-assoc-" + subnetId, "2001:db8::/64", "us-east-1"));
         return subnet;
     }
 
@@ -2173,10 +2858,10 @@ class ElbV2ServiceTest {
         }
     }
 
-    private static final class SharedStorageFactory extends StorageFactory {
+    static final class SharedStorageFactory extends StorageFactory {
         private final Map<String, StorageBackend<String, ?>> stores = new HashMap<>();
 
-        private SharedStorageFactory() {
+        SharedStorageFactory() {
             super(null, null);
         }
 
@@ -2252,7 +2937,7 @@ class ElbV2ServiceTest {
         subnetC.setVpcId("vpc-b");
         Subnet subnetD = subnet("subnet-d", REGION + "b");
         subnetD.setVpcId("vpc-b");
-        when(ec2Service.describeSubnets(REGION, List.of("subnet-c", "subnet-d"), Map.of()))
+        when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-c", "subnet-d")))
                 .thenReturn(List.of(subnetC, subnetD));
 
         service.setSubnets(REGION, saved.getLoadBalancerArn(), List.of("subnet-c", "subnet-d"));
@@ -2274,7 +2959,7 @@ class ElbV2ServiceTest {
         LoadBalancer lb = service.createLoadBalancer(REGION, "set-one-subnet", "internal", "application", "ipv4",
                 ALB_SUBNETS, List.of(), Map.of());
         // Stubbed so that a lookup before the count would reach the zone check, not a SubnetNotFound from the mock.
-        lenient().when(ec2Service.describeSubnets(REGION, List.of("subnet-a"), Map.of()))
+        lenient().when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-a")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         clearInvocations(ec2Service);
 
@@ -2289,7 +2974,7 @@ class ElbV2ServiceTest {
                 null).getFirst();
         assertEquals(ALB_SUBNETS, kept.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList());
         assertEquals("vpc-a", kept.getVpcId());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 
     /**
@@ -2300,7 +2985,7 @@ class ElbV2ServiceTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {"network|subnet-a,subnet-b", "gateway|subnet-a"})
     void aNetworkOrGatewayLoadBalancerCanBeSetOntoOneSubnet(String type, String createdOn) {
-        when(ec2Service.describeSubnets(REGION, List.of("subnet-a"), Map.of()))
+        when(ec2Service.describeSubnetsForNewResources(REGION, List.of("subnet-a")))
                 .thenReturn(List.of(subnet("subnet-a", REGION + "a")));
         LoadBalancer lb = service.createLoadBalancer(REGION, "set-one-" + type, "internal", type, "ipv4",
                 List.of(createdOn.split(",")), List.of(), Map.of());
@@ -2341,6 +3026,6 @@ class ElbV2ServiceTest {
                 List.of("subnet-a")));
 
         assertEquals("LoadBalancerNotFound", refusal.getErrorCode());
-        verify(ec2Service, never()).describeSubnets(anyString(), anyList(), any());
+        verify(ec2Service, never()).describeSubnetsForNewResources(anyString(), anyList());
     }
 }

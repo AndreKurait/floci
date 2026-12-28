@@ -51,7 +51,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 GUIDE = "https://docs.aws.amazon.com/iot/latest/developerguide/"
 BASIC_PAGE = GUIDE + "basic-policy-variables.html"
@@ -223,6 +223,10 @@ def build(fetch) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def stale(vendored: dict, built: dict) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
@@ -255,4 +259,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

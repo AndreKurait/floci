@@ -67,7 +67,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 COPY_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/copy-package.html"
 POLICIES_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/repo-policies.html"
@@ -242,6 +242,10 @@ def build(copy_page: str, policies_page: str, reference_page: str) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[str, str, str]:
     """The copy page, the repository policies page and the permissions reference."""
     return fetch(COPY_PAGE), fetch(POLICIES_PAGE), fetch(REFERENCE_PAGE)
@@ -281,4 +285,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

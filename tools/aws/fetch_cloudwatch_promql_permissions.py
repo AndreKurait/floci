@@ -37,7 +37,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 GUIDE = "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/"
 PERMISSIONS_PAGE = GUIDE + "CloudWatch-PromQL.html"
@@ -143,6 +143,10 @@ def build(permissions_page: str, index: str, pages: dict[str, str]) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[str, str, dict[str, str]]:
     """The permissions page, the index of operations and each operation's page."""
     permissions_page, index = fetch(PERMISSIONS_PAGE), fetch(OPERATIONS_PAGE)
@@ -182,4 +186,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

@@ -5,10 +5,11 @@ import io.floci.aws.lifecycle.StartupOrder;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2StartupHook;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 class Ec2StartupServiceTest {
@@ -30,9 +31,12 @@ class Ec2StartupServiceTest {
     }
 
     @Test
-    void startupSeedsThroughTheSameEntryPointAsReset() {
+    void startupRestoresPersistedInstancesBeforeSeedingTheDefaultRegion() {
         hook.onStartup();
 
-        verify(service).seedDefaultRegionIfEnabled();
+        InOrder order = inOrder(service);
+        order.verify(service).restoreMetadataRegistrations();
+        order.verify(service).seedDefaultRegionIfEnabled();
+        order.verifyNoMoreInteractions();
     }
 }

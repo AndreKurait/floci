@@ -61,7 +61,7 @@ from pathlib import Path
 
 import fetch_dynamodb_permissions
 import fetch_dynamodb_request_keys
-import vendored_sources
+import http_fetch
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
@@ -501,7 +501,7 @@ def main(argv=None):
         if args.source:
             reference = json.loads(args.source.read_text())
         else:
-            reference = json.loads(vendored_sources.fetch_bytes(URL, timeout=30))
+            reference = json.loads(http_fetch.get(URL, timeout=30))
         keys = action_keys(reference)
         types = resource_types(reference)
         if args.verify:
@@ -534,4 +534,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

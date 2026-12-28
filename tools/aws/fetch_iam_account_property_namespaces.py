@@ -38,7 +38,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 KEYS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html"
 OPERATION_PAGE = "https://docs.aws.amazon.com/IAM/latest/APIReference/API_PutAccountProperties.html"
@@ -113,6 +113,10 @@ def build(fetch) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def stale(vendored: dict, fetch) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
     built = build(fetch)
@@ -145,4 +149,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

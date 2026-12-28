@@ -58,7 +58,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import vendored_sources
+import http_fetch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-action-resources.json"
@@ -107,8 +107,8 @@ def fetch_reference(source: Path | None) -> tuple[dict, str]:
     """AWS's IAM service reference and a provenance label for where it came from."""
     if source is not None:
         return json.loads(source.read_text(encoding="utf-8")), f"--source {source}"
-    payload = vendored_sources.fetch_bytes(REFERENCE_URL, headers={"Accept": "application/json"},
-                                           timeout=FETCH_TIMEOUT_SECONDS)
+    payload = http_fetch.get(REFERENCE_URL, headers={"Accept": "application/json"},
+                             timeout=FETCH_TIMEOUT_SECONDS).decode("utf-8")
     return json.loads(payload), REFERENCE_URL
 
 
@@ -407,4 +407,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

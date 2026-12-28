@@ -50,13 +50,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/aps-prometheus-apis.json"
 GUIDE = "https://docs.aws.amazon.com/prometheus/latest/userguide/"
 INDEX_PAGE = GUIDE + "AMP-APIReference-Prometheus-Compatible-Apis.html"
 CONTENTS_PAGE = GUIDE + "toc-contents.json"
+FETCH_TIMEOUT_SECONDS = 60
 
 API_NAME_RE = re.compile(r"^[A-Z][A-Za-z0-9]+$")
 API_LINK_RE = re.compile(r'<a href="\./(?P<page>AMP-APIReference-[A-Za-z0-9-]+\.html)">(?P<name>[^<]+)</a>')
@@ -338,6 +339,10 @@ def render(document: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=FETCH_TIMEOUT_SECONDS).decode("utf-8")
+
+
 def fetch_all(fetch) -> tuple[str, str, dict[str, str]]:
     """The table of contents, the Prometheus-compatible APIs' index page, and every page the table lists."""
     contents = fetch(CONTENTS_PAGE)
@@ -384,4 +389,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

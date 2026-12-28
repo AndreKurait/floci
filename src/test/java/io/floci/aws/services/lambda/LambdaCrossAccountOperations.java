@@ -7,6 +7,7 @@ import io.restassured.specification.RequestSpecification;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.floci.aws.services.lambda.LambdaRestFixtures.lambda;
 
@@ -30,6 +31,16 @@ final class LambdaCrossAccountOperations {
 
     /** An operation: its request on a function, and the version its action is checked on, or null for the function. */
     record Operation(String name, String method, String path, Map<String, String> query, String body) {
+
+        /** The operations whose {@code FunctionName} botocore documents as naming a version or an alias too. */
+        private static final Set<String> OF_A_VERSION = Set.of("DeleteFunction", "DeleteFunctionEventInvokeConfig",
+                "GetFunctionConfiguration", "GetFunctionEventInvokeConfig", "GetPolicy",
+                "PutFunctionEventInvokeConfig", "UpdateFunctionEventInvokeConfig");
+
+        /** Whether its request names a function and none of its versions or aliases, by any member. */
+        boolean namesTheFunctionAlone() {
+            return query.get("Qualifier") == null && !path.equals(TAGS) && !OF_A_VERSION.contains(name);
+        }
 
         boolean reads() {
             return "GET".equals(method);
@@ -85,6 +96,10 @@ final class LambdaCrossAccountOperations {
                                 "exports.handler = async () => 'changed';") + "\"}"),
                 new Operation("UpdateFunctionEventInvokeConfig", "POST", EVENT_INVOKE, Map.of(),
                         "{\"MaximumRetryAttempts\":0}"));
+    }
+
+    static List<Operation> operationsNamingTheFunctionAlone() {
+        return operations().stream().filter(Operation::namesTheFunctionAlone).toList();
     }
 
     /**

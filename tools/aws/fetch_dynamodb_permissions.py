@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Vendor what the Amazon DynamoDB developer guide says its PartiQL statements, transaction items, bulk put items,
-restores and Contributor Insights need permission for into tools/aws/sources/dynamodb-permissions.json, a source of the
-IAM tables.
+restores, Contributor Insights and index reads need permission for into tools/aws/sources/dynamodb-permissions.json, a
+source of the IAM tables.
 
 The Service Reference authorizes ExecuteStatement, BatchExecuteStatement and ExecuteTransaction by the four PartiQL
 actions and TransactWriteItems by ConditionCheckItem, DeleteItem, PutItem and UpdateItem, but not which statement or
@@ -96,6 +96,15 @@ The import and export pages give the example policy of a caller starting one, wi
 
     https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html
 
+The Service Reference lists an index and its table for Query, but not that a request naming an index is checked on the
+index alone. The policy the guide gives for such a query does, naming no table:
+
+    The following permissions policy allows queries on a secondary index (TopScoreDateTimeIndex) ...
+      "Action": ["dynamodb:Query"],
+      "Resource": ["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopScoreDateTimeIndex"]
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html
+
 The PartiQL and transactions pages also give example policies, some of them conditioned on the keys a statement or
 an item carries:
 
@@ -113,7 +122,7 @@ statement's effect, actions, resources and condition, each example policy of the
 Streams pages with the heading of its section and the sentence leading it, its statements read alike, each example
 policy of the import and export pages' sections on permissions read alike, a bucket policy's principal included, and
 each row of the running page's table of failure codes, its codes, its cause and what to do, with the names they set as
-code, as they stand.
+code, and the actions and resources of the index policy, as they stand.
 Nothing in the output is written by hand, and the generator reads it against botocore's requests.
 
 Run from anywhere in the repo:
@@ -130,7 +139,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 PARTIQL_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html"
 TRANSACTIONS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html"
@@ -142,8 +151,9 @@ REQUESTING_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developergu
 KINESIS_STREAMING_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html"
 IMPORT_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html"
 EXPORT_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html"
+CONDITIONS_PAGE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html"
 PAGES = (PARTIQL_PAGE, TRANSACTIONS_PAGE, BULK_PAGE, BACKUP_PAGE, CONTRIBUTOR_INSIGHTS_PAGE, REQUESTING_PAGE,
-         KINESIS_STREAMING_PAGE, IMPORT_PAGE, EXPORT_PAGE)
+         KINESIS_STREAMING_PAGE, IMPORT_PAGE, EXPORT_PAGE, CONDITIONS_PAGE)
 # The import and export pages' sections on the permissions a request needs, by their ids: the only sections of either
 # page that give example policies, the others giving commands and SDK calls.
 PERMISSION_SECTIONS = {IMPORT_PAGE: "DataImport.Requesting.Permissions",
@@ -154,6 +164,8 @@ OUTPUT = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
 PARTIQL_LEAD = "The following permissions are required:"
 # The transactions page's paragraph on what each kind of item needs, by the words it starts with.
 TRANSACTIONS_LEAD = "Permissions for"
+# The words the conditions page introduces its policy for an index with.
+INDEX_LEAD = "The following permissions policy allows queries on a secondary index"
 CODE_RE = re.compile(r'<code class="code">(.*?)</code>', re.S)
 # The bulk put items page's sentence opening its table of IAM actions, by the words it ends with, and that table's
 # columns.
@@ -363,6 +375,19 @@ def read_policy_notes(page: str) -> dict:
     return {"page": BACKUP_PAGE, "examples": examples}
 
 
+def read_index(page: str) -> dict:
+    """The actions and resources of the conditions page's policy that allows queries on a secondary index."""
+    found = re.search(r"<p>\s*" + re.escape(INDEX_LEAD) + r"\b.*?<pre[^>]*>(.*?)</pre>", page, re.S)
+    if found is None:
+        raise ValueError(f"{CONDITIONS_PAGE} gives no policy after '{INDEX_LEAD}': its layout changed")
+    statements = json.loads(text(found.group(1)))["Statement"]
+    if len(statements) != 1:
+        raise ValueError(f"{CONDITIONS_PAGE}'s policy for an index has {len(statements)} statements, not one: its "
+                         f"layout changed")
+    return {"page": CONDITIONS_PAGE, "lead": INDEX_LEAD, "actions": statements[0]["Action"],
+            "resources": statements[0]["Resource"]}
+
+
 def statements_of(policy: str, url: str, where: str) -> list[dict]:
     """The statements of an example policy as the page prints it: each one's effect, actions, resources and condition,
     each condition's values as a list, and the principal a resource policy's statement names."""
@@ -460,7 +485,7 @@ def read_examples(page: str, url: str) -> dict:
 
 def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page: str,
           contributor_insights_page: str, requesting_page: str, kinesis_streaming_page: str, import_page: str,
-          export_page: str) -> dict:
+          export_page: str, conditions_page: str) -> dict:
     return {
         "_source": {
             "pages": list(PAGES),
@@ -474,14 +499,16 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
                     "statement's condition, the Contributor Insights and Kinesis Data Streams pages' example "
                     "policies with the sentence leading each and their sections on creating a service-linked role, "
                     "the import and export pages' example policies in their sections on permissions, read alike "
-                    "with a bucket policy's principal, and the bulk put items running page's table of failure codes, "
-                    "copied as they stand.",
+                    "with a bucket policy's principal, the bulk put items running page's table of failure codes, "
+                    "and the actions and resources of the conditions page's policy for queries on an index, copied as "
+                    "they stand.",
         },
         "partiql": read_partiql(partiql_page),
         "transactions": read_transactions(transactions_page),
         "actionTable": read_action_table(bulk_page),
         "bulkAccess": read_bulk_access(bulk_page),
         "policyNotes": read_policy_notes(backup_page),
+        "index": read_index(conditions_page),
         "examplePolicies": [read_examples(partiql_page, PARTIQL_PAGE),
                             read_examples(transactions_page, TRANSACTIONS_PAGE)],
         "ledPolicies": [{**read_led_examples(page, url), **read_role_creation(page, url)}
@@ -493,9 +520,14 @@ def build(partiql_page: str, transactions_page: str, bulk_page: str, backup_page
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[str, ...]:
     """The PartiQL page, the transactions page, the bulk put items page, the backup page, the Contributor Insights page,
-    the bulk put items running page, the Kinesis Data Streams page, the import page and the export page."""
+    the bulk put items running page, the Kinesis Data Streams page, the import page, the export
+    page and the conditions page."""
     return tuple(fetch(page) for page in PAGES)
 
 
@@ -532,9 +564,10 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
           f"policies, {sum(len(page['examples']) for page in built['ledPolicies'])} Contributor Insights and Kinesis "
           f"Data Streams example policies, "
           f"{sum(len(page['examples']) for page in built['callerPolicies'])} import and export example policies, "
-          f"{len(built['bulkFailureCodes']['rows'])} bulk put items failure codes)")
+          f"{len(built['bulkFailureCodes']['rows'])} bulk put items failure codes, "
+          f"{len(built['index']['resources'])} index)")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

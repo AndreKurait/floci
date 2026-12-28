@@ -70,8 +70,8 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 from fetch_member_roles import sentence
-from vendored_sources import fetch_url
 
 API_REFERENCE = "https://docs.aws.amazon.com/eks/latest/APIReference/"
 USER_GUIDE = "https://docs.aws.amazon.com/eks/latest/userguide/"
@@ -258,6 +258,10 @@ def build(fetch) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple:
     """The pages, each fetched once, as a reader of them."""
     cache: dict[str, str] = {}
@@ -300,4 +304,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

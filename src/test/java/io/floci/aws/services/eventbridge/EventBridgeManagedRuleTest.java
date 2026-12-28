@@ -8,6 +8,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -18,6 +19,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceRoles;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -47,10 +49,9 @@ class EventBridgeManagedRuleTest {
         service = new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
-                dispatcher, mock(ReplayDispatcher.class),
-                new ResourceGroupsTaggingService(null, new RegionResolver(REGION, "000000000000")),
-                mock(AppSyncTargetValidator.class), null);
-        handler = new EventBridgeHandler(service, MAPPER);
+                dispatcher, mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
+                mock(AppSyncTargetValidator.class), allowServiceRoles());
+        handler = new EventBridgeHandler(service, AllowingAuthorizers.allowBusKeys(), MAPPER);
         service.putManagedRule(RULE, PRINCIPAL, "{\"source\":[\"aws.ssm\"]}", new Target(RULE, BUS_ARN, null, null),
                 REGION);
     }

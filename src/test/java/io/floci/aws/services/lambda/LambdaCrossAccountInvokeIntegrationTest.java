@@ -20,11 +20,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.services.lambda.LambdaRestFixtures.addPermission;
+import static io.floci.aws.services.lambda.LambdaRestFixtures.authorization;
+import static io.floci.aws.services.lambda.LambdaRestFixtures.iam;
 import static io.floci.aws.services.lambda.LambdaRestFixtures.lambda;
 import static io.floci.aws.services.lambda.LambdaRestFixtures.publishVersionAndAlias;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
@@ -82,6 +84,8 @@ class LambdaCrossAccountInvokeIntegrationTest {
     void stubExecutor() {
         when(executor.invoke(any(), any(), any(), anyInt(), any(), any()))
                 .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
+        when(executor.invokeStreaming(any(), any(), anyInt(), any(), any(), anyBoolean(), any()))
+                .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
     }
 
     @Test
@@ -113,19 +117,15 @@ class LambdaCrossAccountInvokeIntegrationTest {
      */
     @Test
     void aResponseStreamOfAnotherAccountsFunctionRunsThatFunction() {
-        when(executor.invokeStreaming(any(), any(), anyInt(), any(), any(), anyBoolean(), any()))
-                .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "req"));
         String name = "streamed-" + suffix();
         String functionArn = createFunction(OWNER, name);
         String ownArn = createFunction(CALLER, name);
         String caller = createUser(CALLER, "streamer-" + suffix(), INVOKE_ANYTHING);
 
-        lambda(caller).body("{}").post("/2021-11-15/functions/{name}/response-streaming-invocations", functionArn)
-                .then().statusCode(403);
+        invokeWithResponseStream(caller, functionArn).statusCode(403);
 
         addPermission(OWNER, functionArn, null, Map.of("Principal", CALLER));
-        lambda(caller).body("{}").post("/2021-11-15/functions/{name}/response-streaming-invocations", functionArn)
-                .then().statusCode(200);
+        invokeWithResponseStream(caller, functionArn).statusCode(200);
 
         verify(executor).invokeStreaming(argThat(isFunction(functionArn)), any(), anyInt(), any(), any(),
                 anyBoolean(), any());
@@ -142,6 +142,58 @@ class LambdaCrossAccountInvokeIntegrationTest {
                   {"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}""");
 
         invoke(caller, functionArn).statusCode(403);
+    }
+
+    /**
+     * The caller's policy has to allow the function it invokes, not the function of the same name in its own account,
+     * which the call does not run ("The principal's identity-based policy must allow the requested access to the
+     * resource in the trusting service",
+     * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic-cross-account.html).
+     */
+    @Test
+    void anInvokeOfAnotherAccountsFunctionIsCheckedOnThatFunctionAlone() {
+        String name = "same-name-" + suffix();
+        String foreignArn = createFunction(OWNER, name);
+        String ownArn = createFunction(CALLER, name);
+        publishVersionAndAlias(OWNER, name, "live");
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER));
+        addPermission(OWNER, foreignArn, "live", Map.of("Principal", CALLER));
+        String caller = createUser(CALLER, "one-function-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":["%s","%s:live"]}]}"""
+                .formatted(foreignArn, foreignArn));
+
+        invoke(caller, foreignArn).statusCode(200);
+        invoke(caller, OWNER + ":function:" + name).statusCode(200);
+        invoke(caller, foreignArn + ":live").statusCode(200);
+        invoke(caller, foreignArn, "live").statusCode(200);
+        invokeWithResponseStream(caller, foreignArn).statusCode(200);
+        refused(invoke(caller, name), ownArn);
+        refused(invokeWithResponseStream(caller, name), ownArn);
+
+        verify(executor, never()).invoke(argThat(isFunction(ownArn)), any(), any(), anyInt(), any(), any());
+    }
+
+    @Test
+    void anInvokeOfAnotherAccountsFunctionIsRefusedOnThatFunction() {
+        String name = "refused-" + suffix();
+        String foreignArn = createFunction(OWNER, name);
+        String ownArn = createFunction(CALLER, name);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s"}]}""";
+        String deniedItsOwn = createUser(CALLER, "own-denied-" + suffix(), policy.formatted(ownArn));
+        String deniedTheOther = createUser(CALLER, "other-denied-" + suffix(), policy.formatted(foreignArn));
+
+        refused(invoke(deniedItsOwn, foreignArn), foreignArn);
+        refused(invokeWithResponseStream(deniedItsOwn, foreignArn), foreignArn);
+
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER));
+        invoke(deniedItsOwn, foreignArn).statusCode(200);
+        deniedExplicitly(invoke(deniedItsOwn, name), ownArn);
+        deniedExplicitly(invoke(deniedTheOther, foreignArn), foreignArn);
+        deniedExplicitly(invokeWithResponseStream(deniedTheOther, foreignArn), foreignArn);
     }
 
     @Test
@@ -317,6 +369,26 @@ class LambdaCrossAccountInvokeIntegrationTest {
             lambda(account).get("/2015-03-31/functions/{name}/configuration", name)
                     .then().statusCode(200).body("Description", not(equalTo("changed")));
         }
+    }
+
+    /** A Deny on a function refuses a change of it whatever version or alias the request's name ends in. */
+    @Test
+    void aVersionInTheNameDoesNotGetPastADenyOnTheFunction() {
+        String name = "denied-" + suffix();
+        String functionArn = createFunction(CALLER, name);
+        publishVersionAndAlias(CALLER, name, "live");
+        String user = createUser(CALLER, "updater-" + suffix(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"lambda:UpdateFunctionConfiguration","Resource":"%s"}]}"""
+                .formatted(functionArn));
+
+        for (String named : List.of(name, name + ":1", functionArn + ":live", functionArn + ":$LATEST")) {
+            lambda(user).body("{\"Description\":\"changed\"}")
+                    .put("/2015-03-31/functions/{name}/configuration", named).then().statusCode(403);
+        }
+        lambda(CALLER).get("/2015-03-31/functions/{name}/configuration", name)
+                .then().statusCode(200).body("Description", not(equalTo("changed")));
     }
 
     /**
@@ -520,6 +592,8 @@ class LambdaCrossAccountInvokeIntegrationTest {
     void rotateSecretRunsAnotherAccountsFunctionThatGrantsTheCaller() {
         String foreignArn = createFunction(OWNER, "rotator-" + suffix());
         addPermission(OWNER, foreignArn, null, Map.of("Principal", CALLER));
+        addPermission(OWNER, foreignArn, null, Map.of("Principal", "secretsmanager.amazonaws.com",
+                "SourceAccount", CALLER));
         String caller = createUser(CALLER, "rotator-user-" + suffix(), ROTATE_AND_INVOKE);
         String secretName = createSecret(caller, "granted-" + suffix());
 
@@ -544,10 +618,6 @@ class LambdaCrossAccountInvokeIntegrationTest {
                 .body("__type", equalTo("AccessDeniedException"));
 
         verify(executor, never()).invoke(any(), any(), any(), anyInt(), any(), any());
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 
     private static ArgumentMatcher<LambdaFunction> isFunction(String functionArn) {
@@ -599,6 +669,13 @@ class LambdaCrossAccountInvokeIntegrationTest {
         return spec.when().post("/2015-03-31/functions/{name}/invocations", functionName).then();
     }
 
+    private static ValidatableResponse invokeWithResponseStream(String accessKeyId, String functionName) {
+        return lambda(accessKeyId).body("{}")
+        .when()
+                .post("/2021-11-15/functions/{name}/response-streaming-invocations", functionName)
+        .then();
+    }
+
     private String createSecret(String accessKeyId, String secretName) {
         secretsManager(accessKeyId, "CreateSecret",
                 "{\"Name\":\"" + secretName + "\",\"SecretString\":\"v1\"}").statusCode(200);
@@ -623,25 +700,14 @@ class LambdaCrossAccountInvokeIntegrationTest {
      * trying to update.
      */
     private static void awaitRotationFinished(String accessKeyId, String secretName) {
-        await().atMost(Duration.ofSeconds(5)).until(() -> secretsManager(accessKeyId, "DescribeSecret",
-                "{\"SecretId\":\"" + secretName + "\"}").statusCode(200).extract().path("LastRotatedDate") != null);
+        await().atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> secretsManager(accessKeyId, "DescribeSecret",
+                        "{\"SecretId\":\"" + secretName + "\"}").statusCode(200).extract().path("LastRotatedDate") != null);
     }
 
     private String createUser(String account, String userName, String policyDocument) {
-        iam(account, "CreateUser", Map.of("UserName", userName)).statusCode(200);
-        cleanup.register(() -> iam(account, "DeleteUser", Map.of("UserName", userName)).statusCode(200));
-        iam(account, "PutUserPolicy", Map.of(
-                "UserName", userName,
-                "PolicyName", "inline",
-                "PolicyDocument", policyDocument)).statusCode(200);
-        cleanup.register(() -> iam(account, "DeleteUserPolicy",
-                Map.of("UserName", userName, "PolicyName", "inline")).statusCode(200));
-        String accessKeyId = iam(account, "CreateAccessKey", Map.of("UserName", userName))
-                .statusCode(200)
-                .extract().path("CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.AccessKeyId");
-        cleanup.register(() -> iam(account, "DeleteAccessKey",
-                Map.of("UserName", userName, "AccessKeyId", accessKeyId)).statusCode(200));
-        return accessKeyId;
+        return LambdaRestFixtures.createUser(cleanup, account, userName, policyDocument);
     }
 
     private void createRole(String account, String roleName, String policyDocument) {
@@ -673,20 +739,5 @@ class LambdaCrossAccountInvokeIntegrationTest {
         .then()
                 .statusCode(200)
                 .extract().path("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId");
-    }
-
-    private static ValidatableResponse iam(String account, String action, Map<String, String> params) {
-        RequestSpecification spec = given()
-                .header("Authorization", authorization(account, "iam"))
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action)
-                .formParam("Version", "2010-05-08");
-        params.forEach(spec::formParam);
-        return spec.when().post("/").then();
-    }
-
-    private static String authorization(String accessKeyId, String service) {
-        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/20261011/" + REGION + "/" + service
-                + "/aws4_request, SignedHeaders=host, Signature=abc";
     }
 }

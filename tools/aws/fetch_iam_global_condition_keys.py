@@ -139,7 +139,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 GLOBAL_KEYS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
 VARIABLES_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html"
@@ -197,7 +197,8 @@ ENDPOINT_VALUE_SOURCES = (("endpointId", ENDPOINT_ID), ("endpointVpc", ENDPOINT_
                           ("endpointOwner", ENDPOINT_OWNER), ("endpointOwnerOrganization", ENDPOINT_OWNER_ORGANIZATION),
                           ("endpointOwnerOrganizationPath", ENDPOINT_OWNER_ORGANIZATION_PATH))
 # What a key's entry says the principal that made the request gives its value, the service principal calling on a
-# resource's behalf and that resource, the temporary credentials of the request, and the resource it acts on.
+# resource's behalf and that resource, the services that made a call on the principal's behalf, the temporary
+# credentials of the request, and the resource it acts on.
 PRINCIPAL_VALUE_SOURCES = (
     ("principalArn", "Use this key to compare the Amazon Resource Name (ARN) of the principal that made the request "
                      "with "),
@@ -669,6 +670,10 @@ def build(fetch) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def stale(vendored: dict, built: dict) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
@@ -702,4 +707,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

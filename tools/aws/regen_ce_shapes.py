@@ -22,6 +22,7 @@ OPERATIONS = (
     "CreateCostCategoryDefinition",
     "DeleteCostCategoryDefinition",
     "DescribeCostCategoryDefinition",
+    "GetCostCategories",
     "ListCostAllocationTags",
     "ListCostCategoryDefinitions",
     "ListCostCategoryResourceAssociations",

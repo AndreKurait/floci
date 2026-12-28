@@ -43,7 +43,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 PAGE = "https://docs.aws.amazon.com/aws-backup/latest/devguide/access-control.html"
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/backup/backup.json"
@@ -150,6 +150,10 @@ def build(page: str, reference: str) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[str, str]:
     """The Developer Guide's page on access control and the Service Reference's AWS Backup document."""
     return fetch(PAGE), fetch(REFERENCE)
@@ -188,4 +192,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

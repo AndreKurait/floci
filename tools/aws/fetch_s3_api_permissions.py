@@ -82,7 +82,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json"
 OPERATIONS_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_Operations_Amazon_Simple_Storage_Service.html"
@@ -474,6 +474,10 @@ def build(reference: dict, index: str, pages: dict[str, str]) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[dict, str, dict[str, str]]:
     """The Service Reference, the operations page and the page of each operation `setting_operations` keeps, which
     holds each `operations` keeps."""
@@ -514,4 +518,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

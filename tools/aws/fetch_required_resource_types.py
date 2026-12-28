@@ -36,12 +36,22 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 # The namespaces the source is granted for, each with its page of the Service Authorization Reference.
 PAGES = {
+    "bedrock": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html",
+    "bedrock-agentcore": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock-agentcore.html",
+    "budgets": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_budgets.html",
+    "codepipeline": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_codepipeline.html",
+    "controlcatalog": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_controlcatalog.html",
     "ec2": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html",
+    "glue": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_glue.html",
     "identitystore": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsidentitystore.html",
+    "quicksight": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_quicksight.html",
+    "redshift-serverless": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_redshift-serverless.html",
+    "route53resolver": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_route53resolver.html",
+    "sso": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam-identity-center.html",
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/required-resource-types.json"
@@ -116,6 +126,10 @@ def build(pages: dict[str, str]) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[dict[str, str]]:
     """Each granted namespace's page."""
     return ({namespace: fetch(url) for namespace, url in PAGES.items()},)
@@ -153,4 +167,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

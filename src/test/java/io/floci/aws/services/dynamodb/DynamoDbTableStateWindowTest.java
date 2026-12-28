@@ -20,15 +20,19 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -42,6 +46,7 @@ import static org.hamcrest.Matchers.oneOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -159,6 +164,22 @@ class DynamoDbTableStateWindowTest {
 
     private void putItem(String table) {
         call("PutItem", "{\"TableName\": \"" + table + "\", \"Item\": {\"pk\": {\"S\": \"a\"}}}");
+    }
+
+    @Test
+    void aWindowEndsWithTheApplicationsClassLoaderWhicheverThreadStartsIt() throws Exception {
+        // The JDK's delay thread, which starts every window's end, keeps the loader of the first application that
+        // used it; after Quarkus restarts the application in the same JVM that is a stale one.
+        try (URLClassLoader stale = new URLClassLoader(new URL[0], null)) {
+            CompletableFuture<ClassLoader> seen = new CompletableFuture<>();
+            Thread starter = new Thread(() -> DynamoDbService.WindowTimer.WINDOW_THREADS.execute(
+                    () -> seen.complete(Thread.currentThread().getContextClassLoader())));
+            starter.setContextClassLoader(stale);
+            starter.start();
+            starter.join(5_000);
+
+            assertSame(DynamoDbService.class.getClassLoader(), seen.get(5, TimeUnit.SECONDS));
+        }
     }
 
     @Test
@@ -923,12 +944,15 @@ class DynamoDbTableStateWindowTest {
     @Test
     void constructor_readsTheThreeWindowsFromConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().dynamodb().backend()).thenReturn("native");
         when(config.services().dynamodb().tableCreatingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableDeletingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableUpdatingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class)))
+                .thenAnswer(invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
+        when(storageFactory.create(anyString(), anyString(), any(TypeReference.class), any()))
                 .thenAnswer(invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
 
         DynamoDbService configured = new DynamoDbService(storageFactory, new RegionResolver(REGION, "000000000000"),

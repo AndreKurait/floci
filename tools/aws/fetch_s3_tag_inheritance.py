@@ -32,7 +32,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 TAGGING = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/tagging.html"
 BUCKETS_TAGGING = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/buckets-tagging.html"
@@ -104,6 +104,10 @@ def build(tagging: str, buckets_tagging: str) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def fetch_all(fetch=fetch_url) -> tuple[str, str]:
     """The User Guide's tagging overview and its page on tagging general purpose buckets."""
     return fetch(TAGGING), fetch(BUCKETS_TAGGING)
@@ -139,4 +143,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

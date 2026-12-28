@@ -36,7 +36,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+import http_fetch
 
 PAGE = "https://docs.aws.amazon.com/kms/latest/developerguide/services-parameter-store.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -163,6 +163,10 @@ def build(page: str) -> dict:
     }
 
 
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
+
+
 def stale(vendored: dict, page: str) -> bool:
     """Whether the page now gives something other than the vendored file, its date aside."""
     built = build(page)
@@ -193,4 +197,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))
