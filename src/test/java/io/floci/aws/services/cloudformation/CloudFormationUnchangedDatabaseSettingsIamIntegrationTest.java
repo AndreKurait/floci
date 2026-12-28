@@ -20,6 +20,8 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** As {@link CloudFormationUnchangedSettingsIamIntegrationTest}, for the databases of the RDS API. */
@@ -170,7 +172,7 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
 
     /**
      * One the next update leaves stays, and an update of the roles takes it off for a caller who may do that. The
-     * rollback of that gives it back, for a caller who may pass it.
+     * rollback of that gives it back. Both need the right to pass the role, too.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
@@ -206,15 +208,23 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
         deploy("UpdateStack", caller(all, mayNotRemove), other, "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(left, roles.get());
 
-        List<String> given = List.of("arn:aws:iam::" + account + ":role/other");
-        assertUndoRefused(caller(all, statement("Deny", "sns:CreateTopic", "*"),
-                statement("Deny", "iam:PassRole", left.getFirst())), other, "iam:PassRole");
-        assertEquals(given, roles.get());
+        String mayNotPass = statement("Deny", "iam:PassRole", left.getFirst());
+        deploy("UpdateStack", caller(all, mayNotPass), other, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: iam:PassRole on resource: " + left.getFirst()));
+        assertEquals(left, roles.get());
+
+        String give = "rds:AddRoleToDB" + kind;
+        assertUndoRefused(caller(all, statement("Deny", "sns:CreateTopic", "*"), statement("Deny", give, "*")),
+                resource(type, next + ", \"AssociatedRoles\": []"), give);
+        assertEquals(List.of(), roles.get());
+        continueRollback(caller(all, mayNotPass), "UPDATE_ROLLBACK_FAILED");
+        assertEquals(List.of(), roles.get());
         continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(left, roles.get());
 
         deploy("UpdateStack", root, other, "UPDATE_COMPLETE");
-        assertEquals(given, roles.get());
+        assertEquals(List.of("arn:aws:iam::" + account + ":role/other"), roles.get());
         rds.close();
     }
 

@@ -2857,8 +2857,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Requires what taking a role off the database {@code id} of this {@code kind} needs, where the stack gave it one
-     * that the template does not have. One that a skipped rollback left goes, too, which the templates do not tell. The
-     * rollback gives each back, which needs the right to pass it.
+     * that the template does not have. One that a skipped rollback left goes, too, which the templates do not tell.
+     * Taking a role off needs the right to pass it, as giving it back does.
      */
     private static void requireDroppedRoles(StackResource r, JsonNode props, ProvisionContext ctx,
                                             List<DbRoleAssociation> current, List<DbRoleAssociation> roles,
