@@ -1240,6 +1240,8 @@ class DynamoDbCfnProvisionerTest {
     @Test
     void updateThatRecreatesAMissingTableAndFailsDeletesItAndKeepsNoSnapshot() throws Exception {
         createdTableWhoseTimeToLiveCallFails();
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1"))
+                .thenThrow(new AwsException("ResourceNotFoundException", "gone", 400)).thenReturn(table(false));
         StackResource r = resource("AWS::DynamoDB::Table", "Orders");
         r.setPhysicalId(TABLE_NAME);
         JsonNode props = props(TTL_PROPS);

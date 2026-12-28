@@ -633,7 +633,7 @@ class CloudFormationHandlerAccessIntegrationTest {
                 {"projectArn": "arn:aws:codebuild:us-east-1:%s:project/%s", "projectVisibility": "PRIVATE"}"""
                 .formatted(ACCOUNT, stack)).statusCode(200);
         codeBuild.call("DeleteWebhook", "{\"projectName\": \"" + stack + "\"}").statusCode(200);
-        grant("codebuild:UpdateProject");
+        grant("codebuild:UpdateProject", "iam:PassRole");
 
         CfnStackWaits.updateStack(deployer, stack, project(more.formatted("two")), "UPDATE_COMPLETE");
 
@@ -666,7 +666,7 @@ class CloudFormationHandlerAccessIntegrationTest {
                   {"Key": "B", "Value": "outside", "Type": "PLAINTEXT"}]}""")
                 .put(qa + "/environment-variables").then().statusCode(200);
 
-        grant("amplifygen3:UpdateEnvironment");
+        grant("amplifygen3:UpdateEnvironment", "iam:PassRole");
         CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "CANARY_10_PERCENT_5_MINUTES", "1"),
                 "UPDATE_COMPLETE");
 
@@ -675,7 +675,7 @@ class CloudFormationHandlerAccessIntegrationTest {
         gen3().get(qa).then().body("GradualRolloutConfig.PresetConfig.Preset", equalTo("CANARY_10_PERCENT_5_MINUTES"));
 
         gen3().body("{\"EnvironmentRolePermissionMode\": \"FULL\"}").patch(qa).then().statusCode(200);
-        grant("amplifygen3:PutEnvironmentVariables");
+        grant("amplifygen3:PutEnvironmentVariables", "iam:PassRole");
         CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "CANARY_10_PERCENT_5_MINUTES", "2"),
                 "UPDATE_COMPLETE");
 

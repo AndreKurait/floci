@@ -23,6 +23,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.AdditionalAnswers;
+import org.mockito.MockMakers;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -681,7 +682,9 @@ abstract class CloudFormationHalfMadeUpdateFixture {
 
         private Object stand(Class<?> kind, Object service) {
             Answer<Object> passesOn = AdditionalAnswers.delegatesTo(service);
+            // Only the inline maker can stand before what a service hands out, whose class is final.
             return Mockito.mock(kind, Mockito.withSettings().stubOnly()
+                    .mockMaker(HANDED_OUT.contains(kind) ? MockMakers.INLINE : null)
                     .defaultAnswer(call -> call(kind.getSimpleName(), call, passesOn)));
         }
 
