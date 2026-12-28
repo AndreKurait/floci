@@ -29,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * instance in the zone the {@code AvailabilityZoneId} names and gives its primary interface the IPv6
  * addresses, a change to the id replaces the instance, and a subnet with no IPv6 block fails the stack
  * and removes the instance it launched. The placement group, CPU and hibernation options are recorded on
- * the instance, a change replaces it, and a group that does not exist fails the stack before a launch.
+ * the instance, a change replaces it, and a group that does not exist fails the stack before a launch. A
+ * change of its Dedicated Host or its affinity moves the instance.
  */
 @QuarkusTest
 class CloudFormationEc2InstancePlacementIntegrationTest {
@@ -40,6 +41,7 @@ class CloudFormationEc2InstancePlacementIntegrationTest {
     private CloudFormationClient cfn;
     private Ec2Client ec2;
     private String placementGroup;
+    private List<String> hosts = List.of();
 
     @BeforeEach
     void clients() {
@@ -53,6 +55,9 @@ class CloudFormationEc2InstancePlacementIntegrationTest {
             CfnStackWaits.deleteStack(cfn, stackName);
             if (placementGroup != null) {
                 ec2.deletePlacementGroup(request -> request.groupName(placementGroup));
+            }
+            if (!hosts.isEmpty()) {
+                ec2.releaseHosts(request -> request.hostIds(hosts));
             }
         } finally {
             ec2.close();
@@ -159,6 +164,44 @@ class CloudFormationEc2InstancePlacementIntegrationTest {
         Placement moved = describe(CfnStackWaits.output(updated, "InstanceId")).placement();
         assertEquals(CfnStackWaits.output(updated, "Own"), moved.groupName());
         assertNull(moved.partitionNumber());
+    }
+
+    @Test
+    void anInstanceIsLaunchedOnTheDedicatedHostAndMovedToAnother() {
+        hosts = ec2.allocateHosts(request -> request.instanceType("m5.large").availabilityZone("ap-southeast-2a")
+                .quantity(2)).hostIds();
+        String template = """
+                {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {
+                  "ImageId": "ami-12345678", "InstanceType": "m5.large", "Tenancy": "host"%s}}},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """;
+        String onHost = ", \"HostId\": \"%s\", \"Affinity\": \"%s\"";
+
+        Stack created = CfnStackWaits.createStack(cfn, stackName,
+                template.formatted(onHost.formatted(hosts.getFirst(), "host")), "CREATE_COMPLETE");
+        String id = CfnStackWaits.output(created, "InstanceId");
+        assertPlaced(id, hosts.getFirst(), "host");
+
+        String second = template.formatted(onHost.formatted(hosts.getLast(), "default"));
+        Stack moved = CfnStackWaits.updateStack(cfn, stackName, second, "UPDATE_COMPLETE");
+        assertEquals(id, CfnStackWaits.output(moved, "InstanceId"));
+        assertPlaced(id, hosts.getLast(), "default");
+
+        // No page says where an instance goes whose host is no longer declared, so it stays.
+        CfnStackWaits.updateStack(cfn, stackName, template.formatted(""), "UPDATE_COMPLETE");
+        assertPlaced(id, hosts.getLast(), "default");
+
+        CfnStackWaits.updateStack(cfn, stackName, template.formatted(onHost.formatted("h-0123456789abcdef0", "host")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertPlaced(id, hosts.getLast(), "default");
+    }
+
+    private void assertPlaced(String id, String host, String affinity) {
+        Instance instance = describe(id);
+        assertEquals(host, instance.placement().hostId());
+        assertEquals(affinity, instance.placement().affinity());
+        assertEquals("host", instance.placement().tenancyAsString());
+        assertEquals("running", instance.state().nameAsString());
     }
 
     @Test

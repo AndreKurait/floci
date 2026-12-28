@@ -26,6 +26,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
@@ -299,7 +300,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     && ctx.changes(INSTANCE, props).written().contains("PrivateDnsNameOptions")
                     && Ec2HostNames.changes(prior, hostNames);
             boolean hostnameTypeChange = hostNamesChange && Ec2HostNames.changesType(prior, hostNames);
-            boolean restarts = (rewritesUserData || hostnameTypeChange) && !isStopped(prior);
+            JsonNode written = ctx.written(INSTANCE, props);
+            InstancePlacementRequest move = move(prior.getPlacement(), written, ctx);
+            boolean restarts = (rewritesUserData || hostnameTypeChange || move != null) && !isStopped(prior);
             if (restarts) {
                 requireRestart(r, prior, ctx);
             }
@@ -312,7 +315,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             boolean metadataOptionsChange = metadataOptionsToApply != null
                     && Ec2CfnMetadataOptions.changes(optionsBefore, metadataOptionsToApply);
             Set<String> dropped = ctx.changes(INSTANCE, props).dropped();
-            JsonNode written = ctx.written(INSTANCE, props);
             Boolean writtenMonitoring = ctx.resolveOptionalBoolean(written, "Monitoring");
             Boolean writtenCheck = ctx.resolveOptionalBoolean(written, "SourceDestCheck");
             Boolean writtenEbs = ctx.resolveOptionalBoolean(written, "EbsOptimized");
@@ -338,7 +340,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
                     metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
-                    settings(prior).put("restarts", restarts), terminationBefore,
+                    settings(prior, move != null).put("restarts", restarts), terminationBefore,
                     hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore));
             // When a change fails, those before it are undone here: the engine then takes the resource as it
             // was before the update.
@@ -349,6 +351,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                                 ? List.of() : securityGroupIds);
                 if (rewritesUserData) {
                     rewriteUserData(region, prior, userData, encodedUserData);
+                }
+                if (move != null) {
+                    whileStopped(region, prior, () -> ec2Service.modifyInstancePlacement(region, prior.getInstanceId(),
+                            move, false));
                 }
                 reconcileInstanceSettings(region, prior, writtenMonitoring, writtenCheck, writtenEbs, writtenBehavior,
                         dropped);
@@ -467,8 +473,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                     securityGroupIds, subnetId, null, instanceTags, userData, iamInstanceProfileArn,
                     associatePublicIp, existingInterface, 0, launchZone, metadataOptions, cpuCredits,
-                    encodedUserData, false, null, tenancy, mappings, spot, privateIpAddress, capacity, deleteInterface,
-                    shutdownBehavior, addresses);
+                    encodedUserData, false, launchSettings.placement().hostId(), tenancy, mappings, spot,
+                    privateIpAddress, capacity, deleteInterface, shutdownBehavior, addresses);
         }
         Instance instance = reservation.getInstances().get(0);
         if (!reservation.getRefusedInstanceIds().isEmpty()) {
@@ -839,6 +845,34 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         } else {
             change.run();
         }
+    }
+
+    /**
+     * What ModifyInstancePlacement is asked for an instance that {@code placed} has: the Tenancy, HostId and Affinity
+     * the update writes, those it has already left out, or null when it has them all.
+     */
+    private static InstancePlacementRequest move(Placement placed, JsonNode written, ProvisionContext ctx) {
+        InstancePlacementRequest has = placedAs(placed);
+        String tenancy = unlessSame(ctx.resolveOptional(written, "Tenancy"), has.tenancy());
+        String hostId = unlessSame(ctx.resolveOptional(written, "HostId"), has.hostId());
+        String affinity = unlessSame(ctx.resolveOptional(written, "Affinity"), has.affinity());
+        return tenancy == null && hostId == null && affinity == null ? null
+                : new InstancePlacementRequest(tenancy, hostId, affinity, null, null, null);
+    }
+
+    private static String unlessSame(String wanted, String has) {
+        String declared = declaredText(wanted);
+        return declared == null || declared.equals(has) ? null : declared;
+    }
+
+    /** The request that puts an instance back where {@code placed} has it: only a host's has a host and an affinity. */
+    private static InstancePlacementRequest placedAs(Placement placed) {
+        String tenancy = placed == null || placed.getTenancy() == null ? "default" : placed.getTenancy();
+        if (!"host".equals(tenancy)) {
+            return new InstancePlacementRequest(tenancy, null, null, null, null, null);
+        }
+        return new InstancePlacementRequest(tenancy, placed.getHostId(),
+                Objects.requireNonNullElse(placed.getAffinity(), "default"), null, null, null);
     }
 
     private void whileStopped(String region, Instance instance, Runnable change) {
@@ -1285,8 +1319,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return settingsHeld || !JsonNodes.asBoolean(prior.path("otherChanges"), true);
     }
 
-    /** What {@link #restoreSettings} puts back. */
-    private static ObjectNode settings(Instance instance) {
+    /** What {@link #restoreSettings} puts back, where the instance is placed only if the update moves it. */
+    private static ObjectNode settings(Instance instance, boolean moves) {
         ObjectNode settings = MAPPER.createObjectNode();
         settings.put("instanceType", instance.getInstanceType());
         ArrayNode groups = settings.putArray("groups");
@@ -1300,6 +1334,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         settings.put("ebsOptimized", instance.isEbsOptimized());
         settings.put("shutdownBehavior",
                 Objects.requireNonNullElse(instance.getInstanceInitiatedShutdownBehavior(), "stop"));
+        if (moves) {
+            InstancePlacementRequest placed = placedAs(instance.getPlacement());
+            settings.putObject("placement").put("tenancy", placed.tenancy()).put("hostId", placed.hostId())
+                    .put("affinity", placed.affinity());
+        }
         return settings;
     }
 
@@ -1312,6 +1351,16 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (!Objects.equals(userData, current.getUserData())
                 || !Objects.equals(encodedUserData, current.getEncodedUserData())) {
             rewriteUserData(region, current, userData, encodedUserData);
+        }
+        JsonNode placement = settings.path("placement");
+        if (placement.isObject()) {
+            InstancePlacementRequest before = new InstancePlacementRequest(
+                    JsonNodes.asText(placement.path("tenancy")), JsonNodes.asText(placement.path("hostId"), null),
+                    JsonNodes.asText(placement.path("affinity"), null), null, null, null);
+            if (!before.equals(placedAs(current.getPlacement()))) {
+                whileStopped(region, current,
+                        () -> ec2Service.modifyInstancePlacement(region, instanceId, before, false));
+            }
         }
         reconcileInstanceSettings(region, current, settings.path("monitoring").asBoolean(),
                 settings.path("sourceDestCheck").asBoolean(), settings.path("ebsOptimized").asBoolean(),

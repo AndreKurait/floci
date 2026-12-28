@@ -63,8 +63,6 @@ AWS::EC2::EIP	Domain	accepted and ignored
 AWS::EC2::EIP	TransferAddress	accepted and ignored
 AWS::EC2::IPAM	DefaultResourceDiscoveryOrganizationalUnitExclusions	Floci has no resource discoveries
 AWS::EC2::Instance	AdditionalInfo	accepted and ignored
-AWS::EC2::Instance	Affinity	accepted and ignored
-AWS::EC2::Instance	HostId	accepted and ignored
 AWS::EC2::Instance	HostResourceGroupArn	accepted and ignored
 AWS::EC2::Instance	KernelId	accepted and ignored
 AWS::EC2::Instance	LicenseSpecifications	accepted and ignored

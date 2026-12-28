@@ -444,6 +444,29 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    @Test
+    void anInstanceIsPlacedOtherwiseAndPutBackOnlyByWhoMayPlaceAndRestartIt() {
+        String template = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"Tenancy\":\"%s\"");
+        String dedicated = template.formatted("dedicated");
+        deploy("CreateStack", root, template.formatted("default"), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String on = arn("instance/" + id);
+        List<String> actions = List.of("ec2:ModifyInstancePlacement", "ec2:StopInstances", "ec2:StartInstances");
+        String[] onIt = actions.stream().map(action -> statement("Allow", action, on)).toArray(String[]::new);
+
+        for (String asked : actions) {
+            assertUpdateRefused(dedicated, asked, allow(actions.toArray(String[]::new)), statement("Deny", asked, on));
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("on resource: " + on));
+            assertEquals("default", tenancy(id));
+        }
+        deploy("UpdateStack", deployer(onIt), failingAfter("Resource", dedicated), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("default", tenancy(id));
+        deploy("UpdateStack", deployer(onIt), dedicated, "UPDATE_COMPLETE");
+        assertEquals("dedicated", tenancy(id));
+        deleteStack(root);
+    }
+
     /** A volume, and a document, may be another team's: each is joined to the instance only as its caller may. */
     @Test
     void anInstanceIsJoinedToAVolumeAndADocumentOnlyByWhoMayJoinThem() {
@@ -517,6 +540,11 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     private String hostnameType(String instanceId) {
         return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
                 .getFirst().privateDnsNameOptions().hostnameTypeAsString();
+    }
+
+    private String tenancy(String instanceId) {
+        return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
+                .getFirst().placement().tenancyAsString();
     }
 
     private String userData(String instanceId) {
