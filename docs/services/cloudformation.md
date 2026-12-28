@@ -3878,7 +3878,8 @@ A failed create or update ends as it does on AWS. A root whose nested stack fail
 `CREATE_IN_PROGRESS` to `ROLLBACK_IN_PROGRESS` and `ROLLBACK_COMPLETE`, or from `UPDATE_IN_PROGRESS`
 through `UPDATE_ROLLBACK_IN_PROGRESS` and `UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS` to
 `UPDATE_ROLLBACK_COMPLETE`, with no `CREATE_FAILED` or `UPDATE_FAILED`. A nested stack whose create
-fails sends `CREATE_FAILED`, and its rollback shows as `DELETE_IN_PROGRESS` and `DELETE_COMPLETE`.
+fails sends `CREATE_FAILED`, and its rollback shows as `DELETE_IN_PROGRESS` and `DELETE_COMPLETE`, as
+does a resource whose service had made it before its create failed.
 A failure in a root's own resource with its nested stack healthy, and a delete that fails, send the
 statuses CloudFormation documents from the same code; neither was read against AWS.
 

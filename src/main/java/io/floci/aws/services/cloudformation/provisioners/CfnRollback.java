@@ -41,6 +41,9 @@ public final class CfnRollback {
      */
     public static final String ROLLBACK_OWNED_ATTR = "__FlociRollbackOwned";
 
+    /** Marks a new resource that failed and is deleted already, so that the rollback only reports it. */
+    public static final String ROLLBACK_DELETED_ATTR = "__FlociRollbackDeleted";
+
     /**
      * Marks a resource whose prior physical entity is still intact after a failed update, so the
      * rollback must not try to restore it. Set by a provisioner that creates the replacement before
@@ -898,6 +901,9 @@ public final class CfnRollback {
             if (refusal.isEmpty()) {
                 delete.run();
                 r.getAttributes().remove(ROLLBACK_OWNED_ATTR);
+                if (!ctx.isUpdate()) {
+                    r.getAttributes().put(ROLLBACK_DELETED_ATTR, "true");
+                }
                 return;
             }
             undone = new CfnRequestRefusedException(refusal.get());

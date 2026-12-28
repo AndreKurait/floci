@@ -32,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
@@ -549,6 +550,33 @@ class CloudFormationServiceRollbackTest {
         assertEquals("DELETE_COMPLETE", created.getStatus());
         assertNull(created.getStatusReason());
         verify(provisioner).delete(created, REGION);
+    }
+
+    /** Deleting it again could take away what somebody has made under the name since. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFailedResourceThatIsDeletedAlreadyIsOnlyReported(boolean create) {
+        Stack stack = new Stack();
+        stack.setStackName("rollback-deleted-resource");
+        stack.setStackId("stack-id");
+        stack.setRegion(REGION);
+        StackResource failed = resource("Vault", "vault", "AWS::Backup::BackupVault", "CREATE_FAILED");
+        failed.setStatusReason("simulated create failure");
+        failed.getAttributes().put(CfnRollback.ROLLBACK_DELETED_ATTR, "true");
+        stack.getResources().put(failed.getLogicalId(), failed);
+        StackUpdateSnapshot previousState = create ? null : new StackUpdateSnapshot(
+                "previous-template", "previous-original", Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), Map.of());
+
+        service.rollbackFailedExecution(stack, REGION, create, failed, previousState,
+                create ? Set.of() : new LinkedHashSet<>(List.of("Vault")), null);
+
+        assertEquals(create ? "ROLLBACK_COMPLETE" : "UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
+        assertEquals(List.of("DELETE_IN_PROGRESS", "DELETE_COMPLETE"), stack.getEvents().stream()
+                .filter(event -> "Vault".equals(event.getLogicalResourceId()))
+                .map(StackEvent::getResourceStatus).toList());
+        verify(provisioner, never()).delete(any(), anyString());
+        verify(provisioner, never()).deleteRefusal(any(), anyString());
     }
 
     /**

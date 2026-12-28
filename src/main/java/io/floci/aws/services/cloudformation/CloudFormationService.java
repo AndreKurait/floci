@@ -6914,7 +6914,7 @@ public class CloudFormationService implements ResourceProvider {
                         addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                                 resource.getResourceType(), "DELETE_IN_PROGRESS",
                                 "Resource creation cancelled during update rollback");
-                        kept = deleteAdded(stack, resource, region);
+                        kept = isDeletedAlready(resource) ? null : deleteAdded(stack, resource, region);
                     }
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), kept == null ? "DELETE_COMPLETE" : "DELETE_FAILED",
@@ -6980,6 +6980,10 @@ public class CloudFormationService implements ResourceProvider {
             }
             throw failure;
         }
+    }
+
+    private static boolean isDeletedAlready(StackResource resource) {
+        return "true".equals(resource.getAttributes().get(CfnRollback.ROLLBACK_DELETED_ATTR));
     }
 
     /** Whether handlers of custom resources, its own or those of stacks nested in it, are all that kept a resource. */
@@ -7470,6 +7474,12 @@ public class CloudFormationService implements ResourceProvider {
             boolean ownedFailedResource = "CREATE_FAILED".equals(resource.getStatus())
                     && "true".equals(resource.getAttributes().get(
                             CfnRollback.ROLLBACK_OWNED_ATTR));
+            if ("CREATE_FAILED".equals(resource.getStatus()) && isDeletedAlready(resource)) {
+                addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
+                        resource.getResourceType(), "DELETE_IN_PROGRESS", null);
+                completeResourceDeletion(stack, resource);
+                continue;
+            }
             if (resource.getPhysicalId() == null || (!completed && !ownedFailedResource)) {
                 continue;
             }

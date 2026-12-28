@@ -332,6 +332,7 @@ public class CfnResourceDispatcher {
             existingAttributes = Map.of();
         }
         resource.setAttributes(new HashMap<>(existingAttributes));
+        resource.getAttributes().remove(CfnRollback.ROLLBACK_DELETED_ATTR);
         boolean unfinished = CfnHandlerWork.begin(resource);
 
         try {
