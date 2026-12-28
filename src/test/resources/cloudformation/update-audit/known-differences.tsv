@@ -107,6 +107,7 @@ Hook	ba	autoscaling-lifecycle-hooks.notificationMetadata	open: no AWS page says 
 Hook	ba	autoscaling-lifecycle-hooks.notificationTargetArn	open: no AWS page says what dropping it does
 Hook	ba	autoscaling-lifecycle-hooks.roleArn	open: no AWS page says what dropping it does
 IAMServerCertificate	both	iam-server-certificates.formerArns	Floci keeps the ARNs that a certificate had
+Instance	ba	ec2-instances.placement.tenancy	no AWS page says what an instance whose tenancy is no longer declared becomes, so it stays where it is
 InstanceConnectEndpoint	both	ec2-instance-connect-endpoints.creationTags[]	what the endpoint was created with
 IoTAuthorizer	ba	iot-authorizers.enableCachingForHttp	open: no AWS page says what dropping it does
 IoTPolicy	both	iot-policies.versions	the previous version stays

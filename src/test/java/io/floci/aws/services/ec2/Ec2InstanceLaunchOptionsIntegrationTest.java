@@ -52,14 +52,14 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
 
     @Test
     void aLaunchKeepsTheOptionsItIsGiven() {
-        Instance answered = launch(r -> r.imageId("ami-alpine").kernelId("aki-0a1b2c3d").ramdiskId("ari-0a1b2c3d")
+        Instance answered = launch(r -> r.imageId("ami-alpine").kernelId("aki-5e6f7a8b").ramdiskId("ari-5e6f7a8b")
                 .monitoring(m -> m.enabled(true)).cpuOptions(c -> c.coreCount(2).threadsPerCore(1))
                 .ebsOptimized(true).enclaveOptions(e -> e.enabled(true))
                 .maintenanceOptions(m -> m.autoRecovery("disabled")));
 
         for (Instance instance : List.of(answered, instance(answered.instanceId()))) {
-            assertEquals("aki-0a1b2c3d", instance.kernelId());
-            assertEquals("ari-0a1b2c3d", instance.ramdiskId());
+            assertEquals("aki-5e6f7a8b", instance.kernelId());
+            assertEquals("ari-5e6f7a8b", instance.ramdiskId());
             assertEquals(MonitoringState.ENABLED, instance.monitoring().state());
             assertEquals(2, instance.cpuOptions().coreCount());
             assertEquals(1, instance.cpuOptions().threadsPerCore());
@@ -69,12 +69,13 @@ class Ec2InstanceLaunchOptionsIntegrationTest {
             assertEquals("disabled", instance.maintenanceOptions().autoRecoveryAsString());
         }
         String id = answered.instanceId();
-        assertEquals("aki-0a1b2c3d", attribute(id, InstanceAttributeName.KERNEL).kernelId().value());
-        assertEquals("ari-0a1b2c3d", attribute(id, InstanceAttributeName.RAMDISK).ramdiskId().value());
+        assertEquals("aki-5e6f7a8b", attribute(id, InstanceAttributeName.KERNEL).kernelId().value());
+        assertEquals("ari-5e6f7a8b", attribute(id, InstanceAttributeName.RAMDISK).ramdiskId().value());
         assertTrue(attribute(id, InstanceAttributeName.ENCLAVE_OPTIONS).enclaveOptions().enabled());
-        assertEquals(List.of(id), found("kernel-id", "aki-0a1b2c3d"));
-        assertEquals(List.of(id), found("ramdisk-id", "ari-*"));
-        assertEquals(List.of(id), found("maintenance-options.auto-recovery", "disabled"));
+        assertEquals(List.of(id), found("kernel-id", "aki-5e6f7a8b"));
+        assertEquals(List.of(id), found("ramdisk-id", "ari-5e*"));
+        assertTrue(found("maintenance-options.auto-recovery", "disabled").contains(id));
+        assertFalse(found("maintenance-options.auto-recovery", "default").contains(id));
     }
 
     @Test

@@ -72,6 +72,7 @@ class Ec2InstanceFiltersTest {
         values.put("instance-type", "m5.large");
         values.put("ip-address", "203.0.113.9");
         values.put("ipv6-address", "2001:db8::1");
+        values.put("kernel-id", "aki-0a1b2c3d");
         values.put("key-name", "deploy-key");
         values.put("launch-index", "3");
         values.put("launch-time", "2026-03-04T05:06:07.089Z");
@@ -81,6 +82,7 @@ class Ec2InstanceFiltersTest {
         values.put("platform-details", "Windows");
         values.put("private-dns-name", "ip-10-0-1-5.ec2.internal");
         values.put("private-ip-address", "10.0.1.5");
+        values.put("ramdisk-id", "ari-0a1b2c3d");
         values.put("reason", "User initiated (2026-03-04 05:06:07 GMT)");
         values.put("reservation-id", "r-0abc123def4567890");
         values.put("root-device-name", "/dev/sda1");
@@ -482,6 +484,8 @@ class Ec2InstanceFiltersTest {
         instance.setRootDeviceType("ebs");
         instance.setClientToken("token-0001");
         instance.setKeyName("deploy-key");
+        instance.setKernelId("aki-0a1b2c3d");
+        instance.setRamdiskId("ari-0a1b2c3d");
         instance.setAmiLaunchIndex(3);
         instance.setLaunchTime(Instant.parse("2026-03-04T05:06:07.089Z"));
         instance.setMonitoring("enabled");
