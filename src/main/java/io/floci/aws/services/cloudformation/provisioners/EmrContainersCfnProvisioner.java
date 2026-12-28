@@ -17,7 +17,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * CloudFormation provisioning for {@code AWS::EMRContainers::VirtualCluster}, through the service the EMR on EKS API
@@ -99,7 +98,7 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        restoreTags(snapshot);
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }
@@ -142,27 +141,15 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * The update AWS's handler makes for the one property that is not create-only: the tags, from the virtual cluster
-     * the prior physical id names, which has to be running. They are snapshotted first, so a later resource's failure
-     * puts them back, and a failure here puts them back, once their reconcile began, before it propagates.
+     * the prior physical id names, which has to be running.
      */
     private void updateTagsInPlace(StackResource r, ProvisionContext ctx, Map<String, String> tags) {
         String id = ctx.priorPhysicalId();
-        JsonNode cluster = liveCluster(id);
-        String arn = JsonNodes.asText(cluster.path("arn"));
-        ObjectNode snapshot = MAPPER.createObjectNode();
-        snapshot.put("arn", arn);
-        snapshot.set("tags", cluster.path("tags").isObject() ? cluster.get("tags") : MAPPER.createObjectNode());
+        String arn = JsonNodes.asText(liveCluster(id).path("arn"));
         publish(r, id, arn);
-        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
-        AtomicBoolean tagsTouched = new AtomicBoolean();
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> {
-            if (tagsTouched.get()) {
-                restoreTags(snapshot);
-            }
-        }, () -> {
-            tagsTouched.set(true);
-            reconcileTags(arn, tags);
-        });
+        // Tells a rollback that there was an update, also where that found the tags as they are.
+        r.getAttributes().put(SNAPSHOT_ATTR, "{}");
+        MovedTags.moveAll(r, tags, ctx, arn, this::tagCalls);
     }
 
     /** The virtual cluster {@code id}, failing as the handler's check of it does when it is terminated or gone. */
@@ -184,19 +171,9 @@ public class EmrContainersCfnProvisioner implements CfnResourceProvisioner {
         return cluster;
     }
 
-    private void restoreTags(JsonNode snapshot) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileTags(JsonNodes.asText(snapshot.path("arn")), tags);
-    }
-
-    /** Drives the virtual cluster's tags to {@code desired}, removing every other but an {@code aws:} one. */
-    private void reconcileTags(String arn, Map<String, String> desired) {
-        List<String> held = service.listTags(arn).keySet().stream()
-                .filter(key -> !key.regionMatches(true, 0, SYSTEM_TAG_PREFIX, 0, SYSTEM_TAG_PREFIX.length()))
-                .toList();
-        CfnRollback.reconcileTags(held, desired, dropped -> service.untagResource(arn, dropped),
-                added -> service.tagResource(arn, added));
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> service.listTags(arn), dropped -> service.untagResource(arn, dropped),
+                given -> service.tagResource(arn, given));
     }
 
     private static void publish(StackResource r, String id, String arn) {
