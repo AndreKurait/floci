@@ -332,7 +332,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 () -> restoreCluster(r), () -> {
                     applyClusterMembers(cluster, inPlace, props, ctx);
                     if (inPlace) {
-                        MovedTags.moveAll(r, props, ctx, cluster.getClusterArn(), this::tagCalls);
+                        MovedTags.move(r, props, ctx, cluster.getClusterArn(), this::tagCalls);
                     } else {
                         applyTags(cluster.getClusterArn(), cluster.getTags(), tags, false);
                     }

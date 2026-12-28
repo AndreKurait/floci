@@ -282,14 +282,16 @@ class EcsCapacityCfnProvisionerTest {
         String arn = "arn:aws:ecs:us-east-1:000000000000:capacity-provider/the-provider";
         when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
                 .thenReturn(stored("the-provider", ASG_ARN, Map.of("keep", "1", "drop", "2")));
+        when(ecs.storedTags(arn)).thenReturn(Map.of("keep", "1", "drop", "2"));
         ObjectNode props = providerProps("the-provider");
         ArrayNode tags = props.putArray("Tags");
         tags.addObject().put("Key", "keep").put("Value", "1");
 
+        TagFixtures.gave(r, "drop");
         provisioner.provision(r, props, update("the-provider", providerProps("the-provider")));
 
         verify(ecs).untagResource(arn, List.of("drop"));
-        verify(ecs).tagResource(arn, Map.of("keep", "1"));
+        verify(ecs, never()).tagResource(any(), any());
     }
 
     /** Greptile P1: ManagedScaling / ManagedTerminationProtection / ManagedDraining were dropped. */
