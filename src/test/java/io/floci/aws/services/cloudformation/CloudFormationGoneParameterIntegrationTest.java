@@ -1,6 +1,9 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.DbCluster;
+import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RdsMockProfile;
@@ -57,6 +60,9 @@ class CloudFormationGoneParameterIntegrationTest {
 
     @Inject
     CloudFormationService cloudFormationService;
+
+    @Inject
+    RdsService rdsService;
 
     @Test
     void anUpdateAndItsRollbackHaveTheValuesOfThePreviousDeployment() {
@@ -118,6 +124,54 @@ class CloudFormationGoneParameterIntegrationTest {
         stack.update(template(LITERALS, failingResourceAfter("Clusters")), "UPDATE_ROLLBACK_COMPLETE");
 
         assertHeld(created, "250", "OutgoingBytes", "all");
+    }
+
+    /** Of an update that is rolled back at once, and of one that is not until RollbackStack. */
+    @Test
+    void aDatabaseGoesBackToTheUserAndThePasswordItHad() {
+        put("user", "dbadmin");
+        put("password", "password123");
+        String template = """
+                {"Resources": {
+                  "Db": {"Type": "AWS::RDS::DBInstance", "Properties": {"Engine": "postgres",
+                    "DBInstanceClass": "db.t3.micro", "AllocatedStorage": 20, "MasterUsername": "%1$s",
+                    "MasterUserPassword": "%2$s"}},
+                  "Cluster": {"Type": "AWS::RDS::DBCluster", "DependsOn": "Db", "Properties": {
+                    "Engine": "aurora-postgresql", "MasterUsername": "%1$s", "MasterUserPassword": "%2$s"}}%3$s
+                }, "Outputs": {"Db": {"Value": {"Ref": "Db"}}, "Cluster": {"Value": {"Ref": "Cluster"}}}}""";
+        Stack created = stack.create(template.formatted(reference("user"), reference("password"), ""));
+        List<String> made = databases(created);
+        assertCredentials(created, "password123");
+        deleteParameters();
+        String update = template.formatted("dbadmin", "changed-Pw-456", failingResourceAfter("Cluster"));
+
+        stack.update(update, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
+        assertCredentials(created, "password123");
+
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        cloudFormation.updateStack(request -> request.stackName(stack.name()).disableRollback(true)
+                .templateBody(update));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_FAILED");
+        assertCredentials(created, "changed-Pw-456");
+        cloudFormation.rollbackStack(request -> request.stackName(stack.name()));
+        CfnStackWaits.awaitStatus(cloudFormation, stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertCredentials(created, "password123");
+        assertEquals(made, databases(created));
+    }
+
+    private void assertCredentials(Stack created, String password) {
+        DbInstance instance = rdsService.getDbInstance(output(created, "Db"));
+        DbCluster cluster = rdsService.getDbCluster(output(created, "Cluster"));
+        assertEquals(List.of("dbadmin", password, "dbadmin", password), List.of(instance.getMasterUsername(),
+                instance.getMasterPassword(), cluster.getMasterUsername(), cluster.getMasterPassword()));
+    }
+
+    private List<String> databases(Stack created) {
+        return List.of(rdsService.getDbInstance(output(created, "Db")).getDbiResourceId(),
+                rdsService.getDbCluster(output(created, "Cluster")).getDbClusterResourceId());
     }
 
     @Test
@@ -240,7 +294,7 @@ class CloudFormationGoneParameterIntegrationTest {
     @AfterEach
     void deleteParameters() {
         ssm().deleteParameters(request -> request.names(Stream.of("connections", "metric", "statement", "retention",
-                "url", "password").map(this::name).toList()));
+                "url", "password", "user").map(this::name).toList()));
     }
 
     private String reference(String parameter) {
