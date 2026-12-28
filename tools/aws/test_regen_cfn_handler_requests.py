@@ -1381,17 +1381,6 @@ def test_what_a_handler_takes_away_by_a_request_of_its_own_has_the_action_and_th
             assert taking or own["take"] != own["give"], (name, each)
 
 
-def test_what_a_handler_keeps_is_written_by_an_action_and_has_the_code_that_says_so():
-    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
-
-    assert {name: entry["kept"] for name, entry in types.items() if "kept" in entry} == {
-        name: sorted(entry["properties"]) for name, entry in r.KEPT.items()}
-    for name, entry in r.KEPT.items():
-        assert re.search("/blob/[0-9a-f]{40}/.+[.]java#L[0-9]+-L[0-9]+$", entry["page"]), name
-        written = {each for given in types[name]["writes"].values() for each in given}
-        assert set(entry["properties"]) <= written - set(types[name].get("removed", ())), name
-
-
 def test_what_a_request_may_write_with_no_value_is_not_said_to_be_taken_away_by_another(monkeypatch):
     monkeypatch.setattr(r, "VALUED", {THING: {"Rule": "Text"}})
     written = {"writes": {"test:PutRule": ["Rule"]}}

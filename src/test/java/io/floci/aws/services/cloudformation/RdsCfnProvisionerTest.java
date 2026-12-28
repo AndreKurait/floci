@@ -2027,6 +2027,18 @@ class RdsCfnProvisionerTest {
                 "us-east-1");
     }
 
+    /** The group kept its parameters when the template dropped them all, so the rollback has none to put back. */
+    @Test
+    void theRollbackNeedsNoRightToParametersThatTheUpdateKept() {
+        StackResource r = updateOfTags("DBParameterGroup", "9", "none", "AddTagsToResource");
+
+        assertTrue(dispatcherAllowing("rds:AddTagsToResource").rollbackUpdate(r, "us-east-1", event -> { }));
+
+        verify(rdsService, times(2)).replaceTags(any(), anyMap(), anyList());
+        verify(rdsService, never()).modifyDbParameterGroup(any(), anyMap(), any(), any());
+        verify(rdsService, never()).resetDbParameterGroup(any(), anyBoolean(), anyList(), any());
+    }
+
     /** An update of the tags to the template {@code next} of {@link #anUpdateNeedsTheRightToSendWhatItSends}. */
     private StackResource updateOfTags(String kind, String held, String next, String actions) {
         String arn = "arn:aws:rds:us-east-1:000000000000:"

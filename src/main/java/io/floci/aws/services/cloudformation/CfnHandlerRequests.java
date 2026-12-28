@@ -134,8 +134,8 @@ public final class CfnHandlerRequests {
     private record ResourceType(List<String> identifier, Map<Handler, HandlerRequest> requests,
                                 Map<Work, List<Need>> needs, Writers writers, Map<String, List<Need>> creating,
                                 Map<String, Map<Grant, List<Need>>> granting, Set<String> beside,
-                                Map<String, Set<String>> parts, JsonNode missing, Set<String> removed,
-                                Set<String> kept, String tags, Set<String> secrets) {
+                                Map<String, Set<String>> parts, JsonNode missing, Set<String> removed, String tags,
+                                Set<String> secrets) {
     }
 
     /** The needs of an update that write each property, that take it away and that drop an entry of it. */
@@ -184,11 +184,11 @@ public final class CfnHandlerRequests {
      * actions that write it, as any other the handler may need for an update leaves it as it is. What only takes
      * something away gives nothing, and what gives another entry of a list leaves the one that is dropped. Where AWS
      * does not say which action writes it, what {@link #needs} gives for {@link Work#UPDATE}, so that nothing is
-     * refused that AWS may allow. Empty for a property that the resource keeps when the template has it no more.
+     * refused that AWS may allow.
      */
     static List<Need> writing(String resourceType, String property, Grant grant) {
         ResourceType type = Holder.TYPES.get(resourceType);
-        if (type == null || grant == Grant.REMOVE && type.kept().contains(property)) {
+        if (type == null) {
             return List.of();
         }
         List<Need> writing = type.writers().of(property,
@@ -674,13 +674,9 @@ public final class CfnHandlerRequests {
                     throw malformed(type.getKey(), "no action that takes away " + property);
                 }
             }
-            List<String> kept = texts(type.getKey(), entry.path("kept"));
-            if (!writers.writes().keySet().containsAll(kept) || kept.stream().anyMatch(removed::contains)) {
-                throw malformed(type.getKey(), "a kept property that no action writes or that one takes away");
-            }
             found.put(type.getKey(), new ResourceType(List.copyOf(properties), handlers, byWork, writers, creating,
                     granting, beside(type.getKey(), entry, granting), parts, entry.path("missing"),
-                    Set.copyOf(removed), Set.copyOf(kept),
+                    Set.copyOf(removed),
                     entry.has("tags") ? text(type.getKey(), entry.path("tags")) : null,
                     Set.copyOf(texts(type.getKey(), entry.path("secrets")))));
         }

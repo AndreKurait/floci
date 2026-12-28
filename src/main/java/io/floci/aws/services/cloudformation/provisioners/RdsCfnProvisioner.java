@@ -324,6 +324,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "AWS::RDS::DBCluster");
     }
 
+    /** Which requests an update sends for the parameters of a group hangs on those the group has. */
+    @Override
+    public Set<String> requiredParts(String resourceType) {
+        return resourceType.endsWith("ParameterGroup") ? Set.of("Parameters") : Set.of();
+    }
+
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
