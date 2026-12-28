@@ -2,6 +2,7 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -62,6 +63,36 @@ class AmplifyGen3EnforcementIntegrationTest {
         gen3(ACCOUNT).body("{\"Tags\":{\"stage\":\"prod\"}}").when()
                 .post("/tags/{arn}", ARNS + locked + "/environment/preview").then().statusCode(200);
         refused(gen3(key).when().get("/apps/" + locked + "/environments/preview").then());
+    }
+
+    @Test
+    void aDeploymentsArnAndTagsDecide() {
+        String app = app("dev");
+        String deployments = "/apps/" + app + "/environments/preview/deployments";
+        String upload = gen3(ACCOUNT).body("{\"ZipUpload\":{\"Digest\":\"" + PresignedUploads.sha256(new byte[] {1})
+                + "\"}}").when().post("/source-uploads").then().statusCode(200).extract().path("SourceUploadId");
+        cleanup.register(() -> gen3(ACCOUNT).when().delete("/source-uploads/" + upload));
+        String owned = deployment(deployments, upload, "dev");
+        String locked = deployment(deployments, upload, "prod");
+        String key = user();
+
+        policy(statement("Allow", "amplifygen3:*", ARNS + app + "/environment/preview/deployment/" + owned));
+        gen3(key).when().get(deployments + "/" + owned).then().statusCode(200);
+        refused(gen3(key).when().get(deployments + "/" + locked).then());
+
+        policy(statement("Allow", "amplifygen3:*", "*") + """
+                ,{"Effect":"Deny","Action":"amplifygen3:*","Resource":"*",
+                "Condition":{"StringEquals":{"aws:ResourceTag/stage":"prod"}}}""");
+        gen3(key).when().get(deployments + "/" + owned).then().statusCode(200);
+        refused(gen3(key).when().get(deployments + "/" + locked).then());
+        refused(gen3(key).when().delete(deployments + "/" + locked).then());
+    }
+
+    private String deployment(String deployments, String upload, String stage) {
+        return gen3(ACCOUNT).body("""
+                {"SourceConfig":{"ManualUploadSource":{"SourceUploadId":"%s","SourceType":"PREBUILT_ARTIFACT"}},
+                 "Tags":{"stage":"%s"}}""".formatted(upload, stage))
+                .when().post(deployments).then().statusCode(200).extract().path("DeploymentId");
     }
 
     @Test
