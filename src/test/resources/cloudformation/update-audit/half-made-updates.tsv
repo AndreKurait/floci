@@ -21,7 +21,6 @@ AWS::ECS::CapacityProvider	ecs-capacity-providers.updateStatus = CREATE_COMPLETE
 AWS::ECS::CapacityProvider	ecs-capacity-providers.updateStatus = UPDATE_COMPLETE	names the last change, which puts the provider back, https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CapacityProvider.html
 AWS::ECS::Cluster	cwlogs-groups >>	the service makes the log group of Container Insights and leaves it, https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContainerInsights.html
 AWS::EFS::FileSystem	efs-lifecycle >>	an empty list for none
-AWS::EKS::Cluster	eks-access-entries >>	the service makes the access entry of a node role and leaves it
 AWS::EKS::Cluster	eks-clusters.k3sVersion	Floci's own note of the k3s that runs, which no API answers
 AWS::EKS::Cluster	eks-clusters.version	a stack's rollback does not lower the version of a cluster, https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html
 AWS::EMR::Studio	emr-studios.subnetIds	UpdateStudio takes no subnet away, https://docs.aws.amazon.com/emr/latest/APIReference/API_UpdateStudio.html

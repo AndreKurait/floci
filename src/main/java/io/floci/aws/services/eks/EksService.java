@@ -2327,6 +2327,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current -> storeAutoMode(current, new AutoMode(compute, storage, loadBalancing)));
     }
 
+    /** Whether the IAM principal has an access entry on the cluster, whatever its authentication mode is. */
+    public boolean hasAccessEntry(String name, String principalArn) {
+        return accessEntries != null && accessEntries.hasEntry(requireClusterInRequestRegion(name), principalArn);
+    }
+
+    /**
+     * Takes back the access entry an update had EKS make for the node role ({@link #ensureAutoModeNodeEntry}), for a
+     * stack rollback of that update. One changed since stays.
+     */
+    public void undoAutoModeNodeEntry(String name, String nodeRoleArn) {
+        if (accessEntries != null) {
+            accessEntries.undoAutoModeNodeEntry(requireClusterInRequestRegion(name), nodeRoleArn);
+        }
+    }
+
     /** Puts back the deletion protection an update changed. */
     public void restoreDeletionProtection(String name, boolean deletionProtection) {
         restoreSetting(name, current -> current.setDeletionProtection(deletionProtection));
