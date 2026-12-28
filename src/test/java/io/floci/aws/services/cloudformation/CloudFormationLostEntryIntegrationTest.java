@@ -8,6 +8,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -103,6 +104,19 @@ class CloudFormationLostEntryIntegrationTest extends CloudFormationEnforcementFi
     /** The lists that take two entries: a repository has one external connection at most, and a DB proxy one target. */
     static Stream<Entries> pairs() {
         return lists().filter(list -> !Set.of("ExternalConnections", "DBInstanceIdentifiers").contains(list.property));
+    }
+
+    @Test
+    void theSecondAddressOfAnEndpointInOneSubnetIsAskedForToo() {
+        Entries addresses = lists().filter(list -> "IpAddresses".equals(list.property)).findFirst().orElseThrow();
+        String twice = addresses.one + "," + addresses.one;
+        deploy("CreateStack", root, addresses.template(addresses.one + "," + addresses.two), "CREATE_COMPLETE");
+        deployedFrom(addresses.template(twice + "," + addresses.two));
+
+        refused(addresses.template(twice), addresses.gives);
+
+        deploy("UpdateStack", root, addresses.template(twice), "UPDATE_COMPLETE");
+        assertEquals(3, read(addresses).split(entry(addresses), -1).length);
     }
 
     static Stream<Entries> takenLists() {

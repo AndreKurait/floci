@@ -9,6 +9,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -69,8 +70,8 @@ public class Route53ResolverCfnProvisioner extends InPlaceCfnLifecycle {
         } else {
             String id = r.getPhysicalId();
             if (!ctx.leaves(ENDPOINT, props, "IpAddresses")) {
-                ctx.requireMoves(r, resolver.requestedIpAddresses(id, region).valueStream().toList(),
-                        values.path("IpAddresses").valueStream().toList(),
+                ctx.requireMoves(r, numbered(resolver.requestedIpAddresses(id, region)),
+                        numbered(values.path("IpAddresses")),
                         "route53resolver:AssociateResolverEndpointIpAddress",
                         "route53resolver:DisassociateResolverEndpointIpAddress",
                         MAPPER.createObjectNode().put("ResolverEndpointId", id));
@@ -90,6 +91,13 @@ public class Route53ResolverCfnProvisioner extends InPlaceCfnLifecycle {
         r.getAttributes().put("HostVPCId", text(endpoint, "HostVPCId"));
         r.getAttributes().put("IpAddressCount", text(endpoint, "IpAddressCount"));
         record(r, endpoint, "Direction", "Name");
+    }
+
+    /** Tells the equal ones of {@code addresses} apart, as an endpoint may have more than one in a subnet. */
+    private static List<Map.Entry<Integer, JsonNode>> numbered(JsonNode addresses) {
+        Map<JsonNode, Integer> seen = new HashMap<>();
+        return addresses.valueStream().map(address -> Map.entry(seen.merge(address, 1, Integer::sum), address))
+                .toList();
     }
 
     private void rule(StackResource r, JsonNode values, Map<String, String> tags, boolean creates,
