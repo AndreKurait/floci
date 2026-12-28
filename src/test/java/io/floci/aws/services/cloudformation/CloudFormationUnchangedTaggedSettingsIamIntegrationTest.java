@@ -225,12 +225,11 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         kept.type.endsWith("Rule") ? "{'RuleNames':['{name}']}" : "{'AlarmNames':['{name}']}"))),
                 Stream.of(kept("AWS::ApiGatewayV2::DomainName", """
                         'DomainName':'{name}.example.com','DomainNameConfigurations':[{'EndpointType':'REGIONAL',
-                        'IpAddressType':'ipv4',
                         'CertificateArn':'arn:aws:acm:us-east-1:{account}:certificate/test'}]""" + MAP)
                         .tags("apigateway:PATCH")
                         .change(rest("apigateway", "DELETE", "/v2/domainnames/{ref}", null))
                         .read(rest("apigateway", "GET", "/v2/domainnames", null), "{name}")
-                        .then("'ipv4'", "'dualstack'", "apigateway:POST"),
+                        .then("certificate/test", "certificate/other", "apigateway:POST"),
                 kept("AWS::ServiceCatalog::PortfolioShare", """
                         'PortfolioId':{'Ref':'Shelf'},'AccountId':'222222222222','ShareTagOptions':true""")
                         .with("""
