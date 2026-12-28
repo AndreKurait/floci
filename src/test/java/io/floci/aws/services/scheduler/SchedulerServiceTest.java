@@ -1113,7 +1113,7 @@ class SchedulerServiceTest {
         Instant created = time.now();
         ScheduleRequest request = newRequest("stamped", null, "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),
-                new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
+                new Target(TARGET_ARN, "arn:aws:iam::000000000000:role/r", null, null));
         Schedule schedule = service.createSchedule(request, REGION);
         assertEquals(created, schedule.getCreationDate());
         assertEquals(created, schedule.getLastModificationDate());
