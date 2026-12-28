@@ -1260,7 +1260,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** The runtime of the gateway as it is declared now, not as the caller last saw it. */
     private NatRuntime declaredNat(String account, String region, NatGateway gateway) {
-        if (!"public".equals(gateway.getConnectivityType()) || gateway.getNatGatewayAddresses().size() != 1) {
+        if (!"public".equals(gateway.getConnectivityType()) || gateway.regional()
+                || gateway.getNatGatewayAddresses().size() != 1) {
             throw new AwsException("UnsupportedOperation", "Packet routing supports single-address public NAT gateways.",
                     400);
         }
@@ -1277,7 +1278,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             throw new IllegalStateException("NAT declaration no longer exists", failure);
         }
-        if (!"public".equals(gateway.getConnectivityType()) || gateway.getNatGatewayAddresses().size() != 1) {
+        if (!"public".equals(gateway.getConnectivityType()) || gateway.regional()
+                || gateway.getNatGatewayAddresses().size() != 1) {
             throw new AwsException("UnsupportedOperation", "Packet routing supports single-address public NAT gateways.",
                     400);
         }

@@ -74,6 +74,7 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NatGatewayZone;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import io.floci.aws.services.ec2.model.NetworkAclEntry;
@@ -13498,7 +13499,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 && (instance.getState() == null
                                         || !"terminated".equals(instance.getState().getName())))
                 || natGateways.scan(k -> k.startsWith(regionPrefix)).stream()
-                        .anyMatch(natGateway -> subnetIds.contains(natGateway.getSubnetId())
+                        .anyMatch(natGateway -> !natGateway.regional() && subnetIds.contains(natGateway.getSubnetId())
                                 && !"deleted".equals(natGateway.getState())
                                 && !"failed".equals(natGateway.getState()))
                 || networkInterfaces.scan(k -> k.startsWith(regionPrefix)).stream()
@@ -13529,7 +13530,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(instance -> shareable.contains(instance.getSubnetId())
                                 && (instance.getState() == null || !"terminated".equals(instance.getState().getName())))
                 || heldByOtherAccounts(natGateways, region).stream()
-                        .anyMatch(natGateway -> shareable.contains(natGateway.getSubnetId())
+                        .anyMatch(natGateway -> !natGateway.regional() && shareable.contains(natGateway.getSubnetId())
                                 && !"deleted".equals(natGateway.getState()) && !"failed".equals(natGateway.getState()))
                 || heldByOtherAccounts(networkInterfaces, region).stream()
                         .anyMatch(ni -> shareable.contains(ni.getSubnetId()))
@@ -24195,6 +24196,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         RouteTable rt;
         synchronized (lockFor(key(region, routeTableId))) {
             rt = getRequiredRouteTable(region, routeTableId);
+            if (natGatewayOfRouteTable(region, routeTableId).isPresent()) {
+                throw new AwsException("DependencyViolation",
+                        "The routeTable '" + routeTableId + "' has dependencies and cannot be deleted.", 400);
+            }
             if (dryRun) {
                 throw dryRunOperation();
             }
@@ -24216,6 +24221,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                      boolean dryRun) {
         ensureDefaultResources(region);
         RouteTable rt = getRequiredRouteTable(region, routeTableId);
+        requireNotOfNatGateway(region, routeTableId);
         subnets.get(key(region, subnetId)).ifPresent(subnet -> {
             if (!Objects.equals(subnet.getVpcId(), rt.getVpcId())) {
                 throw new AwsException("InvalidParameterValue",
@@ -24259,6 +24265,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, routeTableId))) {
             RouteTable table = getRequiredRouteTable(region, routeTableId);
+            requireNotOfNatGateway(region, routeTableId);
             if (!gatewayVpcIds.contains(table.getVpcId())) {
                 throw new AwsException("InvalidParameterValue", "route table " + routeTableId + " and network gateway "
                         + gatewayId + " belong to different networks", 400);
@@ -24313,6 +24320,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String sourceId;
         synchronized (attachmentTopologyLock(region)) {
             getRequiredRouteTable(region, routeTableId);
+            requireNotOfNatGateway(region, routeTableId);
             sourceId = routeTables.scan(k -> k.startsWith(region + "::")).stream()
                     .filter(table -> associationOf(table, associationId).isPresent()).map(RouteTable::getRouteTableId)
                     .findFirst().orElseThrow(() -> unknownRouteTableAssociation(associationId));
@@ -26082,19 +26090,300 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // ─── NAT Gateways ─────────────────────────────────────────────────────────
 
+    private static final String REGIONAL = "regional";
+    private static final String ENABLED = "enabled";
+    private static final String DISABLED = "disabled";
+    /** "Your regional NAT Gateways support up to 32 IP addresses per Availability Zone" (Amazon VPC User Guide). */
+    private static final int NAT_ADDRESSES_PER_ZONE = 32;
+
     /**
-     * Refuses a regional NAT gateway, which spans its VPC instead of sitting in one subnet. Floci
-     * creates only zonal gateways, so it refuses the request before looking at the subnet, which a
-     * regional request does not name. A value that is neither mode fails as AWS fails it, rather
-     * than creating a zonal gateway.
+     * Whether the request asks for a regional NAT gateway, which is one of its VPC and in no subnet. A value that is
+     * neither mode is refused, and so is a member of {@code given} that a gateway of the mode does not have.
      */
-    public static void requireZonalNatGateway(String availabilityMode) {
+    public static boolean isRegionalNatGateway(String availabilityMode, Predicate<String> given) {
         requireParameterValue("AvailabilityMode", isSet(availabilityMode) ? availabilityMode : null,
-                "zonal", "regional");
-        if ("regional".equals(availabilityMode)) {
-            throw new AwsException("UnsupportedOperation",
-                    "NAT gateways with AvailabilityMode regional are not supported.", 400);
+                "zonal", REGIONAL);
+        boolean regional = REGIONAL.equals(availabilityMode);
+        List<String> ofTheOther = regional ? List.of("SubnetId", "AllocationId", "PrivateIpAddress",
+                "SecondaryAllocationIds", "SecondaryPrivateIpAddresses", "SecondaryPrivateIpAddressCount")
+                : List.of("AvailabilityZoneAddresses");
+        ofTheOther.stream().filter(given).findFirst().ifPresent(name -> {
+            throw new AwsException("InvalidParameterCombination", name + " is not a parameter of a "
+                    + (regional ? REGIONAL : "zonal") + " NAT gateway.", 400);
+        });
+        return regional;
+    }
+
+    /** Refuses a VPC that a request for a zonal gateway names beside a subnet of another. */
+    public void requireVpcOfSubnet(String region, String vpcId, String subnetId) {
+        ensureDefaultResources(region);
+        if (isSet(vpcId) && !vpcId.equals(requireSubnet(region, subnetId).getVpcId())) {
+            throw new AwsException("InvalidParameterCombination", "The subnet '" + subnetId
+                    + "' does not belong to the VPC '" + vpcId + "'.", 400);
         }
+    }
+
+    /**
+     * Creates a NAT gateway of the VPC with a route table of its own, which has a route to the VPC's internet gateway
+     * when one is attached. With {@code zones} it has the Elastic IPs given for each of them. Without, it has one of
+     * its own in each zone where the VPC has a network interface, which follows the interfaces: AWS takes up to an
+     * hour for that, Floci does it when the gateway is described.
+     */
+    public NatGateway createRegionalNatGateway(String region, String vpcId, String connectivityType,
+                                               List<NatGatewayZone> zones, List<Tag> natGatewayTags,
+                                               String clientToken, boolean dryRun) {
+        validateNatGatewayClientToken(clientToken);
+        Map<String, List<String>> parameters = natGatewayCreationParameters(null, null, connectivityType, null,
+                null, null, null, natGatewayTags);
+        parameters.put("VpcId", vpcId == null ? List.of() : List.of(vpcId));
+        parameters.put("AvailabilityZoneAddresses", zones.stream().map(NatGatewayZone::toString).toList());
+        if (!dryRun) {
+            synchronized (privateIpAllocationLock) {
+                Optional<NatGateway> replay = natGatewayReplay(region, clientToken, region, parameters);
+                if (replay.isPresent()) {
+                    return replay.get();
+                }
+            }
+        }
+        if (!isSet(vpcId)) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter VpcId", 400);
+        }
+        ensureDefaultResources(region);
+        getRequiredVpc(region, vpcId);
+        if ("private".equalsIgnoreCase(connectivityType)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Regional NAT gateways do not support private connectivity.", 400);
+        }
+        Map<String, List<String>> eipsByZone = natGatewayZones(region, zones);
+        if (packetRouting() != null) {
+            throw new AwsException("UnsupportedOperation", "Packet routing supports zonal NAT gateways.", 400);
+        }
+        if (dryRun) {
+            throw dryRunOperation();
+        }
+        NatGateway natGateway = new NatGateway();
+        natGateway.setNatGatewayId("nat-" + randomHex(17));
+        natGateway.setVpcId(vpcId);
+        natGateway.setAvailabilityMode(REGIONAL);
+        natGateway.setCreateTime(clock.instant());
+        natGateway.setRegion(region);
+        if (clientToken != null) {
+            natGateway.setClientToken(clientToken);
+            natGateway.setCreationAccountId(callerAccountId());
+            // A client token is one of the Region here: the gateway is in no zone of its own.
+            natGateway.setCreationAvailabilityZone(region);
+            natGateway.setCreationParameters(parameters);
+        }
+        if (natGatewayTags != null) {
+            natGateway.setTags(natGatewayTags.stream().map(tag -> new Tag(tag.getKey(), tag.getValue()))
+                    .collect(Collectors.toCollection(ArrayList::new)));
+        }
+        Set<String> workloadZones = zones.isEmpty() ? zonesWithInterfaces(region, vpcId) : Set.of();
+        String routeTableId = natGatewayRouteTable(region, vpcId);
+        boolean keepsRouteTable = false;
+        try {
+            synchronized (privateIpAllocationLock) {
+                Optional<NatGateway> replay = natGatewayReplay(region, clientToken, region, parameters);
+                if (replay.isPresent()) {
+                    return replay.get();
+                }
+                try {
+                    Optional<String> taken = takenElasticIp(region, eipsByZone, Set.of());
+                    if (taken.isPresent()) {
+                        // As a zonal gateway: it is created in state failed, and the address stays with its holder.
+                        natGateway.setState("failed");
+                        natGateway.setFailureCode("Resource.AlreadyAssociated");
+                        natGateway.setFailureMessage("Elastic IP address " + taken.get() + " is already associated");
+                    } else {
+                        natGateway.setRouteTableId(routeTableId);
+                        placeInZones(region, natGateway, eipsByZone, workloadZones);
+                    }
+                    if (!natGateway.getTags().isEmpty()) {
+                        putTags(region, natGateway.getNatGatewayId(), new ArrayList<>(natGateway.getTags()));
+                    }
+                    natGateways.putAllAtomically(Map.of(key(region, natGateway.getNatGatewayId()),
+                            new NatGateway(natGateway)));
+                    keepsRouteTable = natGateway.getRouteTableId() != null;
+                } catch (RuntimeException failure) {
+                    rollbackUnpublishedNatGateway(region, natGateway, failure);
+                    throw failure;
+                }
+            }
+        } finally {
+            if (!keepsRouteTable) {
+                deleteRouteTable(region, routeTableId);
+            }
+        }
+        return natGateway;
+    }
+
+    /**
+     * Gives a regional gateway the zones and Elastic IPs of {@code zones}, or without any has it follow its VPC. An
+     * Elastic IP that it has in the same zone already stays as it is.
+     */
+    public NatGateway updateNatGatewayZones(String region, String natGatewayId, List<NatGatewayZone> zones) {
+        Map<String, List<String>> eipsByZone = natGatewayZones(region, zones);
+        synchronized (natGatewayLifecycleLock(region, natGatewayId)) {
+            Set<String> workloadZones = zones.isEmpty()
+                    ? zonesWithInterfaces(region, getRequiredNatGateway(region, natGatewayId).getVpcId()) : Set.of();
+            synchronized (privateIpAllocationLock) {
+                NatGateway updated = new NatGateway(getRequiredNatGateway(region, natGatewayId));
+                takenElasticIp(region, eipsByZone, updated.getNatGatewayAddresses().stream()
+                        .map(NatGatewayAddress::getAllocationId).collect(Collectors.toSet())).ifPresent(eipId -> {
+                            throw new AwsException("Resource.AlreadyAssociated",
+                                    "Elastic IP address " + eipId + " is already associated", 400);
+                        });
+                placeInZones(region, updated, eipsByZone, workloadZones);
+                natGateways.put(key(region, natGatewayId), updated);
+                return updated;
+            }
+        }
+    }
+
+    /** The Elastic IPs of each zone that the request names, by the zone's name. */
+    private Map<String, List<String>> natGatewayZones(String region, List<NatGatewayZone> zones) {
+        Map<String, List<String>> eipsByZone = new LinkedHashMap<>();
+        for (NatGatewayZone zone : zones) {
+            if (!isSet(zone.availabilityZone()) && !isSet(zone.availabilityZoneId())) {
+                throw new AwsException("MissingParameter",
+                        "The request must contain the parameter AvailabilityZone or AvailabilityZoneId", 400);
+            }
+            if (zone.allocationIds().isEmpty()) {
+                throw new AwsException("MissingParameter", "The request must contain the parameter AllocationIds", 400);
+            }
+            if (isSet(zone.availabilityZone()) && !isModelledAvailabilityZone(region, zone.availabilityZone())) {
+                throw new AwsException("InvalidParameterValue", "Value (" + zone.availabilityZone()
+                        + ") for parameter availabilityZone is invalid.", 400);
+            }
+            zone.allocationIds().forEach(eipId -> getRequiredAddress(region, eipId));
+            eipsByZone.computeIfAbsent(resolveSubnetZoneName(region, zone.availabilityZone(),
+                    zone.availabilityZoneId()), ignored -> new ArrayList<>()).addAll(zone.allocationIds());
+        }
+        eipsByZone.forEach((zone, eips) -> {
+            if (eips.size() > NAT_ADDRESSES_PER_ZONE) {
+                throw new AwsException("InvalidParameterValue", "A regional NAT gateway supports up to "
+                        + NAT_ADDRESSES_PER_ZONE + " Elastic IP addresses in " + zone + ".", 400);
+            }
+        });
+        return eipsByZone;
+    }
+
+    /** The first Elastic IP that the zones name twice or that something other than {@code own} says has it. */
+    private Optional<String> takenElasticIp(String region, Map<String, List<String>> eipsByZone, Set<String> own) {
+        Set<String> seen = new HashSet<>();
+        return eipsByZone.values().stream().flatMap(List::stream)
+                .filter(eipId -> !seen.add(eipId) || !own.contains(eipId) && isElasticIpTaken(region, eipId))
+                .findFirst();
+    }
+
+    /** The zones of the VPC's network interfaces, those of other services' resources among them. */
+    private Set<String> zonesWithInterfaces(String region, String vpcId) {
+        return describeNetworkInterfaces(region, List.of(), Map.of("vpc-id", List.of(vpcId))).networkInterfaces()
+                .stream().map(NetworkInterface::getAvailabilityZone).filter(Ec2Service::isSet)
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    /**
+     * Has the gateway hold the Elastic IPs of {@code eipsByZone}, or, when that is empty, one that is managed for it
+     * in each of {@code workloadZones}. Those it no longer uses go back. Callers must hold
+     * {@link #privateIpAllocationLock}.
+     */
+    private void placeInZones(String region, NatGateway natGateway, Map<String, List<String>> eipsByZone,
+                              Set<String> workloadZones) {
+        boolean follows = eipsByZone.isEmpty();
+        natGateway.setAutoProvisionZones(follows ? ENABLED : DISABLED);
+        natGateway.setAutoScalingIps(follows ? ENABLED : DISABLED);
+        List<NatGatewayAddress> held = natGateway.getNatGatewayAddresses();
+        List<NatGatewayAddress> kept = held.stream().filter(address -> follows
+                ? workloadZones.contains(address.getAvailabilityZone())
+                        && addresses.get(key(region, address.getAllocationId()))
+                                .filter(eip -> eip.getServiceManaged() != null).isPresent()
+                : eipsByZone.getOrDefault(address.getAvailabilityZone(), List.of())
+                        .contains(address.getAllocationId())).toList();
+        held.stream().filter(address -> !kept.contains(address))
+                .forEach(address -> releaseNatGatewayEip(region, address));
+        List<NatGatewayAddress> placed = new ArrayList<>();
+        natGateway.setNatGatewayAddresses(placed);
+        eipsByZone.forEach((zone, eips) -> eips.forEach(eipId -> placed.add(kept.stream()
+                .filter(address -> eipId.equals(address.getAllocationId())).findFirst()
+                .orElseGet(() -> addressInZone(region, zone, getRequiredAddress(region, eipId))))));
+        for (String zone : workloadZones) {
+            Optional<NatGatewayAddress> own = kept.stream()
+                    .filter(address -> zone.equals(address.getAvailabilityZone())).findFirst();
+            String publicIp = own.isPresent() ? null : documentationPublicAddress();
+            if (own.isPresent()) {
+                placed.add(own.get());
+            } else if (publicIp == null) {
+                LOG.warnv("NAT gateway {0} gets no address in {1}: the account has all of them in use",
+                        natGateway.getNatGatewayId(), zone);
+            } else {
+                Address eip = allocateFrom(region, null, null, () -> publicIp);
+                eip.setServiceManaged("rnat");
+                addresses.put(key(region, eip.getAllocationId()), eip);
+                placed.add(addressInZone(region, zone, eip));
+            }
+        }
+        placed.forEach(address -> holdNatGatewayEip(region, address));
+    }
+
+    private static NatGatewayAddress addressInZone(String region, String zone, Address eip) {
+        NatGatewayAddress address = new NatGatewayAddress();
+        address.setAllocationId(eip.getAllocationId());
+        address.setAssociationId("eipassoc-" + randomHex(17));
+        address.setPublicIp(eip.getPublicIp());
+        address.setPrimary(false);
+        address.setAvailabilityZone(zone);
+        address.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, zone));
+        return address;
+    }
+
+    /** The gateway, with an address in each zone where its VPC has a network interface now when it follows them. */
+    private NatGateway followingItsVpc(String region, NatGateway natGateway) {
+        if (!natGateway.followsItsVpc()) {
+            return natGateway;
+        }
+        Set<String> zones = zonesWithInterfaces(region, natGateway.getVpcId());
+        if (zones.equals(natGateway.getNatGatewayAddresses().stream().map(NatGatewayAddress::getAvailabilityZone)
+                .collect(Collectors.toSet()))) {
+            return natGateway;
+        }
+        synchronized (privateIpAllocationLock) {
+            String storeKey = key(region, natGateway.getNatGatewayId());
+            NatGateway stored = natGateways.get(storeKey).filter(NatGateway::followsItsVpc).orElse(null);
+            if (stored == null) {
+                return natGateway;
+            }
+            NatGateway updated = new NatGateway(stored);
+            placeInZones(region, updated, Map.of(), zones);
+            natGateways.put(storeKey, updated);
+            return updated;
+        }
+    }
+
+    /** A route table for a regional gateway, with a route to the internet gateway that the VPC has now. */
+    private String natGatewayRouteTable(String region, String vpcId) {
+        String routeTableId = createRouteTable(region, vpcId).getRouteTableId();
+        describeInternetGateways(region, List.of(), Map.of("attachment.vpc-id", List.of(vpcId))).stream().findFirst()
+                .ifPresent(gateway -> createRoute(region, routeTableId, "0.0.0.0/0", null, null,
+                        gateway.getInternetGatewayId(), null, null, null));
+        return routeTableId;
+    }
+
+    /** The regional NAT gateway that the route table is the own one of. */
+    private Optional<NatGateway> natGatewayOfRouteTable(String region, String routeTableId) {
+        return natGateways.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(natGateway -> routeTableId.equals(natGateway.getRouteTableId())).findFirst();
+    }
+
+    /**
+     * "The RNAT route table cannot be linked to either additional subnets or other RNATs":
+     * https://aws.amazon.com/blogs/networking-and-content-delivery/introducing-amazon-vpc-regional-nat-gateway/
+     */
+    private void requireNotOfNatGateway(String region, String routeTableId) {
+        natGatewayOfRouteTable(region, routeTableId).ifPresent(natGateway -> {
+            throw new AwsException("InvalidParameterValue", "route table " + routeTableId
+                    + " is the one of NAT gateway " + natGateway.getNatGatewayId() + " and cannot be associated", 400);
+        });
     }
 
     public NatGateway createNatGateway(String region, String subnetId, String allocationId,
@@ -26413,7 +26702,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<Runnable> cleanup = new ArrayList<>();
         gateway.getNatGatewayAddresses().forEach(address ->
                 cleanup.add(() -> releaseNatGatewayEip(region, address)));
-        gateway.getNatGatewayAddresses().forEach(address ->
+        gateway.getNatGatewayAddresses().stream().filter(address -> address.getPrivateIp() != null).forEach(address ->
                 cleanup.add(() -> releasePrivateIps(region, gateway.getSubnetId(), List.of(address.getPrivateIp()))));
         cleanup.add(() -> removeTags(region, gateway.getNatGatewayId()));
         for (Runnable action : cleanup) {
@@ -26964,6 +27253,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(natGateway -> natGateway.getRegion().equals(region))
                 .filter(natGateway -> natGatewayIds.isEmpty()
                         || natGatewayIds.contains(natGateway.getNatGatewayId()))
+                .map(natGateway -> followingItsVpc(region, natGateway))
                 .filter(natGateway -> matchesFilters(natGateway, filters, region))
                 .collect(Collectors.toList());
     }
@@ -26994,7 +27284,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // can carry is either a stale lease, which should go, or a failed launch's, given back
             // once its container is detached; giving that back sooner matters only if the allocator
             // wraps around to it in between.
-            if (!"deleted".equals(natGateway.getState())) {
+            if (!natGateway.regional() && !"deleted".equals(natGateway.getState())) {
                 releasePrivateIps(region, natGateway.getSubnetId(), natGateway.getNatGatewayAddresses().stream()
                         .map(NatGatewayAddress::getPrivateIp).toList());
             }
@@ -27004,7 +27294,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             natGateways.delete(key(region, natGatewayId));
             natGateway.setState("deleted");
             removeTags(region, natGatewayId);
-            natGateway.getNatGatewayAddresses().forEach(a -> removeTags(region, a.getNetworkInterfaceId()));
+            natGateway.getNatGatewayAddresses().stream().map(NatGatewayAddress::getNetworkInterfaceId)
+                    .filter(Objects::nonNull).forEach(interfaceId -> removeTags(region, interfaceId));
+        }
+        if (natGateway.getRouteTableId() != null
+                && routeTables.get(key(region, natGateway.getRouteTableId())).isPresent()) {
+            deleteRouteTable(region, natGateway.getRouteTableId());
         }
         notifyNatGatewayRouteTables(region, natGatewayId);
         if (routing != null) {
@@ -27191,7 +27486,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Hands the address's Elastic IP back, but only if the association is still the gateway's own.
+     * Hands the address's Elastic IP back, or releases one managed for the gateway, but only if the
+     * association is still the gateway's own.
      * Callers must hold {@link #privateIpAllocationLock}, so a concurrent create cannot have its
      * association wiped.
      */
@@ -27203,6 +27499,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(eip -> gatewayAddress.getAssociationId() != null
                         && gatewayAddress.getAssociationId().equals(eip.getAssociationId()))
                 .ifPresent(eip -> {
+                    if (eip.getServiceManaged() != null) {
+                        addresses.delete(key(region, eip.getAllocationId()));
+                        removeTags(region, eip.getAllocationId());
+                        return;
+                    }
                     eip.setAssociationId(null);
                     eip.setNetworkInterfaceId(null);
                     eip.setPrivateIpAddress(null);

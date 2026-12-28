@@ -33,9 +33,6 @@ AWS::EC2::IPAMPool	StateMessage	a pool is made at once or refused
 AWS::EC2::Instance	State	the dotted State.Code and State.Name are set instead, the form AWS's GetAtt exposes for the nested State object
 AWS::EC2::InstanceConnectEndpoint	PublicDnsNames	an object, which attributes as Floci keeps them (text) cannot hold, and not on the reference page
 AWS::EC2::InstanceConnectEndpoint	StateMessage	Floci endpoints have no state message
-AWS::EC2::NatGateway	AutoProvisionZones	regional NAT gateways are not emulated
-AWS::EC2::NatGateway	AutoScalingIps	regional NAT gateways are not emulated
-AWS::EC2::NatGateway	RouteTableId	regional NAT gateways are not emulated
 AWS::EC2::NetworkInterface	PublicIpDnsNameOptions	an object, which attributes as Floci keeps them (text) cannot hold, and not on the reference page
 AWS::EC2::SecurityGroupVpcAssociation	StateReason	says why an association failed, and one that fails is not made
 AWS::EC2::Subnet	BlockPublicAccessStates	VPC block public access is not emulated

@@ -55,6 +55,7 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NatGatewayZone;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import io.floci.aws.services.ec2.model.NetworkAclEntry;
@@ -5934,19 +5935,49 @@ public class Ec2QueryHandler {
 
     // ─── NAT Gateway handlers ─────────────────────────────────────────────────
 
+    /** The {@code AvailabilityZoneAddress.N} structures up to the first number that has none. */
+    private static List<NatGatewayZone> parseNatGatewayZones(MultivaluedMap<String, String> p) {
+        List<NatGatewayZone> zones = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String prefix = "AvailabilityZoneAddress." + i;
+            NatGatewayZone zone = new NatGatewayZone(p.getFirst(prefix + ".AvailabilityZone"),
+                    p.getFirst(prefix + ".AvailabilityZoneId"), getList(p, prefix + ".AllocationId"));
+            if (zone.availabilityZone() == null && zone.availabilityZoneId() == null
+                    && zone.allocationIds().isEmpty()) {
+                return zones;
+            }
+            zones.add(zone);
+        }
+    }
+
     private Response handleCreateNatGateway(MultivaluedMap<String, String> p, String region) {
-        Ec2Service.requireZonalNatGateway(p.getFirst("AvailabilityMode"));
+        List<NatGatewayZone> zones = parseNatGatewayZones(p);
+        List<String> secondaryAllocationIds = getList(p, "SecondaryAllocationId");
+        List<String> secondaryPrivateIps = getList(p, "SecondaryPrivateIpAddress");
+        Map<String, Boolean> givenLists = Map.of("AvailabilityZoneAddresses", !zones.isEmpty(),
+                "SecondaryAllocationIds", !secondaryAllocationIds.isEmpty(),
+                "SecondaryPrivateIpAddresses", !secondaryPrivateIps.isEmpty());
+        boolean regional = Ec2Service.isRegionalNatGateway(p.getFirst("AvailabilityMode"), name ->
+                givenLists.getOrDefault(name, p.getFirst(name) != null && !p.getFirst(name).isBlank()));
         List<Tag> resourceTags = parseTagsForResource(p, Ec2ResourceType.NAT_GATEWAY.typeName());
-        NatGateway natGateway = service.createNatGateway(
-                region,
-                p.getFirst("SubnetId"),
-                p.getFirst("AllocationId"),
-                p.getFirst("ConnectivityType"),
-                p.getFirst("PrivateIpAddress"),
-                getList(p, "SecondaryAllocationId"),
-                getList(p, "SecondaryPrivateIpAddress"),
-                p.getFirst("SecondaryPrivateIpAddressCount"),
-                resourceTags, p.getFirst("ClientToken"), dryRun(p));
+        String vpcId = p.getFirst("VpcId");
+        NatGateway natGateway;
+        if (regional) {
+            natGateway = service.createRegionalNatGateway(region, vpcId, p.getFirst("ConnectivityType"), zones,
+                    resourceTags, p.getFirst("ClientToken"), dryRun(p));
+        } else {
+            service.requireVpcOfSubnet(region, vpcId, p.getFirst("SubnetId"));
+            natGateway = service.createNatGateway(
+                    region,
+                    p.getFirst("SubnetId"),
+                    p.getFirst("AllocationId"),
+                    p.getFirst("ConnectivityType"),
+                    p.getFirst("PrivateIpAddress"),
+                    secondaryAllocationIds,
+                    secondaryPrivateIps,
+                    p.getFirst("SecondaryPrivateIpAddressCount"),
+                    resourceTags, p.getFirst("ClientToken"), dryRun(p));
+        }
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNatGatewayResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -7686,9 +7717,12 @@ public class Ec2QueryHandler {
                 .elem("failureCode", natGateway.getFailureCode())
                 .elem("failureMessage", natGateway.getFailureMessage())
                 .elem("connectivityType", natGateway.getConnectivityType())
-                // Every gateway Floci creates sits in one subnet. The Terraform AWS provider reads
-                // network_interface_id, private_ip and public_ip only from a gateway reported as zonal.
-                .elem("availabilityMode", "zonal");
+                // The Terraform AWS provider reads network_interface_id, private_ip and public_ip only from a
+                // gateway reported as zonal.
+                .elem("availabilityMode", natGateway.regional() ? natGateway.getAvailabilityMode() : "zonal")
+                .elem("autoProvisionZones", natGateway.getAutoProvisionZones())
+                .elem("autoScalingIps", natGateway.getAutoScalingIps())
+                .elem("routeTableId", natGateway.getRouteTableId());
         if (natGateway.getCreateTime() != null) {
             xml.elem("createTime", ISO_FMT.format(natGateway.getCreateTime()));
         }
@@ -7706,8 +7740,12 @@ public class Ec2QueryHandler {
             if (address.getPublicIp() != null) {
                 xml.elem("publicIp", address.getPublicIp());
             }
-            xml.elem("isPrimary", String.valueOf(address.isPrimary()))
-                    .elem("status", address.getStatus())
+            if (!natGateway.regional()) {
+                xml.elem("isPrimary", String.valueOf(address.isPrimary()));
+            }
+            xml.elem("status", address.getStatus())
+                    .elem("availabilityZone", address.getAvailabilityZone())
+                    .elem("availabilityZoneId", address.getAvailabilityZoneId())
                     .end("item");
         }
         // A gateway restored from a store written before addresses were modelled has none, but
@@ -8401,6 +8439,7 @@ public class Ec2QueryHandler {
                 .elem("associationId", addr.getAssociationId())
                 .elem("networkInterfaceId", addr.getNetworkInterfaceId())
                 .elem("privateIpAddress", addr.getPrivateIpAddress())
+                .elem("serviceManaged", addr.getServiceManaged())
                 .raw(tagSetXml(addr.getTags()));
         return xml.build();
     }

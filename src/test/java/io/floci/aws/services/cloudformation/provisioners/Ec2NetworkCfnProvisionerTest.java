@@ -1414,17 +1414,13 @@ class Ec2NetworkCfnProvisionerTest {
     }
 
     @Test
-    void aRegionalNatGatewayIsRefusedRatherThanCreatedZonal() {
-        // A regional template names its VPC and no subnet; one that names a subnet as well must not
-        // quietly get a zonal gateway either.
-        for (ObjectNode props : List.of(
-                mapper.createObjectNode().put("AvailabilityMode", "regional").put("VpcId", VPC_ID),
+    void aRegionalNatGatewayInASubnetIsRefusedRatherThanCreatedZonal() {
+        // A regional template names its VPC and no subnet.
+        AwsException regional = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::EC2::NatGateway", "Nat"),
                 mapper.createObjectNode().put("AvailabilityMode", "regional").put("SubnetId", SUBNET_ID)
-                        .put("AllocationId", ALLOC_ID))) {
-            AwsException e = assertThrows(AwsException.class,
-                    () -> provisioner.provision(resource("AWS::EC2::NatGateway", "Nat"), props, ctx()));
-            assertEquals("UnsupportedOperation", e.getErrorCode());
-        }
+                        .put("AllocationId", ALLOC_ID), ctx()));
+        assertEquals("InvalidParameterCombination", regional.getErrorCode());
         // The schema's enum is exact-case, so a value that is neither mode is invalid, not zonal.
         AwsException invalid = assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::EC2::NatGateway", "Nat"),
                 mapper.createObjectNode().put("AvailabilityMode", "Regional").put("SubnetId", SUBNET_ID)

@@ -305,8 +305,9 @@ class Ec2VpcDryRunIntegrationTest {
             "CreateNatGateway | SubnetId=" + MISSING_SUBNET + " ConnectivityType=private | InvalidSubnetID.NotFound",
             "CreateNatGateway | SubnetId={freeSubnet} AllocationId=" + MISSING_ALLOCATION
                     + " | InvalidAllocationID.NotFound",
-            // Floci creates zonal NAT gateways only, so it refuses a regional one before anything else.
-            "CreateNatGateway | SubnetId={freeSubnet} AvailabilityMode=regional | UnsupportedOperation",
+            // A regional NAT gateway is one of its VPC and in no subnet.
+            "CreateNatGateway | SubnetId={freeSubnet} AvailabilityMode=regional | InvalidParameterCombination",
+            "CreateNatGateway | VpcId=" + MISSING_VPC + " AvailabilityMode=regional | InvalidVpcID.NotFound",
             // Floci's real call takes no flow log without a resource. (AWS's dry run refuses an unknown VPC too, as
             // InvalidVpcId.NotFound, but Floci's real call doesn't refuse one yet.)
             "CreateFlowLogs | ResourceType=VPC TrafficType=ALL | MissingParameter",

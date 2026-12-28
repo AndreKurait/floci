@@ -2399,11 +2399,22 @@ gateway's tags does not change its original creation request.
 After gateway deletion completes, the token can create a new gateway. Active token identity
 is stored with the gateway and follows the configured storage backend's persistence behavior.
 
-Every NAT gateway Floci creates is zonal: it sits in the subnet it was created in, and responses
-report `availabilityMode` as `zonal`. Regional NAT gateways are not supported: `CreateNatGateway` with
-`AvailabilityMode=regional` fails with `UnsupportedOperation`, and an `AWS::EC2::NatGateway` whose
-`AvailabilityMode` is `regional` fails with the reason `NAT gateways with AvailabilityMode regional
-are not supported.`
+A NAT gateway is `zonal`, in the subnet it was created in, unless `AvailabilityMode` is `regional`: then it
+is one of the VPC that `VpcId` names, in no subnet, with addresses in one or more Availability Zones, each
+reported with its zone. Without `AvailabilityZoneAddresses` it has one Elastic IP of its own in each zone where
+the VPC has a network interface; `DescribeAddresses` lists it with `serviceManaged` `rnat`. It follows the
+interfaces whenever it is described, while AWS takes up to an hour, and it has no address while the VPC has no
+interface. With `AvailabilityZoneAddresses` it has the Elastic IPs given for each zone, up to 32, and
+`autoProvisionZones` and `autoScalingIps` are `disabled`. An `AWS::EC2::NatGateway` whose
+`AvailabilityZoneAddresses` change keeps its ID, and one that drops them follows its VPC.
+
+A regional gateway has a route table of its own, `routeTableId`, with a route to the internet gateway that is
+attached to the VPC when the gateway is created; add the route yourself if one is attached later. The table cannot
+be associated with a subnet or deleted, and goes with the gateway. The members of a zonal gateway (`SubnetId`,
+`AllocationId`, `PrivateIpAddress` and the `Secondary*` ones) and `ConnectivityType=private` fail with
+`InvalidParameterCombination`, as does `AvailabilityZoneAddresses` for a zonal one. The
+[opt-in packet runtime](#opt-in-nat-packet-runtime-limits) has zonal gateways only and answers
+`AvailabilityMode=regional` with `UnsupportedOperation`.
 
 `PrivateIpAddress` gives the gateway's interface that address instead of the next free one, on
 `CreateNatGateway` and on `AWS::EC2::NatGateway`, and `DescribeNetworkInterfaces` and
@@ -4455,7 +4466,7 @@ other guest is given the device. The container also gets the device's group as a
 
 ### Opt-in NAT packet runtime limits
 
-The opt-in VPC packet runtime supports single-address public NAT gateways.
+The opt-in VPC packet runtime supports single-address public zonal NAT gateways.
 Creation and secondary-address updates reject additional addresses before allocating
 or releasing them. Empty secondary-address updates preserve the primary address.
 With packet routing disabled, management operations retain their secondary-address
