@@ -96,13 +96,15 @@ A job queue's `jobStateTimeLimitActions` do not end a job that waits.
 
 ## Image pulls under IAM enforcement
 
-With IAM enforcement on, a job whose image is in a private ECR repository pulls it with the role AWS Batch pulls
-with, fixed when the job is submitted: the container's `executionRoleArn` for a Fargate job (each node range's own
-for a multi-node job) and the single role of the instance profile named by the `instanceRole` of the job queue's first
-compute environment that names one for an EC2 job. The role must trust the service (`ecs-tasks.amazonaws.com` or
-`ec2.amazonaws.com`), and the role's ECR permissions and the repository policy are evaluated for the pull. A job whose
-role is missing or cannot be resolved fails with `AccessDeniedException` naming what is missing, and its image is not
-taken from the local image cache. Images outside ECR are unaffected.
+With IAM enforcement on, a job whose image is in a private ECR repository pulls it with the role AWS Batch pulls with,
+fixed when the job is submitted: the container's `executionRoleArn` for a Fargate job (each node range's own for a
+multi-node job) and the single role of the instance profile named by the `instanceRole` of the job queue's first compute
+environment that names one for an EC2 job. The role must trust the service (`ecs-tasks.amazonaws.com` or
+`ec2.amazonaws.com`), and the role's ECR permissions and the repository policy are evaluated for the pull. For
+`ecs-tasks.amazonaws.com`, the `aws:SourceArn` of the trust policy is `arn:aws:ecs:<region>:<account-id>:*`, as for the
+[job role](#job-role); so it is where the execution role writes the job's log or reads its secrets. A job whose role is
+missing or cannot be resolved fails with `AccessDeniedException` naming what is missing, and its image is not taken from
+the local image cache. Images outside ECR are unaffected.
 
 ## Job logs under IAM enforcement
 
