@@ -3948,13 +3948,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized void tagResource(String arn, Map<String, String> tags) {
         Map<String, String> existing = new LinkedHashMap<>(tagStore.get(arn).orElse(new LinkedHashMap<>()));
         existing.putAll(tags);
-        tagStore.put(arn, existing);
+        storeTags(arn, existing);
     }
 
     public synchronized void untagResource(String arn, List<String> tagKeys) {
         Map<String, String> existing = new LinkedHashMap<>(tagStore.get(arn).orElse(new LinkedHashMap<>()));
         tagKeys.forEach(existing::remove);
-        tagStore.put(arn, existing);
+        storeTags(arn, existing);
+    }
+
+    /** GetConnectionGroup answers the group's tags as well, so the group holds the same ones. */
+    private void storeTags(String arn, Map<String, String> tags) {
+        tagStore.put(arn, tags);
+        connectionGroupStore.scan(key -> true).stream().filter(group -> arn.equals(group.getArn())).findFirst()
+                .ifPresent(group -> {
+                    group.setTags(tags.isEmpty() ? null : new LinkedHashMap<>(tags));
+                    connectionGroupStore.put(group.getId(), group);
+                });
     }
 
     // ── Continuous Deployment Policies ───────────────────────────────────────
