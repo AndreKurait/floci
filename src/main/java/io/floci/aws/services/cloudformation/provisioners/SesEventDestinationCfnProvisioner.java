@@ -13,6 +13,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
@@ -38,7 +40,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (resource.getAttributes().containsKey(UPDATE_ATTR)) {
-            rollbackUpdate(resource);
+            ctx.finishUndo(resource, () -> rollbackUpdate(resource));
             ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(properties);
@@ -65,7 +67,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
 
         boolean replacement = prior == null || !prior.equals(target);
         if (replacement) {
-            ctx.requireCreate(resource, properties);
+            ctx.requireCreate(resource, properties, prior != null);
         }
         deletePending(resource);
         ObjectNode snapshot = ctx.isUpdate() ? snapshot(resource, prior, target, ctx) : null;
@@ -224,12 +226,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
         if (snapshot == null) {
             return true;
         }
-        if (JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
-            if (JsonNodes.asBoolean(snapshot.path("created"), false)) {
-                delete(address(snapshot.path("target")));
-            }
-            resource.getAttributes().remove(CLEANUP_ATTR);
-        } else {
+        if (!JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
             Address prior = address(snapshot.path("prior"));
             try {
                 EventDestination previous = MAPPER.treeToValue(snapshot.path("previous"), EventDestination.class);
@@ -239,11 +236,40 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
                 throw new IllegalStateException("Invalid SES event destination update snapshot", failure);
             }
         }
-        resource.setPhysicalId(JsonNodes.asText(snapshot.path("physicalId"), null));
-        resource.getAttributes().clear();
-        snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
-                resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        Runnable restore = () -> {
+            resource.setPhysicalId(JsonNodes.asText(snapshot.path("physicalId"), null));
+            resource.getAttributes().clear();
+            snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
+                    resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        };
+        undoDeletes(resource).ifPresentOrElse(made -> UndeletedReplacement.undo(resource, made, restore,
+                () -> delete(address(snapshot.path("target")))), restore);
         return true;
+    }
+
+    @Override
+    public Optional<StackResource> undoDeletes(StackResource resource) {
+        ObjectNode snapshot = read(resource, UPDATE_ATTR);
+        return snapshot == null || !JsonNodes.asBoolean(snapshot.path("replacement"), false)
+                || !JsonNodes.asBoolean(snapshot.path("created"), false) ? Optional.empty()
+                : Optional.of(entity(resource, address(snapshot.path("target"))));
+    }
+
+    @Override
+    public Optional<StackResource> owedDelete(StackResource resource) {
+        return updateCleanupPhysicalId(resource) == null ? Optional.empty()
+                : Optional.of(entity(resource, address(read(resource, CLEANUP_ATTR))));
+    }
+
+    @Override
+    public void forgetOwedDelete(StackResource resource) {
+        resource.getAttributes().remove(CLEANUP_ATTR);
+    }
+
+    /** The destination of {@code resource} that has {@code address}. */
+    private static StackResource entity(StackResource resource, Address address) {
+        return UndeletedReplacement.of(resource, address.name(), Map.of("ConfigurationSetName", address.set()),
+                Map.of(SET_ATTR, address.set()));
     }
 
     @Override

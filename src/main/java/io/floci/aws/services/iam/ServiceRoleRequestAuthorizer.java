@@ -135,7 +135,8 @@ public class ServiceRoleRequestAuthorizer {
             }
             return roleAccess.requestRefusalAs(operation, SentRequest.json(request), partition, region, ownerAccount,
                     (check, context) -> roleAccess.sessionRefusal(policies, session.get(), check.action(),
-                            check.resource(), region, context, request));
+                            check.resource(), region, context, request),
+                    roleAccess.sessionHeldDecision(policies, session.get()));
         });
     }
 

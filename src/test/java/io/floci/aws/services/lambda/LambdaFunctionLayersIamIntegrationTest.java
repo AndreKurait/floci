@@ -4,14 +4,13 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
@@ -119,10 +118,7 @@ class LambdaFunctionLayersIamIntegrationTest {
 
     private String create(LambdaClient owner, LambdaClient caller, String name, String layer, String team) {
         String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
-        caller.createFunction(r -> {
-            r.functionName(name).runtime("nodejs22.x").handler("index.handler").role(role)
-                    .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(
-                            "exports.handler = async () => 'ok';"))));
+        LambdaFunctionFixtures.createNodeJsFunction(caller, name, role, LambdaFunctionFixtures.OK_HANDLER, r -> {
             if (layer != null) {
                 r.layers(layer);
             }

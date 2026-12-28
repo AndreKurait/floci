@@ -15,6 +15,7 @@ import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersionSummary;
+import io.floci.aws.services.appconfig.model.Validator;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -31,6 +32,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -53,6 +55,8 @@ public class AppConfigController {
     private static final int PROFILE_ID_MAX = 128;
     private static final RequiredMembers REQUIRED = new RequiredMembers("appconfig", "BadRequestException",
             SmithyValidationErrors.Violations.QUOTED, false);
+
+    private static final String DELETION_PROTECTION_CHECK_HEADER = "x-amzn-deletion-protection-check";
 
     private final AppConfigService service;
     private final AppConfigDataService dataService;
@@ -131,22 +135,16 @@ public class AppConfigController {
                 () -> targets.getEnvironment(appId, envId)))).build();
     }
 
-    @PATCH
-    @Path("/applications/{appId}/environments/{envId}")
-    public Response updateEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId,
-                                      String body) {
-        requireEnvironmentIdLengths(appId, envId);
-        Map<String, Object> request = AppConfigUpdateRequest.read(objectMapper, body);
-        return Response.ok(resourceResponse(namingEnvironment(appId, envId,
-                () -> service.updateEnvironment(appId, envId, request)))).build();
-    }
-
     @DELETE
     @Path("/applications/{appId}/environments/{envId}")
-    public Response deleteEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId) {
-        requireEnvironmentIdLengths(appId, envId);
+    public Response deleteEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId,
+                                      @HeaderParam(DELETION_PROTECTION_CHECK_HEADER) String protectionCheck) {
+        ObjectNode request = objectMapper.createObjectNode();
+        request.put("EnvironmentId", envId);
+        request.put("ApplicationId", appId);
+        checkDelete("DeleteEnvironment", request, protectionCheck);
         namingEnvironment(appId, envId, () -> targets.environment(appId, envId));
-        service.deleteEnvironmentPinned(appId, envId, targets);
+        service.deleteEnvironmentPinned(appId, envId, protectionCheck, targets);
         return Response.noContent().build();
     }
 
@@ -162,13 +160,28 @@ public class AppConfigController {
         return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
     }
 
+    @PATCH
+    @Path("/applications/{appId}/environments/{envId}")
+    public Response updateEnvironment(@PathParam("appId") String appId, @PathParam("envId") String envId,
+                                      String body) {
+        ObjectNode checked = requestObject(body);
+        checked.put("ApplicationId", appId);
+        checked.put("EnvironmentId", envId);
+        AppConfigRequestShapes.check("UpdateEnvironment", checked);
+        Map<String, Object> request = JsonNodes.members(objectMapper, checked);
+        return Response.ok(resourceResponse(namingEnvironment(appId, envId,
+                () -> service.updateEnvironmentPinned(appId, envId, request, targets)))).build();
+    }
+
     // ──────────────────────────── Configuration Profile ────────────────────────────
 
     @POST
     @Path("/applications/{appId}/configurationprofiles")
-    public Response createConfigurationProfile(@PathParam("appId") String appId, String body) throws IOException {
-        requireApplicationIdLength(appId);
-        Map<String, Object> request = JsonNodes.members(objectMapper, body);
+    public Response createConfigurationProfile(@PathParam("appId") String appId, String body) {
+        ObjectNode checked = requestObject(body);
+        checked.put("ApplicationId", appId);
+        AppConfigRequestShapes.check("CreateConfigurationProfile", checked);
+        Map<String, Object> request = JsonNodes.members(objectMapper, checked);
         ConfigurationProfile profile = service.createConfigurationProfilePinned(appId, request, targets);
         return Response.status(201).entity(resourceResponse(profile)).build();
     }
@@ -189,10 +202,12 @@ public class AppConfigController {
     @PATCH
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
     public Response updateConfigurationProfile(@PathParam("appId") String appId,
-                                                @PathParam("profileId") String profileId,
-                                                String body) throws IOException {
-        requireProfileIdLengths(appId, profileId);
-        Map<String, Object> request = JsonNodes.members(objectMapper, body);
+                                               @PathParam("profileId") String profileId, String body) {
+        ObjectNode checked = requestObject(body);
+        checked.put("ConfigurationProfileId", profileId);
+        checked.put("ApplicationId", appId);
+        AppConfigRequestShapes.check("UpdateConfigurationProfile", checked);
+        Map<String, Object> request = JsonNodes.members(objectMapper, checked);
         return Response.ok(resourceResponse(namingProfile(appId, profileId,
                 () -> service.updateConfigurationProfilePinned(appId, profileId, request, targets)))).build();
     }
@@ -203,7 +218,13 @@ public class AppConfigController {
     public Response validateConfiguration(@PathParam("appId") String appId,
                                           @PathParam("profileId") String profileId,
                                           @QueryParam("configuration_version") String version) {
-        requireProfileIdLengths(appId, profileId);
+        ObjectNode request = objectMapper.createObjectNode();
+        request.put("ConfigurationProfileId", profileId);
+        request.put("ApplicationId", appId);
+        if (version != null) {
+            request.put("ConfigurationVersion", version);
+        }
+        AppConfigRequestShapes.check("ValidateConfiguration", request);
         AppConfigRequestTargets.ProfileTarget profile = namingProfile(appId, profileId,
                 () -> targets.profile(appId, profileId));
         service.validateConfigurationById(profile.applicationId(), profile.profileId(), version);
@@ -219,18 +240,57 @@ public class AppConfigController {
         requireApplicationIdLength(appId);
         PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPagePinned(appId,
                 parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo), targets);
-        return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
+        return listResponse(page.items().stream().map(this::profileSummary).toList(), page.nextToken());
+    }
+
+    /** A profile as ListConfigurationProfiles answers it: the types of its validators, and none of its settings. */
+    private ObjectNode profileSummary(ConfigurationProfile profile) {
+        ObjectNode summary = resourceResponse(profile);
+        summary.remove(List.of("Validators", "RetrievalRoleArn", "KmsKeyIdentifier", "KmsKeyArn"));
+        if (profile.getValidators() != null) {
+            ArrayNode types = summary.putArray("ValidatorTypes");
+            profile.getValidators().stream().map(Validator::type).distinct().forEach(types::add);
+        }
+        return summary;
     }
 
     @DELETE
     @Path("/applications/{appId}/configurationprofiles/{profileId}")
-    public Response deleteConfigurationProfile(@PathParam("appId") String appId, @PathParam("profileId") String profileId) {
-        requireProfileIdLengths(appId, profileId);
+    public Response deleteConfigurationProfile(@PathParam("appId") String appId,
+                                               @PathParam("profileId") String profileId,
+                                               @HeaderParam(DELETION_PROTECTION_CHECK_HEADER) String protectionCheck) {
+        ObjectNode request = objectMapper.createObjectNode();
+        request.put("ApplicationId", appId);
+        request.put("ConfigurationProfileId", profileId);
+        checkDelete("DeleteConfigurationProfile", request, protectionCheck);
         namingProfile(appId, profileId, () -> {
-            service.deleteConfigurationProfilePinned(appId, profileId, targets);
+            service.deleteConfigurationProfilePinned(appId, profileId, protectionCheck, targets);
             return null;
         });
         return Response.noContent().build();
+    }
+
+    private static void checkDelete(String operation, ObjectNode request, String protectionCheck) {
+        if (protectionCheck != null) {
+            request.put("DeletionProtectionCheck", protectionCheck);
+        }
+        AppConfigRequestShapes.check(operation, request);
+    }
+
+    // ──────────────────────────── Account settings ────────────────────────────
+
+    @GET
+    @Path("/settings")
+    public Response getAccountSettings() {
+        return Response.ok(service.getAccountSettings()).build();
+    }
+
+    @PATCH
+    @Path("/settings")
+    public Response updateAccountSettings(String body) {
+        ObjectNode request = requestObject(body);
+        AppConfigRequestShapes.check("UpdateAccountSettings", request);
+        return Response.ok(service.updateAccountSettings(request)).build();
     }
 
     // ──────────────────────────── Hosted Configuration Version ────────────────────────────
@@ -336,13 +396,6 @@ public class AppConfigController {
         return Response.ok(resourceResponse(service.getDeploymentStrategy(id))).build();
     }
 
-    @PATCH
-    @Path("/deploymentstrategies/{id}")
-    public Response updateDeploymentStrategy(@PathParam("id") String id, String body) {
-        return Response.ok(resourceResponse(service.updateDeploymentStrategy(id,
-                AppConfigUpdateRequest.read(objectMapper, body)))).build();
-    }
-
     @GET
     @Path("/deploymentstrategies")
     public Response listDeploymentStrategies(@QueryParam("max_results") String maxResults,
@@ -351,6 +404,16 @@ public class AppConfigController {
         PaginatedResult<DeploymentStrategy> page = service.listDeploymentStrategiesPage(
                 parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
         return listResponse(page.items().stream().map(this::resourceResponse).toList(), page.nextToken());
+    }
+
+    @PATCH
+    @Path("/deploymentstrategies/{id}")
+    public Response updateDeploymentStrategy(@PathParam("id") String id, String body) {
+        ObjectNode checked = requestObject(body);
+        checked.put("DeploymentStrategyId", id);
+        AppConfigRequestShapes.check("UpdateDeploymentStrategy", checked);
+        return Response.ok(resourceResponse(service.updateDeploymentStrategy(id,
+                JsonNodes.members(objectMapper, checked)))).build();
     }
 
     // AWS's own API model spells this path "deployementstrategies" (extra "e") - every other
@@ -399,6 +462,21 @@ public class AppConfigController {
         AppConfigService.DeploymentPage page = service.listDeploymentsById(environment.applicationId(),
                 environment.environmentId(), Pagination.parseMaxResults(maxResults, "BadRequestException"), nextToken);
         return listResponse(page.items(), page.nextToken());
+    }
+
+    /** The request's JSON object; a request without a body changes nothing. */
+    private ObjectNode requestObject(String body) {
+        if (body == null || body.isBlank()) {
+            return objectMapper.createObjectNode();
+        }
+        try {
+            if (objectMapper.readTree(body) instanceof ObjectNode request) {
+                return request;
+            }
+        } catch (JacksonException e) {
+            throw new AwsException("BadRequestException", "The request body is not valid JSON.", 400);
+        }
+        throw new AwsException("BadRequestException", "The request body must be a JSON object.", 400);
     }
 
     /**

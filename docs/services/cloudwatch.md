@@ -865,6 +865,22 @@ new history. CloudFormation reconciles its own tag keys and retains independentl
 tags. Replacement cleanup follows `UpdateReplacePolicy`, and deletion follows `DeletionPolicy`.
 An existing native rule with the same name is not adopted by a stack.
 
+### Rules of DynamoDB tables {#contributor-insights-dynamodb}
+
+`GetInsightRuleReport` also answers which partition keys of a DynamoDB table or global secondary index are hot. These rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. `DescribeInsightRules` does not list them. A rule stored with `PutInsightRule` under the same name is reported in their place. The metric math function `INSIGHT_RULE_METRIC` is not supported for any rule. What follows holds for the rules of DynamoDB only.
+
+```bash
+aws cloudwatch get-insight-rule-report --endpoint-url $AWS_ENDPOINT_URL \
+  --rule-name DynamoDBContributorInsights-PKC-Users-1767225600000 \
+  --start-time "$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --period 60 --max-contributor-count 25 --order-by Sum
+```
+
+`OrderBy` decides more than the order. `Sum` adds up the minutes of a key, `Maximum`, the default, takes its highest minute, both for the value of a contributor and for its data points when `Period` is longer than a minute. Periods start at the minute of `StartTime`. With `Metrics`, every period with data has a data point. An empty period has one only for `UniqueContributors` and `SampleCount`, which are 0. As a limit of Floci, that covers the first 21,600 periods of the range, which is 15 days of minutes.
+
+Only the rule for accessed partition keys (`PKC`) has data. The rules for sort keys (`SKC`) and for throttled keys (`PKT`, `SKT`) report no contributors, where AWS counts each pair of partition and sort key under `SKC`. Counts are in memory for 180 minutes, at most 100 keys per minute and table or index, and are gone after a restart. When a minute has more keys, a new key replaces the quietest one and takes over its count, so the value of a key can be too high by up to 1% of the units of that minute, and `UniqueContributors` and `ApproximateUniqueCount` count only the keys that are kept.
+
 ## CloudWatch Metrics {#metrics}
 
 **Protocol:** Query (XML), JSON 1.0, OTLP/HTTP, and the Prometheus HTTP API ([PromQL](#promql)).
@@ -1060,6 +1076,8 @@ returns HTTP 404.
 | `ListMetrics` | List available metrics |
 | `GetMetricStatistics` | Get metric statistics (Average, Sum, etc.) |
 | `GetMetricData` | Query metrics with math expressions |
+| `GetInsightRuleReport` | Report the top contributors of a Contributor Insights rule (see [Contributor Insights](#contributor-insights)) |
+
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
@@ -1102,7 +1120,9 @@ SQS publishes its queue metrics under `AWS/SQS` once a minute; see
 [SQS CloudWatch Metrics](sqs.md#cloudwatch-metrics). EMR publishes its cluster metrics under
 `AWS/ElasticMapReduce` every five minutes; see [EMR CloudWatch metrics](emr.md#cloudwatch-metrics).
 MWAA publishes its environments' metrics under `AmazonMWAA` and `AWS/MWAA` once a minute; see
-[MWAA CloudWatch metrics](mwaa.md#cloudwatch-metrics).
+[MWAA CloudWatch metrics](mwaa.md#cloudwatch-metrics). Managed Service for Prometheus publishes its workspaces' and
+anomaly detectors' metrics under `AWS/Prometheus` once a minute; see
+[Managed Prometheus CloudWatch metrics](managed-prometheus.md#cloudwatch-metrics).
 
 Composite alarms support boolean rules over alarm states. Request `AlarmTypes` containing
 `CompositeAlarm` when describing them; the default describes metric alarms. Composite
@@ -1119,8 +1139,8 @@ Nothing is lost by it: every period, statistic and percentile gives the same ans
 
 Services that publish their own metrics fill the store without a `PutMetricData` call: an active SQS
 queue adds 8 to 11 datapoints a minute. Floci therefore keeps at most 100,000 entries per account in
-each namespace it publishes itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA` and
-`AWS/MWAA` (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
+each namespace it publishes itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`,
+`AWS/MWAA` and `AWS/Prometheus` (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 entries there, by their first timestamp and whichever metrics they belong to, until nine tenths
 of the ceiling are left. A store loaded from disk above the ceiling is cut back the same way a

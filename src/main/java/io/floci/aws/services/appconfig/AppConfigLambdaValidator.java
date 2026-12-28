@@ -92,7 +92,7 @@ public class AppConfigLambdaValidator implements Resettable {
                     "configurationProfileId", profile.getId(),
                     "configurationVersion", Integer.toString(version.getVersionNumber()),
                     "content", Base64.getEncoder().encodeToString(version.getContent()),
-                    "uri", "hosted"));
+                    "uri", AppConfigService.HOSTED));
         } catch (JacksonException e) {
             throw invalid("The Lambda validator event could not be encoded.");
         }

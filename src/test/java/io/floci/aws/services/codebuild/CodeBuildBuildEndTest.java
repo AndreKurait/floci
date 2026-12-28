@@ -3,6 +3,7 @@ package io.floci.aws.services.codebuild;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -110,7 +111,7 @@ class CodeBuildBuildEndTest {
         runner = spy(new CodeBuildRunner(null, null, containerBuilder, lifecycle, logStreamer, null, null, null,
                 config, mock(ContainerDetector.class), regionResolver, endpoint, mock(Ec2Service.class),
                 roleCredentials));
-        doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
+        doReturn(ContainerCommands.Result.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
         provisioning(invocation -> new CodeBuildRoleCredentials.BuildCredentials(Map.of(), null));
     }
@@ -122,7 +123,7 @@ class CodeBuildBuildEndTest {
 
     @Test
     void aBuildWhoseCommandFailsIsCompleteWithItsStatus() throws Exception {
-        doReturn(CodeBuildRunner.PhaseResult.ofFailure("exit status 1")).when(runner)
+        doReturn(ContainerCommands.Result.ofFailure("exit status 1")).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), eq(List.of(COMMAND)), anyInt(),
                         any(AtomicBoolean.class), any());
 

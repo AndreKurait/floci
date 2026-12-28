@@ -34,8 +34,6 @@ import java.util.Map;
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ResourceGroupsController {
-    private static final String TAGS = "/resources/{arn: .+}/tags";
-
     private final ResourceGroupsService service;
     private final RegionResolver regions;
     private final RequestContext context;
@@ -103,62 +101,6 @@ public class ResourceGroupsController {
         return groupQuery(service.query(regions.resolveRegion(headers), context.getAccountId(), parse(body)));
     }
 
-    private static Response groupQuery(ResourceGroup group) {
-        return Response.ok(Map.of("GroupQuery",
-                Map.of("GroupName", group.name(), "ResourceQuery", group.resourceQuery()))).build();
-    }
-
-    @POST
-    @Path("/get-group-configuration")
-    public Response getGroupConfiguration(@Context HttpHeaders headers, String body) {
-        ResourceGroup group = service.configuration(regions.resolveRegion(headers), context.getAccountId(),
-                parse(body));
-        return Response.ok(Map.of("GroupConfiguration", groupConfiguration(group))).build();
-    }
-
-    @POST
-    @Path("/update-group")
-    public Response updateGroup(@Context HttpHeaders headers, String body) {
-        return Response.ok(Map.of("Group", groupMetadata(
-                service.update(regions.resolveRegion(headers), context.getAccountId(), parse(body))))).build();
-    }
-
-    @POST
-    @Path("/update-group-query")
-    public Response updateGroupQuery(@Context HttpHeaders headers, String body) {
-        return groupQuery(service.updateQuery(regions.resolveRegion(headers), context.getAccountId(), parse(body)));
-    }
-
-    @POST
-    @Path("/put-group-configuration")
-    public Response putGroupConfiguration(@Context HttpHeaders headers, String body) {
-        service.putConfiguration(regions.resolveRegion(headers), context.getAccountId(), parse(body));
-        return Response.accepted(Map.of()).build();
-    }
-
-    @GET
-    @Path(TAGS)
-    public Response getTags(@Context HttpHeaders headers, @PathParam("arn") String arn) {
-        ResourceGroup group = service.tagged(regions.resolveRegion(headers), context.getAccountId(), arn);
-        return Response.ok(Map.of("Arn", group.arn(), "Tags", group.tags())).build();
-    }
-
-    @PUT
-    @Path(TAGS)
-    public Response tag(@Context HttpHeaders headers, @PathParam("arn") String arn, String body) {
-        JsonNode request = parse(body);
-        ResourceGroup group = service.tag(regions.resolveRegion(headers), context.getAccountId(), arn, request);
-        return Response.ok(Map.of("Arn", group.arn(), "Tags", request.get("Tags"))).build();
-    }
-
-    @PATCH
-    @Path(TAGS)
-    public Response untag(@Context HttpHeaders headers, @PathParam("arn") String arn, String body) {
-        JsonNode request = parse(body);
-        ResourceGroup group = service.untag(regions.resolveRegion(headers), context.getAccountId(), arn, request);
-        return Response.ok(Map.of("Arn", group.arn(), "Keys", request.get("Keys"))).build();
-    }
-
     @POST
     @Path("/get-group")
     public Response getGroup(@Context HttpHeaders headers, String body) {
@@ -177,12 +119,6 @@ public class ResourceGroupsController {
     @Path("/group-resources")
     public Response groupResources(@Context HttpHeaders headers, String body) {
         return Response.ok(service.add(regions.resolveRegion(headers), context.getAccountId(), parse(body))).build();
-    }
-
-    @POST
-    @Path("/ungroup-resources")
-    public Response ungroupResources(@Context HttpHeaders headers, String body) {
-        return Response.ok(service.remove(regions.resolveRegion(headers), context.getAccountId(), parse(body))).build();
     }
 
     @POST
@@ -220,8 +156,93 @@ public class ResourceGroupsController {
         }
     }
 
+    @POST
+    @Path("/update-group")
+    public Response updateGroup(@Context HttpHeaders headers, String body) {
+        return Response.ok(Map.of("Group", groupMetadata(
+                service.update(regions.resolveRegion(headers), context.getAccountId(), parse(body))))).build();
+    }
+
+    @POST
+    @Path("/update-group-query")
+    public Response updateGroupQuery(@Context HttpHeaders headers, String body) {
+        return groupQuery(service.updateQuery(regions.resolveRegion(headers), context.getAccountId(), parse(body)));
+    }
+
+    @POST
+    @Path("/get-group-configuration")
+    public Response getGroupConfiguration(@Context HttpHeaders headers, String body) {
+        ResourceGroup group = service.configured(regions.resolveRegion(headers), context.getAccountId(), parse(body));
+        return Response.ok(Map.of("GroupConfiguration", groupConfiguration(group))).build();
+    }
+
+    @POST
+    @Path("/put-group-configuration")
+    public Response putGroupConfiguration(@Context HttpHeaders headers, String body) {
+        service.putConfiguration(regions.resolveRegion(headers), context.getAccountId(), parse(body));
+        return Response.accepted().build();
+    }
+
+    @POST
+    @Path("/ungroup-resources")
+    public Response ungroupResources(@Context HttpHeaders headers, String body) {
+        return Response.ok(service.remove(regions.resolveRegion(headers), context.getAccountId(), parse(body))).build();
+    }
+
+    @GET
+    @Path("/resources/{groupArn:.+}/tags")
+    public Response getTags(@Context HttpHeaders headers, @PathParam("groupArn") String arn) {
+        Map<String, String> tags = service.groupTags(regions.resolveRegion(headers), context.getAccountId(),
+                withArn(mapper.createObjectNode(), arn));
+        return Response.ok(Map.of("Arn", arn, "Tags", tags)).build();
+    }
+
+    @PUT
+    @Path("/resources/{groupArn:.+}/tags")
+    public Response tag(@Context HttpHeaders headers, @PathParam("groupArn") String arn, String body) {
+        Map<String, String> tags = service.tag(regions.resolveRegion(headers), context.getAccountId(),
+                withArn(parse(body), arn));
+        return Response.ok(Map.of("Arn", arn, "Tags", tags)).build();
+    }
+
+    @PATCH
+    @Path("/resources/{groupArn:.+}/tags")
+    public Response untag(@Context HttpHeaders headers, @PathParam("groupArn") String arn, String body) {
+        List<String> keys = service.untag(regions.resolveRegion(headers), context.getAccountId(),
+                withArn(parse(body), arn));
+        return Response.ok(Map.of("Arn", arn, "Keys", keys)).build();
+    }
+
+    @POST
+    @Path("/get-account-settings")
+    public Response getAccountSettings() {
+        return accountSettings();
+    }
+
+    @POST
+    @Path("/update-account-settings")
+    public Response updateAccountSettings(String body) {
+        service.updateAccountSettings(parse(body));
+        return accountSettings();
+    }
+
+    private static Response accountSettings() {
+        return Response.ok(Map.of("AccountSettings", Map.of("GroupLifecycleEventsDesiredStatus", "INACTIVE",
+                "GroupLifecycleEventsStatus", "INACTIVE"))).build();
+    }
+
+    private static Response groupQuery(ResourceGroup group) {
+        return Response.ok(Map.of("GroupQuery",
+                Map.of("GroupName", group.name(), "ResourceQuery", group.resourceQuery()))).build();
+    }
+
     private static Map<String, Object> groupConfiguration(ResourceGroup group) {
         return Map.of("Configuration", group.configuration(), "Status", "UPDATE_COMPLETE");
+    }
+
+    /** The request with the ARN its path carries, so that the ARN is checked with the members of the body. */
+    private static JsonNode withArn(JsonNode request, String arn) {
+        return request instanceof ObjectNode object ? object.put("Arn", arn) : request;
     }
 
     private Map<String, Object> groupMetadata(ResourceGroup group) {

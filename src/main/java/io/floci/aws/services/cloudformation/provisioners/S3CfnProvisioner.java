@@ -881,7 +881,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         ctx.requireUpdateCall(r, PUT_BUCKET_ACL, bucketAcl(bucketName, acl));
         if (keeps) {
             JsonNode earlier = ctx.previouslyDeclared("AccessControl")
-                    ? ctx.priorEngine().resolveNodeOmittingNoValue(ctx.priorProperties().get("AccessControl")) : null;
+                    ? ctx.deployedEngine().resolveNodeOmittingNoValue(ctx.priorProperties().get("AccessControl"))
+                    : null;
             ctx.undoneBy(r, PUT_BUCKET_ACL, bucketAcl(bucketName,
                     earlier == null || !earlier.isString() ? "private" : cannedAclHeader(earlier.stringValue())));
         }

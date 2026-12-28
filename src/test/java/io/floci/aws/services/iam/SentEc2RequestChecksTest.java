@@ -168,7 +168,7 @@ class SentEc2RequestChecksTest {
                 "TagSpecification.1.Tag.1.Value", "blue")), "aws", "us-east-1", ACCOUNT, (check, context) -> {
                     checks.put(check.action() + " " + check.resource(), context);
                     return Optional.empty();
-                });
+                }, held -> Optional.empty());
 
         Map<String, List<String>> instance = checks.get("ec2:RunInstances " + ARNS + "instance/*");
         assertEquals(List.of("blue"), instance.get("aws:RequestTag/team"));
@@ -249,6 +249,6 @@ class SentEc2RequestChecksTest {
     private Optional<String> refusal(String operation, Map<String, String> form,
                                      RoleResourceAccessAuthorizer.CheckDecision decision) {
         return authorizer.requestRefusalAs(operation, new SentRequest(null, form), "aws", "us-east-1", ACCOUNT,
-                decision);
+                decision, held -> Optional.empty());
     }
 }

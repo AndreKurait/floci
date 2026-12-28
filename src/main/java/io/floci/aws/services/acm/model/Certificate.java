@@ -2,6 +2,7 @@ package io.floci.aws.services.acm.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -57,6 +58,8 @@ public class Certificate {
     /** The RenewalSummary of the last managed or requested renewal; null before the first one. */
     private String renewalStatus;
     private Instant renewalUpdatedAt;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant revokedAt;
 
     public Certificate() {
         this.subjectAlternativeNames = new ArrayList<>();
@@ -297,6 +300,14 @@ public class Certificate {
 
     public void setIdempotencyToken(String idempotencyToken) {
         this.idempotencyToken = idempotencyToken;
+    }
+
+    public Instant getRevokedAt() {
+        return revokedAt;
+    }
+
+    public void setRevokedAt(Instant revokedAt) {
+        this.revokedAt = revokedAt;
     }
 
     public boolean isExpired(Instant now) {

@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -199,7 +200,7 @@ class HttpAuthorizerPermissionTest {
         mapper = spy(JacksonConfig.jsonMapper());
         byte[] invalidPayload = "invalid response".getBytes(StandardCharsets.UTF_8);
         RuntimeException cause = new IllegalStateException("decoder cause");
-        RuntimeException failure = new IllegalStateException("response decode failed", cause);
+        RuntimeException failure = new JacksonException("response decode failed", cause) { };
         doThrow(failure).when(mapper).readTree(same(invalidPayload));
         when(lambda.invokeTarget(eq("us-east-1"),
                 eq("arn:aws:lambda:us-west-2:444455556666:function:authorizer:live"),
@@ -277,6 +278,7 @@ class HttpAuthorizerPermissionTest {
 
     private ApiGatewayExecuteController controller(String version, boolean simpleResponses) {
 
+        authorizer.setAuthorizerId("auth");
         authorizer.setAuthorizerType("REQUEST");
         authorizer.setAuthorizerUri("arn:aws:lambda:us-west-2:444455556666:function:authorizer:live");
         authorizer.setAuthorizerPayloadFormatVersion(version);

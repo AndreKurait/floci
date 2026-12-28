@@ -124,6 +124,29 @@ class Ec2CreateFleetIamIntegrationTest {
         }
     }
 
+    @Test
+    void aFleetsInstancesAreCheckedOnTheEbsOptimizationOfTheirTemplate() throws Exception {
+        String subnet = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateFleet",
+                "ec2:RunInstances"],"Resource":"*"},{"Effect":"Deny","Action":"ec2:CreateFleet","Resource":"%s",
+                "Condition":{"Bool":{"ec2:EbsOptimized":"false"}}}]}
+                """.formatted(PREFIX + "instance/*");
+        try (Ec2Client admin = admin()) {
+            String plain = template(admin);
+            String optimized = admin.createLaunchTemplate(r -> r.launchTemplateName("fleet-iam-" + UUID.randomUUID())
+                    .launchTemplateData(d -> d.imageId(IMAGE).instanceType("t3.micro").ebsOptimized(true)))
+                    .launchTemplate().launchTemplateId();
+            try {
+                assertEquals("UnauthorizedOperation", fleet(policy, plain, override(subnet).build()));
+                assertEquals("DryRunOperation", fleet(policy, optimized, override(subnet).build()));
+            } finally {
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(plain));
+                admin.deleteLaunchTemplate(r -> r.launchTemplateId(optimized));
+            }
+        }
+    }
+
     /**
      * Each launch is checked as {@code ec2:RunInstances} on the snapshot its template's block device mapping names,
      * where its override maps that device with no snapshot of its own.

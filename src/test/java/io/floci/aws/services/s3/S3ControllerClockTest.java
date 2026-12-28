@@ -140,7 +140,7 @@ class S3ControllerClockTest {
 
         assertEquals(200, response.getStatus());
         assertThat(response.getEntity().toString(),
-                containsString("<LastModified>2031-05-06T07:08:09Z</LastModified>"));
+                containsString("<LastModified>2031-05-06T07:08:09.000Z</LastModified>"));
     }
 
     /** A filter with a condition key resolver, which the controller takes from it. */

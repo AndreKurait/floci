@@ -6,6 +6,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -4513,6 +4514,32 @@ class RdsCfnProvisionerTest {
         verify(rdsService).modifyDbCluster(eq("mycluster"), eq("previous-Pw-1"), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("us-east-1"), any());
     }
 
+    /** The parameter has another value by now, and the stack kept what it had in the previous deployment. */
+    @Test
+    void aRollbackAfterARestartHasThePasswordThatTheStackKeptOfAParameter() {
+        when(ssmService.getParameter("/db/password", "us-east-1"))
+                .thenReturn(new Parameter("/db/password", "previous-Pw-1", "String"));
+        String reference = "{{resolve:ssm:/db/password}}";
+        String previous = "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"" + reference + "\"}";
+        StackResource r = updateClusterInPlace(mock(DbCluster.class), previous,
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"current-Pw-2\"}");
+        assertFalse(provisioner.undoTakesPreviousProperties(r), "the password is held");
+        ObjectNode saved = (ObjectNode) mapper.readTree(r.getAttributes().get(IN_PLACE_ATTR));
+        saved.put("passwordHeld", UUID.randomUUID().toString());
+        r.getAttributes().put(IN_PLACE_ATTR, saved.toString());
+        when(ssmService.getParameter("/db/password", "us-east-1"))
+                .thenReturn(new Parameter("/db/password", "moved-Pw-3", "String"));
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+
+        assertTrue(provisioner.undoTakesPreviousProperties(r));
+        assertTrue(provisioner.rollbackUpdate(r, event -> { }, props(previous), new ProvisionContext(
+                engine().withDeployedReferences(Map.of(reference, "previous-Pw-1")), "us-east-1", "000000000000",
+                "my-stack", "mycluster")));
+
+        verify(rdsService).modifyDbCluster(eq("mycluster"), eq("previous-Pw-1"), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(), eq("us-east-1"), any());
+        assertSavedWithoutPasswords(r);
+    }
+
     /**
      * A previous password given as a literal is held in memory alone, so a record read back after a restart, whose
      * held password is gone, cannot give it back: the live password stays, nothing saved gives the old one away, and
@@ -5216,12 +5243,14 @@ class RdsCfnProvisionerTest {
         assertEquals(Map.of("env", "prod", "team", "hand"), stored);
     }
 
-    /** The previous properties are then those of the refused update, which never got to its tags. */
+    /** The previous properties then have those of the refused update beside them, which never got to its tags. */
     @Test
     void theTagsOfARefusedUpdateAreSetByTheNextOne() {
         Created created = createInstanceHolding(DEV_TAGS, DEV);
+        StackResource left = created.resource();
+        left.getAttributes().put("__FlociHandlerUndoOwed", "true");
 
-        updateInstance(created.updatedBy(created.resource(), PROD_TAGS), PROD_TAGS);
+        updateInstance(created.updatedBy(left, PROD_TAGS), PROD_TAGS);
 
         assertEquals(PROD, stored);
     }

@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
 import software.amazon.awssdk.services.ec2.model.InstanceLifecycleType;
 import software.amazon.awssdk.services.ec2.model.InstanceStateName;
+import software.amazon.awssdk.services.ec2.model.LicenseConfiguration;
 import software.amazon.awssdk.services.ec2.model.PrivateDnsNameOptionsResponse;
 import software.amazon.awssdk.services.ec2.model.VolumeAttachment;
 import software.amazon.awssdk.services.ssm.SsmClient;
@@ -25,6 +26,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /** What a stack's {@code AWS::EC2::Instance} is launched with and has changed in place. */
 @QuarkusTest
@@ -84,6 +86,72 @@ class CloudFormationEc2InstanceSettingsIntegrationTest {
         assertEquals(SECOND, userData(id));
         CfnStackWaits.updateStack(cfn, name, template.formatted(""), "UPDATE_COMPLETE");
         assertEquals(FIRST, userData(id));
+    }
+
+    @Test
+    void itsKernelAndRamDiskChangeInPlaceAndGoBackWithTheStack() {
+        String template = """
+                {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {"ImageId": "ami-12345678"%s}}%s},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """;
+        String name = "cfn-instance-kernel";
+        cleanup.register(() -> CfnStackWaits.deleteStack(cfn, name));
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, name, template.formatted(
+                ", \"KernelId\": \"aki-0a1b2c3d\"", ""), "CREATE_COMPLETE"), "InstanceId");
+        assertKernel("aki-0a1b2c3d", null, id);
+
+        String changed = ", \"KernelId\": \"aki-4d3c2b1a\", \"RamdiskId\": \"ari-4d3c2b1a\"";
+        CfnStackWaits.updateStack(cfn, name, template.formatted(changed,
+                CfnStackWaits.failingResourceAfter("Server")), "UPDATE_ROLLBACK_COMPLETE");
+        assertKernel("aki-0a1b2c3d", null, id);
+
+        Stack updated = CfnStackWaits.updateStack(cfn, name, template.formatted(changed, ""), "UPDATE_COMPLETE");
+        assertEquals(id, CfnStackWaits.output(updated, "InstanceId"));
+        assertKernel("aki-4d3c2b1a", "ari-4d3c2b1a", id);
+
+        // What the template no longer gives stays.
+        CfnStackWaits.updateStack(cfn, name, template.formatted("", ""), "UPDATE_COMPLETE");
+        assertKernel("aki-4d3c2b1a", "ari-4d3c2b1a", id);
+    }
+
+    /** A property whose change AWS replaces the instance for, and one Floci can't honor, whose stack fails. */
+    @Test
+    void itIsLaunchedUnderItsLicenseConfigurationsAndInNoHostResourceGroup() {
+        String template = """
+                {"Resources": {"Server": {"Type": "AWS::EC2::Instance", "Properties": {"ImageId": "ami-12345678"%s}}},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """;
+        String licensed = ", \"LicenseSpecifications\": [{\"LicenseConfigurationArn\": \"%s\"}]";
+        String licenses = "arn:aws:license-manager:us-west-2:" + ACCOUNT + ":license-configuration:";
+        String license = licenses + "lic-0123456789abcdef0123456789abcdef";
+        String other = licenses + "lic-fedcba9876543210fedcba9876543210";
+        String name = "cfn-instance-licensed";
+        cleanup.register(() -> CfnStackWaits.deleteStack(cfn, name));
+        String id = CfnStackWaits.output(CfnStackWaits.createStack(cfn, name,
+                template.formatted(licensed.formatted(license)), "CREATE_COMPLETE"), "InstanceId");
+        assertEquals(List.of(license), licenses(id));
+
+        String replaced = CfnStackWaits.output(CfnStackWaits.updateStack(cfn, name,
+                template.formatted(licensed.formatted(other)), "UPDATE_COMPLETE"), "InstanceId");
+        assertNotEquals(id, replaced);
+        assertEquals(List.of(other), licenses(replaced));
+
+        String grouped = ", \"HostResourceGroupArn\": \"arn:aws:resource-groups:us-west-2:" + ACCOUNT
+                + ":group/hosts\"";
+        assertEquals(replaced, CfnStackWaits.output(CfnStackWaits.updateStack(cfn, name, template.formatted(grouped),
+                "UPDATE_ROLLBACK_COMPLETE"), "InstanceId"));
+        assertEquals(InstanceStateName.RUNNING, instance(replaced).state().name());
+    }
+
+    private List<String> licenses(String instanceId) {
+        return instance(instanceId).licenses().stream().map(LicenseConfiguration::licenseConfigurationArn).toList();
+    }
+
+    private void assertKernel(String kernelId, String ramdiskId, String instanceId) {
+        Instance instance = instance(instanceId);
+        assertEquals(kernelId, instance.kernelId());
+        assertEquals(ramdiskId, instance.ramdiskId());
+        assertEquals(InstanceStateName.RUNNING, instance.state().name());
     }
 
     @Test

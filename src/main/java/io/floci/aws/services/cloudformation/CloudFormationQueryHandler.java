@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsQueryBooleans;
 import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
@@ -181,7 +182,7 @@ public class CloudFormationQueryHandler {
         OnFailure onFailure = OnFailure.from(params.getFirst("OnFailure"));
         if (params.containsKey("DisableRollback") && params.containsKey("OnFailure")) {
             throw new AwsException("ValidationError",
-                    "DisableRollback and OnFailure cannot both be specified.", 400);
+                    "You can specify either DisableRollback or OnFailure, but not both.", 400);
         }
         if (Boolean.parseBoolean(params.getFirst("DisableRollback"))) {
             onFailure = OnFailure.DO_NOTHING;
@@ -229,6 +230,12 @@ public class CloudFormationQueryHandler {
         return Boolean.parseBoolean(params.getFirst("DisableValidation"));
     }
 
+    /** An optional boolean, false when absent; a value that is not a boolean is refused, not read as false. */
+    private static boolean booleanParam(MultivaluedMap<String, String> params, String name) {
+        String value = params.getFirst(name);
+        return value != null && AwsQueryBooleans.parse(value);
+    }
+
     private Response signalResource(MultivaluedMap<String, String> params, String region) {
         cfnService.signalResource(params.getFirst("StackName"), params.getFirst("LogicalResourceId"),
                 params.getFirst("UniqueId"), params.getFirst("Status"), region);
@@ -243,8 +250,8 @@ public class CloudFormationQueryHandler {
         String templateUrl = params.getFirst("TemplateURL");
         boolean usePreviousTemplate = Boolean.parseBoolean(params.getFirst("UsePreviousTemplate"));
         cfnService.validateTemplateSource(templateBody, templateUrl, usePreviousTemplate);
-        boolean disableRollback = Boolean.parseBoolean(params.getFirst("DisableRollback"));
-        cfnService.requireRollbackDisabledAfterFailure(stackName, region, disableRollback);
+        boolean disableRollback = booleanParam(params, "DisableRollback");
+        cfnService.requireDisableRollbackWhenPaused(stackName, region, disableRollback);
         Map<String, String> parameters =
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
@@ -310,7 +317,7 @@ public class CloudFormationQueryHandler {
         CloudFormationService.ClaimedRollback rollback;
         try {
             rollback = cfnService.rollbackStack(params.getFirst("StackName"),
-                    Boolean.parseBoolean(params.getFirst("RetainExceptOnCreate")), region, params.getFirst("RoleARN"),
+                    booleanParam(params, "RetainExceptOnCreate"), region, params.getFirst("RoleARN"),
                     params.getFirst("ClientRequestToken"), delegatedRoleBoundary());
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
@@ -519,7 +526,7 @@ public class CloudFormationQueryHandler {
         String changeSetName = params.getFirst("ChangeSetName");
         try {
             cfnService.executeChangeSetForRequest(stackName, changeSetName, region,
-                    Boolean.parseBoolean(params.getFirst("DisableRollback")), params.getFirst("ClientRequestToken"));
+                    booleanParam(params, "DisableRollback"), params.getFirst("ClientRequestToken"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }
@@ -747,7 +754,7 @@ public class CloudFormationQueryHandler {
         }
         try {
             CloudFormationService.StackResourcesView view =
-                    cfnService.describeStackResourcesView(stackName, null, null, region);
+                    cfnService.describeStackResourceView(stackName, region);
             StackResource res = view.resources().stream()
                     .filter(r -> logicalId.equals(r.getLogicalId()))
                     .findFirst()

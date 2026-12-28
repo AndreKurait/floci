@@ -8,6 +8,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.SecurityGroupDnsFixture;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.core.dns.DnsTarget;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -75,7 +76,7 @@ class ResolverRuleDnsPacketTest {
         try (java.net.DatagramSocket target = new java.net.DatagramSocket(0, InetAddress.getByName(CLIENT))) {
             respondOnce(target, targetAnswer);
             DnsForwardingRule rule = DnsForwardingRule.forwardTo("corp.internal",
-                    List.of(new DnsForwardingRule.Target(CLIENT, target.getLocalPort())));
+                    List.of(new DnsTarget(CLIENT, target.getLocalPort())));
             DnsRecordSource fallback = name -> Optional.of(DnsAnswer.records(List.of("10.4.0.22"), 60));
             EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of(), List.of(fallback),
                     List.of((account, region, vpc) -> ACCOUNT.equals(account) && REGION.equals(region)
@@ -114,7 +115,7 @@ class ResolverRuleDnsPacketTest {
 
     private EmbeddedDnsServer serverForwarding(String domainName, int targetPort) {
         DnsForwardingRule rule = DnsForwardingRule.forwardTo(domainName,
-                List.of(new DnsForwardingRule.Target(CLIENT, targetPort)));
+                List.of(new DnsTarget(CLIENT, targetPort)));
         DnsRecordSource records = name -> "api.sapphire.internal".equals(name)
                 ? Optional.of(DnsAnswer.records(List.of("172.31.0.6"), 60)) : Optional.empty();
         return new EmbeddedDnsServer(List.of(), List.of(records),
@@ -141,12 +142,10 @@ class ResolverRuleDnsPacketTest {
     }
 
     private byte[] query(EmbeddedDnsServer dns, byte[] request) throws Exception {
-        DatagramSocket server = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
+        DatagramSocket server = dns.bind(vertx, CLIENT, 0, true)
+                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
         try {
-            server.listen(0, CLIENT).toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            server.handler(packet -> dns.handleQuery(vertx, server, packet.data().getBytes(),
-                    packet.sender().host(), packet.sender().port(), CLIENT));
             client.listen(0, CLIENT).toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             CompletableFuture<byte[]> received = new CompletableFuture<>();
             client.handler(packet -> received.complete(packet.data().getBytes()));

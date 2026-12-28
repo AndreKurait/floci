@@ -39,7 +39,8 @@ import java.util.function.UnaryOperator;
  * <p>{@code priorEngine} resolves {@code priorProperties} with the previous deployment's parameters,
  * conditions and mappings, and the physical ids and attributes the update started from. A value the
  * previous template took from a parameter, or from a resource this update replaces, reads as it was
- * then. A dynamic reference, an export or another stack's output still reads its current value. A
+ * then, and so does a {@code {{resolve:ssm:...}}} reference that the stack kept the value of. Any other
+ * dynamic reference, an export or another stack's output still reads its current value. A
  * context built without one uses {@code engine} there, which reads such a value as this update
  * resolves it.
  *
@@ -242,13 +243,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /**
      * The names of what the update adds, changes or drops. Where it {@link #writesAll writes every property}, a change
-     * is only one that gives the property another value than the previous template did.
+     * is only one that gives the property another value than the previous template did, as {@link #replacementEngine}
+     * has it.
      */
     List<String> valueChanges(String resourceType, JsonNode props) {
         return changes(resourceType, props).byName().values().stream()
                 .filter(change -> change.kind() != PropertyChanges.Kind.UNCHANGED)
                 .filter(change -> !writesAll() || change.prior() == null || change.current() == null
-                        || !value(change.prior(), priorEngine).equals(value(change.current(), engine)))
+                        || !value(change.prior(), replacementEngine()).equals(value(change.current(), engine)))
                 .map(PropertyChanges.PropertyChange::name).toList();
     }
 
@@ -281,11 +283,16 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * @param standing whether the resource still has the entity that the new one takes the place of
      */
     void requireCreate(StackResource resource, JsonNode props, boolean standing) {
+        requireReplacement(resource, standing);
+        requireCreate(resource, props);
+    }
+
+    /** The part of {@link #requireCreate(StackResource, JsonNode, boolean)} that asks for no permission. */
+    void requireReplacement(StackResource resource, boolean standing) {
         if (refusesReplacement && standing && isUpdate()) {
             resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
             throw CfnExceptions.replacementRefused();
         }
-        requireCreate(resource, props);
     }
 
     /**
@@ -398,6 +405,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                 : handlerWork.removalRefusal(resource, physicalId, known, region);
     }
 
+    /** The undo record {@code key} this update began, or null ({@link CfnHandlerWork#recorded}). */
+    String recorded(StackResource resource, String key) {
+        return handlerWork == null ? resource.getAttributes().get(key) : handlerWork.recorded(resource, key);
+    }
+
     /**
      * Runs {@code undo}, with which a provisioner finishes the rollback of an earlier update before it goes on with
      * this one, once what that takes is required ({@link CfnHandlerWork#finishUndo}).
@@ -468,11 +480,30 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /**
      * The update to {@code props} the other way round, as its rollback makes it: from {@code props} to the previous
-     * properties, which its {@link #engine} resolves as the previous deployment did.
+     * properties, which its {@link #engine} resolves as the previous deployment did ({@link #deployedEngine}).
      */
     ProvisionContext reversed(JsonNode props) {
-        return new ProvisionContext(priorEngine, region, accountId, stackName, priorPhysicalId, progress, props, null,
-                delegatedRoleBoundaryArn, engine);
+        return new ProvisionContext(deployedEngine(), region, accountId, stackName, priorPhysicalId, progress, props,
+                null, delegatedRoleBoundaryArn, engine);
+    }
+
+    /**
+     * The engine for a previous property that the update cannot change on the resource that is there, where the
+     * provisioner decides itself whether it replaces the resource, or refuses the change
+     * ({@link CloudFormationTemplateEngine#forReplacement}).
+     */
+    CloudFormationTemplateEngine replacementEngine() {
+        return CloudFormationTemplateEngine.forReplacement(priorEngine, engine);
+    }
+
+    /**
+     * The engine for a previous property that the rollback of this update puts back, with what its references to
+     * Parameter Store had in the previous deployment, where the stack kept that. An update has it as its
+     * {@link #priorEngine} already, except the one RollbackStack makes, whose prior engine reads the parameters.
+     */
+    CloudFormationTemplateEngine deployedEngine() {
+        CloudFormationTemplateEngine deployed = priorEngine.deployed();
+        return deployed == null ? priorEngine : deployed;
     }
 
     /**
@@ -509,7 +540,12 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
     }
 
-    private static JsonNode values(JsonNode properties, CloudFormationTemplateEngine engine) {
+    /** What the previous template gave the resource, or null when that is not known. */
+    ObjectNode priorValues() {
+        return values(priorProperties, priorEngine);
+    }
+
+    private static ObjectNode values(JsonNode properties, CloudFormationTemplateEngine engine) {
         if (properties == null || !properties.isObject()) {
             return null;
         }

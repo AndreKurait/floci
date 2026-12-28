@@ -223,7 +223,7 @@ class CloudFormationNestedStackRollbackIntegrationTest {
     private void failRestoringOnce(String child) {
         doThrow(new AwsException("InternalServerError", "simulated restore failure", 500)).doCallRealMethod()
                 .when(ssmService).restoreParameter(eq("/" + child), eq("one"), any(), any(), any(), any(), any(), any(),
-                        any(), anyString());
+                        anyString());
     }
 
     private String root(String template, int seconds, String more) {

@@ -326,7 +326,7 @@ class DynamoDbRegistrationServiceTest {
             writes.incrementAndGet();
         };
         NativeDynamoDbTableService nativeTables = new NativeDynamoDbTableService(
-                fixture.service, mock(DynamoDbStreamService.class), mock(KinesisService.class));
+                fixture.service, mock(DynamoDbStreamService.class), mock(KinesisService.class), null);
         Throughput throughput = new Throughput(target.read ? 31L : null, target.read ? null : 31L);
         TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         nativeTables.updateTable(new UpdateTableRequest(fixture.table.getTableArn(),
@@ -507,7 +507,7 @@ class DynamoDbRegistrationServiceTest {
             writes.incrementAndGet();
         };
         NativeDynamoDbTableService nativeTables = new NativeDynamoDbTableService(
-                service, mock(DynamoDbStreamService.class), mock(KinesisService.class));
+                service, mock(DynamoDbStreamService.class), mock(KinesisService.class), null);
         TableSettings settings = new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null);
         TableDefinition table = nativeTables.createTable(new CreateTableRequest(NAME,
                 List.of(new KeySchemaElement("pk", "HASH")), List.of(new AttributeDefinition("pk", "S")),
@@ -524,7 +524,7 @@ class DynamoDbRegistrationServiceTest {
         TableStore tables = new TableStore();
         DynamoDbService service = new DynamoDbService(tables);
         NativeDynamoDbTableService nativeTables = new NativeDynamoDbTableService(
-                service, mock(DynamoDbStreamService.class), mock(KinesisService.class));
+                service, mock(DynamoDbStreamService.class), mock(KinesisService.class), null);
         TableSettings settings = new TableSettings("PROVISIONED", null, null, null, null, null, null, null, null);
         TableDefinition table = nativeTables.createTable(new CreateTableRequest(NAME,
                 List.of(new KeySchemaElement("pk", "HASH")), List.of(new AttributeDefinition("pk", "S")),
@@ -560,7 +560,7 @@ class DynamoDbRegistrationServiceTest {
         nativeUpdate(fixture, target, 7);
         assertEquals(50000, target.warm(fixture.table));
         NativeDynamoDbTableService nativeTables = new NativeDynamoDbTableService(
-                fixture.service, mock(DynamoDbStreamService.class), mock(KinesisService.class));
+                fixture.service, mock(DynamoDbStreamService.class), mock(KinesisService.class), null);
         for (String billing : List.of("PAY_PER_REQUEST", "PROVISIONED")) {
             TableSettings settings = new TableSettings(billing, null, null, null, null, null, null, null, null);
             nativeTables.updateTable(new UpdateTableRequest(NAME,
@@ -575,7 +575,7 @@ class DynamoDbRegistrationServiceTest {
 
     private static void nativeUpdate(Fixture fixture, Target target, long value) {
         NativeDynamoDbTableService nativeTables = new NativeDynamoDbTableService(
-                fixture.service, mock(DynamoDbStreamService.class), mock(KinesisService.class));
+                fixture.service, mock(DynamoDbStreamService.class), mock(KinesisService.class), null);
         Throughput throughput = new Throughput(target.read ? value : null, target.read ? null : value);
         TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         nativeTables.updateTable(new UpdateTableRequest(fixture.table.getTableArn(),

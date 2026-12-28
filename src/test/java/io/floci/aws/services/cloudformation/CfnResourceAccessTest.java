@@ -62,8 +62,8 @@ class CfnResourceAccessTest {
         when(regions.getAccountId()).thenReturn(ACCOUNT);
         when(callers.reader(ACCOUNT, "aws")).thenReturn(Optional.of(caller));
         when(callers.reader(ACCOUNT, "aws-cn")).thenReturn(Optional.of(caller));
-        when(roleAccess.requestRefusalAs(anyString(), any(), anyString(), anyString(), anyString(), any()))
-                .thenReturn(Optional.empty());
+        when(roleAccess.requestRefusalAs(anyString(), any(), anyString(), anyString(), anyString(), any(),
+                any())).thenReturn(Optional.empty());
     }
 
     @Test
@@ -108,8 +108,8 @@ class CfnResourceAccessTest {
 
     @Test
     void aRefusalIsAccessDeniedWithItsReason() {
-        when(roleAccess.requestRefusalAs(eq("iam:DeleteRole"), any(), anyString(), anyString(), anyString(), any()))
-                .thenReturn(Optional.of("no identity-based policy allows it"));
+        when(roleAccess.requestRefusalAs(eq("iam:DeleteRole"), any(), anyString(), anyString(), anyString(), any(),
+                any())).thenReturn(Optional.of("no identity-based policy allows it"));
 
         AwsException refused = assertThrows(AwsException.class, () -> access.requireIam("iam:DeleteRole", FORM));
 
@@ -125,7 +125,8 @@ class CfnResourceAccessTest {
     void aGlobalServiceIsAskedInTheRegionOfItsEndpoint(String operation, String stackRegion, String region) {
         access.require(operation, JacksonConfig.jsonMapper().createObjectNode(), stackRegion);
 
-        verify(roleAccess).requestRefusalAs(eq(operation), any(), anyString(), eq(region), eq(ACCOUNT), any());
+        verify(roleAccess).requestRefusalAs(eq(operation), any(), anyString(), eq(region), eq(ACCOUNT), any(),
+                any());
     }
 
     @ParameterizedTest
@@ -140,7 +141,7 @@ class CfnResourceAccessTest {
 
         ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
         verify(roleAccess).requestRefusalAs(eq("iam:DeleteRole"), request.capture(), eq(partition), eq(region),
-                eq(ACCOUNT), any());
+                eq(ACCOUNT), any(), any());
         assertEquals(FORM, request.getValue().form());
         verify(roleAccess).sessionRefusal(eq(caller.policies()), eq(caller.session()), eq(CHECK.action()),
                 eq(CHECK.resource()), eq(region), anyMap(), isNull());
@@ -230,8 +231,8 @@ class CfnResourceAccessTest {
 
     /** Has the authorizer decide one check of the request, as the real one does. */
     private void letTheRequestBeDecided() {
-        when(roleAccess.requestRefusalAs(anyString(), any(), anyString(), anyString(), anyString(), any()))
-                .thenAnswer(call -> call.getArgument(5, CheckDecision.class)
+        when(roleAccess.requestRefusalAs(anyString(), any(), anyString(), anyString(), anyString(), any(),
+                any())).thenAnswer(call -> call.getArgument(5, CheckDecision.class)
                         .refusal(CHECK, Map.of("iam:ResourceTag/name", List.of("app"))));
     }
 }

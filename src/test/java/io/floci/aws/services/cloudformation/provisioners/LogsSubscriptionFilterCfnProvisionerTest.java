@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -18,6 +19,8 @@ import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -214,6 +217,76 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
     }
 
+    /** The rollback of the update before was skipped, so what undoes that one is still there. */
+    @ParameterizedTest
+    @CsvSource({"filter, filter", "filter, next", "renamed, renamed", "renamed, next"})
+    void theNextUpdateIsUndoneToWhatItFound(String skipped, String next) {
+        StackResource resource = create();
+        provision(resource, properties().put("FilterName", skipped).put("FilterPattern", "SKIPPED"));
+        assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
+
+        provision(resource, properties().put("FilterName", next).put("FilterPattern", "NEXT"));
+        assertEquals("NEXT", snapshot(GROUP, next).path("filterPattern").asString());
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals("SKIPPED", snapshot(GROUP, skipped).path("filterPattern").asString());
+        assertEquals(skipped, resource.getPhysicalId());
+        assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
+        provisioner.delete(resource, REGION);
+        assertTrue(store.keys().isEmpty());
+    }
+
+    @Test
+    void aFilterOfUnknownOwnerStaysSoInTheUpdateAfterASkippedUndo() {
+        StackResource resource = create();
+        store.putFailure = Fault.UNINSPECTABLE;
+        assertThrows(IllegalStateException.class,
+                () -> provision(resource, properties().put("FilterPattern", "SKIPPED")));
+        store.failReads = false;
+
+        assertThrows(IllegalStateException.class, () -> provision(resource, properties().put("FilterPattern", "NEXT")));
+
+        assertEquals("SKIPPED", snapshot(GROUP, "filter").path("filterPattern").asString());
+        assertThrows(IllegalStateException.class, () -> provisioner.delete(resource, REGION));
+        assertEquals("SKIPPED", snapshot(GROUP, "filter").path("filterPattern").asString());
+    }
+
+    /** The replacement could not be deleted, so that is the stack's one filter, and the update moves it back. */
+    @Test
+    void theUpdateAfterAnUndoThatDeletedNothingReplacesTheRenamedFilter() {
+        StackResource resource = create();
+        provision(resource, properties().put("FilterName", "renamed"));
+        store.deleteFailure = true;
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
+
+        provision(resource, properties().put("FilterPattern", "NEXT"));
+
+        assertEquals("NEXT", snapshot(GROUP, "filter").path("filterPattern").asString());
+        assertEquals("filter", resource.getPhysicalId());
+        assertTrue(filters.findSubscriptionFilter(GROUP, "renamed", REGION).isEmpty());
+    }
+
+    /** The undo may have made the filter of the old name again, so an update could leave that one to nobody. */
+    @Test
+    void anUpdateWaitsWhereTheUndoMayHaveLeftAnotherFilter() {
+        StackResource resource = create();
+        ObjectNode renamed = properties().put("FilterName", "renamed");
+        provision(resource, renamed);
+        store.putFailure = Fault.UNINSPECTABLE;
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
+        store.failReads = false;
+        Map<String, String> before = Map.copyOf(resource.getAttributes());
+        List<String> written = List.copyOf(store.mutations);
+
+        assertThrows(IllegalStateException.class, () -> provision(resource, renamed.put("FilterPattern", "NEXT")));
+
+        assertEquals(before, resource.getAttributes());
+        assertEquals(written, store.mutations);
+        filters.deleteSubscriptionFilter(GROUP, "filter", REGION, outcome -> { });
+        provision(resource, renamed);
+        assertEquals("NEXT", snapshot(GROUP, "renamed").path("filterPattern").asString());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void groupReplacementDeletesTheOldGroupFilterFirstEvenWithRetain(boolean retain) {
@@ -272,6 +345,46 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         commit(resource);
         provisioner.delete(resource, REGION);
         assertTrue(store.keys().isEmpty());
+    }
+
+    /**
+     * Making the former filter again takes the right to put it, which the update did not need. One that is still there
+     * is not written, so what was changed on it since stays.
+     */
+    @ParameterizedTest
+    @EnumSource(names = {"BEFORE", "AFTER"})
+    void theRollbackAsksToPutTheFormerFilterOnlyWhereTheUpdateDeletedIt(Fault fault) {
+        StackResource made = create();
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
+                new CloudFormationResourceRegistry(List.of(provisioner)), mock(CfnDynamicReferences.class), null,
+                CfnResourceAccesses.enforcing("""
+                        {"Statement": [
+                          {"Effect": "Allow", "Action": "logs:DeleteSubscriptionFilter",
+                            "Resource": "arn:aws:logs:*:*:log-group:/app/source*"},
+                          {"Effect": "Allow", "Action": "logs:PutSubscriptionFilter",
+                            "Resource": "arn:aws:logs:*:*:log-group:/app/other*"}]}"""));
+        store.deleteFault = fault;
+        StackResource failed = dispatcher.provision("Filter", "AWS::Logs::SubscriptionFilter",
+                properties().put("LogGroupName", OTHER), CloudFormationTemplateEngine.standalone(ACCOUNT, REGION,
+                        "owned-stack", MAPPER, value -> value), REGION, ACCOUNT, "owned-stack",
+                made.getPhysicalId(), made.getAttributes(), event -> { }, properties());
+        assertTrue(failed.getAttributes().containsKey(SNAPSHOT), failed.getStatusReason());
+
+        if (fault == Fault.AFTER) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> dispatcher.rollbackUpdate(failed, REGION, event -> { }));
+            assertEquals("AccessDenied", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains("logs:PutSubscriptionFilter"), refused.getMessage());
+        } else {
+            SubscriptionFilter changed = filters.findSubscriptionFilter(GROUP, "filter", REGION).orElseThrow();
+            changed.setFilterPattern("WARN");
+            filters.updateSubscriptionFilter(changed, REGION, result -> { });
+            assertTrue(dispatcher.rollbackUpdate(failed, REGION, events::add));
+            assertEquals("WARN", snapshot(GROUP, "filter").path("filterPattern").asString());
+            assertFalse(events.stream().anyMatch(event -> event.getResourceStatus().startsWith("CREATE")));
+            assertFalse(failed.getAttributes().containsKey(SNAPSHOT));
+        }
+        assertTrue(filters.findSubscriptionFilter(OTHER, "filter", REGION).isEmpty());
     }
 
     @Test

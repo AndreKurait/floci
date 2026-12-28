@@ -898,3 +898,470 @@ JOIN pg_catalog.pg_namespace n ON n.nspname = m.schema_name
 WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE');
 
 GRANT SELECT ON pg_catalog.svv_ml_model_info TO PUBLIC;
+
+-- 20. Date and time functions PostgreSQL does not have. Each takes a TIMESTAMP and has a TIMESTAMPTZ form that
+-- reads the value in the session time zone, as Redshift's implicit conversion does. Each has a DATE form too: a
+-- DATE would otherwise resolve to the TIMESTAMPTZ one, and a midnight the session time zone skips would move it.
+-- An untyped literal resolves to the TIMESTAMPTZ form, except in CONVERT_TIMEZONE, DATEADD, and DATEDIFF.
+
+-- The start of the current statement, not of the transaction as now() is, in whole seconds.
+CREATE OR REPLACE FUNCTION pg_catalog.getdate()
+RETURNS timestamp without time zone LANGUAGE sql STABLE AS $floci$
+    SELECT date_trunc('second', statement_timestamp()::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value timestamp without time zone)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT (value AT TIME ZONE source) AT TIME ZONE target
+$floci$;
+
+-- A TIMESTAMPTZ converts to a TIMESTAMP in the session time zone first, as Redshift's implicit conversion does, and
+-- that TIMESTAMP is the value in the source time zone.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value timestamp with time zone)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+-- An untyped literal resolves to the text form and a DATE to its own, not to the TIMESTAMPTZ one, which would
+-- take either through the session time zone: an offset written in the literal would move it, and so would a
+-- local time that zone skips.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value text)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value date)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+-- Without a source time zone the value is in UTC.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value timestamp without time zone)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value timestamp with time zone)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value text)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value date)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value timestamp without time zone)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT (date_trunc('month', value) + interval '1 month' - interval '1 day')::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value timestamp with time zone)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.last_day(value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value date)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.last_day(value::timestamp without time zone)
+$floci$;
+
+-- The last day of a month stays the last day of the result month, so April 30 plus one month is May 31,
+-- where an interval gives May 30.
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value timestamp without time zone, months integer)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT CASE
+        WHEN value::date = pg_catalog.last_day(value)
+            THEN date_trunc('month', value) + make_interval(months => months + 1) - interval '1 day'
+                 + (value - date_trunc('day', value))
+        ELSE value + make_interval(months => months)
+    END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value timestamp with time zone, months integer)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.add_months(value::timestamp without time zone, months)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value date, months integer)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.add_months(value::timestamp without time zone, months)
+$floci$;
+
+-- Whole months from the year and month, plus the days and time of day over a 31-day month. The same day of
+-- the month, or the last day of both months, is a whole number whatever the time of day.
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later timestamp without time zone, earlier timestamp without time zone)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT extract(year FROM months.whole) * 12 + extract(month FROM months.whole)
+           + CASE
+                 WHEN extract(day FROM later) = extract(day FROM earlier)
+                      OR (later::date = pg_catalog.last_day(later) AND earlier::date = pg_catalog.last_day(earlier))
+                     THEN 0
+                 ELSE (extract(day FROM later) - extract(day FROM earlier)
+                       + extract(epoch FROM (later::time - earlier::time)) / 86400.0) / 31.0
+             END
+    -- age() counts 1 BC to 1 AD as one year, where the difference of the two years, -1 and 1, is two.
+    FROM (SELECT age(date_trunc('month', later), date_trunc('month', earlier)) AS whole) AS months
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later timestamp with time zone, earlier timestamp with time zone)
+RETURNS double precision LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.months_between(later::timestamp without time zone, earlier::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later date, earlier date)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.months_between(later::timestamp without time zone, earlier::timestamp without time zone)
+$floci$;
+
+-- The first such day of the week after the value, a week later when the value is that day.
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value timestamp without time zone, day text)
+RETURNS date LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    wanted integer;
+BEGIN
+    wanted := CASE
+        WHEN lower(day) IN ('su', 'sun', 'sunday') THEN 0
+        WHEN lower(day) IN ('m', 'mo', 'mon', 'monday') THEN 1
+        WHEN lower(day) IN ('tu', 'tue', 'tues', 'tuesday') THEN 2
+        WHEN lower(day) IN ('w', 'we', 'wed', 'wednesday') THEN 3
+        WHEN lower(day) IN ('th', 'thu', 'thurs', 'thursday') THEN 4
+        WHEN lower(day) IN ('f', 'fr', 'fri', 'friday') THEN 5
+        WHEN lower(day) IN ('sa', 'sat', 'saturday') THEN 6
+    END;
+    IF wanted IS NULL THEN
+        RAISE EXCEPTION 'invalid day "%" for NEXT_DAY', day USING ERRCODE = '22023';
+    END IF;
+    RETURN value::date + ((wanted - extract(dow FROM value)::integer + 6) % 7 + 1);
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value timestamp with time zone, day text)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.next_day(value::timestamp without time zone, day)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value date, day text)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.next_day(value::timestamp without time zone, day)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value timestamp without time zone)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT extract(year FROM value)::integer
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value timestamp with time zone)
+RETURNS integer LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.date_part_year(value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value date)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.date_part_year(value::timestamp without time zone)
+$floci$;
+
+-- Beside PostgreSQL's numeric trunc: the date of a timestamp.
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value timestamp without time zone)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value timestamp with time zone)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT value::timestamp without time zone::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value date)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value
+$floci$;
+
+-- 21. Redshift date/time functions: SYSDATE, DATEADD, DATEDIFF
+CREATE OR REPLACE FUNCTION pg_catalog.sysdate()
+RETURNS timestamp without time zone LANGUAGE sql STABLE AS $floci$
+    SELECT pg_catalog.transaction_timestamp()::timestamp without time zone
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.normalize_datepart(part text)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    CASE lower(btrim(part))
+        WHEN 'millennium', 'millennia', 'mil', 'mils' THEN
+            RETURN 'millennium';
+        WHEN 'century', 'centuries', 'c', 'cent', 'cents' THEN
+            RETURN 'century';
+        WHEN 'decade', 'decades', 'dec', 'decs' THEN
+            RETURN 'decade';
+        WHEN 'year', 'years', 'y', 'yr', 'yrs' THEN
+            RETURN 'year';
+        WHEN 'quarter', 'quarters', 'qtr', 'qtrs' THEN
+            RETURN 'quarter';
+        WHEN 'month', 'months', 'mon', 'mons' THEN
+            RETURN 'month';
+        WHEN 'week', 'weeks', 'w' THEN
+            RETURN 'week';
+        WHEN 'day', 'days', 'd' THEN
+            RETURN 'day';
+        WHEN 'hour', 'hours', 'h', 'hr', 'hrs' THEN
+            RETURN 'hour';
+        WHEN 'minute', 'minutes', 'm', 'min', 'mins' THEN
+            RETURN 'minute';
+        WHEN 'second', 'seconds', 's', 'sec', 'secs' THEN
+            RETURN 'second';
+        WHEN 'millisecond', 'milliseconds', 'ms', 'msec', 'msecs',
+             'msecond', 'mseconds', 'millisec', 'millisecs', 'millisecon' THEN
+            RETURN 'millisecond';
+        WHEN 'microsecond', 'microseconds', 'microsec', 'microsecs',
+             'usecond', 'useconds', 'us', 'usec', 'usecs' THEN
+            RETURN 'microsecond';
+        ELSE
+            RAISE EXCEPTION 'Datepart "%" is not supported', part USING ERRCODE = '0A000';
+    END CASE;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.normalize_datepart(text) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.dateadd_interval(datepart text, amount bigint)
+RETURNS interval LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    unit text := floci_internal.normalize_datepart(datepart);
+BEGIN
+    CASE unit
+        WHEN 'millennium' THEN RETURN ((amount * 1000)::text || ' years')::interval;
+        WHEN 'century' THEN RETURN ((amount * 100)::text || ' years')::interval;
+        WHEN 'decade' THEN RETURN ((amount * 10)::text || ' years')::interval;
+        WHEN 'year' THEN RETURN (amount::text || ' years')::interval;
+        WHEN 'quarter' THEN RETURN ((amount * 3)::text || ' months')::interval;
+        WHEN 'month' THEN RETURN (amount::text || ' months')::interval;
+        WHEN 'week' THEN RETURN (amount::text || ' weeks')::interval;
+        WHEN 'day' THEN RETURN (amount::text || ' days')::interval;
+        WHEN 'hour' THEN RETURN (amount::text || ' hours')::interval;
+        WHEN 'minute' THEN RETURN (amount::text || ' minutes')::interval;
+        WHEN 'second' THEN RETURN (amount::text || ' seconds')::interval;
+        WHEN 'millisecond' THEN RETURN (amount::text || ' milliseconds')::interval;
+        WHEN 'microsecond' THEN RETURN (amount::text || ' microseconds')::interval;
+    END CASE;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.dateadd_interval(text, bigint) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.require_time_datepart(datepart text)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    unit text := floci_internal.normalize_datepart(datepart);
+BEGIN
+    IF unit NOT IN ('hour', 'minute', 'second', 'millisecond', 'microsecond') THEN
+        RAISE EXCEPTION 'Datepart "%" is not supported for time', datepart USING ERRCODE = '0A000';
+    END IF;
+    RETURN unit;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.require_time_datepart(text) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value timestamp without time zone)
+RETURNS timestamp without time zone LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    unit text := floci_internal.normalize_datepart(datepart);
+    result timestamp without time zone := value + floci_internal.dateadd_interval(unit, amount);
+BEGIN
+    -- Adding years to Feb 29 in a non-leap year lands on Mar 1 in Redshift; month, 12 stays Feb 28.
+    IF unit IN ('year', 'decade', 'century', 'millennium')
+            AND EXTRACT(MONTH FROM value) = 2 AND EXTRACT(DAY FROM value) = 29
+            AND EXTRACT(MONTH FROM result) = 2 AND EXTRACT(DAY FROM result) = 28 THEN
+        RETURN result + interval '1 day';
+    END IF;
+    RETURN result;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value date)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.dateadd(datepart, amount, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value text)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.dateadd(datepart, amount, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value timestamp with time zone)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.dateadd(datepart, amount, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value time without time zone)
+RETURNS time without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value + floci_internal.dateadd_interval(floci_internal.require_time_datepart(datepart), amount)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value time with time zone)
+RETURNS time with time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value + floci_internal.dateadd_interval(floci_internal.require_time_datepart(datepart), amount)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp without time zone,
+    end_val timestamp without time zone
+) RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    unit text := floci_internal.normalize_datepart(datepart);
+BEGIN
+    CASE unit
+        WHEN 'millennium' THEN
+            RETURN EXTRACT(MILLENNIUM FROM end_val)::bigint
+                 - EXTRACT(MILLENNIUM FROM start_val)::bigint;
+        WHEN 'century' THEN
+            RETURN EXTRACT(CENTURY FROM end_val)::bigint
+                 - EXTRACT(CENTURY FROM start_val)::bigint;
+        WHEN 'decade' THEN
+            RETURN floor(EXTRACT(YEAR FROM end_val) / 10.0)::bigint
+                 - floor(EXTRACT(YEAR FROM start_val) / 10.0)::bigint;
+        WHEN 'year' THEN
+            RETURN EXTRACT(YEAR FROM end_val)::bigint - EXTRACT(YEAR FROM start_val)::bigint;
+        WHEN 'quarter' THEN
+            RETURN (EXTRACT(YEAR FROM end_val)::bigint * 4 + EXTRACT(QUARTER FROM end_val)::bigint)
+                 - (EXTRACT(YEAR FROM start_val)::bigint * 4 + EXTRACT(QUARTER FROM start_val)::bigint);
+        WHEN 'month' THEN
+            RETURN (EXTRACT(YEAR FROM end_val)::bigint * 12 + EXTRACT(MONTH FROM end_val)::bigint)
+                 - (EXTRACT(YEAR FROM start_val)::bigint * 12 + EXTRACT(MONTH FROM start_val)::bigint);
+        WHEN 'week' THEN
+            RETURN ((end_val::date - EXTRACT(DOW FROM end_val)::integer)
+                  - (start_val::date - EXTRACT(DOW FROM start_val)::integer))::bigint / 7;
+        WHEN 'day' THEN
+            RETURN (end_val::date - start_val::date)::bigint;
+        WHEN 'hour' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 24
+                 + EXTRACT(HOUR FROM end_val)::bigint - EXTRACT(HOUR FROM start_val)::bigint;
+        WHEN 'minute' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 1440
+                 + (EXTRACT(HOUR FROM end_val)::bigint * 60 + EXTRACT(MINUTE FROM end_val)::bigint)
+                 - (EXTRACT(HOUR FROM start_val)::bigint * 60 + EXTRACT(MINUTE FROM start_val)::bigint);
+        WHEN 'second' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 86400
+                 + (EXTRACT(HOUR FROM end_val)::bigint * 3600
+                    + EXTRACT(MINUTE FROM end_val)::bigint * 60
+                    + trunc(EXTRACT(SECOND FROM end_val))::bigint)
+                 - (EXTRACT(HOUR FROM start_val)::bigint * 3600
+                    + EXTRACT(MINUTE FROM start_val)::bigint * 60
+                    + trunc(EXTRACT(SECOND FROM start_val))::bigint);
+        WHEN 'millisecond' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 86400000
+                 + ((EXTRACT(HOUR FROM end_val)::bigint * 60 + EXTRACT(MINUTE FROM end_val)::bigint) * 60000
+                    + trunc(EXTRACT(MILLISECONDS FROM end_val))::bigint)
+                 - ((EXTRACT(HOUR FROM start_val)::bigint * 60 + EXTRACT(MINUTE FROM start_val)::bigint) * 60000
+                    + trunc(EXTRACT(MILLISECONDS FROM start_val))::bigint);
+        WHEN 'microsecond' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 86400000000
+                 + ((EXTRACT(HOUR FROM end_val)::bigint * 60 + EXTRACT(MINUTE FROM end_val)::bigint) * 60000000
+                    + trunc(EXTRACT(MICROSECONDS FROM end_val))::bigint)
+                 - ((EXTRACT(HOUR FROM start_val)::bigint * 60 + EXTRACT(MINUTE FROM start_val)::bigint) * 60000000
+                    + trunc(EXTRACT(MICROSECONDS FROM start_val))::bigint);
+    END CASE;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val date, end_val date)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val text, end_val text)
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val text,
+    end_val timestamp without time zone
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp without time zone,
+    end_val text
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val text, end_val date)
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val date, end_val text)
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val text,
+    end_val timestamp with time zone
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp with time zone::timestamp without time zone,
+        end_val::timestamp without time zone
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp with time zone,
+    end_val text
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp without time zone,
+        end_val::timestamp with time zone::timestamp without time zone
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp with time zone,
+    end_val timestamp with time zone
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp without time zone,
+        end_val::timestamp without time zone
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val time without time zone,
+    end_val time without time zone
+) RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        floci_internal.require_time_datepart(datepart),
+        '2000-01-01'::date + start_val,
+        '2000-01-01'::date + end_val
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val time with time zone,
+    end_val time with time zone
+) RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        (start_val AT TIME ZONE 'UTC')::time without time zone,
+        (end_val AT TIME ZONE 'UTC')::time without time zone
+    )
+$floci$;

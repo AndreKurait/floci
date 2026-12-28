@@ -554,17 +554,18 @@ public class MskBrokerAddresses implements VpcDependencyProvider, ContainerTeard
     /**
      * As Floci starts, takes up every relay an earlier Floci left ({@link VpcAddressRelays#recoverAll}), whose
      * brokers it does not run again: those written down, and those Docker still runs that never were, as a Floci
-     * stopped without persisted storage leaves them. Only when brokers can be served in their VPC, or relays are
-     * written down from when they could, so a Floci that can serve none asks Docker nothing. Turning
+     * stopped without persisted storage leaves them. Only when MSK is enabled and brokers can be served in their VPC,
+     * or relays are written down from when they could, so a Floci that can serve none asks Docker nothing. Turning
      * {@code endpoints-in-vpc} off leaves none of an earlier Floci's behind.
      */
     void recoverRelays() {
-        if (askedFor() && !vpcsHaveNetworks()) {
+        boolean mskEnabled = config.services().msk().enabled();
+        if (mskEnabled && askedFor() && !vpcsHaveNetworks()) {
             LOG.warn("floci.services.msk.endpoints-in-vpc is on, but MSK brokers are not served in their VPC: that "
                     + "needs Docker-backed VPC networks (floci.services.ec2.vpc-networks.enabled) and neither MSK nor "
                     + "EC2 in mock mode");
         }
-        if (vpcsHaveNetworks() || !placements.all().isEmpty()) {
+        if ((mskEnabled && vpcsHaveNetworks()) || !placements.all().isEmpty()) {
             relays.recoverAll();
         }
     }

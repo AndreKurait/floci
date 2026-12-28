@@ -723,16 +723,8 @@ public class ResourceArnBuilder {
     public List<RequestChecks.Check> requestChecks(String operation, JsonNode request, String partition, String region,
                                                    String accountId, RequestChecks.ContextReader conditions,
                                                    RequestConditionSpelling spelling, PassedRoleLookups roles) {
-        JsonNode effectiveRequest = resolvedInvocationRequest(operation, request, partition, region, accountId);
-        if (effectiveRequest != request) {
-            AwsArnUtils.Arn target = AwsArnUtils.parse(JsonNodes.asText(effectiveRequest.path("FunctionName")));
-            return RequestChecks.of(operation, effectiveRequest, target.partition(), target.region(),
-                    target.accountId(), storedResourceArns("lambda"), roles, conditions, spelling);
-        }
-        return onDerivedIamResource(operation, SentRequest.json(effectiveRequest), partition, accountId,
-                RequestChecks.of(operation, effectiveRequest, partition, region, accountId,
-                        storedResourceArns(operation.substring(0, operation.indexOf(':'))), roles, conditions,
-                        spelling));
+        return requestChecks(operation, SentRequest.json(request), partition, region, accountId, conditions, spelling,
+                roles);
     }
 
     /**
@@ -820,7 +812,12 @@ public class ResourceArnBuilder {
                                                    RequestChecks.ContextReader conditions,
                                                    RequestConditionSpelling spelling, PassedRoleLookups roles) {
         if (request.form().isEmpty()) {
-            return requestChecks(operation, request.body(), partition, region, accountId, conditions, spelling, roles);
+            JsonNode invocation = resolvedInvocationRequest(operation, request.body(), partition, region, accountId);
+            if (invocation != request.body()) {
+                AwsArnUtils.Arn target = AwsArnUtils.parse(JsonNodes.asText(invocation.path("FunctionName")));
+                return RequestChecks.of(operation, invocation, target.partition(), target.region(),
+                        target.accountId(), storedResourceArns("lambda"), roles, conditions, spelling);
+            }
         }
         return onDerivedIamResource(operation, request, partition, accountId,
                 RequestChecks.of(operation, request, partition, region, accountId,
@@ -2107,6 +2104,59 @@ public class ResourceArnBuilder {
     private String taggedResource(ContainerRequestContext ctx) {
         String arn = taggedArn(ctx);
         return AwsArnUtils.looksLikeArn(arn) ? arn : "*";
+    }
+
+    /**
+     * The service a request one service makes to another as the caller goes to, as it holds its resources: the
+     * namespace of {@code use}'s action; null for one holding none by name.
+     */
+    public StoredResourceArns forwardedService(IamAuthorizedActions.Forwarded use) {
+        return storedResourceArns(use.action().substring(0, use.action().indexOf(':')));
+    }
+
+    /**
+     * The resource {@code held}'s request is made on for {@code holder}: what the service of its action holds under the
+     * value the record of {@code holder} holds in the held member, read in the holder's account and Region, where its
+     * own record holds the manager {@code held} is made on (a customer managed key); empty where the record holds
+     * nothing there, the value names nothing that service holds, or it holds another manager.
+     */
+    public Optional<String> heldTarget(IamAuthorizedActions.HeldUse held, RequestResources.Within holder) {
+        StoredResourceArns service = forwardedService(held.use());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = storedResourceArns(arn.service());
+        if (service == null || stored == null) {
+            return Optional.empty();
+        }
+        return stored.recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of())
+                .stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                        arn.region()))
+                .filter(found -> service.recorded(found, held.managerMember()).filter(held.manager()::equals)
+                        .isPresent());
+    }
+
+    /**
+     * The error of its own ({@link IamAuthorizedActions.HeldUse#refusals}) the operation {@code held} is made for
+     * answers with where the service of {@code held}'s action does not act on what the record of {@code holder} holds,
+     * whatever any policy says: a key KMS holds no longer, or one it will not use (disabled, or pending deletion).
+     * Empty for an operation with no such errors, a holder whose record holds nothing there, and a usable target.
+     */
+    public Optional<AwsException> heldRefusal(IamAuthorizedActions.HeldUse held, RequestResources.Within holder) {
+        StoredResourceArns service = forwardedService(held.use());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(holder.arn());
+        StoredResourceArns stored = storedResourceArns(arn.service());
+        if (held.refusals().isEmpty() || service == null || stored == null) {
+            return Optional.empty();
+        }
+        return stored.recordedValues(holder.arn(), List.of(held.held())).getOrDefault(held.held(), List.of())
+                .stream().findFirst()
+                .flatMap(value -> service.findInAccount(held.use().type(), List.of(value), arn.accountId(),
+                                arn.region())
+                        .map(service::unusableError)
+                        .orElseGet(() -> service.missingError(held.use().type(), value, arn.accountId(),
+                                arn.region())))
+                .filter(error -> held.refusals().containsKey(error.getErrorCode()))
+                .map(error -> new AwsException(held.refusals().get(error.getErrorCode()), error.getMessage(), 400));
     }
 
     /**

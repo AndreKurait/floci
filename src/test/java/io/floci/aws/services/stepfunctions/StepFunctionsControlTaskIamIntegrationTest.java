@@ -118,6 +118,12 @@ class StepFunctionsControlTaskIamIntegrationTest {
         HTTP_CALLS.set(0);
     }
 
+    @BeforeEach
+    void createTheRoleSchedulesName() {
+        EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "scheduler",
+                EnforcementFixtures.serviceTrust("scheduler.amazonaws.com"), READ_ONLY);
+    }
+
     static Stream<String> everyApi() {
         return Stream.of("aws-sdk:scheduler:createSchedule", "aws-sdk:scheduler:updateSchedule",
                 "aws-sdk:scheduler:deleteSchedule", "aws-sdk:cloudformation:createStack",
@@ -130,11 +136,17 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 "states:startExecution", "states:startExecution.sync", "states:startExecution.sync:2");
     }
 
-    /** What does not differ between an integration's APIs, nested left to its own tests: it is exempt from most of it. */
+    /** What does not differ between an integration's APIs, starting an execution left to its own tests. */
     static Stream<String> eachIntegration() {
         return Stream.of("aws-sdk:scheduler:deleteSchedule", "aws-sdk:cloudformation:describeStacks", "http:invoke",
                 "aws-sdk:ec2:describeRegions", "aws-sdk:lambda:listEventSourceMappings",
                 "aws-sdk:secretsmanager:describeSecret", "aws-sdk:sfn:describeMapRun");
+    }
+
+    static Stream<String> eachIntegrationAndStart() {
+        return Stream.concat(eachIntegration(), Stream.of("aws-sdk:sfn:startExecution",
+                "aws-sdk:sfn:startSyncExecution", "states:startExecution", "states:startExecution.sync",
+                "states:startExecution.sync:2"));
     }
 
     static Stream<Arguments> eachIntegrationInBothLanguages() {
@@ -190,25 +202,26 @@ class StepFunctionsControlTaskIamIntegrationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("eachIntegration")
+    @MethodSource("eachIntegrationAndStart")
     void anExecutionRoleThatDoesNotTrustStepFunctionsIsRefusedWhateverItsPolicies(String integration) throws Exception {
         Target target = target(integration);
         String role = role(LAMBDA_TRUST, target.grant());
 
         Response completed = terminal(start(machine(target, null, role), "{}"));
 
-        assertFailed(completed, "States.Permissions");
-        assertTrue(completed.jsonPath().getString("cause").contains(role), completed.asString());
+        assertFailed(completed, "States.TaskFailed");
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + role + ")", completed.jsonPath().getString("cause"));
         target.notReached().check();
     }
 
     @ParameterizedTest
-    @MethodSource("eachIntegration")
+    @MethodSource("eachIntegrationAndStart")
     void anExecutionRoleThatDoesNotExistIsRefused(String integration) throws Exception {
         Target target = target(integration);
         String role = "arn:aws:iam::" + ACCOUNT + ":role/no-such-role-" + UUID.randomUUID();
 
-        assertFailed(terminal(start(machine(target, null, role), "{}")), "States.Permissions");
+        assertFailed(terminal(start(machine(target, null, role), "{}")), "States.TaskFailed");
         target.notReached().check();
     }
 
@@ -549,48 +562,23 @@ class StepFunctionsControlTaskIamIntegrationTest {
         assertTrue(completed.jsonPath().getString("cause").startsWith("Unsupported"), completed.asString());
     }
 
-    /** Nested tasks do not refuse an execution role for its trust policy or for not existing as a role: only for the grant. */
-    @ParameterizedTest
-    @ValueSource(strings = {"states:startExecution", "states:startExecution.sync", "states:startExecution.sync:2"})
-    void aNestedTaskWithoutCredentialsNeedsOnlyTheAction(String integration) throws Exception {
-        Target target = target(integration);
-
-        Response completed = terminal(start(machine(target, null, role(LAMBDA_TRUST, target.grant())), "{}"));
-
-        assertAnsweredByTheService(completed, target);
-        target.reached().check();
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"aws-sdk:sfn:startExecution", "aws-sdk:sfn:startSyncExecution"})
-    void anSdkStartWithoutCredentialsChecksTrust(String integration) throws Exception {
-        Target target = target(integration);
-
-        assertFailed(terminal(start(machine(target, null, role(LAMBDA_TRUST, target.grant())), "{}")), "States.Permissions");
-        target.notReached().check();
-    }
-
-    @Test
-    void aNestedTaskForARoleThatDoesNotExistIsRefusedTheActionAndNotForTheRole() throws Exception {
-        Target target = target("states:startExecution");
-        String role = "arn:aws:iam::" + ACCOUNT + ":role/no-such-role-" + UUID.randomUUID();
-
-        assertFailed(terminal(start(machine(target, null, role), "{}")), target.error());
-        target.notReached().check();
-    }
-
-    /** Decided by {@code NestedTaskCredentials} as before: no trust refusal of the execution role, in either form. */
+    /** Step Functions assumes the execution role before that role assumes the one the {@code Credentials} name. */
     @ParameterizedTest
     @ValueSource(strings = {"states:startExecution", "aws-sdk:sfn:startExecution"})
-    void aNestedTaskWithCredentialsKeepsItsOwnDecision(String integration) throws Exception {
+    void aNestedTaskWithCredentialsNeedsAnExecutionRoleThatTrustsStepFunctions(String integration) throws Exception {
         Target target = target(integration);
-        String executionRole = role(LAMBDA_TRUST, ASSUME);
-        String taskRole = role(trusting(executionRole), target.grant());
+        String executionRole = role(STATES_TRUST, ASSUME);
+        String untrusting = role(LAMBDA_TRUST, ASSUME);
 
-        Response completed = terminal(start(machine(target, jsonPathTask(target, taskRole), executionRole), "{}"));
-
+        Response completed = terminal(start(machine(target, jsonPathTask(target,
+                role(trusting(executionRole), target.grant())), executionRole), "{}"));
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         target.reached().check();
+
+        Target refused = target(integration);
+        assertFailed(terminal(start(machine(refused, jsonPathTask(refused,
+                role(trusting(untrusting), refused.grant())), untrusting), "{}")), "States.TaskFailed");
+        refused.notReached().check();
     }
 
     /** {@code NestedTaskCredentials} does not see the callback form, so it is authorized here, on the Credentials role. */
@@ -598,7 +586,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
     @CsvSource({"true,STARTED", "false,REFUSED"})
     void aNestedCallbackWithCredentialsIsAuthorizedAsTheirRole(boolean taskRoleAllowed, String outcome) throws Exception {
         Target target = target("states:startExecution");
-        String executionRole = role(LAMBDA_TRUST, ASSUME);
+        String executionRole = role(STATES_TRUST, ASSUME);
         String taskRole = role(trusting(executionRole), taskRoleAllowed ? target.grant() : READ_ONLY);
         Map<String, Object> task = jsonPathTask(target, taskRole);
         task.put("Resource", "arn:aws:states:::states:startExecution.waitForTaskToken");

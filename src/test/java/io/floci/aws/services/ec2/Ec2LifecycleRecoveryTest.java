@@ -95,6 +95,10 @@ class Ec2LifecycleRecoveryTest {
     @AfterEach
     void stopNodes() {
         assertAll(nodes.stream().map(node -> node::close));
+        // Close waits for the workers it interrupted; a worker still running could store its instance after the
+        // directory JUnit removes next.
+        await().atMost(Duration.ofSeconds(WAIT_SECONDS)).pollInterval(Duration.ofMillis(10))
+                .until(() -> nodes.stream().allMatch(node -> node.manager.workersStopped()));
         nodes.clear();
     }
 

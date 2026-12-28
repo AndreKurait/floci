@@ -50,7 +50,10 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         this.iam = iam;
     }
 
-    /** What a stack decides of a group: its path, the managed policies attached to it and its inline policies. */
+    /**
+     * What a stack decides of a group: its path, null to leave it, the managed policies attached to it and its inline
+     * policies.
+     */
     private record Settings(String path, Set<String> managedArns, Map<String, String> inlinePolicies) { }
 
     /** A put of an inline policy: a new document is checked, an earlier one goes back as it was. */
@@ -87,12 +90,11 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         IamGroup current = ctx.isUpdate() && !change.replaces() && !stub ? find(groupName).orElse(null) : null;
         if (current == null) {
             create(r, groupName, desired, ctx);
+            recordPolicies(r, desired.managedArns(), desired.inlinePolicies().keySet());
         } else {
-            update(r, current, desired, ctx);
+            update(r, current, desired, props, ctx);
         }
         r.getAttributes().put("Arn", iam.getGroup(groupName).getArn());
-        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, desired.managedArns());
-        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, desired.inlinePolicies().keySet());
     }
 
     private void create(StackResource r, String groupName, Settings desired, ProvisionContext ctx) {
@@ -106,13 +108,20 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void update(StackResource r, IamGroup current, Settings desired, ProvisionContext ctx) {
+    private void update(StackResource r, IamGroup current, Settings template, JsonNode props, ProvisionContext ctx) {
         Set<String> ownedArns = CfnTrackedSets.read(r, MANAGED_ARNS_ATTR);
         Set<String> ownedNames = CfnTrackedSets.read(r, INLINE_NAMES_ATTR);
-        Set<String> touchedArns = union(ownedArns, desired.managedArns());
-        Set<String> touchedNames = union(ownedNames, desired.inlinePolicies().keySet());
+        // What the update leaves as the template had it stays as the group has it, also where it was changed outside
+        // the stack.
+        boolean leavesPath = ctx.leaves(TYPE, props, "Path");
+        boolean leavesManaged = ctx.leaves(TYPE, props, "ManagedPolicyArns");
+        boolean leavesInline = ctx.leaves(TYPE, props, "Policies");
+        Settings desired = new Settings(leavesPath ? null : template.path(),
+                leavesManaged ? Set.of() : template.managedArns(), leavesInline ? Map.of() : template.inlinePolicies());
+        Set<String> touchedArns = leavesManaged ? Set.of() : union(ownedArns, desired.managedArns());
+        Set<String> touchedNames = leavesInline ? Set.of() : union(ownedNames, desired.inlinePolicies().keySet());
 
-        ObjectNode snapshot = MAPPER.createObjectNode().put("path", current.getPath());
+        ObjectNode snapshot = MAPPER.createObjectNode().put("path", leavesPath ? null : current.getPath());
         addAll(snapshot, "ownedArns", ownedArns);
         addAll(snapshot, "ownedNames", ownedNames);
         addAll(snapshot, "touchedArns", touchedArns);
@@ -127,7 +136,15 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         });
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> settle(current.getGroupName(), desired, ownedArns, ownedNames, iam::putGroupPolicy));
+                () -> settle(current.getGroupName(), desired, touchedArns, touchedNames, iam::putGroupPolicy));
+        recordPolicies(r, CfnTrackedSets.after(leavesManaged, ownedArns, template.managedArns()),
+                CfnTrackedSets.after(leavesInline, ownedNames, template.inlinePolicies().keySet()));
+    }
+
+    /** Records the policies that the stack gave the group. */
+    private static void recordPolicies(StackResource r, Collection<String> managedArns, Collection<String> inlineNames) {
+        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, managedArns);
+        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineNames);
     }
 
     private void restore(StackResource r, JsonNode snapshot) {
@@ -139,8 +156,7 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         settle(r.getPhysicalId(), earlier, texts(snapshot, "touchedArns"), texts(snapshot, "touchedNames"),
                 iam::restoreGroupPolicy);
         r.getAttributes().put("Arn", iam.getGroup(r.getPhysicalId()).getArn());
-        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, texts(snapshot, "ownedArns"));
-        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, texts(snapshot, "ownedNames"));
+        recordPolicies(r, texts(snapshot, "ownedArns"), texts(snapshot, "ownedNames"));
     }
 
     /** Gives the group these settings; of its other policies, the ones named in {@code arns} and {@code names} go. */
@@ -149,7 +165,7 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
         IamGroup group = iam.getGroup(groupName);
         List<String> attached = List.copyOf(group.getAttachedPolicyArns());
         Map<String, String> inline = Map.copyOf(group.getInlinePolicies());
-        if (!desired.path().equals(group.getPath())) {
+        if (desired.path() != null && !desired.path().equals(group.getPath())) {
             iam.updateGroup(groupName, desired.path());
         }
         desired.managedArns().stream().filter(arn -> !attached.contains(arn))

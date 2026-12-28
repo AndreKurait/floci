@@ -22,7 +22,8 @@ import java.util.Set;
 
 /**
  * CloudFormation provisioning for {@code AWS::Lambda::EventSourceMapping}. Another event source or starting position
- * makes another mapping, and the old one is deleted once the stack update is done.
+ * makes another mapping. The {@code engine} row in {@code replacement-policy.tsv} has the old one deleted once the
+ * stack update commits, or kept when it fails.
  */
 @ApplicationScoped
 public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle {

@@ -6,9 +6,8 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamTestPolicies;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -71,12 +70,9 @@ final class LambdaFunctionUrlFixtures {
 
     static String createFunction(LambdaClient client, String name, String account, Region region,
                                  URI endpoint, PartitionCleanup cleanup) throws IOException {
-        byte[] archive = LambdaCodeFixtures.nodeJsZip(
-                "exports.handler = async () => ({statusCode: 200, body: 'ok'});");
         String role = lambdaRole(account, region, endpoint, cleanup);
-        String arn = client.createFunction(request -> request.functionName(name)
-                .runtime("nodejs22.x").handler("index.handler").role(role)
-                .code(code -> code.zipFile(SdkBytes.fromByteArray(archive)))).functionArn();
+        String arn = LambdaFunctionFixtures.createNodeJsFunction(client, name, role,
+                "exports.handler = async () => ({statusCode: 200, body: 'ok'});");
         cleanup.register(() -> {
             try (LambdaClient owner = AwsTestClients.create(LambdaClient.builder(), account, region, endpoint)) {
                 owner.deleteFunction(request -> request.functionName(name));

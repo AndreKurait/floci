@@ -74,8 +74,8 @@ public class ElastiCacheParameterGroupCfnProvisioner implements CfnResourceProvi
             r.setPhysicalId(name.name());
             r.getAttributes().put("CacheParameterGroupName", name.name());
             elastiCache.modifyCacheParameterGroup(name.name(), parameters);
+            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         }
-        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         SettledValues.record(r, digest);
     }
 
@@ -98,18 +98,24 @@ public class ElastiCacheParameterGroupCfnProvisioner implements CfnResourceProvi
         Set<String> dropped = new HashSet<>(parameters(ctx.priorProperties(), ctx.priorEngine()).keySet());
         dropped.removeAll(parameters.keySet());
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        boolean leavesTags = ctx.leavesTags(r);
 
         ObjectNode snapshot = MAPPER.createObjectNode().put("arn", arn).put("region", region)
                 .put("description", held.getDescription());
         ObjectNode before = snapshot.putObject("parameters");
         parameters.keySet().forEach(key -> before.put(key, held.getParameters().get(key)));
         dropped.forEach(key -> before.put(key, held.getParameters().get(key)));
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), held.getTags());
-        owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        if (!leavesTags) {
+            CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), held.getTags());
+            owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        }
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             elastiCache.updateCacheParameterGroup(name, description, parameters, dropped);
-            retag(name, arn, region, owned, tags);
+            if (!leavesTags) {
+                retag(name, arn, region, owned, tags);
+                Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+            }
         });
     }
 
@@ -129,9 +135,12 @@ public class ElastiCacheParameterGroupCfnProvisioner implements CfnResourceProvi
         });
         elastiCache.updateCacheParameterGroup(r.getPhysicalId(), CfnRollback.snapshotText(before, "description"),
                 parameters, unset);
-        retag(r.getPhysicalId(), CfnRollback.snapshotText(before, "arn"), CfnRollback.snapshotText(before, "region"),
-                CfnRollback.snapshotTagKeys(before), CfnRollback.snapshotTags(before));
-        r.getAttributes().put(TAG_KEYS_ATTR, before.path("ownedTagKeys").toString());
+        if (before.has("ownedTagKeys")) {
+            retag(r.getPhysicalId(), CfnRollback.snapshotText(before, "arn"),
+                    CfnRollback.snapshotText(before, "region"), CfnRollback.snapshotTagKeys(before),
+                    CfnRollback.snapshotTags(before));
+            r.getAttributes().put(TAG_KEYS_ATTR, before.path("ownedTagKeys").toString());
+        }
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
 

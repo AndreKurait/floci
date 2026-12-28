@@ -89,6 +89,12 @@ class CloudFormationSchedulerScheduleIntegrationTest {
               }
             }
             """;
+    private static final String V2_BUS_TEMPLATE = """
+            {"Resources":{"Schedule":{"Type":"AWS::Scheduler::Schedule","Properties":{
+              "Name":"%s","ScheduleExpression":"rate(1 hour)","State":"DISABLED","FlexibleTimeWindow":{"Mode":"OFF"},
+              "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                "RoleArn":"arn:aws:iam::000000000000:role/scheduler",%s}}}}}
+            """;
     private static final String NAME = "\"Name\":{\"Ref\":\"Name\"},";
     private static final String FAILURE = """
             ,"BadSecret":{"Type":"AWS::SecretsManager::Secret","DependsOn":"Schedule",
@@ -786,6 +792,41 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     @Test
+    void aScheduleForAnEventBridgeV2BusKeepsItsParameters() throws Exception {
+        String name = "v2-bus-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cloudFormation(name, "CreateStack", V2_BUS_TEMPLATE.formatted(name,
+                    "\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"my.app\"}"), Map.of());
+            outputs(name, "CREATE_COMPLETE");
+            getSchedule(name, "default").then().statusCode(200)
+                    .body("Target.EventBridgePutEventsV2Parameters", equalTo(Map.of("DetailType", "run", "Source", "my.app")));
+
+            cloudFormation(name, "UpdateStack", V2_BUS_TEMPLATE.formatted(name,
+                    "\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"shop\"}}"), Map.of());
+            outputs(name, "UPDATE_COMPLETE");
+            getSchedule(name, "default").then().statusCode(200)
+                    .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of("app", "shop")));
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    @Test
+    void aScheduleWithAReservedSourceForAnEventBridgeV2BusFails() throws Exception {
+        String name = "v2-bus-reserved-" + Long.toString(System.nanoTime(), 36);
+        try {
+            cloudFormation(name, "CreateStack", V2_BUS_TEMPLATE.formatted(name,
+                    "\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"aws.ec2\"}"), Map.of());
+            outputs(name, "ROLLBACK_COMPLETE");
+            String failure = CfnStackWaits.failedResourceReason(name);
+            assertTrue(failure.contains("target.eventBridgePutEventsV2Parameters.source"), failure);
+            getSchedule(name, "default").then().statusCode(404);
+        } finally {
+            deleteStack(name);
+        }
+    }
+
+    @Test
     void conditionalNoValueNestedTargetAndWindowPropertiesAreOmitted() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-schedule-nested-no-value-" + suffix;
@@ -801,7 +842,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertEquals(output.get("ScheduleArn"), schedule.path("Arn").asString());
             assertEquals("OFF", schedule.path("FlexibleTimeWindow").path("Mode").asString());
             assertFalse(schedule.path("FlexibleTimeWindow").has("MaximumWindowInMinutes"));
-            assertFalse(schedule.path("Target").has("RetryPolicy"));
+            assertEquals(185, schedule.path("Target").path("RetryPolicy").path("MaximumRetryAttempts").asInt());
             assertFalse(schedule.path("Target").has("DeadLetterConfig"));
             assertFalse(schedule.path("Target").has("Input"));
             assertEquals(sqs.getQueueAttributes(queue.getQueueUrl(), List.of("QueueArn"), "us-east-1")
@@ -836,7 +877,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertEquals("ENABLED", omitted.path("State").asString());
             assertOptionalScalarsAbsent(omitted);
             assertFalse(omitted.path("Target").has("Input"));
-            assertFalse(omitted.path("Target").has("RetryPolicy"));
+            assertEquals(185, omitted.path("Target").path("RetryPolicy").path("MaximumRetryAttempts").asInt());
             assertFalse(omitted.path("Target").has("DeadLetterConfig"));
             assertEquals("OFF", omitted.path("FlexibleTimeWindow").path("Mode").asString());
             assertFalse(omitted.path("FlexibleTimeWindow").has("MaximumWindowInMinutes"));
@@ -998,9 +1039,10 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     private static void assertOptionalScalarsAbsent(JsonNode schedule) {
-        for (String field : List.of("Description", "ScheduleExpressionTimezone", "StartDate", "EndDate", "KmsKeyArn")) {
+        for (String field : List.of("Description", "StartDate", "EndDate", "KmsKeyArn")) {
             assertFalse(schedule.has(field), field);
         }
+        assertEquals("UTC", schedule.path("ScheduleExpressionTimezone").asString());
     }
 
     private String conditionalScheduleTemplate(Queue queue, boolean conditionalAddress,

@@ -135,7 +135,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         } else {
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, existing != null);
             server = transferService.createServer(ctx.region(), domain, protocols, endpointType, endpointDetails,
                     identityProviderType, identityProviderDetails, loggingRole, securityPolicyName, tags, settings);
         }
@@ -274,7 +274,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
             user = updateUserInPlace(resource, props, ctx, serverId, userName, role, homeDirectory,
                     homeDirectoryType, mappings, sshKeys, tags, policy, posixProfile);
         } else {
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, prior != null);
             user = createUserWithKeys(serverId, ctx.region(), userName, role, homeDirectory, homeDirectoryType,
                     mappings, sshKeys, tags, policy, posixProfile);
         }

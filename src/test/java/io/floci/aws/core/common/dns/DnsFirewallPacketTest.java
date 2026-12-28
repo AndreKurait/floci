@@ -4,6 +4,7 @@ import io.floci.aws.services.route53resolver.Route53ResolverDnsForwardingRules;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.Route53ResolverRequests;
+import io.floci.core.dns.DnsRecord;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.vertx.core.Vertx;

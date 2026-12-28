@@ -560,6 +560,19 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Replaces {@code bucket}'s policy with a single statement for {@code principalArn} covering
+     * the bucket and its objects.
+     */
+    public static void putBucketPolicy(int port, Filter signer, String bucket, String effect,
+                                       String action, String principalArn) {
+        String body = policyOf("{\"Effect\":\"" + effect + "\",\"Principal\":{\"AWS\":\"" + principalArn
+                + "\"},\"Action\":\"" + action + "\",\"Resource\":[\"arn:aws:s3:::" + bucket
+                + "\",\"arn:aws:s3:::" + bucket + "/*\"]}");
+        given().port(port).filter(signer).body(body)
+                .when().put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    /**
      * Creates a versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete
      * marker, registering its removal with {@code cleanup} as soon as it exists, and returns its name.
      * Both objects hold a two-line CSV body, so SelectObjectContent can read {@code present.txt}.
@@ -713,9 +726,20 @@ public final class EnforcementFixtures {
         return UniqueNames.Hex8.unique(prefix);
     }
 
+    /** An assume-role trust policy allowing {@code principal} (a statement's Principal as JSON) to call {@code sts:AssumeRole}. */
+    public static String trustPolicy(String principal) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":" + principal + ",\"Action\":\"sts:AssumeRole\"}");
+    }
+
     /** An IAM policy document of {@code statements}, each as {@link #statement} gives one, joined by commas. */
     public static String policyOf(String statements) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
+    }
+
+    /** A trust policy that lets the service principal {@code service} assume the role. */
+    public static String serviceTrust(String service) {
+        return policyOf("{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"" + service
+                + "\"},\"Action\":\"sts:AssumeRole\"}");
     }
 
     /** A single-action, single-resource IAM statement, ready to place in a policy's Statement array. */

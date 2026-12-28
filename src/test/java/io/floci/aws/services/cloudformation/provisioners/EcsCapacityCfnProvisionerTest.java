@@ -3,11 +3,15 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -17,6 +21,10 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,7 +73,8 @@ class EcsCapacityCfnProvisionerTest {
         return new ProvisionContext(engine, region, "000000000000", "my-stack");
     }
 
-    /** An update whose previous template declared {@code prior}, of the provider the stack holds as {@code priorPhysicalId}. */
+    /** An update whose previous template declared {@code prior}, of the provider the stack holds as
+     * {@code priorPhysicalId}. */
     private ProvisionContext update(String region, String priorPhysicalId, ObjectNode prior) {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), region, "000000000000", "my-stack",
                 priorPhysicalId, event -> { }, prior);
@@ -340,6 +349,81 @@ class EcsCapacityCfnProvisionerTest {
         assertEquals(Map.of("env", "prod", "team", "platform"), captor.getValue());
     }
 
+    /** The keys CloudFormation gives every resource of a stack, which the dispatcher lets through while it writes. */
+    private static final Set<String> STACK_KEYS = Set.of("aws:cloudformation:stack-name",
+            "aws:cloudformation:stack-id", "aws:cloudformation:logical-id");
+
+    /** Adds the three keys CloudFormation gives a resource, to the Tags the properties already have. */
+    private static void stackTags(ObjectNode props) {
+        ArrayNode tags = props.withArray("Tags");
+        tags.addObject().put("Key", "aws:cloudformation:stack-name").put("Value", "my-stack");
+        tags.addObject().put("Key", "aws:cloudformation:stack-id")
+                .put("Value", "arn:aws:cloudformation:us-east-1:000000000000:stack/my-stack/1");
+        tags.addObject().put("Key", "aws:cloudformation:logical-id").put("Value", "Provider");
+    }
+
+    @Test
+    void aProviderOfAStackCarriesTheTagsCloudFormationGivesItBesideItsOwn() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "prod");
+        stackTags(props);
+
+        SystemTags.during(STACK_KEYS, () -> provisioner.provision(r, props, ctx()));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), any(), captor.capture(),
+                eq("us-east-1"));
+        assertEquals(Map.of("env", "prod", "aws:cloudformation:stack-name", "my-stack",
+                "aws:cloudformation:stack-id", "arn:aws:cloudformation:us-east-1:000000000000:stack/my-stack/1",
+                "aws:cloudformation:logical-id", "Provider"), captor.getValue());
+    }
+
+    @Test
+    void aProviderOfAStackCountsItsTagsWithoutTheOnesCloudFormationGives() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        ArrayNode tags = props.putArray("Tags");
+        IntStream.range(0, 50).forEach(i -> tags.addObject().put("Key", "key-" + i).put("Value", "v"));
+        stackTags(props);
+
+        SystemTags.during(STACK_KEYS, () -> provisioner.provision(r, props, ctx()));
+
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), any(), any(), eq("us-east-1"));
+    }
+
+    @Test
+    void aTemplatesAwsKeyIsStillRefusedWhileCloudFormationGivesItsOwn() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        props.putArray("Tags").addObject().put("Key", "aws:team").put("Value", "core");
+        stackTags(props);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> SystemTags.during(STACK_KEYS, () -> provisioner.provision(r, props, ctx())));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+    }
+
+    @Test
+    void aTemplateGivingItselfAStackKeyIsRefusedOutsideTheStacksWrite() {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        stackTags(props);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
+    }
+
     private static ObjectNode managedInstancesProvider(ObjectNode props, String propagateTags) {
         ObjectNode managed = props.putObject("ManagedInstancesProvider");
         managed.put("InfrastructureRoleArn", "arn:aws:iam::000000000000:role/infra");
@@ -481,6 +565,38 @@ class EcsCapacityCfnProvisionerTest {
         verify(ecs).updateCapacityProvider(eq("my-stack-Provider-abcdef123456"), any(), any(), eq("us-east-1"));
         verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), any(), any(), anyString());
         assertFalse(provisioner.hasReplacementUpdate(updated));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedTags")
+    void tagsTheEcsApiRefusesFailTheUpdateBeforeItChangesTheProvider(Map<String, String> declared, String message) {
+        StackResource r = resource(PROVIDER_TYPE, "Provider");
+        r.setPhysicalId("the-provider");
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
+                .thenReturn(stored("the-provider", ASG_ARN, Map.of()));
+        ObjectNode props = mapper.createObjectNode();
+        props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
+        ArrayNode tags = props.putArray("Tags");
+        declared.forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), any(), anyString());
+        verify(ecs, never()).tagResource(anyString(), any());
+    }
+
+    static Stream<Arguments> refusedTags() {
+        return Stream.of(
+                Arguments.of(Map.of("aws:team", "core"),
+                        "Tag keys cannot start with aws:, which is reserved for AWS use."),
+                Arguments.of(Map.of("team", "aws:core"),
+                        "Tag values cannot start with aws:, which is reserved for AWS use."),
+                Arguments.of(Map.of("k".repeat(129), "core"), "Tag keys must be between 1 and 128 characters long."),
+                Arguments.of(Map.of("team", "v".repeat(257)), "Tag values can be up to 256 characters long."),
+                Arguments.of(IntStream.range(0, 51).boxed().collect(Collectors.toMap(i -> "key-" + i, i -> "v")),
+                        "Too many tags specified. A resource takes at most 50 tags."));
     }
 
     @Test

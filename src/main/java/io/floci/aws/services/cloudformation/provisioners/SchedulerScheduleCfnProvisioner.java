@@ -75,15 +75,18 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             ReplacementCleanup.endRollbackRetry(resource);
         }
         if (ctx.isUpdate() && resource.getAttributes().containsKey(SNAPSHOT_ATTR)) {
-            try {
-                ctx.finishUndo(resource, () -> rollbackUpdate(resource));
-                ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
-                resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-                resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
-            } catch (RuntimeException failure) {
-                resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, failure.getMessage());
-                throw new IllegalStateException("Could not finish the previous schedule update rollback", failure);
-            }
+            // One that is refused has undone nothing, so only one that fails is the failure of a rollback.
+            ctx.finishUndo(resource, () -> {
+                try {
+                    rollbackUpdate(resource);
+                } catch (RuntimeException failure) {
+                    resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, failure.getMessage());
+                    throw new IllegalStateException("Could not finish the previous schedule update rollback", failure);
+                }
+            });
+            ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
+            resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+            resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
         }
         Map<String, String> attributesBefore = Map.copyOf(resource.getAttributes());
         String explicitName = optional(props, "Name", ctx);

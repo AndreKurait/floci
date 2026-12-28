@@ -564,6 +564,27 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         return restoreDbInstanceInPlaceUpdate(resource);
     }
 
+    /**
+     * Whether the former password has to be read by its reference to Parameter Store, as after a restart. The parameter
+     * may hold another by now, and the stack may have kept what it held.
+     */
+    @Override
+    public boolean undoTakesPreviousProperties(StackResource resource) {
+        JsonNode record = inPlaceRecord(resource);
+        String held = textOrNull(record.path("passwordHeld"));
+        return held != null && !HELD_PASSWORDS.containsKey(held) && record.has("passwordReference");
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource, JsonNode previousProperties, ProvisionContext ctx) {
+        if (inPlaceRecord(resource) instanceof ObjectNode record) {
+            holdPassword(record, ctx.engine().deployedReferences()
+                    .get(JsonNodes.asText(record.path("passwordReference"), "")), null);
+            resource.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
+        }
+        return rollbackUpdate(resource);
+    }
+
     private static void restorePriorRecords(StackResource resource) {
         DB_CLUSTER_CREATE_ONLY.restorePrior(resource);
         ASSOCIATED_ROLES.restorePrior(resource);
@@ -677,7 +698,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * Moves the stored tags of a kept resource to the {@code declared} ones, in one commit: the keys the template
      * dropped are removed and the tags it gained or changed are set. A tag it did not change is left as it is, and so
      * is one added outside the stack. The answer says what each key it touched held in the store, taken in the same
-     * step, so the change can be undone exactly, or is null when there is nothing to change.
+     * step, so the change can be undone exactly, or is null when there is nothing to change. An update known to leave
+     * the tags changes none, not even one on record that the previous template no longer has, as a skipped rollback
+     * leaves it: nobody was asked for the right to that.
      *
      * <p>What it declared before is on record. The previous properties have the keys of a failed update that was not
      * undone, too, and those of a resource from before tags were recorded. Whether such an update wrote a tag is not
@@ -685,6 +708,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private TagUndo retag(StackResource r, ProvisionContext ctx, Map<String, String> attributesBefore, String arn,
                           Map<String, String> declared) {
+        if (ctx.leavesTags(r)) {
+            return null;
+        }
         Map<String, String> recorded = recordedTags(DB_TAGS.read(attributesBefore));
         Set<String> removed = new TreeSet<>(
                 CfnStackTags.templateKeys(r.getResourceType(), ctx.priorProperties(), ctx.priorEngine()));
@@ -1032,7 +1058,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void updateGroup(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region,
                              String arn, Map<String, String> attributesBefore) {
         Map<String, String> declared = declaredTags(props, ctx.engine());
-        TagUndo undo = ctx.leavesTags(r) ? null : retag(r, ctx, attributesBefore, arn, declared);
+        TagUndo undo = retag(r, ctx, attributesBefore, arn, declared);
         try {
             updateParameters(r, props, ctx, name, region);
         } catch (RuntimeException failure) {
@@ -1113,7 +1139,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * {@code ctx} with what {@code instance} has for each setting that the previous template declared with a value that
-     * no longer resolves, as one of a deleted parameter. CloudFormation has the values of the previous deployment, so
+     * no longer resolves, as one of a deleted parameter for which the stack kept none
+     * ({@link CfnDynamicReferences#resolveDeployed}). CloudFormation has the values of the previous deployment, so
      * that is not this update's to fail. Nothing stands in for a gone value that says whether the instance is replaced
      * ({@code StorageEncrypted}, {@code KmsKeyId}, {@code AvailabilityZone}, {@link #DB_INSTANCE_SOURCES}): an update
      * that compares it fails before it changes anything. The password has {@link #previousPassword}.
@@ -1252,19 +1279,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String recordedEncryption = DB_INSTANCE_STORAGE_ENCRYPTED.read(attributesBefore);
         if (recordedEncryption == null && instance != null && ctx.priorProperties() != null) {
             recordedEncryption = String.valueOf(
-                    parseBoolProp(ctx.priorProperties(), "StorageEncrypted", ctx.priorEngine()));
+                    parseBoolProp(ctx.priorProperties(), "StorageEncrypted", ctx.replacementEngine()));
         }
         String recordedKmsKeyId = DB_INSTANCE_KMS_KEY_ID.read(attributesBefore);
         if (recordedKmsKeyId == null && instance != null && ctx.priorProperties() != null) {
-            recordedKmsKeyId = kmsKeyIdRecord(resolveOptional(ctx.priorProperties(), "KmsKeyId", ctx.priorEngine()));
+            recordedKmsKeyId = kmsKeyIdRecord(resolveOptional(ctx.priorProperties(), "KmsKeyId",
+                    ctx.replacementEngine()));
         }
         boolean replacing = instance != null
                 && ((recordedEncryption != null && !recordedEncryption.equals(encryptionRecord))
                 || (recordedKmsKeyId != null && !recordedKmsKeyId.equals(kmsKeyIdRecord)));
         Boolean multiAz = parseOptionalStrictBoolProp(props, "MultiAZ", engine);
         String availabilityZone = blankToNull(resolveOptional(props, "AvailabilityZone", engine));
-        replacing |= instance != null
-                && (availabilityZoneReplaces(availabilityZone, multiAz, ctx) || sourceReplaces(props, ctx));
+        // An update may have dropped either and kept the instance, which RollbackStack then goes back to.
+        replacing |= instance != null && !engine.goesBackWith(r)
+                && (availabilityZoneReplaces(instance, availabilityZone, multiAz, ctx) || sourceReplaces(props, ctx));
         if (replacing) {
             if (customNamed) {
                 throw CfnExceptions.customNamedReplacement(id);
@@ -1370,7 +1399,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     id,
                     engineName,
                     resolveOptional(props, "EngineVersion", engine),
-                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false),
+                    masterCredential(props, "MasterUsername", engine, region, false),
                     masterPassword(props, engine, region),
                     resolveOptional(props, "DBName", engine),
                     firstNonBlank(resolveOptional(props, "DBInstanceClass", engine), "db.t3.micro"),
@@ -1457,8 +1486,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * answers it. A source the template drops keeps the instance.
      */
     private boolean sourceReplaces(JsonNode props, ProvisionContext ctx) {
-        return DB_INSTANCE_SOURCES.stream().anyMatch(name -> changedValue(props, name, ctx) != null)
-                || Boolean.TRUE.equals(changedBoolean(props, "UseLatestRestorableTime", ctx));
+        CloudFormationTemplateEngine previous = ctx.replacementEngine();
+        return DB_INSTANCE_SOURCES.stream().anyMatch(name -> changedValue(props, name, ctx, previous) != null)
+                || changedValue(props, "UseLatestRestorableTime", ctx, previous) != null
+                && Boolean.TRUE.equals(parseOptionalStrictBoolProp(props, "UseLatestRestorableTime", ctx.engine()));
     }
 
     /**
@@ -1534,8 +1565,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         try {
             rdsService.requireInstanceNetworkType(resolveOptional(props, "NetworkType", engine), id, null, region);
             return rdsService.modifyDbInstance(id,
-                    resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine),
-                            region, true),
+                    masterPassword(props, engine, region),
                     null, null, null, blankToNull(resolveOptional(props, "OptionGroupName", engine)), region,
                     parseOptionalStrictBoolProp(props, "AutoMinorVersionUpgrade", engine), settings,
                     publiclyAccessible,
@@ -2108,7 +2138,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (recorded != null && recorded.containsKey(DB_CLUSTER_AVAILABILITY_ZONES)) {
             recordedZones = recorded.get(DB_CLUSTER_AVAILABILITY_ZONES);
         } else if (ctx.priorProperties() != null) {
-            recordedZones = availabilityZonesRecord(ctx.priorProperties(), ctx.priorEngine());
+            recordedZones = availabilityZonesRecord(ctx.priorProperties(), ctx.replacementEngine());
         } else {
             recordedZones = null;
         }
@@ -2237,8 +2267,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 String engineName = resolveOptional(props, "Engine", engine);
                 RdsFamilyQuerySupport.requireEngine(engineName);
                 String engineVersion = resolveOptional(props, "EngineVersion", engine);
-                String masterUsername = resolveDynamicReferences(
-                        resolveOptionalWithoutDynamicReferences(props, "MasterUsername", engine), region, false);
+                String masterUsername = masterCredential(props, "MasterUsername", engine, region, false);
                 String masterPassword = masterPassword(props, engine, region);
                 boolean iamEnabled = parseBoolProp(props, "EnableIAMDatabaseAuthentication", engine);
                 String parameterGroup = resolveOptional(props, "DBClusterParameterGroupName", engine);
@@ -2410,8 +2439,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     iamAuthentication, resolveOptional(props, "EngineMode", engine), false, tags, region);
         }
         try {
-            return rdsService.modifyDbCluster(id, resolveDynamicReferences(
-                            resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
+            return rdsService.modifyDbCluster(id, masterPassword(props, engine, region),
                     iamAuthentication, parseServerlessV2Capacity(props, "MinCapacity", engine),
                     parseServerlessV2Capacity(props, "MaxCapacity", engine),
                     parseServerlessV2SecondsUntilAutoPause(props, engine),
@@ -2435,7 +2463,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                                              ProvisionContext ctx, String region, boolean modifies,
                                                              boolean changesPassword, boolean setsHttpEndpoint) {
         JsonNode prior = ctx.priorProperties();
-        CloudFormationTemplateEngine priorEngine = ctx.priorEngine();
+        CloudFormationTemplateEngine priorEngine = ctx.deployedEngine();
         if (prior == null) {
             return live;
         }
@@ -2602,7 +2630,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String reference = textOrNull(record.path("passwordReference"));
         if (reference != null) {
             try {
-                return resolveDynamicReferences(reference, JsonNodes.asText(record.path("region")), true);
+                return dynamicReferences.resolveDynamicReferences(reference, JsonNodes.asText(record.path("region")),
+                        true);
             } catch (AwsException | IllegalStateException ignored) {
                 // a reference that no longer resolves leaves the live password, as an update does
                 return null;
@@ -2837,15 +2866,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.priorProperties() == null) {
             return;
         }
-        boolean priorManage = Boolean.TRUE.equals(
-                parseOptionalStrictBoolProp(ctx.priorProperties(), "ManageMasterUserPassword", ctx.priorEngine()));
+        boolean priorManage = Boolean.TRUE.equals(parseOptionalStrictBoolProp(ctx.priorProperties(),
+                "ManageMasterUserPassword", ctx.replacementEngine()));
         if (manage != priorManage) {
             throw new AwsException("ValidationError", "ManageMasterUserPassword cannot change on DB instance "
                     + instance.getDbInstanceIdentifier() + ": Floci does not change it on an existing instance.", 400);
         }
         JsonNode priorSecret = ctx.priorProperties().has("MasterUserSecret")
                 ? ctx.priorProperties().get("MasterUserSecret") : null;
-        String priorKmsKeyId = resolveOptional(priorSecret, "KmsKeyId", ctx.priorEngine());
+        String priorKmsKeyId = resolveOptional(priorSecret, "KmsKeyId", ctx.replacementEngine());
         if (!kmsKeyIdRecord(priorKmsKeyId).equals(kmsKeyIdRecord(secretKmsKeyId))) {
             throw new AwsException("ValidationError", "MasterUserSecret.KmsKeyId cannot change on DB instance "
                     + instance.getDbInstanceIdentifier() + ": Floci does not change it on an existing instance.", 400);
@@ -3124,12 +3153,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private String masterPassword(JsonNode props, CloudFormationTemplateEngine engine, String region) {
-        return resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine),
-                region, true);
+        return masterCredential(props, "MasterUserPassword", engine, region, true);
     }
 
-    private String resolveDynamicReferences(String value, String region, boolean allowSsmSecure) {
-        return dynamicReferences.resolveDynamicReferences(value, region, allowSsmSecure);
+    private String masterCredential(JsonNode props, String name, CloudFormationTemplateEngine engine, String region,
+                                    boolean allowSsmSecure) {
+        return dynamicReferences.resolveAsDeployed(resolveOptionalWithoutDynamicReferences(props, name, engine), region,
+                allowSsmSecure, engine.deployedReferences());
     }
 
     private Map<String, String> parseCfnTags(JsonNode tagsNode, CloudFormationTemplateEngine engine) {
@@ -3266,13 +3296,21 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Whether an update of a kept instance to {@code availabilityZone}, null for none, needs a new one, as AWS's
-     * handler answers it: the zone of an instance does not change, except that one that turns Multi-AZ drops it.
+     * handler answers it: the zone of an instance does not change, except that one that turns Multi-AZ drops it. The
+     * zone it is in needs none either: a previous template that took its zone from a parameter names the one that the
+     * parameter has by now, and the instance stayed where it was.
      */
-    private boolean availabilityZoneReplaces(String availabilityZone, Boolean multiAz, ProvisionContext ctx) {
+    private boolean availabilityZoneReplaces(DbInstance instance, String availabilityZone, Boolean multiAz,
+                                             ProvisionContext ctx) {
         JsonNode prior = ctx.priorProperties();
-        return prior != null && !Objects.equals(availabilityZone,
-                blankToNull(resolveOptional(prior, "AvailabilityZone", ctx.priorEngine())))
-                && !(availabilityZone == null && Boolean.TRUE.equals(multiAz));
+        if (prior == null || availabilityZone == null && Boolean.TRUE.equals(multiAz)) {
+            return false;
+        }
+        String previous = blankToNull(resolveOptional(prior, "AvailabilityZone", ctx.replacementEngine()));
+        if (availabilityZone == null || previous == null) {
+            return !Objects.equals(availabilityZone, previous);
+        }
+        return !availabilityZone.equals(previous) && !availabilityZone.equals(instance.getAvailabilityZone());
     }
 
     private Boolean changedBoolean(JsonNode props, String name, ProvisionContext ctx) {
@@ -3285,10 +3323,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     /** The value a template gives a property, or null when it gives none or the previous template gave the same one. */
     private String changedValue(JsonNode props, String name, ProvisionContext ctx) {
+        return changedValue(props, name, ctx, ctx.priorEngine());
+    }
+
+    private String changedValue(JsonNode props, String name, ProvisionContext ctx,
+                                CloudFormationTemplateEngine priorEngine) {
         String value = blankToNull(resolveOptional(props, name, ctx.engine()));
         JsonNode prior = ctx.priorProperties();
         return prior == null || value == null
-                || value.equals(blankToNull(resolveOptional(prior, name, ctx.priorEngine()))) ? null : value;
+                || value.equals(blankToNull(resolveOptional(prior, name, priorEngine))) ? null : value;
     }
 
     private int parseIntProp(JsonNode props, String name, CloudFormationTemplateEngine engine, int fallback) {

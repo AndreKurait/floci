@@ -526,8 +526,8 @@ class AppConfigServiceTest {
         when(applicationStore.get("other")).thenReturn(Optional.of(other));
         clearInvocations(environmentStore, deploymentStore, activeConfigStore);
 
-        assertThrows(AwsException.class, () -> service.deleteEnvironment("other", "env"));
-        assertThrows(AwsException.class, () -> service.deleteEnvironment("missing", "env"));
+        assertThrows(AwsException.class, () -> service.deleteEnvironment("other", "env", null));
+        assertThrows(AwsException.class, () -> service.deleteEnvironment("missing", "env", null));
 
         verify(environmentStore, never()).delete(anyString());
         verify(deploymentStore, never()).delete(anyString());
@@ -539,7 +539,7 @@ class AppConfigServiceTest {
         deploymentStore.put("app::env::1", deployment("app", "env", 1));
         when(activeConfigStore.keys()).thenReturn(Set.of(fixtureKey("env::profile")));
 
-        service.deleteEnvironment("app", "env");
+        service.deleteEnvironment("app", "env", null);
 
         verify(deploymentStore).delete("app::env::1");
         verify(activeConfigStore).delete(fixtureKey("env::profile"));
@@ -596,7 +596,7 @@ class AppConfigServiceTest {
         deploymentStore.put("app::other-env::2", deployment("app", "other-env", 2));
         deploymentStore.put("app::env::3", deployment("app", "env", 3));
 
-        service.deleteEnvironment("app", "other-env");
+        service.deleteEnvironment("app", "other-env", null);
         Deployment deployment = service.startDeployment("app", "env", Map.of(
                 "ConfigurationProfileId", "profile",
                 "ConfigurationVersion", "version",
@@ -636,7 +636,7 @@ class AppConfigServiceTest {
 
     private boolean deleteEnvironment() {
         try {
-            service.deleteEnvironment("app", "env");
+            service.deleteEnvironment("app", "env", null);
             return true;
         } catch (AwsException e) {
             return false;

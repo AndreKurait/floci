@@ -1,10 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.xml.XmlPath;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -14,6 +17,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -21,9 +25,11 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -435,6 +441,289 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(stackEvents(), containsString("FixedRate"));
         assertThat(stackEvents(), not(containsString("is not authorized to perform")));
         deleteStack(root);
+    }
+
+    /**
+     * The rollback of the update before it was refused the undo, and skipped the resource. This one is refused before
+     * it writes the resource, for its tag or for what it asks for. Its rollback makes up for that undo where the
+     * caller may, and else the stack says what is left.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::ECR::Repository | "RepositoryName": "NAME" | "RepositoryPolicyText": {"Version": "2012-10-17", "Statement": [{"Sid": "red", "Effect": "Allow", "Principal": "*", "Action": "ecr:BatchGetImage"}]} | ecr:DeleteRepositoryPolicy | "Tags": [{"Key": "team", "Value": "a"}] | ecr:TagResource | ecr AmazonEC2ContainerRegistry_V20150921.GetRepositoryPolicy {"repositoryName": "NAME"}
+            AWS::ECR::Repository | "RepositoryName": "NAME" | "RepositoryPolicyText": {"Version": "2012-10-17", "Statement": [{"Sid": "red", "Effect": "Allow", "Principal": "*", "Action": "ecr:BatchGetImage"}]} | ecr:DeleteRepositoryPolicy | "Tags": [{"Key": "aws:team", "Value": "a"}] | sns:Publish | ecr AmazonEC2ContainerRegistry_V20150921.GetRepositoryPolicy {"repositoryName": "NAME"}
+            AWS::ECR::Repository | "RepositoryName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ecr:UntagResource | "ImageScanningConfiguration": {"ScanOnPush": true} | ecr:PutImageScanningConfiguration | ecr AmazonEC2ContainerRegistry_V20150921.ListTagsForResource {"resourceArn": "arn:aws:ecr:us-east-1:ACCOUNT:repository/NAME"}
+            AWS::Logs::LogGroup | "LogGroupName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | logs:UntagResource | "RetentionInDays": 7 | logs:PutRetentionPolicy | logs Logs_20140328.ListTagsForResource {"resourceArn": "arn:aws:logs:us-east-1:ACCOUNT:log-group:NAME"}
+            AWS::SSM::Parameter | "Name": "NAME", "Type": "String", "Value": "a" | "Tags": {"team": "red"} | ssm:RemoveTagsFromResource | "Description": "b" | ssm:PutParameter | ssm AmazonSSM.ListTagsForResource {"ResourceType": "Parameter", "ResourceId": "NAME"}
+            AWS::SSM::PatchBaseline | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ssm:RemoveTagsFromResource | "Description": "b" | ssm:UpdatePatchBaseline | ssm AmazonSSM.ListTagsForResource {"ResourceType": "PatchBaseline", "ResourceId": "PHYSICAL"}
+            AWS::Events::EventBus | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | events:UntagResource | "Description": "b" | events:UpdateEventBus | events AWSEvents.ListTagsForResource {"ResourceARN": "arn:aws:events:us-east-1:ACCOUNT:event-bus/NAME"}
+            AWS::ACMPCA::CertificateAuthority | "Type": "ROOT", "KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA", "Subject": {"CommonName": "NAME"} | "Tags": [{"Key": "team", "Value": "red"}] | acm-pca:UntagCertificateAuthority | "RevocationConfiguration": {"CrlConfiguration": {"Enabled": false}} | acm-pca:UpdateCertificateAuthority | acm-pca ACMPrivateCA.ListTags {"CertificateAuthorityArn": "PHYSICAL"}
+            AWS::CloudWatch::CompositeAlarm | "AlarmName": "NAME", "AlarmRule": "FALSE" | "Tags": [{"Key": "team", "Value": "red"}] | cloudwatch:UntagResource | "AlarmDescription": "b" | cloudwatch:PutCompositeAlarm | monitoring Action=ListTagsForResource&ResourceARN=arn:aws:cloudwatch:us-east-1:ACCOUNT:alarm:NAME&Version=2010-08-01
+            """)
+    void theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(
+            String type, String properties, String left, String undo, String more, String refused, String read) {
+        String before = named(properties);
+        String mayNotUndo = statement("Deny", undo, "*");
+        skipTheUndo(type, before, left, undo);
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+        assertThat(read(request), containsString("red"));
+        String next = resource(type, before + ", " + more);
+        String mayNotWrite = statement("Deny", refused, "*");
+
+        deploy("UpdateStack", caller(ALL, mayNotWrite, mayNotUndo), next, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(request), containsString("red"));
+        String reason = CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason();
+        assertThat(reason,
+                startsWith("The following resource(s) are still as an earlier update left them: [Resource]."));
+        assertThat(reason, containsString("is not authorized to perform: " + undo));
+
+        deploy("UpdateStack", caller(ALL, mayNotWrite), next, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(request), not(containsString("red")));
+        assertEquals("", CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
+    }
+
+    /** What the skipped undo would have taken away is for the user to look after, and no reason to fail the update. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::CloudWatch::CompositeAlarm | "AlarmName": "NAME", "AlarmRule": "FALSE" | cloudwatch:UntagResource | "AlarmDescription": "b"
+            AWS::CloudWatch::InsightRule | "RuleName": "NAME", "RuleState": "ENABLED", "RuleBody": "{\\"Schema\\":{\\"Name\\":\\"CloudWatchLogRule\\",\\"Version\\":1},\\"LogGroupNames\\":[\\"/g\\"],\\"LogFormat\\":\\"JSON\\",\\"Contribution\\":{\\"Keys\\":[\\"$.k\\"],\\"Filters\\":[]},\\"AggregateOn\\":\\"Count\\"}" | cloudwatch:UntagResource | "ApplyOnTransformedLogs": false
+            AWS::ACMPCA::CertificateAuthority | "Type": "ROOT", "KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA", "Subject": {"CommonName": "NAME"} | acm-pca:UntagCertificateAuthority | "RevocationConfiguration": {"CrlConfiguration": {"Enabled": false}}
+            AWS::Events::EventBus | "Name": "NAME" | events:UntagResource | "Description": "b"
+            AWS::SSM::PatchBaseline | "Name": "NAME" | ssm:RemoveTagsFromResource | "Description": "b"
+            """)
+    void theUpdateAfterASkippedUndoGoesThrough(String type, String properties, String undo, String more) {
+        String before = properties.replace("NAME", stack);
+        skipTheUndo(type, before, "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]", undo);
+
+        deploy("UpdateStack", root, resource(type, before + ", " + more), "UPDATE_COMPLETE");
+
+        deleteStack(root);
+    }
+
+    /**
+     * The next update leaves what the skipped undo left and it does not change, as nobody asks for the right to. An
+     * update that changes it takes it away, and needs the right to.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::Logs::LogGroup | "LogGroupName": "NAME" | "RetentionInDays": 7 | logs:DeleteRetentionPolicy | "DeletionProtectionEnabled": true | "RetentionInDays": 14 | logs:PutRetentionPolicy | "retentionInDays":7 | logs Logs_20140328.DescribeLogGroups {"logGroupNamePrefix": "NAME"}
+            AWS::ElasticLoadBalancingV2::TargetGroup | "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC" | "Targets": [{"Id": "172.31.0.10"}] | elasticloadbalancing:DeregisterTargets | "HealthCheckPath": "/b" | "Targets": [{"Id": "172.31.0.11"}] | elasticloadbalancing:DeregisterTargets | 172.31.0.10 | elasticloadbalancing Action=DescribeTargetHealth&TargetGroupArn=PHYSICAL&Version=2015-12-01
+            AWS::SNS::Topic | "TopicName": "NAME" | "Subscription": [{"Protocol": "email", "Endpoint": "red@example.com"}] | sns:Unsubscribe | "DisplayName": "b" | "Subscription": [{"Protocol": "email", "Endpoint": "blue@example.com"}] | sns:Unsubscribe | red@example.com | sns Action=ListSubscriptionsByTopic&TopicArn=PHYSICAL&Version=2010-03-31
+            AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | sns:UntagResource | red | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
+            AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | "Tags": [{"Key": "cost", "Value": "blue"}] | ec2:DeleteTags | red | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Tags": [{"Key": "team", "Value": "red"}] | iam:UntagRole | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | iam:UntagRole | red | iam Action=ListRoleTags&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | "Tags": [{"Key": "cost", "Value": "blue"}] | codeartifact:UntagResource | red | codeartifact /v1/tags?resourceArn=PHYSICAL {}
+            AWS::SES::EmailIdentity | "EmailIdentity": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "FeedbackAttributes": {"EmailForwardingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/identities/PHYSICAL
+            """)
+    void theUpdateAfterASkippedUndoLeavesWhatItDoesNotChange(String type, String properties, String left, String undo,
+                                                             String more, String then, String taking, String mark,
+                                                             String read) {
+        String before = named(properties);
+        skipTheUndo(type, before, left, undo);
+        String next = before + ", " + named(more);
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", undo, "*")), resource(type, next), "UPDATE_COMPLETE");
+
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+        assertThat(read(request), containsString(mark));
+
+        String last = resource(type, next + ", " + then);
+        deploy("UpdateStack", caller(ALL, statement("Deny", taking, "*")), last, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(request), containsString(mark));
+
+        deploy("UpdateStack", root, last, "UPDATE_COMPLETE");
+
+        assertThat(read(request), not(containsString(mark)));
+    }
+
+    /** A policy or group that the skipped undo left stays until an update changes the list, which takes it off. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess"] | iam:DetachRolePolicy | "Description": "b" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"] | policy/ReadOnlyAccess | iam Action=ListAttachedRolePolicies&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteRolePolicy | "Description": "b" | "Policies": [{"PolicyName": "blue", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | red | iam Action=ListRolePolicies&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::User | "UserName": "NAME" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess"] | iam:DetachUserPolicy | "Path": "/b/" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"] | policy/ReadOnlyAccess | iam Action=ListAttachedUserPolicies&UserName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::User | "UserName": "NAME" | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteUserPolicy | "Path": "/b/" | "Policies": [{"PolicyName": "blue", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | red | iam Action=ListUserPolicies&UserName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::Group | "GroupName": "NAME" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/ReadOnlyAccess"] | iam:DetachGroupPolicy | "Path": "/b/" | "ManagedPolicyArns": ["arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"] | policy/ReadOnlyAccess | iam Action=ListAttachedGroupPolicies&GroupName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::Group | "GroupName": "NAME" | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteGroupPolicy | "Path": "/b/" | "Policies": [{"PolicyName": "blue", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | red | iam Action=ListGroupPolicies&GroupName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::User | "UserName": "NAME" | "Groups": ["NAME-red"] | iam:RemoveUserFromGroup | "Path": "/b/" | "Groups": ["NAME-blue"] | NAME-red | iam Action=ListGroupsForUser&UserName=PHYSICAL&Version=2010-05-08
+            """)
+    void anUpdateOfTheListTakesOffWhatTheSkippedUndoLeft(String type, String properties, String left, String undo,
+                                                         String more, String then, String mark, String read) {
+        for (String group : new String[] {stack + "-red", stack + "-blue"}) {
+            read("iam Action=CreateGroup&Version=2010-05-08&GroupName=" + group);
+            cleanup.register(() -> read("iam Action=DeleteGroup&Version=2010-05-08&GroupName=" + group));
+        }
+        String before = named(properties);
+        skipTheUndo(type, before, named(left), undo);
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", undo, "*")), resource(type, before + ", " + more),
+                "UPDATE_COMPLETE");
+
+        assertThat(read(request), containsString(named(mark)));
+
+        deploy("UpdateStack", root, resource(type, before + ", " + more + ", " + named(then)), "UPDATE_COMPLETE");
+
+        assertThat(read(request), not(containsString(named(mark))));
+        deleteStack(root);
+    }
+
+    /** The update attached a managed policy, was refused the inline one and could not detach the first again. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Role | , "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Description": "b"
+            User | '' | "Path": "/b/"
+            Group | '' | "Path": "/b/"
+            """)
+    void aPolicyThatAFailedUpdateCouldNotDetachIsTakenOffByTheNext(String kind, String required, String more) {
+        String type = "AWS::IAM::" + kind;
+        String before = "\"" + kind + "Name\": \"" + stack + "\"" + required;
+        String policies = "iam Action=ListAttached" + kind + "Policies&Version=2010-05-08&" + kind + "Name=" + stack;
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(ALL, statement("Deny", "iam:Put" + kind + "Policy", "*"),
+                statement("Deny", "iam:Detach" + kind + "Policy", "*")), resource(type, before
+                + ", \"ManagedPolicyArns\": [\"arn:aws:iam::aws:policy/ReadOnlyAccess\"], \"Policies\": [{"
+                + "\"PolicyName\": \"red\", \"PolicyDocument\": {\"Version\": \"2012-10-17\", \"Statement\": [{"
+                + "\"Effect\": \"Allow\", \"Action\": \"s3:ListBucket\", \"Resource\": \"*\"}]}}]"),
+                "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertThat(read(policies), containsString("ReadOnlyAccess"));
+
+        deploy("UpdateStack", root, resource(type, before + ", " + more), "UPDATE_COMPLETE");
+
+        assertThat(read(policies), not(containsString("ReadOnlyAccess")));
+        deleteStack(root);
+    }
+
+    /**
+     * The next update changes something else and is rolled back. That takes nothing of what the skipped undo left from
+     * who may not undo it, whether the stack then says so or leaves it.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::StepFunctions::StateMachine | "StateMachineName": "NAME", "RoleArn": "arn:aws:iam::ACCOUNT:role/r", "DefinitionString": "{\\"StartAt\\": \\"a\\", \\"States\\": {\\"a\\": {\\"Type\\": \\"Pass\\", \\"End\\": true}}}" | "Tags": [{"Key": "team", "Value": "red"}] | states:UntagResource | "TracingConfiguration": {"Enabled": true} | states AWSStepFunctions.ListTagsForResource {"resourceArn": "PHYSICAL"}
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteRolePolicy | "Description": "b" | iam Action=ListRolePolicies&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::ElasticLoadBalancingV2::TargetGroup | "TargetType": "lambda" | "Tags": [{"Key": "team", "Value": "red"}] | elasticloadbalancing:RemoveTags | "TargetGroupAttributes": [{"Key": "lambda.multi_value_headers.enabled", "Value": "true"}] | elasticloadbalancing Action=DescribeTags&ResourceArns.member.1=PHYSICAL&Version=2015-12-01
+            AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "b" | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
+            AWS::SQS::Queue | "QueueName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sqs:UntagQueue | "VisibilityTimeout": 40 | sqs AmazonSQS.ListQueueTags {"QueueUrl": "PHYSICAL"}
+            AWS::ECS::Cluster | "ClusterName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ecs:UntagResource | "ClusterSettings": [{"Name": "containerInsights", "Value": "enabled"}] | ecs AmazonEC2ContainerServiceV20141113.ListTagsForResource {"resourceArn": "arn:aws:ecs:us-east-1:ACCOUNT:cluster/NAME"}
+            AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::EC2::Subnet | "VpcId": "DEFAULT_VPC", "CidrBlock": "172.31.128.0/24" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "MapPublicIpOnLaunch": true | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::EC2::PrefixList | "PrefixListName": "NAME", "AddressFamily": "IPv4", "MaxEntries": 5 | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "Entries": [{"Cidr": "10.0.0.0/8"}] | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::EC2::SecurityGroup | "GroupDescription": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "10.0.0.0/8"}] | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::KMS::Key | "Enabled": true | "Tags": [{"Key": "team", "Value": "red"}] | kms:UntagResource | "Description": "b" | kms TrentService.ListResourceTags {"KeyId": "PHYSICAL"}
+            AWS::ApiGatewayV2::Api | "Name": "NAME", "ProtocolType": "HTTP" | "Tags": {"team": "red"} | apigateway:DELETE | "Description": "b" | apigateway /v2/apis/PHYSICAL
+            AWS::ApiGateway::RestApi | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | apigateway:DELETE | "Description": "b" | apigateway /restapis/PHYSICAL
+            AWS::Cognito::UserPool | "UserPoolName": "NAME" | "UserPoolTags": {"team": "red"} | cognito-idp:UntagResource | "AutoVerifiedAttributes": ["email"] | cognito-idp AWSCognitoIdentityProviderService.ListTagsForResource {"ResourceArn": "arn:aws:cognito-idp:us-east-1:ACCOUNT:userpool/PHYSICAL"}
+            AWS::DynamoDB::Table | "TableName": "NAME", "BillingMode": "PAY_PER_REQUEST", "AttributeDefinitions": [{"AttributeName": "k", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "k", "KeyType": "HASH"}] | "Tags": [{"Key": "team", "Value": "red"}] | dynamodb:UntagResource | "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true} | dynamodb DynamoDB_20120810.ListTagsOfResource {"ResourceArn": "arn:aws:dynamodb:us-east-1:ACCOUNT:table/NAME"}
+            AWS::ServiceDiscovery::HttpNamespace | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | servicediscovery:UntagResource | "Description": "b" | servicediscovery Route53AutoNaming_v20170314.ListTagsForResource {"ResourceARN": "arn:aws:servicediscovery:us-east-1:ACCOUNT:namespace/PHYSICAL"}
+            """)
+    void theRollbackOfTheUpdateAfterASkippedUndoTakesNoMoreThanTheCallerMay(
+            String type, String properties, String left, String undo, String more, String read) {
+        String before = named(properties);
+        skipTheUndo(type, before, left, undo);
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+        assertThat(read(request), containsString("red"));
+
+        send("UpdateStack", caller(ALL, NO_TOPIC, statement("Deny", undo, "*")),
+                failingAfter("Resource", resource(type, before + ", " + more)), null);
+
+        assertThat(terminal(), startsWith("UPDATE_ROLLBACK_"));
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: "));
+        assertThat(read(request), containsString("red"));
+    }
+
+    private String named(String text) {
+        String named = text.replace("NAME", stack).replace("ACCOUNT", account);
+        return named.contains("DEFAULT_VPC") ? named.replace("DEFAULT_VPC", XmlPath.from(
+                read("ec2 Action=DescribeVpcs&Version=2016-11-15")).getString("DescribeVpcsResponse.vpcSet.item.vpcId"))
+                : named;
+    }
+
+    /**
+     * @param request the service, and the action of a query, the path of a GET, or of a POST with its body, or the
+     *                target and the body
+     */
+    private String read(String request) {
+        String[] parts = request.split(" ", 3);
+        String token = auth(account, parts[0]);
+        if (parts[1].startsWith("Action=")) {
+            return given().header("Authorization", token).contentType("application/x-www-form-urlencoded")
+                    .body(parts[1]).post("/").asString();
+        }
+        if (parts[1].startsWith("/")) {
+            RequestSpecification call = given().header("Authorization", token);
+            return parts.length == 2 ? call.get(parts[1]).asString()
+                    : call.contentType("application/json").body(parts[2]).post(parts[1]).asString();
+        }
+        return answer(parts);
+    }
+
+    /** The rollback of an update that leaves the tags leaves them too, as nobody asks for the right to change them. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::ECR::Repository | "RepositoryName": "NAME" | "LifecyclePolicy": {"LifecyclePolicyText": "{\\"rules\\":[{\\"rulePriority\\":1,\\"selection\\":{\\"tagStatus\\":\\"any\\",\\"countType\\":\\"imageCountMoreThan\\",\\"countNumber\\":5},\\"action\\":{\\"type\\":\\"expire\\"}}]}"} | ecr:DeleteLifecyclePolicy | ecr AmazonEC2ContainerRegistry_V20150921.TagResource {"resourceArn": "arn:aws:ecr:us-east-1:ACCOUNT:repository/NAME", "tags": [{"Key": "team", "Value": "outside"}]} | ecr AmazonEC2ContainerRegistry_V20150921.ListTagsForResource {"resourceArn": "arn:aws:ecr:us-east-1:ACCOUNT:repository/NAME"}
+            AWS::CodeArtifact::Domain | "DomainName": "NAME" | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | codeartifact:DeleteDomainPermissionsPolicy | codeartifact /v1/tag?resourceArn=PHYSICAL {"tags": [{"key": "team", "value": "outside"}]} | codeartifact /v1/tags?resourceArn=PHYSICAL {}
+            """)
+    void theContinuedRollbackLeavesTheTagsThatTheUpdateLeft(String type, String properties, String given, String undo,
+                                                            String tag, String read) {
+        String before = named(properties) + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"stack\"}]";
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", undo, "*")),
+                resource(type, before + ", " + named(given)), undo);
+        String physicalId = CfnRequests.physicalId(stack, "Resource", root.get("Authorization"));
+        read(named(tag).replace("PHYSICAL", physicalId));
+
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(named(read).replace("PHYSICAL", physicalId)), containsString("outside"));
+    }
+
+    /** What was changed outside the stack since the skipped undo is left, as in any other update. */
+    @Test
+    void theUpdateAfterASkippedUndoLeavesTheNamespaceItsAdministrator() {
+        String type = "AWS::RedshiftServerless::Namespace";
+        String name = "\"NamespaceName\": \"" + stack + "\"";
+        skipTheUndo(type, name, "\"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]",
+                "redshift-serverless:UntagResource");
+        String namespace = "{\"namespaceName\": \"" + stack + "\"";
+        answer("redshift-serverless", "RedshiftServerless.UpdateNamespace", namespace
+                + ", \"adminUsername\": \"outside\", \"adminUserPassword\": \"Outside123\"}");
+        assertThat(answer("redshift-serverless", "RedshiftServerless.GetNamespace", namespace + "}"),
+                containsString("\"outside\""));
+
+        deploy("UpdateStack", root, resource(type, name + ", \"LogExports\": [\"userlog\"]"), "UPDATE_COMPLETE");
+
+        assertThat(answer("redshift-serverless", "RedshiftServerless.GetNamespace", namespace + "}"),
+                allOf(containsString("\"outside\""), containsString("userlog")));
+        deleteStack(root);
+    }
+
+    /** Leaves the resource as an update made it whose caller may not undo it. */
+    private void skipTheUndo(String type, String properties, String given, String undo) {
+        deploy("CreateStack", root, resource(type, properties), "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", undo, "*")),
+                resource(type, properties + ", " + given), undo);
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+    }
+
+    private static final Set<String> JSON_1_0 = Set.of("dynamodb", "sqs", "states");
+
+    /** @param request the service, the target and the body */
+    private String answer(String... request) {
+        return given().header("Authorization", auth(account, request[0])).header("X-Amz-Target", request[1])
+                .contentType("application/x-amz-json-" + (JSON_1_0.contains(request[0]) ? "1.0" : "1.1"))
+                .body(request[2]).post("/").asString();
     }
 
     /** The first declared rule replaces the default one, which the group asks for before it writes anything. */

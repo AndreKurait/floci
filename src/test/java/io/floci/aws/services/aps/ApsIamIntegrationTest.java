@@ -9,6 +9,7 @@ import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceCallKey;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -26,7 +27,6 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
-import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -54,7 +54,6 @@ import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -303,7 +302,7 @@ class ApsIamIntegrationTest {
              SignedIamUsers.User granter = SignedIamUsers.createUser(endpoint, "aps-cmk-", "access",
                      statements(create, describe, grant))) {
             refusedByKms(send(none, "POST", "/workspaces", body), "kms:DescribeKey");
-            refusedByKms(querySigned(none, "/workspaces", body), "kms:DescribeKey");
+            refusedByKms(sendPresigned(none.signer("aps"), "POST", "/workspaces", body), "kms:DescribeKey");
             refusedByKms(send(describer, "POST", "/workspaces", body), "kms:CreateGrant");
             send(admin, "GET", "/workspaces?alias=" + alias, null).then().statusCode(200)
                     .body("workspaces.size()", equalTo(0));
@@ -354,12 +353,12 @@ class ApsIamIntegrationTest {
             // A create signed in the query string is served in the Region its credential names, as are AMP's requests
             // to AWS KMS for it.
             AwsRequestSigner westAdmin = admin.inRegion("us-west-2");
-            Response westCreated = querySigned(westAdmin, "/workspaces", "{\"alias\":\"" + alias
+            Response westCreated = sendPresigned(westAdmin, "POST", "/workspaces", "{\"alias\":\"" + alias
                     + "-west\",\"kmsKeyArn\":\"" + elsewhere + "\"}");
             String westId = westCreated.path("workspaceId");
             try {
                 westCreated.then().statusCode(202).body("arn", containsString(":us-west-2:"));
-                querySigned(westAdmin, "GET", "/workspaces/" + westId, null).then().statusCode(200)
+                sendPresigned(westAdmin, "GET", "/workspaces/" + westId, null).then().statusCode(200)
                         .body("workspace.kmsKeyArn", equalTo(elsewhere));
                 List<GrantListEntry> grants = west.listGrants(request -> request.keyId(elsewhere)).grants();
                 assertEquals(1, grants.size(), String.valueOf(grants));
@@ -381,24 +380,8 @@ class ApsIamIntegrationTest {
         }
     }
 
-    /** {@code body} sent to {@code path} by {@code user}, signed in the query string. */
-    private Response querySigned(SignedIamUsers.User user, String path, String body) throws Exception {
-        return querySigned(user.signer("aps"), "POST", path, body);
-    }
-
-    private Response querySigned(AwsRequestSigner signer, String path, String body) throws Exception {
-        return querySigned(signer, "POST", path, body);
-    }
-
-    /** A {@code method} request to {@code path} with {@code body}, if any, signed by {@code signer} in its query. */
-    private Response querySigned(AwsRequestSigner signer, String method, String path, String body) throws Exception {
-        byte[] payload = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
-        URI signed = signer.presignedUri(method, endpoint.resolve(path), Map.of(), payload);
-        RequestSpecification request = given().urlEncodingEnabled(false);
-        if (body != null) {
-            request = request.contentType("application/json").body(body);
-        }
-        return request.request(method, signed);
+    private Response sendPresigned(AwsRequestSigner signer, String method, String path, String body) throws Exception {
+        return SignedRestRequests.sendPresigned(endpoint, signer, method, path, body, "application/json");
     }
 
     /** Refused because AWS KMS refuses AMP's request on the caller's behalf, as AMP answers it. */
@@ -678,10 +661,47 @@ class ApsIamIntegrationTest {
         return value.group(1);
     }
 
+    @Test
+    void aWorkspaceInAnOptInRegionPublishesToATopicInAnotherRegionAsTheRegionalPrincipalAmpsGuideLists()
+            throws Exception {
+        AwsRequestSigner capeTown = admin.inRegion("af-south-1");
+        Response created = send(capeTown, "POST", "/workspaces", "{}").then().statusCode(202).extract().response();
+        String workspaceId = created.path("workspaceId");
+        try {
+            String arn = created.path("arn");
+            String topicArn = sns(snsAdmin, "CreateTopic", Map.of("Name", "alerts-" + workspaceId.substring(3, 11)))
+                    .then().statusCode(200)
+                    .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+            ServiceCallKey key = iam.registerServiceCallKey("aps", "sns", Set.of("sns:Publish"), arn,
+                    AwsArnUtils.parse(arn).accountId());
+            try {
+                Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
+                AwsRequestSigner amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
+                // "To use an SNS topic from a non-opt-in Region (such as us-east-1) with an opt-in Region (such as
+                // af-south-1), you need to use the Regional service principal format."
+                setTopicPolicy(topicArn, ampMayPublish(topicArn, "\"sns:Publish\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(403);
+                setTopicPolicy(topicArn,
+                        ampMayPublish("af-south-1.aps.amazonaws.com", topicArn, "\"sns:Publish\"", arn));
+                sns(amp, "Publish", publish).then().statusCode(200);
+            } finally {
+                iam.retireServiceCallKey(key.accessKeyId());
+                sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
+            }
+        } finally {
+            send(capeTown, "DELETE", "/workspaces/" + workspaceId, null).then().statusCode(202);
+        }
+    }
+
     /** The statement AMP's guide has a topic's owner add, allowing {@code actions} to AMP acting for a workspace. */
     private static String ampMayPublish(String topicArn, String actions, String workspaceArn) {
+        return ampMayPublish("aps.amazonaws.com", topicArn, actions, workspaceArn);
+    }
+
+    /** As {@link #ampMayPublish(String, String, String)}, allowing them to {@code principal}. */
+    private static String ampMayPublish(String principal, String topicArn, String actions, String workspaceArn) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Allow_Publish_Alarms\",\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"aps.amazonaws.com\"},\"Action\":" + actions + ","
+                + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":" + actions + ","
                 + "\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"" + workspaceArn + "\"},"
                 + "\"StringEquals\":{\"AWS:SourceAccount\":\"" + workspaceArn.split(":")[4] + "\"}},"
                 + "\"Resource\":\"" + topicArn + "\"}]}";
@@ -823,7 +843,7 @@ class ApsIamIntegrationTest {
                 ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer",
                 ScraperCollectorManager.writerPolicy(false, workspace.getArn()));
         cleanup.register(() -> writer.revoke(sessions));
-        SessionCredential session = writer.current(sessions, Instant.now()).orElseThrow();
+        SessionCredential session = writer.current(sessions, () -> true, Instant.now()).orElseThrow();
         AwsRequestSigner signer = AwsRequestSigner.signedAs(session.getAccessKeyId(), session.getSecretAccessKey(),
                 "aps").withSessionToken(session.getSessionToken());
 

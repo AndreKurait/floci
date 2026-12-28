@@ -42,7 +42,7 @@ shapes. This also covers endpoints retained under legacy unprefixed storage keys
 
 ## Instance IAM authorization
 
-With IAM enforcement enabled, modeled instance-list operations, including `StartInstances`, `StopInstances`, `TerminateInstances`, and `RebootInstances`, authorize each requested instance ARN before changing any instance state.
+With IAM enforcement enabled, modeled instance-list operations, including `StartInstances`, `StopInstances`, `TerminateInstances`, and `RebootInstances`, authorize each requested instance ARN before changing any instance state. `StartInstances` is also authorized on the license configurations each instance was launched under.
 Policies can scope access to an exact instance ARN or use stored tags through `ec2:ResourceTag/<key>` and `aws:ResourceTag/<key>`.
 Creation-time `CreateNetworkInterface` tags also populate the regional IAM tag index.
 Later `CreateTags` and `DeleteTags` keep the ENI response and authorization tags in sync,
@@ -103,13 +103,15 @@ stay on `*`. Each resource checked by its own ARN carries that resource's stored
 `DeleteVpcEndpoints` statements reach the endpoints tagged `OpenSearchManaged=true` and no other; an
 untagged resource carries no key.
 
-## Placement-group metadata
+## Placement groups
 
 `CreatePlacementGroup`, `DescribePlacementGroups`, and `DeletePlacementGroup` support native EC2 Query clients.
-Create accepts `cluster`, `spread` with explicit `SpreadLevel=rack`, and `partition` with an explicit
-`PartitionCount` from 1 to 7. Each group has a stable name, generated ID, `available` state, and a
+Create accepts `cluster`, `spread` across racks (`SpreadLevel` is `rack` or left out), and `partition` with an
+explicit `PartitionCount` from 1 to 7. `precision-time` and a spread across hosts are refused with
+`UnsupportedOperation`, any other strategy or spread level with `InvalidParameterValue`. Each group has a stable name, generated ID, `available` state, and a
 name-based ARN (`placement-group/<GroupName>`). Create-time placement-group tags preserve empty values.
-Deleting and recreating a name creates a new ID and discards the old tags.
+`CreateTags`, `DeleteTags` and `DescribeTags` take the group's ID, and `DescribePlacementGroups` shows the tags
+they leave. Deleting and recreating a name creates a new ID and discards the old tags.
 
 Describe supports names or IDs separately, and the filters `group-name`, `group-id`, `group-arn`,
 `strategy`, `state`, `spread-level`, `tag-key`, and `tag:<key>`. Filters combine with AND, values within
@@ -120,21 +122,39 @@ selectors return `InvalidPlacementGroup.Unknown`; filters with no matches return
 With IAM enforcement enabled, Create and Delete authorize the exact name-based ARN; Describe requires
 `Resource: "*"`. Create supports placement-group name, strategy, Region, request-tag and tag-key conditions.
 Tagged creation also requires `ec2:CreateTags` on that same ARN with the `ec2:CreateAction` context.
+`CreateTags` and `DeleteTags` are checked on the ARN of the group whose ID they name.
 Delete resolves both resource-tag condition aliases from the stored group without writing storage.
 It captures the group's generation, or its absence, for the request and checks it again under the
 registry lock before deletion. A concurrent delete/recreate or creation after an absent authorization
-lookup cannot delete the replacement. This guard covers these metadata operations; there is no
-placement-group tag update API. `DryRun` performs authorization and validation without changing groups.
+lookup cannot delete the replacement, and a group whose tags changed since then stays, with
+`ConcurrentTagAccess`. `DryRun` performs authorization and validation without changing groups.
 
 The registry stores immutable records through the configured EC2 storage backend. Persistent and WAL
 modes commit create/delete before publishing the new state; a failed commit keeps the previous state.
 Hybrid mode retains its existing deferred-flush durability behavior.
 
-This is a metadata API. It does not schedule instances, enforce rack or partition placement, track
-instance membership, share groups, or implement parent groups, host spread, or client-token idempotency.
-Omitted spread/partition defaults and simultaneous name/ID selectors are outside this supported slice
-and return an error. Unknown or empty filters are rejected. These local limits and the refusal after
-a concurrent replacement do not establish AWS's error precedence, defaults, or concurrency behavior.
+`RunInstances` puts its instances into the group that `Placement.GroupName` or `Placement.GroupId` names, or else
+into the group of its launch template:
+
+- `DescribeInstances` gives the group's name and ID, and for a `partition` group the number of the partition: the one
+  that `Placement.PartitionNumber` names, or else the partition with the fewest instances. The filters
+  `placement-group-name` and `placement-partition-number` read them, and an instance reads its own under
+  `placement/` in its metadata.
+- The instances share the Docker host whatever the group's strategy is. The limit of seven running instances for each
+  Availability Zone of a `spread` group is not checked.
+- A `cluster` group takes no burstable (T), `mac1` or `m7i-flex` instance, as
+  [AWS's rules](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/placement-strategies.html) say. Instance types of
+  previous generations are not refused. No group takes an instance on a Dedicated Host. A `spread` group and a
+  `partition` group of more than two partitions take no Dedicated Instance.
+- `ModifyInstancePlacement` moves a stopped instance into a group, to another partition or, with an empty
+  `GroupName`, out of its group. A `cluster` group refuses the instance types it takes no launch of with
+  `UnsupportedPlacementGroupStrategy`.
+- `DeletePlacementGroup` answers `InvalidPlacementGroup.InUse` until every instance of the group is terminated.
+- The launches of Auto Scaling groups and fleets do not put their instances into a group.
+
+Groups are not shared between accounts, and there are no parent groups and no client-token idempotency. A request
+that names a group by its name and its ID is refused. Unknown or empty filters are rejected. These local limits and the
+refusal after a concurrent replacement do not establish AWS's error precedence, defaults, or concurrency behavior.
 
 ## Instance Execution Model
 
@@ -1261,6 +1281,9 @@ their metadata version or parsers.
 | `GET /latest/meta-data/placement/availability-zone` | AZ |
 | `GET /latest/meta-data/placement/availability-zone-id` | AZ ID (for example `use1-az1`), the same ID `DescribeSubnets` reports for the zone |
 | `GET /latest/meta-data/placement/region` | Region |
+| `GET /latest/meta-data/placement/group-name` | Name of the instance's [placement group](#placement-groups), if it is in one |
+| `GET /latest/meta-data/placement/partition-number` | Number of its partition, in a `partition` group |
+| `GET /latest/meta-data/placement/host-id` | ID of its Dedicated Host, if it is on one |
 | `GET /latest/meta-data/services/` | Service metadata keys (`domain` and `partition`); also accepts the path without a trailing slash |
 | `GET /latest/meta-data/services/partition` | AWS partition for the instance's region |
 | `GET /latest/meta-data/services/domain` | AWS DNS suffix for the instance's region |
@@ -1433,37 +1456,38 @@ naming different VPCs find nothing.
 |--------|-------------|
 | RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. An implicit primary interface in an IPv6-enabled subnet receives an allocated IPv6 address, as described below. The interface the launch creates also gets the secondary private addresses, IPv6 addresses and [prefixes](#prefixes-of-network-interfaces) of `NetworkInterface.1` (`PrivateIpAddresses.N`, `SecondaryPrivateIpAddressCount`, `Ipv6Addresses.N`, `Ipv6AddressCount`, `Ipv4Prefix.N`, `Ipv4PrefixCount`, `Ipv6Prefix.N`, `Ipv6PrefixCount`), or the request's own `Ipv6Address.N` or `Ipv6AddressCount`; without an interface in the request, those of its launch template's primary interface. Named ones need a launch of one instance, and a launch whose instances cannot all have theirs makes none. The interfaces of other device indexes are attached [beside the primary one](#launches-with-several-network-interfaces). |
 | DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list for DescribeInstances (`tag:<key>` is listed, and `tag-value` is taken too, as AWS takes it) is `InvalidParameterValue` ("The filter '<name>' is invalid"), and that is reported after the `InstanceId` and `MaxResults` combination but before a `MaxResults` below 5. |
-| TerminateInstances | Terminates instances and updates their stored lifecycle state. An instance whose `DisableApiTermination` attribute is set answers `OperationNotPermitted` and none of the request's instances is terminated; an instance-initiated shutdown set to terminate and the Auto Scaling teardown still end it, as on AWS. |
+| TerminateInstances | Terminates instances and updates their stored lifecycle state. An instance whose `DisableApiTermination` or `DisableApiStop` attribute is set answers `OperationNotPermitted` and none of the request's instances is terminated; an instance-initiated shutdown set to terminate and the Auto Scaling teardown still end it, as on AWS. |
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
-| StopInstances | Stops running instances and updates their stored lifecycle state. |
+| StopInstances | Stops running instances and updates their stored lifecycle state. An instance whose `DisableApiStop` attribute is set answers `OperationNotPermitted` and none of the request's instances is stopped; a shutdown from within the instance still stops it, as on AWS. |
 | RebootInstances | Reboots instances through the local EC2 service model. |
 | CreateReplaceRootVolumeTask | Replaces a running instance's root file system: the guest container is recreated from the image `ImageId` maps to, or from the instance's current image when only `SnapshotId` or the launch state is restored, inside the same network helper. The instance id, interfaces, private and public addresses, SSH port, tags and attached data volumes stay as they are, and the instance reports `running` throughout. A data-volume mount the old guest holds moves to the new guest on the same Docker volume and loop device; a data-volume mount the new image declares is prepared as `RunInstances` prepares it, on the volume attached at that device, and skipped when none is. The task moves `pending`, `in-progress`, then `succeeded`, after which `DescribeInstances` reports the new `ImageId`; a failure is `failed` and leaves the old guest running. `ClientToken` makes the call idempotent and `TagSpecification.N` accepts `replace-root-volume-task`. Not modelled: `VolumeId` (`UnsupportedOperation`), a new root volume id, a snapshot's own file system, a declared data-volume mount at the root device, on a snapshot-backed volume or overlapping another kept mount (the task fails), and a change between the `systemd-v1` runtime and another. |
 | DescribeReplaceRootVolumeTasks | Returns root volume replacement tasks by `ReplaceRootVolumeTaskId.N` and the `instance-id` filter, in task id order, with `MaxResults` 1 through 50 and `NextToken`. An unknown id is `InvalidReplaceRootVolumeTaskId.NotFound`. |
 | DescribeInstanceStatus | Returns status records for running instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. A filter name the API reference does not list, a tag filter included, is refused with `InvalidParameterValue`. `availability-zone`, `availability-zone-id`, `instance-state-code`, `instance-state-name`, `operator.managed` and `operator.principal` are read from the instance, and the status checks answer `ok` and `passed` for `instance-status.status`, `system-status.status`, `instance-status.reachability` and `system-status.reachability`. `application-status.status`, `attached-ebs-status.status` and the `event.*` names are documented but Floci reports no value for them, so they match nothing, and so does a filter without values. |
 | GetConsoleOutput | Returns the last 64 KiB of what the instance's container has written to its standard output and error. While the instance runs, the guest's SSH host keys come first, between the `-----BEGIN SSH HOST KEY KEYS-----` and `-----END SSH HOST KEY KEYS-----` markers cloud-init prints. A [guest VM](#guest-vm-images) returns its real serial console instead. A stopped instance has its console, too, and a terminated one keeps it for as long as `DescribeInstances` lists the instance, until Floci restarts. An instance without a container, or whose container cannot be read, returns an empty log, as a just-launched one does on AWS. An instance in another region is `InvalidInstanceID.NotFound`. `DryRun=true` returns `DryRunOperation` before the instance is looked up, as on AWS. |
 | DescribeInstanceCreditSpecifications | Returns the CPU credit option of burstable performance instances. A named instance id reports the option the instance acquired at launch, either the explicit `CreditSpecification.CpuCredits` or the family default, `standard` for t2 and `unlimited` for t3, t3a and t4g. An id that is not a burstable performance instance reports `standard`, and only an unknown id is an error. Naming no id returns the instances on the unlimited option, including one that kept `unlimited` after a resize onto a non-burstable type. `Filter.N` takes the modeled `instance-id`, with `*` and `?` as wildcards, and narrows whichever set the request selected; any other name is `InvalidParameterValue` ("The filter '<name>' is invalid"), as for `DescribeInstances`. `MaxResults` accepts 5 through 1000 and cannot be combined with instance ids. `DryRun=true` returns `DryRunOperation`. |
-| DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what `RunInstances` (or its launch template) set; instances launched by CloudFormation, Auto Scaling or Fleet report `false`. `DryRun=true` is answered with `DryRunOperation` once `InstanceId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
-| ModifyInstanceAttribute | Updates supported mutable attributes for an instance. `UserData.Value` (base64) needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. A group or `SourceDestCheck` change on an instance with more than one network interface answers `InvalidInstanceID` ("There are multiple interfaces attached to instance..."), as on AWS; change each interface with `ModifyNetworkInterfaceAttribute` instead. `DisableApiTermination.Value` is stored and answered by `DescribeInstanceAttribute`. |
+| DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what the launch, or its launch template or launch configuration, set. `DryRun=true` is answered with `DryRunOperation` once `InstanceId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
+| ModifyInstanceAttribute | Updates supported mutable attributes for an instance. `UserData.Value` (base64) needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. A group or `SourceDestCheck` change on an instance with more than one network interface answers `InvalidInstanceID` ("There are multiple interfaces attached to instance..."), as on AWS; change each interface with `ModifyNetworkInterfaceAttribute` instead. `Kernel`, `Ramdisk` and `EnclaveOptions` need the instance stopped as well. A request changes one attribute, named by its own parameter such as `DisableApiStop.Value`: two at once answer `InvalidParameterCombination`, and the `Attribute` and `Value` form `UnsupportedOperation`. |
 | ModifyInstanceMetadataOptions | Updates an instance's IMDS options, changing only the fields the request names. An EKS cluster node is refused with `OperationNotPermitted`. |
+| ModifyInstancePlacement | Changes the [placement group](#placement-groups), tenancy, [Dedicated Host](#dedicated-hosts) or affinity of an instance. All but the affinity need the instance stopped, as on AWS, and answer `InvalidInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`, `HostResourceGroupArn` with `UnsupportedOperation`. |
 | ModifyPrivateDnsNameOptions | Changes the [options for an instance's host names](#instance-host-names) the request names. Another `PrivateDnsHostnameType` needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`. |
 
 `DescribeInstances` evaluates every filter name the API reference lists, and `tag-value`. A value is compared with
 what the response reports for the instance, case-sensitively, and `*` and `?` are wildcards (`?` stands for exactly
-one character). A name for something Floci always reports the same way, such as `hibernation-options.configured`,
-`enclave-options.enabled`, `network-interface.deny-all-igw-traffic`, `network-interface.ipv6-native` and
+one character). A name for something Floci always reports the same way, such as
+`network-interface.deny-all-igw-traffic`, `network-interface.ipv6-native` and
 `network-interface.operator.managed` (all `false`), matches that value only, on an instance that has an interface for
 the `network-interface.*` ones. The response reports no value for the names
 below, so a filter on one of them matches no instance, whatever its values and a wildcard included, and never
 widens the result. Floci logs each such filter at debug level (logger `io.floci.aws.services.ec2.Ec2Service`), so an
 empty answer can be traced to it:
 
-`affinity`, `boot-mode`, `current-instance-boot-mode`, `kernel-id`, `metadata-options.http-protocol-ipv4`,
+`boot-mode`, `current-instance-boot-mode`, `metadata-options.http-protocol-ipv4`,
 `network-interface.addresses.association.carrier-ip`, `network-interface.addresses.association.customer-owned-ip`,
 `network-interface.association.carrier-ip`, `network-interface.association.customer-owned-ip`,
 `network-interface.attachment.network-card-index`,
 `network-interface.operator.principal`, `network-interface.outpost-arn`,
-`network-performance-options.bandwidth-weighting`, `outpost-arn`, `placement-partition-number`, `product-code`,
-`product-code.type`, `ramdisk-id`, `requester-id`, `tpm-support`, `usage-operation` and
+`network-performance-options.bandwidth-weighting`, `outpost-arn`, `product-code`,
+`product-code.type`, `requester-id`, `tpm-support`, `usage-operation` and
 `usage-operation-update-time`.
 
 #### Instance host names
@@ -1512,7 +1536,7 @@ address behavior.
 
 | Action | Description |
 |--------|-------------|
-| CreateVpc | Creates a VPC with the requested CIDR block, or with [blocks out of IPAM pools](#ipam) (`Ipv4IpamPoolId`, `Ipv4NetmaskLength`, `Ipv6IpamPoolId`, `Ipv6NetmaskLength`). `InstanceTenancy` accepts `default` or `dedicated`; `host` is rejected with `InvalidParameterValue`, as on AWS. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error keeps its own error; the CIDR block and the tenancy are checked only without `DryRun`. |
+| CreateVpc | Creates a VPC with the requested CIDR block, or with [blocks out of IPAM pools](#ipam) (`Ipv4IpamPoolId`, `Ipv4NetmaskLength`, `Ipv6IpamPoolId`, `Ipv6NetmaskLength`). `InstanceTenancy` accepts `default` or `dedicated`; `host` is rejected with `InvalidParameterValue`, as on AWS. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error keeps its own error; the CIDR block, the tenancy and the [encryption control](#vpc-encryption-controls) are checked only without `DryRun`. |
 | DescribeVpcs | Lists or returns stored VPCs. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVpc | Deletes a VPC from the local EC2 store, together with its default security group and rules, main route table and default network ACL. Docker network cleanup waits for an in-flight creation and prevents queued attaches from recreating the deleted network. Fails with `DependencyViolation` while the VPC still has a subnet, an associated security group, a security group, route table or network ACL other than those defaults, a VPC endpoint, an attached internet gateway or egress-only internet gateway, a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything still holding a network interface in one of its subnets: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version configured in the VPC. |
 | ModifyVpcAttribute | Updates supported VPC attributes. |
@@ -1522,7 +1546,7 @@ address behavior.
 | AssociateDhcpOptions | Associates an options set with a VPC; `default` leaves the VPC with no DHCP options. |
 | DeleteDhcpOptions | Deletes an unassociated DHCP options set. |
 | DescribeVpcEndpointServices | Lists common AWS interface endpoint services and S3 and DynamoDB (gateway and interface) in every availability zone, named per partition (see [Partitions](../configuration/partitions.md)), followed by the [VPC endpoint services](#vpc-endpoint-services) the caller owns or is allowed to connect to. A `ServiceName` filter is echoed back as asked, except that the name of an endpoint service the caller may not see is refused with `InvalidServiceName`. A filter with no values matches no service. `DryRun=true` is answered with `DryRunOperation` before any ID is looked up, so a well-formed ID that names nothing still gets it. |
-| CreateVpcEndpoint | Creates a VPC endpoint record, including its `PolicyDocument` and the per-subnet IPv4 and IPv6 addresses named by `SubnetConfiguration.N`. Route tables and subnets of another VPC, and security groups neither made in the endpoint's VPC nor associated with it, are refused with `InvalidParameter`, by `ModifyVpcEndpoint` too. An endpoint to a [VPC endpoint service](#vpc-endpoint-services) must be of the service's type, and starts `pendingAcceptance` or `available` as the service decides. `IpAddressType` defaults to `ipv4`. Interface and gateway address types are stored as metadata. `ServiceRegion`, `ResourceConfigurationArn`, `ServiceNetworkArn` and `DnsOptions` (`DnsRecordIpType`, `PrivateDnsOnlyForInboundResolverEndpoint`, `PrivateDnsPreference`, `PrivateDnsSpecifiedDomain.N`) are stored and returned by DescribeVpcEndpoints; an unknown `DnsRecordIpType` or `PrivateDnsPreference` is rejected with `InvalidParameterValue`, and the two ARNs name VPC Lattice resources Floci does not model, so they are not looked up. Synthesized endpoint interfaces still carry IPv4 only; IPv6 networking is not emulated. An `Ipv4` value outside the named subnet's CIDR, or among the first four or the last address AWS reserves in it, is rejected with `InvalidParameterValue`. `PrivateDnsEnabled` defaults to true for an interface endpoint to an AWS service with a private DNS name, and to false for any other; asking for it at a service without one is `InvalidParameter`. For a `vpce-svc-*` that is one of Floci's own whose owner gave it no `PrivateDnsName`. One that no account in Floci has belongs to an owner outside, who may have named it, so the endpoint keeps what the request says. That AWS also refuses it while the VPC's `enableDnsSupport` or `enableDnsHostnames` is off is not emulated. `DryRun=true` returns `DryRunOperation` after the VPC, route-table, subnet and security-group checks, and creates nothing. With VPC packet routing (`FLOCI_NETWORK_VPC_ROUTING_ENABLED`), an interface endpoint with a private DNS name starts `pending`, and so does one with PrivateLink frontends: the call answers before the network has changed, and the endpoint is `available` once it has. If the change fails, the endpoint is `failed` and can be deleted. CloudFormation waits for the network. A request that repeats the `ClientToken` of an earlier one returns the endpoint that one made, and fails with `IdempotentParameterMismatch` when another parameter differs. |
+| CreateVpcEndpoint | Creates a VPC endpoint record, including its `PolicyDocument` and the per-subnet IPv4 and IPv6 addresses named by `SubnetConfiguration.N`. Route tables and subnets of another VPC, and security groups neither made in the endpoint's VPC nor associated with it, are refused with `InvalidParameter`, by `ModifyVpcEndpoint` too. An endpoint to a [VPC endpoint service](#vpc-endpoint-services) must be of the service's type, and starts `pendingAcceptance` or `available` as the service decides. `IpAddressType` defaults to `ipv4`. Interface and gateway address types are stored as metadata. `ServiceRegion`, `ResourceConfigurationArn`, `ServiceNetworkArn` and `DnsOptions` (`DnsRecordIpType`, `PrivateDnsOnlyForInboundResolverEndpoint`, `PrivateDnsPreference`, `PrivateDnsSpecifiedDomain.N`) are stored and returned by DescribeVpcEndpoints; an unknown `DnsRecordIpType` or `PrivateDnsPreference` is rejected with `InvalidParameterValue`, and the two ARNs name VPC Lattice resources Floci does not model, so they are not looked up. Synthesized endpoint interfaces still carry IPv4 only; IPv6 networking is not emulated. An `Ipv4` value outside the named subnet's CIDR, or among the first four or the last address AWS reserves in it, is rejected with `InvalidParameterValue`. `PrivateDnsEnabled` defaults to true for an interface endpoint to an AWS service with a private DNS name, and to false for any other; asking for it at a service without one is `InvalidParameter`. For a `vpce-svc-*` that is one of Floci's own whose owner gave it no `PrivateDnsName`. One that no account in Floci has belongs to an owner outside, who may have named it, so the endpoint keeps what the request says. That AWS also refuses it while the VPC's `enableDnsSupport` or `enableDnsHostnames` is off is not emulated. `DryRun=true` returns `DryRunOperation` after the VPC, route-table, subnet and security-group checks, and creates nothing. With VPC packet routing (`FLOCI_NETWORK_VPC_ROUTING_ENABLED`), an interface endpoint with a private DNS name starts `pending`, and so does one with PrivateLink frontends: the call answers before the network has changed, and the endpoint is `available` once it has. If the change fails, the endpoint is `failed` and can be deleted. CloudFormation waits for the network. A retry with the same `ClientToken` returns the endpoint the first call created, while that endpoint exists, and the response echoes the token; the same token with another VPC, service, endpoint type, address type, private DNS setting, policy, route table, subnet, security group, subnet configuration, `ServiceRegion`, `ResourceConfigurationArn`, `ServiceNetworkArn`, `DnsOptions` or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (changes made later with `ModifyVpcEndpoint` or `CreateTags` do not count). Once the endpoint is deleted its token can create a new one. |
 | DescribeVpcEndpoints | Lists or returns stored VPC endpoints, including their IP address type. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. Every documented filter name is answered from what the endpoint stores (`ip-address-type`, `service-name`, `vpc-endpoint-id`, `vpc-endpoint-state`, `vpc-endpoint-type`, `vpc-id` and the tag names); `service-region` matches the endpoints that record a `ServiceRegion`, and no other. A name AWS does not document is refused with `InvalidParameterValue` instead of matching every endpoint. |
 | ModifyVpcEndpoint | Associates or disassociates route tables, subnets and security groups, sets or resets the endpoint policy, and updates stored `IpAddressType` metadata. Omitting the type preserves its current value; malformed types are rejected before changes are applied. `SubnetConfiguration.N` replaces the addresses pinned for a subnet, under the same address validation as CreateVpcEndpoint. `DnsOptions` members that the request names are stored under the same validation as CreateVpcEndpoint, the others keep their value, and a named `PrivateDnsSpecifiedDomain.N` list replaces the stored one. `PrivateDnsEnabled=true` is refused as by CreateVpcEndpoint. `DryRun=true` returns `DryRunOperation` after validating the endpoint and added IDs, and changes nothing. |
 | DeleteVpcEndpoints | Deletes VPC endpoint records. An endpoint that does not exist is listed under `unsuccessful` with `InvalidVpcEndpoint.NotFound` and the message `user <account> does not own a resource <id>`, naming the caller's account, while the others named are deleted, as AWS answers it. A request without an endpoint ID fails with `InvalidParameter` (`vpc_endpoint_id is a required member`), dry run or not, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` before any endpoint is looked up, as AWS answers it: an unknown or malformed one still gets it, and the endpoints stay. With VPC packet routing (`FLOCI_NETWORK_VPC_ROUTING_ENABLED`), and for an endpoint with PrivateLink frontends, the call answers before the network has changed. `DescribeVpcEndpoints` reports the endpoint as `deleting` until then, and deleting it again succeeds. If the change fails, the endpoint comes back as `failed` and can be deleted again. |
@@ -2354,7 +2378,7 @@ Security groups are checked for OpenSearch domains, [while they are enforced](op
 
 | Action | Description |
 |--------|-------------|
-| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
+| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet of the same Availability Zone, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from what the gateway stores (`nat-gateway-id`, `state`, `subnet-id`, `vpc-id`, `tag:<key>`, `tag-key`), and so is `connectivity-type`, which AWS does not list; any other name is refused with `InvalidParameterValue` instead of matching every gateway. |
 | DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID; listener notifications derive blackhole state from committed gateway state. Other routes stay unchanged. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
@@ -2367,7 +2391,9 @@ characters and echoes it in the response. An identical creation request with tha
 same account, Region and Availability Zone returns the existing gateway, including its current
 state and tags. Changing creation parameters in that scope fails with
 `IdempotentParameterMismatch`; using a subnet in another Availability Zone has an independent
-token scope. Updating the gateway's tags does not change its original creation request.
+token scope, as the [EC2 idempotency guide](https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-idempotency.html#client-tokens)
+leaves the Region and the Availability Zone out of the parameters a retry must repeat. Updating the
+gateway's tags does not change its original creation request.
 After gateway deletion completes, the token can create a new gateway. Active token identity
 is stored with the gateway and follows the configured storage backend's persistence behavior.
 
@@ -2622,9 +2648,14 @@ deleting a host that carries instances fails.
 `DescribeHosts` with an unknown id fails with `InvalidHostID.NotFound`. `ModifyHosts` and
 `ReleaseHosts` report each host separately: an unknown or already released host, or a host
 still carrying instances on release, goes to `unsuccessful` instead of failing the call.
-`RunInstances` accepts `Placement.HostId` and `Placement.Tenancy`; naming a host defaults the
-tenancy to `host` and, without a subnet, the zone to the host's. `hostProperties` reports a
-fixed socket/core/vCPU shape rather than one derived from the instance family.
+`RunInstances` accepts `Placement.HostId`, `Placement.Tenancy` (`default`, `dedicated` or `host`) and
+`Placement.Affinity`, whose value `host` needs host tenancy; naming a host defaults the
+tenancy to `host` and, without a subnet, the zone to the host's. The tenancy, host and affinity of a launch template
+are stored and not applied. An instance with a tenancy of `host` that names no host is on none: Floci does not apply
+auto-placement, and an affinity of `host` binds it to no host when it starts. `ModifyInstancePlacement` puts a stopped
+instance onto a host of its zone that takes its type. Another tenancy takes it off its host. As on AWS, a T3 instance
+cannot change to or from a tenancy of `host` (`InvalidRequest`). `hostProperties` reports a fixed socket/core/vCPU
+shape rather than one derived from the instance family.
 
 ### Elastic IPs
 
@@ -2784,7 +2815,7 @@ These members of `RequestLaunchTemplateData` are stored and read back unchanged 
 `MetadataOptions`, `Monitoring`, `Placement`, `CpuOptions`, `CreditSpecification`,
 `EnclaveOptions`, `HibernationOptions`, `MaintenanceOptions`, `PrivateDnsNameOptions`,
 `CapacityReservationSpecification`, `InstanceMarketOptions`, `InstanceRequirements`,
-`EbsOptimized`, `DisableApiTermination`, `DisableApiStop`,
+`EbsOptimized`, `DisableApiTermination`, `DisableApiStop`, `LicenseSpecifications`,
 `InstanceInitiatedShutdownBehavior`.
 
 `InstanceRequirements` carries every member of the service model's
@@ -2798,6 +2829,15 @@ when neither is requested, the template supplies the zone. Zone IDs must be publ
 `DescribeAvailabilityZones`, and specifying both selectors is rejected. An explicit subnet or
 existing primary network interface must belong to the selected zone; invalid or contradictory
 placement is rejected before launch, including dry runs.
+
+`RunInstances` and a stack's instance take `KernelId`, `RamdiskId`, `EbsOptimized`, `Monitoring`,
+`CpuOptions`, `HibernationOptions`, `EnclaveOptions`, `MaintenanceOptions`, `LicenseSpecifications`,
+`DisableApiTermination` and `DisableApiStop` from the request, else from the template, each as a whole. `CreateFleet` and Auto Scaling
+take them from the template. The two protections hold from the launch on; the others are kept and
+reported, and change nothing about the container. A fleet leaves an instance with either protection running until
+the protection is taken off, and an Auto Scaling group ends it all the same, as on AWS.
+Floci has no License Manager, so it does not check that a license configuration exists or count its licenses. A
+launch whose request or template gives a `HostResourceGroupArn` fails with `UnsupportedOperation`.
 
 At launch, `RunInstances` and `CreateFleet` apply the template's `BlockDeviceMappings` under the
 request's, a `CreateFleet` override's own, field by field: a request entry for a `DeviceName` the
@@ -2927,7 +2967,7 @@ precedence over the range. Filtering, pagination, and listing across all templat
   the same field for the initial version it creates.
 
 Members the service model declares that are accepted and ignored rather than stored:
-`LicenseSpecifications`, `ElasticGpuSpecifications`, `ElasticInferenceAccelerators`,
+`ElasticGpuSpecifications`, `ElasticInferenceAccelerators`,
 `NetworkPerformanceOptions`, `Operator`, `SecondaryInterfaces` and
 `SecurityGroups` (security groups by name, where resolving names to IDs would need lookup machinery,
 including ambiguity handling across VPCs, that no other EC2 action here has either; `RunInstances`
@@ -3338,6 +3378,45 @@ CloudFormation creates [`AWS::EC2::VPNGateway`](https://docs.aws.amazon.com/AWSC
 - A connection like one that exists already, and an attachment that exists already, fail the create instead of being taken over.
 - Turning propagation on or off is checked as `ec2:EnableVgwRoutePropagation` or `ec2:DisableVgwRoutePropagation` on the gateway and each route table, and a change of a connection as `ec2:ModifyVpnConnection` or `ec2:ModifyVpnTunnelOptions`, whichever it is. A rollback is checked the same.
 
+### VPC encryption controls
+
+An encryption control makes a VPC [monitor or enforce encryption in
+transit](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-encryption-controls.html). Floci keeps the control,
+its exclusions and its tags, and answers which resources are in the way; it encrypts no traffic and drops none.
+
+| Action | Description |
+|--------|-------------|
+| CreateVpcEncryptionControl | Gives a VPC a control in `monitor` mode, with tags. The answer says `creating`, the next read `available`. A VPC has one at most. |
+| DescribeVpcEncryptionControls | Lists the controls, those named, or those of the VPCs named, with `MaxResults` and `NextToken`, filtered by `mode`, `state`, `vpc-encryption-control-id`, `vpc-id`, `tag:<key>` and `tag-key`. AWS documents no filter names. |
+| ModifyVpcEncryptionControl | Changes the mode, any of the ten exclusions, or both. Exclusions exist in `enforce` mode only. |
+| DeleteVpcEncryptionControl | Deletes the control. Deleting the VPC deletes it too. |
+| GetVpcResourcesBlockingEncryptionEnforcement | Lists what keeps the VPC from enforcing encryption and is not excluded. Every answer has a `nextToken`, an empty list's too, as on AWS. |
+| DescribeAccountVpcEncryptionControl | Returns what the account asks for in all its VPCs of the Region, `unmanaged` at first. |
+| ModifyAccountVpcEncryptionControl | Sets that, and changes each VPC of the account in the Region to it. `State` says whether all, some or none of them could be. `unmanaged` leaves them as they are. |
+
+`CreateVpc` takes a `VpcEncryptionControl` with a mode and exclusions; the control gets the VPC's tags. The VPC shows
+it as `encryptionControl`. Without one, a new VPC gets the account's mode unless that is `unmanaged`.
+
+- These are in the way of `enforce` mode: internet gateways, egress-only internet gateways, NAT gateways, virtual
+  private gateways and Lambda functions of the VPC, and peerings with a VPC that does not itself enforce encryption
+  without exclusions. Each can be excluded. Instances of a type without `EncryptionInTransitSupported` and Gateway Load
+  Balancer endpoints cannot.
+- A change to `enforce` with something in the way leaves the control as it was, in the state `enforce-failed`, with the
+  IDs in `StateMessage`. The change back to `monitor` ends as `monitor-failed` while a peered VPC enforces encryption
+  and neither of the two excludes peering.
+- Elastic File System mount targets, VPC Lattice, Global Accelerator, API Gateway and the instances of other services,
+  such as RDS and ElastiCache, are not looked at.
+- AWS refuses to create or attach a resource that an enforcing VPC does not allow. Floci creates it, and
+  `GetVpcResourcesBlockingEncryptionEnforcement` lists it from then on.
+
+A stack makes a control with `AWS::EC2::VPCEncryptionControl`, whose `Ref` is its ID. A change that ends in a failed
+state fails the resource, and the control goes back to what it was. A mode or an exclusion that the template no longer
+has stays. `ResourceExclusions.<Resource>.State` is `disabled` in `monitor` mode, for which EC2 answers no exclusions.
+The property `VpcEncryptionControl` of `AWS::EC2::VPC` goes with the creation of the VPC, and another one replaces it.
+[With enforcement on](iam.md), a stack that makes a control with `Mode: enforce` needs `ec2:ModifyVpcEncryptionControl`
+besides `ec2:CreateVpcEncryptionControl`, and one that makes a VPC with the property needs the latter besides
+`ec2:CreateVpc`.
+
 ### Customer Gateways
 
 | Action | Description |
@@ -3699,6 +3778,14 @@ If a Docker network-attach request fails, Floci checks the guest's actual endpoi
 requested VPC network. A confirmed match at the requested private address recovers a lost
 response. An absent or different endpoint, or an unsuccessful inspection, fails the launch
 through normal instance cleanup. It does not silently start the guest on its bridge alone.
+
+Inside such an instance its own host name, the container's, leads to that private address alone, so a program that
+tells its peers the address of its own name (`hostname -i`, Java's `InetAddress.getLocalHost()`) gives them one they
+can reach. Docker's hosts file also gives that name the container's address on the default bridge. Once the network
+helper is on all its networks at launch, Floci replaces the lines that give the name another address in the helper's
+hosts file, which the guest shares, with the private address. A start or a reboot restarts the guest alone and does
+not do it again. If that fails, the instance runs anyway and Floci logs a warning. An instance that is not on its VPC
+network is not named.
 
 `CreateVpc` and `CreateSubnet` record declarations without contacting Docker. CIDR collision
 checks and fallback address planning run when a consumer first needs an effective address or

@@ -164,7 +164,7 @@ class AslExecutorLambdaArnTargetTest {
     void underIamEnforcementAnExecutionRoleTheAuthorizerRefusesRunsNoLambdaTask() {
         LambdaTaskAuthorizer authorizer = enforcing();
         doThrow(new AslExecutor.FailStateException("States.Permissions", "another account's role"))
-                .when(authorizer).requireOwnAccountExecutionRole(any());
+                .when(authorizer).requireExecutionRole(any());
         when(authorizer.refusal(ROLE_ARN, functionArn(ACCOUNT, REGION))).thenReturn(Optional.empty());
 
         Execution execution = run("""

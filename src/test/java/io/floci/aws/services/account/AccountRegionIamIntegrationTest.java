@@ -6,6 +6,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountRegionTransition;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testing.SignedIamUsers.User;
@@ -59,6 +60,8 @@ class AccountRegionIamIntegrationTest {
     StorageFactory factory;
     @Inject
     EmulatorConfig config;
+    @Inject
+    MutableClock clock;
     private AccountClient root;
     private AccountAwareStorageBackend<AccountRegionTransition> store;
     private Map<String, String> baseline;
@@ -389,12 +392,7 @@ class AccountRegionIamIntegrationTest {
             if (!List.of("ENABLING", "DISABLING").contains(state)) {
                 return state;
             }
-            try {
-                Thread.sleep(25);
-            } catch (InterruptedException failure) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(failure);
-            }
+            clock.advance(Duration.ofMillis(25));
         }
         throw new AssertionError("Reserved Region did not settle");
     }

@@ -489,16 +489,16 @@ public class KinesisJsonHandler {
 
     private Response handleDeregisterStreamConsumer(JsonNode request, String region) {
         String streamArn = consumersStreamArn(request, region);
-        String consumerName = request.hasNonNull("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
-        String consumerArn = request.hasNonNull("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
+        String consumerName = JsonNodes.asText(request.path("ConsumerName"), null);
+        String consumerArn = JsonNodes.asText(request.path("ConsumerARN"), null);
         service.deregisterStreamConsumer(streamArn, consumerName, consumerArn, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeStreamConsumer(JsonNode request, String region) {
         String streamArn = consumersStreamArn(request, region);
-        String consumerName = request.hasNonNull("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
-        String consumerArn = request.hasNonNull("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
+        String consumerName = JsonNodes.asText(request.path("ConsumerName"), null);
+        String consumerArn = JsonNodes.asText(request.path("ConsumerARN"), null);
         KinesisConsumer consumer = service.describeStreamConsumer(streamArn, consumerName, consumerArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ConsumerDescription", consumerToNode(consumer));

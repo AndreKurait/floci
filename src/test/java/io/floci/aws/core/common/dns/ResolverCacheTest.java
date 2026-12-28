@@ -10,6 +10,8 @@ import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
 import io.floci.aws.testing.StateResets;
+import io.floci.core.dns.DnsRecord;
+import io.floci.core.dns.DnsTarget;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.test.junit.QuarkusTest;
@@ -34,7 +36,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -174,7 +175,7 @@ class ResolverCacheTest {
         records.clear();
         assertEquals(List.of("10.73.2.1"), answer(dns, CLIENT, A).addresses());
 
-        List<DnsForwardingRule.Target> targets = List.of(new DnsForwardingRule.Target("192.0.2.53", 53));
+        List<DnsTarget> targets = List.of(new DnsTarget("192.0.2.53", 53));
         rules.set(List.of(new DnsForwardingRule("example.internal", targets)));
         assertEquals(EmbeddedDnsServer.QueryPlan.forwardingTo(targets), dns.planQuery(NAME, CLIENT, CONTROL, A));
         block.set(Optional.of(DnsAnswer.nxDomain()));

@@ -17,8 +17,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
-import java.util.Map;
 
+import static io.floci.aws.services.s3.S3XmlTimestamps.assertS3Timestamps;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -85,12 +85,14 @@ class S3IntegrationTest {
     @Test
     @Order(3)
     void listBuckets() {
-        given()
+        String xml = given()
         .when()
             .get("/")
         .then()
             .statusCode(200)
-            .body(containsString("test-bucket"));
+            .body(containsString("test-bucket"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListAllMyBucketsResult.Buckets.Bucket.CreationDate");
     }
 
     @Test
@@ -182,13 +184,15 @@ class S3IntegrationTest {
     @Test
     @Order(10)
     void listObjects() {
-        given()
+        String xml = given()
         .when()
             .get("/test-bucket")
         .then()
             .statusCode(200)
             .body(containsString("greeting.txt"))
-            .body(containsString("data/config.json"));
+            .body(containsString("data/config.json"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListBucketResult.Contents.LastModified");
     }
 
     @Test
@@ -207,7 +211,7 @@ class S3IntegrationTest {
     @Test
     @Order(12)
     void listObjectsWithDelimiterReturnsCommonPrefixes() {
-        given()
+        String xml = given()
             .queryParam("delimiter", "/")
             .queryParam("list-type", "2")
         .when()
@@ -218,13 +222,15 @@ class S3IntegrationTest {
             .body(containsString("<Prefix>data/</Prefix>"))
             .body(containsString("<Key>greeting.txt</Key>"))
             .body(containsString("<KeyCount>2</KeyCount>"))
-            .body(containsString("<IsTruncated>false</IsTruncated>"));
+            .body(containsString("<IsTruncated>false</IsTruncated>"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListBucketResult.Contents.LastModified");
     }
 
     @Test
     @Order(13)
     void copyObject() {
-        given()
+        String copied = given()
             .header("x-amz-copy-source", "/test-bucket/greeting.txt")
             .header("x-amz-metadata-directive", "REPLACE")
             .header("x-amz-meta-owner", "team-b")
@@ -235,7 +241,9 @@ class S3IntegrationTest {
             .put("/test-bucket/greeting-copy.txt")
         .then()
             .statusCode(200)
-            .body(containsString("CopyObjectResult"));
+            .body(containsString("CopyObjectResult"))
+            .extract().asString();
+        assertS3Timestamps(copied, "CopyObjectResult.LastModified");
 
         given().when().get("/test-bucket/greeting-copy.txt").then().statusCode(403)
                 .body("Error.Code", equalTo("InvalidObjectState"));

@@ -10,6 +10,7 @@ import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.core.storage.InMemoryStorage;
@@ -27,7 +28,6 @@ import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.when;
 
@@ -77,7 +77,7 @@ class EksBlockStorageClusterRoleAccountTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         // Both roles trust EKS: only the account tells them apart.
         AssumeRolePolicyEvaluator trust = Mockito.mock(AssumeRolePolicyEvaluator.class);
-        when(trust.allowsService(any(IamRole.class), anyString(), anyString(), anyString())).thenReturn(true);
+        when(trust.allowsService(any(IamRole.class), any(ServiceCaller.class))).thenReturn(true);
         ServiceRoleAuthorizer authorizer = new ServiceRoleAuthorizer(config, iamService, trust,
                 Mockito.mock(RoleResourceAccessAuthorizer.class));
         tokens = new EksBlockStorageCredentials();

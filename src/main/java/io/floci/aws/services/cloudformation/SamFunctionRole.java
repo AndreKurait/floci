@@ -80,7 +80,7 @@ final class SamFunctionRole {
         ObjectNode role = mapper.createObjectNode().put("Type", "AWS::IAM::Role");
         ObjectNode roleProperties = role.putObject("Properties");
         JsonNode trust = properties.path("AssumeRolePolicyDocument");
-        roleProperties.set("AssumeRolePolicyDocument", absent(trust) ? policies.trust("lambda")
+        roleProperties.set("AssumeRolePolicyDocument", absent(trust) ? SamPolicies.functionTrustPolicy()
                 : trust.deepCopy());
         SamRolePolicies.addManaged(role, SamTransformProcessor.isTruthy(properties.path("DurableConfig"))
                 ? "AWSLambdaBasicDurableExecutionRolePolicy" : "AWSLambdaBasicExecutionRole");

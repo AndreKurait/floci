@@ -42,7 +42,7 @@ class ControlTowerTagCommitTest {
     @Test
     void aRefusedLandingZoneTagOrUntagLeavesTheStoredTags() throws Exception {
         InMemoryStorage<String, LandingZone> store = refusingStore();
-        ControlTowerService service = new ControlTowerService(store, new InMemoryStorage<>());
+        ControlTowerService service = new ControlTowerService(store, new InMemoryStorage<>(), null);
         String arn = service.createLandingZone(ACCOUNT, REGION, json("""
                 {"version":"4.0","tags":{"team":"data","env":"prod"},
                  "manifest":{"governedRegions":["us-east-1"],"accessManagement":{"enabled":true}}}

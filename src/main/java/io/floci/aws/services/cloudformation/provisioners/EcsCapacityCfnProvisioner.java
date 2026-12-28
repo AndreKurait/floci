@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -102,7 +103,7 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> asgProvider = apiShape(props, "AutoScalingGroupProvider", ctx);
         Map<String, Object> managedInstancesProvider = apiShape(props, "ManagedInstancesProvider", ctx);
         String clusterName = ctx.resolveOptional(props, "ClusterName");
-        Map<String, String> tags = tags(props, ctx);
+        Map<String, String> tags = EcsJsonHandler.requireTags(tags(props, ctx));
 
         // Reuse the live provider on an in-place update, or recreate it if it was deleted out of band.
         CapacityProvider existing = ctx.isUpdate() && !change.replaces()
@@ -123,6 +124,22 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         }
         // Ref returns the capacity provider name; AWS exposes no Fn::GetAtt attributes here.
         r.setPhysicalId(name);
+    }
+
+    private Map<String, String> tags(JsonNode props, ProvisionContext ctx) {
+        Map<String, String> out = new HashMap<>();
+        JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
+        if (tagsNode == null || !tagsNode.isArray()) {
+            return out;
+        }
+        for (JsonNode entry : tagsNode) {
+            JsonNode resolved = ctx.engine().resolveNode(entry);
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            if (key != null) {
+                out.put(key, JsonNodes.asText(resolved.path("Value"), ""));
+            }
+        }
+        return out;
     }
 
     /**
@@ -193,22 +210,6 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
             return typed;
         }
         return null;
-    }
-
-    private Map<String, String> tags(JsonNode props, ProvisionContext ctx) {
-        Map<String, String> out = new HashMap<>();
-        JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
-        if (tagsNode == null || !tagsNode.isArray()) {
-            return out;
-        }
-        for (JsonNode entry : tagsNode) {
-            JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = JsonNodes.asText(resolved.path("Key"), null);
-            if (key != null) {
-                out.put(key, JsonNodes.asText(resolved.path("Value"), ""));
-            }
-        }
-        return out;
     }
 
     private void deleteCapacityProvider(String physicalId, String region) {

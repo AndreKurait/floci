@@ -1,4 +1,4 @@
-"""Tests for served_namespaces: the IAM namespaces Floci serves, read from its service catalog."""
+"""Tests for served_namespaces: the scopes Floci's service catalog serves, and the namespaces AWS has."""
 from __future__ import annotations
 
 import json
@@ -31,6 +31,27 @@ def test_each_descriptor_gives_the_credential_scopes_after_its_target_prefixes()
     assert s.credential_scopes(CATALOG) == [{"sqs"}, {"s3", "s3express"}, {"monitoring"}]
 
 
+def test_a_descriptor_whose_scopes_are_not_string_literals_fails():
+    with pytest.raises(ValueError, match="not string literals"):
+        s.credential_scopes('descriptor("x", Set.of("X."), Set.of(SCOPE), Set.of())')
+    with pytest.raises(ValueError, match="no credential scopes"):
+        s.credential_scopes('descriptor("x", Set.of("X."))')
+    with pytest.raises(ValueError, match="no descriptor"):
+        s.credential_scopes("class Empty {}")
+
+
+def test_the_catalog_floci_serves_from_is_read():
+    scopes = set().union(*s.credential_scopes(s.CATALOG.read_text(encoding="utf-8")))
+    assert {"sqs", "s3", "s3express", "monitoring", "dynamodb"} <= scopes
+
+
+def test_the_reference_namespaces_are_every_one_of_the_vendored_index(tmp_path):
+    index = tmp_path / "namespaces.json"
+    index.write_text(json.dumps({"serviceNamespaces": ["a2c", "s3"]}))
+    assert s.reference_namespaces(index) == ("a2c", "s3")
+    assert {"a2c", "s3", "s3-object-lambda"} <= set(s.reference_namespaces())
+
+
 def written(tmp_path, signed: dict[str, dict]) -> tuple:
     """The catalog, a vendored table authorizing `monitoring` under `cloudwatch`, and routes whose models sign the
     operations `signed` gives elsewhere."""
@@ -55,16 +76,11 @@ def test_a_name_a_served_client_signs_an_operation_for_is_read_and_an_unserved_c
                                                                "sqs")
 
 
-def test_a_descriptor_whose_scopes_are_not_string_literals_fails():
-    with pytest.raises(ValueError, match="not string literals"):
-        s.credential_scopes('descriptor("x", Set.of("X."), Set.of(SCOPE), Set.of())')
-    with pytest.raises(ValueError, match="no credential scopes"):
-        s.credential_scopes('descriptor("x", Set.of("X."))')
-    with pytest.raises(ValueError, match="no descriptor"):
-        s.credential_scopes("class Empty {}")
-
-
-def test_the_catalog_floci_serves_from_is_read():
+def test_the_served_namespaces_are_those_the_catalog_serves():
     served = s.served_namespaces()
     assert {"sqs", "s3", "s3express", "s3-object-lambda", "cloudwatch", "iot", "dynamodb"} <= set(served)
     assert "monitoring" not in served
+
+
+def test_each_served_name_the_service_reference_does_not_have_says_why():
+    assert set(s.served_namespaces()) - set(s.reference_namespaces()) == set(s.UNLISTED_SERVED)

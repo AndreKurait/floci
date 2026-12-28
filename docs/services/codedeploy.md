@@ -12,7 +12,7 @@ Floci implements the CodeDeploy API — stored-state management for applications
 - `arn:aws:codedeploy:<region>:<account>:deploymentconfig:<name>`
 - `arn:aws:codedeploy:<region>:<account>:deployment:<id>`
 
-## Supported Operations (36 total)
+## Supported Operations (43 total)
 
 S3 Server revisions use the agent command lifecycle, with `DISALLOW`, `OVERWRITE`,
 and `RETAIN` file handling. Only one foreground S3 deployment is admitted per
@@ -27,8 +27,8 @@ are not implemented.
 |---|---|
 | `CreateApplication` | Supports `computePlatform`: `Server`, `Lambda`, `ECS` |
 | `GetApplication` | Returns application metadata |
-| `UpdateApplication` | Renames an application |
-| `DeleteApplication` | Removes application and all its deployment groups; succeeds when the application does not exist |
+| `UpdateApplication` | Renames an application, which keeps its deployment groups, revisions and tags |
+| `DeleteApplication` | Removes application and all its deployment groups and revisions; succeeds when the application does not exist |
 | `ListApplications` | Lists application names with `nextToken` continuation |
 | `BatchGetApplications` | Returns info for multiple applications |
 
@@ -42,6 +42,20 @@ the request filters;
 malformed tokens return `InvalidNextTokenException` (HTTP 400). Omitted, null,
 and empty tokens start at the first page. This change preserves the service's
 existing application storage and region visibility.
+
+### Application Revisions
+
+| Operation | Notes |
+|---|---|
+| `RegisterApplicationRevision` | Registers an S3, GitHub, `String` or `AppSpecContent` revision; registering it again replaces its description |
+| `GetApplicationRevision` | Returns the revision at a location, with the deployment groups it is the target revision of |
+| `BatchGetApplicationRevisions` | Up to 25 revisions; one that is not registered is left out |
+| `ListApplicationRevisions` | Filters by S3 bucket, key prefix and `deployed`, sorts by any of the three times, 100 per page |
+
+A deployment registers its revision when the application does not have it yet, records when it was
+used, and makes it the `targetRevision` of its deployment group. An S3 revision registered with a
+`version` or an `eTag` is found only when the request gives them too. Floci does not check that the
+S3 object or the GitHub commit exists.
 
 ### Deployment Groups
 
@@ -170,6 +184,14 @@ later shifts unexecuted, and mark the interrupted `AllowTraffic` event `Skipped`
 | `TagResource` | Tags any resource by ARN |
 | `UntagResource` | Removes specific tag keys |
 | `ListTagsForResource` | Returns tags for a resource ARN |
+
+### GitHub Connections and External IDs
+
+| Operation | Notes |
+|---|---|
+| `ListGitHubAccountTokenNames` | Always empty: a connection is made only in the CodeDeploy console |
+| `DeleteGitHubAccountToken` | Answers `GitHubAccountTokenDoesNotExistException` for any name |
+| `DeleteResourcesByExternalId` | Succeeds and deletes nothing: Floci runs no CloudFormation blue/green deployment, the only source of an external ID |
 
 ### On-Premises Instances
 

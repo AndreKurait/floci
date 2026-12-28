@@ -22,7 +22,9 @@ import io.floci.aws.core.common.docker.ForeignVolumeException;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
+import io.floci.aws.services.kinesisanalytics.model.LoggingOption;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
+import io.floci.aws.services.kinesisanalytics.model.VpcConfiguration;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
@@ -674,6 +676,35 @@ class FlinkContainerManagerTest {
         return app;
     }
 
+    /** The application writes to the stream it names as its role, and nobody makes that stream for it. */
+    @Test
+    void aLoggingOptionTakesTheLogsAndANewOneMovesThem() throws IOException {
+        Closeable first = mock(Closeable.class);
+        when(logStreamer.attachPolledForAccount(any(), anyString(), anyString(), any(), anyString(), anyString()))
+                .thenReturn(first);
+        when(flinkRest.isRestUp("http://jm:8081")).thenReturn(true);
+        when(flinkRest.jobState("http://jm:8081", "job-1")).thenReturn("RUNNING");
+        survivingContainers("floci-aws-", "running");
+        FlinkApplication app = codeApplication("logged");
+        app.setLoggingOptions(List.of(new LoggingOption("1.1",
+                "arn:aws:logs:eu-west-1:111111111111:log-group:/apps/flink:log-stream:one")));
+
+        assertTrue(manager.adoptRunningCluster(app));
+        app.setLoggingOptions(List.of(new LoggingOption("1.1",
+                "arn:aws:logs:eu-west-1:111111111111:log-group:/apps/flink:log-stream:two")));
+        manager.redirectLogs(app);
+
+        verify(logStreamer).attachPolledForAccount(eq("111111111111"), eq("jm-survivor"), eq("/apps/flink"),
+                eq("one"), eq("eu-west-1"), anyString());
+        verify(first).close();
+        verify(logStreamer).attachPolledFromNowForAccount(eq("111111111111"), eq("jm-survivor"), eq("/apps/flink"),
+                eq("two"), eq("eu-west-1"), anyString());
+        ServiceRole role = roleOf(app);
+        verify(logStreamer, times(2)).writingAs(new ContainerLogSink.Writer(role.accountId(), role.arn(),
+                "kinesisanalytics.amazonaws.com", app.getApplicationArn()));
+        verify(logStreamer, never()).ensureLogGroupAndStreamForAccount(any(), any(), any(), any());
+    }
+
     /** An application with code whose record names the cluster it ran on: its REST endpoint and job. */
     private FlinkApplication codeApplication(String name) {
         FlinkApplication app = application(name);
@@ -791,7 +822,7 @@ class FlinkContainerManagerTest {
 
         FlinkApplication app = new FlinkApplication();
         app.setApplicationName("my-app");
-        app.setVpcConfiguration(new FlinkApplication.VpcConfiguration(List.of("subnet-1"), List.of("sg-1")));
+        app.setVpcConfigurations(List.of(new VpcConfiguration("1.1", "vpc-1", List.of("subnet-1"), List.of("sg-1"))));
 
         manager.startCluster(app);
 

@@ -3,8 +3,8 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.arc.Arc;
 import io.quarkus.test.junit.QuarkusTest;
-import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,9 +34,6 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
     private static String plain;
     private static String numbers;
     private static String binaries;
-
-    @Inject
-    DynamoDbJsonHandler handler;
 
     @BeforeAll
     static void configureContentTypes() {
@@ -228,6 +225,8 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
                 txPut(binaries, "{\"B\":\"YQ==\"}", "internal1"),
                 txPut(binaries, "{\"B\":\"YQ\"}", "internal2"),
                 txDelete(binaries, "{\"B\":\"Yg==\"}", "internal3")));
+        // Quarkus injects nothing into a nested class, which this one is in DynamoDbBlockEngineFeaturesIntegrationTest.
+        DynamoDbJsonHandler handler = Arc.container().instance(DynamoDbJsonHandler.class).get();
         AwsException error = assertThrows(AwsException.class,
                 () -> handler.handle("TransactWriteItems", request, "us-east-1"));
         assertEquals("SerializationException", error.getErrorCode());

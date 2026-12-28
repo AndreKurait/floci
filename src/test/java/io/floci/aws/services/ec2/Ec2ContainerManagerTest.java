@@ -156,6 +156,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.after;
@@ -4319,6 +4320,133 @@ class Ec2ContainerManagerTest {
         }
     }
 
+    @Test
+    void launchNamesTheInstanceToItsPrivateAddressBeforeUserData() throws Exception {
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), namespaceHelper());
+        onVpcNetwork(harness);
+        CountDownLatch userDataStarted = new CountDownLatch(1);
+        CountDownLatch finishUserData = new CountDownLatch(1);
+        harness.stubSuccessfulExecs(userDataStarted, finishUserData);
+        Instance instance = leasedInstance("i-own-name");
+        instance.setUserData("#!/bin/sh\nhostname -i\n");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        assertTrue(userDataStarted.await(5, TimeUnit.SECONDS));
+        try {
+            List<String[]> commands = harness.executedCommands();
+            int named = commandIndex(commands, command -> isOwnName(command, "10.0.1.10"));
+            assertTrue(named >= 0, "the helper names the instance's guest after its private address");
+            assertTrue(named < commandIndex(commands, Ec2ContainerManagerTest::isUserDataCommand),
+                    "the name is set before UserData runs");
+        } finally {
+            finishUserData.countDown();
+        }
+    }
+
+    @Test
+    void aFailedOwnNameStepLeavesTheLaunchedInstanceRunning() throws Exception {
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), namespaceHelper());
+        onVpcNetwork(harness);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        failOwnNameStep(harness);
+        Instance instance = leasedInstance("i-own-name-fails");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        // sshd is the launch's last step here, so the launch went on after the failure.
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 1, Duration.ofSeconds(5));
+        assertTrue(harness.executedCommands().stream().anyMatch(Ec2ContainerManagerTest::isOwnName));
+        assertEquals("running", instance.getState().getName());
+    }
+
+    /**
+     * Only the guest restarts. A guest is created with network mode {@code container:<helperId>}, and Docker gives a
+     * container that joins another's network that container's own /etc/hosts, so the guest reads its helper's file,
+     * which the helper's start wrote with the name's line. The restarts leave the helper alone, so nothing names the
+     * instance again.
+     */
+    @Test
+    void startAndRebootKeepTheInstanceNamedAtItsPrivateAddress() throws Exception {
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), namespaceHelper());
+        onVpcNetwork(harness);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        when(harness.dockerClient.startContainerCmd(TEST_CONTAINER_ID))
+                .thenReturn(mock(StartContainerCmd.class, RETURNS_SELF));
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID))
+                .thenReturn(mock(RestartContainerCmd.class, RETURNS_SELF));
+        Instance instance = leasedInstance("i-own-name-again");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+
+        harness.manager.start(instance);
+        verify(harness.dockerClient, timeout(5000)).startContainerCmd(TEST_CONTAINER_ID);
+        harness.manager.reboot(instance);
+        verify(harness.dockerClient, timeout(5000)).restartContainerCmd(TEST_CONTAINER_ID);
+
+        verify(harness.dockerClient, never()).startContainerCmd(TEST_HELPER_ID);
+        verify(harness.dockerClient, never()).restartContainerCmd(TEST_HELPER_ID);
+        assertTrue(harness.executedCommands().stream().noneMatch(Ec2ContainerManagerTest::isOwnName));
+    }
+
+    @Test
+    void anInstanceThatIsNotOnItsVpcNetworkIsNotNamed() throws Exception {
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), namespaceHelper());
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+
+        harness.manager.launch(leasedInstance("i-bridge-only"), "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 1, Duration.ofSeconds(5));
+        assertTrue(harness.executedCommands().stream().noneMatch(Ec2ContainerManagerTest::isOwnName));
+    }
+
+    /** The command that names the guest after its address in the helper's hosts file, as the launch runs it. */
+    private static boolean isOwnName(String[] command) {
+        return command.length == 7 && "own-name".equals(command[3]);
+    }
+
+    private static boolean isOwnName(String[] command, String privateAddress) {
+        return isOwnName(command) && privateAddress.equals(command[4]) && "/etc/hosts".equals(command[6]);
+    }
+
+    /** Makes the helper's own-name command exit 1, as a helper that cannot write the hosts file would. */
+    private static void failOwnNameStep(LaunchHarness harness) {
+        AtomicReference<String> execId = new AtomicReference<>();
+        ExecCreateCmd create = mock(ExecCreateCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
+        when(create.withCmd(any(String[].class))).thenAnswer(invocation -> {
+            Object[] words = invocation.getArguments();
+            String[] command = Arrays.copyOf(words, words.length, String[].class);
+            harness.executedCommands().add(command);
+            execId.set(isOwnName(command) ? "own-name-exec" : "helper-exec");
+            return create;
+        });
+        when(create.exec()).thenAnswer(invocation -> {
+            ExecCreateCmdResponse response = mock(ExecCreateCmdResponse.class);
+            when(response.getId()).thenReturn(execId.get());
+            return response;
+        });
+        when(harness.dockerClient.execCreateCmd(TEST_HELPER_ID)).thenReturn(create);
+        when(harness.dockerClient.inspectExecCmd(anyString())).thenAnswer(invocation -> {
+            InspectExecResponse response = mock(InspectExecResponse.class);
+            when(response.getExitCodeLong())
+                    .thenReturn("own-name-exec".equals(invocation.getArgument(0)) ? 1L : 0L);
+            InspectExecCmd inspect = mock(InspectExecCmd.class);
+            when(inspect.exec()).thenReturn(response);
+            return inspect;
+        });
+    }
+
+    private static void onVpcNetwork(LaunchHarness harness) {
+        String network = "floci-vpc-4566-us-west-2-vpc-1";
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
+        when(harness.dockerClient.inspectContainerCmd(TEST_HELPER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        when(harness.vpcNetworkManager.attach(any(), eq("us-west-2"), eq("vpc-lease"), eq("subnet-lease"),
+                eq(TEST_HELPER_ID), eq("10.0.1.10"), eq(false))).thenReturn(Optional.of(network));
+        when(harness.vpcNetworkManager.networkNameFor(any(), eq("us-west-2"), eq("vpc-lease")))
+                .thenReturn(Optional.of(network));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @SuppressWarnings("unchecked")
@@ -6067,6 +6195,17 @@ class Ec2ContainerManagerTest {
 
     private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout,
                                                ExecutorService retryExecutor, Ec2ContainerPause pause) {
+        return launchHarness(executor, userDataTimeout, retryExecutor, pause, namespaceHelper());
+    }
+
+    private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout,
+                                               SecurityGroupFirewallManager firewall) {
+        return launchHarness(executor, userDataTimeout, null, null, firewall);
+    }
+
+    private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout,
+                                               ExecutorService retryExecutor, Ec2ContainerPause pause,
+                                               SecurityGroupFirewallManager firewall) {
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, withSettings().defaultAnswer(RETURNS_SELF));
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
@@ -6075,7 +6214,6 @@ class Ec2ContainerManagerTest {
 
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.create(any(ContainerSpec.class))).thenReturn(TEST_CONTAINER_ID);
-        resolvesImagesToThemselves(lifecycleManager);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
         lenient().when(lifecycleManager.probeContainer(TEST_CONTAINER_ID)).thenAnswer(ignored ->
                 lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)
@@ -6132,7 +6270,7 @@ class Ec2ContainerManagerTest {
                 mock(ContainerNetworkReachability.class),
                 vpcNetworkManager,
                 reachableEndpoint,
-                namespaceHelper(),
+                firewall,
                 new Ec2InstanceTypeCatalog(),
                 executor != null ? executor : Ec2ContainerManager.createLaunchExecutor(),
                 retryExecutor != null ? retryExecutor : Ec2ContainerManager.createServiceNetworkRetryExecutor(),

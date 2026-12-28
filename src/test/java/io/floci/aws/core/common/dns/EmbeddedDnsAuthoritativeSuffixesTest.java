@@ -3,6 +3,8 @@ package io.floci.aws.core.common.dns;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.dns.DnsRecord;
+import io.floci.core.dns.DnsTarget;
 import io.floci.core.docker.ContainerDetector;
 import io.smallrye.config.EnvConfigSource;
 import io.smallrye.config.SmallRyeConfigBuilder;
@@ -135,7 +137,7 @@ class EmbeddedDnsAuthoritativeSuffixesTest {
     @Test
     void scopedForwardingRuleKeepsItsPrecedence() throws Exception {
         DnsForwardingRule rule = new DnsForwardingRule(SCOPE,
-                List.of(new DnsForwardingRule.Target("192.0.2.53", 53)));
+                List.of(new DnsTarget("192.0.2.53", 53)));
         DnsForwardingRuleSource rules = (account, region, vpc) -> List.of(rule);
         DnsClientVpcSource clients = address -> CLIENT.equals(address) ? Optional.of(VPC) : Optional.empty();
         try (Fixture fixture = start(List.of(SCOPE), List.of(), List.of(rules), List.of(clients))) {
@@ -166,7 +168,7 @@ class EmbeddedDnsAuthoritativeSuffixesTest {
         DnsRecord.Soa soa = new DnsRecord.Soa("ns.example hostmaster.example 1 2 3 4 5");
         DnsAnswer noData = DnsAnswer.noData().withAuthority(apex, soa, 60);
         DnsAnswer nxDomain = DnsAnswer.nxDomain().withAuthority(apex, soa, 60);
-        DnsAnswer text = DnsAnswer.typedRecords(List.of(new DnsRecord.Txt("hello")), 30).withAuthority(apex, soa, 60);
+        DnsAnswer text = DnsAnswer.typedRecords(List.of(new TxtRecord("hello")), 30).withAuthority(apex, soa, 60);
         DnsRecordSource zone = new DnsRecordSource() {
             @Override
             public Optional<DnsAnswer> resolveIpv4(String name) {

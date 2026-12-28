@@ -35,6 +35,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -352,6 +353,8 @@ public class CfnResourceDispatcher {
         resource.setAttributes(new HashMap<>(existingAttributes));
         resource.getAttributes().remove(CfnRollback.ROLLBACK_DELETED_ATTR);
         boolean unfinished = CfnHandlerWork.begin(resource);
+        // The attributes that its provisioner finds, once that runs.
+        AtomicReference<Map<String, String>> found = new AtomicReference<>();
 
         try {
             // First, as a provisioner takes back what the resource still owes a delete.
@@ -373,7 +376,7 @@ public class CfnResourceDispatcher {
                     CfnStackTags.requireTemplateTags(resourceType, properties, engine);
                 }
                 CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, owner, restores);
-                handlerWork.follows(existingAttributes);
+                handlerWork.follows(existingPhysicalId, existingAttributes);
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
                         updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork,
@@ -383,12 +386,17 @@ public class CfnResourceDispatcher {
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
                 String chosenId = ctx.isUpdate() ? null
                         : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
-                Runnable provision = () -> ChosenResourceId.during(chosenId,
-                        () -> provision(owner, resource, properties, ctx, restores));
+                Runnable provision = () -> {
+                    if (ctx.isUpdate()) {
+                        ReplacementCleanup.endRollbackRetry(resource);
+                    }
+                    found.set(new HashMap<>(resource.getAttributes()));
+                    ChosenResourceId.during(chosenId, () -> provision(owner, resource, properties, ctx, restores));
+                };
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
                 boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource);
-                CfnHandlerWork.endOwedUndo(resource);
+                CfnHandlerWork.beginOwedUndo(resource, restores);
                 boolean recovers = (asksForWork || asksItself) && owed;
                 if (unfinished || owed) {
                     handlerWork.writeAll();
@@ -490,10 +498,34 @@ public class CfnResourceDispatcher {
             resource.setStatus("CREATE_FAILED");
             resource.setStatusReason(e.getMessage());
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
+            if (!restores && ProvisionContext.isUpdate(existingPhysicalId)
+                    && wroteNothing(resource, existingPhysicalId, found.get())) {
+                // What an earlier update left is there as before, and to undo that takes what that one did, not this.
+                resource.setAttributes(new HashMap<>(existingAttributes));
+                resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, CfnRollback.WROTE_NOTHING);
+            }
             CfnHandlerWork.failed(resource, existingPhysicalId);
+        }
+        if (!restores && handlers.enforces() && ProvisionContext.isUpdate(existingPhysicalId)
+                && !CfnRollback.WROTE_NOTHING.equals(
+                        resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR))) {
+            CfnHandlerWork.keepRecords(resource, existingPhysicalId, existingAttributes);
         }
         ReplacementCleanup.keepIdentities(resource, accountId, identities);
         return resource;
+    }
+
+    /**
+     * Whether a failed update is known to have written nothing: its provisioner did not run, or keeps a record of what
+     * it changes before it does, and has none but that of an earlier update.
+     *
+     * @param found what the provisioner found, or null where it did not run
+     */
+    private boolean wroteNothing(StackResource resource, String existingPhysicalId, Map<String, String> found) {
+        return found == null || existingPhysicalId.equals(resource.getPhysicalId())
+                && registry.forType(resource.getResourceType())
+                        .filter(owner -> owner.retainsFailedUpdateState(resource)).isPresent()
+                && CfnHandlerWork.recordedNothing(resource, found);
     }
 
     private static void provision(CfnResourceProvisioner owner, StackResource resource, JsonNode properties,
@@ -501,13 +533,11 @@ public class CfnResourceDispatcher {
         ObjectNode told = CfnHandlerAccess.told(resource.getResourceType(), properties,
                 value -> ctx.engine().resolveNode(value));
         ctx.handlerWork().names(told);
-        if (ctx.isUpdate()) {
-            ReplacementCleanup.endRollbackRetry(resource);
-        }
         // After every check of what the stack's role or the caller may do: CloudFormation gives these, not they.
         Map<String, String> ownTags = CfnStackTags.own(resource.getResourceType(), ctx.stackOwnTags(resource));
         JsonNode given = CfnStackTags.merged(resource.getResourceType(), properties, ownTags, ctx.engine());
         Map<String, String> tags = MovedTags.given(resource, given, ctx);
+        Map<String, String> before = new HashMap<>(resource.getAttributes());
         try {
             SystemTags.during(ownTags.keySet(), () -> owner.provision(resource, given, ctx));
         } catch (RuntimeException e) {
@@ -537,6 +567,15 @@ public class CfnResourceDispatcher {
         }
         CfnHandlerAccess.keep(resource, told);
         MovedTags.keep(resource, tags);
+        if (ctx.leavesTags(resource)) {
+            // A tag that a skipped rollback left is still there, and the record has the update that changes the tags
+            // take it, so it stays as well.
+            before.forEach((key, value) -> {
+                if (CfnHandlerWork.recordsTags(key)) {
+                    resource.getAttributes().put(key, value);
+                }
+            });
+        }
     }
 
     /**
@@ -936,11 +975,15 @@ public class CfnResourceDispatcher {
 
     /**
      * Has the cleanup of {@code resource} keep what another resource of {@code stack} took over from it: two webhooks
-     * that change names in one update, where the old name of the first is the new one of the second.
+     * that change names in one update, where the old name of the first is the new one of the second, or two rules of a
+     * security group that change places, where each claims the rule of the other.
      */
     public void releaseTakenOver(StackResource resource, Stack stack) {
         if (ReplacementCleanup.hasReplacement(resource)) {
-            ReplacementCleanup.release(resource, takenOver(resource, stack).keySet());
+            Set<String> written = takenOver(resource, stack).keySet();
+            List<Map<String, String>> peers = CfnWrittenPolicy.attributesOf(claimingPeers(resource, stack));
+            ReplacementCleanup.release(resource, physicalId -> written.contains(physicalId)
+                    || CfnWrittenPolicy.isClaimed(peers, physicalId));
         }
     }
 
@@ -991,6 +1034,10 @@ public class CfnResourceDispatcher {
     public UpdateCleanupResult completeUpdate(StackResource resource, String region, Collection<StackResource> peers) {
         CfnHandlerWork.done(resource);
         refuseCleanup(resource, region);
+        Optional<UpdateCleanupResult> refused = refusedOwedDelete(resource, region);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
         return registry.forType(resource.getResourceType())
                 .map(owner -> peers == null ? owner.completeUpdate(resource) : owner.completeUpdate(resource, peers))
                 .filter(UpdateCleanupResult::applicable)
@@ -1000,6 +1047,10 @@ public class CfnResourceDispatcher {
     /** Cleanup owed by an unfinished update while deleting the enclosing stack. */
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource, String region) {
         refuseCleanup(resource, region);
+        Optional<UpdateCleanupResult> refused = refusedOwedDelete(resource, region);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
         return registry.forType(resource.getResourceType())
                 .map(owner -> owner.completeDeleteCleanup(resource))
                 .filter(UpdateCleanupResult::applicable)
@@ -1013,10 +1064,33 @@ public class CfnResourceDispatcher {
         }
     }
 
+    /** That what the provisioner's own record owes stays, where the stack operation may not delete it. */
+    private Optional<UpdateCleanupResult> refusedOwedDelete(StackResource resource, String region) {
+        return handlers.enforces() ? registry.forType(resource.getResourceType())
+                .flatMap(owner -> owner.owedDelete(resource))
+                .flatMap(owed -> deleteRefusal(owed, region).map(reason -> new UpdateCleanupResult(true, false,
+                        owed.getPhysicalId(), UpdateCleanupResult.MAX_ATTEMPTS, reason))) : Optional.empty();
+    }
+
+    /**
+     * Has the stack take over what the provisioner's own record owes and could not be deleted for {@code reason}, which
+     * no later update would find there ({@link UndeletedReplacement#take}).
+     */
+    public void leaveOwedDelete(StackResource resource, String reason) {
+        registry.forType(resource.getResourceType()).ifPresent(owner -> owner.owedDelete(resource).ifPresent(owed -> {
+            owner.forgetOwedDelete(resource);
+            UndeletedReplacement.leave(resource, owed, reason);
+        }));
+    }
+
     /** As {@link #completeDeleteCleanup(StackResource, String)}, with the {@link #claimingPeers} of the resource. */
     public UpdateCleanupResult completeDeleteCleanup(StackResource resource, String region,
                                                      Collection<StackResource> peers) {
         refuseCleanup(resource, region);
+        Optional<UpdateCleanupResult> refused = refusedOwedDelete(resource, region);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
         return registry.forType(resource.getResourceType())
                 .map(owner -> peers == null ? owner.completeDeleteCleanup(resource)
                         : owner.completeDeleteCleanup(resource, peers))
@@ -1054,6 +1128,11 @@ public class CfnResourceDispatcher {
     /** Has the next update write all of a resource whose failed update could not be undone. */
     public void oweUndo(StackResource resource) {
         CfnHandlerWork.oweUndo(resource);
+    }
+
+    /** Has the resource owe what it did before its last update, which left it as it was or is skipped. */
+    public void oweAsBefore(StackResource resource) {
+        CfnHandlerWork.oweAsBefore(resource);
     }
 
     /** Whether only writing the previous properties of the resource undoes its failed update. */
@@ -1169,6 +1248,8 @@ public class CfnResourceDispatcher {
                 ReplacementCleanup.keepReplacement(resource);
             }
         }
+        UndeletedReplacement.refuse(resource, handlers.enforces()
+                ? owner.undoDeletes(resource).flatMap(made -> deleteRefusal(made, region)) : Optional.empty());
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
         BooleanSupplier rollback = () -> {
@@ -1234,10 +1315,9 @@ public class CfnResourceDispatcher {
         if (!Objects.equals(previous.getResourceType(), attempted.getResourceType())) {
             return;
         }
-        CfnHandlerWork.carry(previous, attempted);
         // Provisioners that track their own generated sub-resources (ApiGatewayV2's Api body
         // routes, integrations and authorizers) carry that tracking forward themselves.
-        registry.forType(previous.getResourceType())
-                .ifPresent(owner -> owner.mergeFailedUpdateResourceTracking(previous, attempted));
+        CfnHandlerWork.carry(previous, attempted, () -> registry.forType(previous.getResourceType())
+                .ifPresent(owner -> owner.mergeFailedUpdateResourceTracking(previous, attempted)));
     }
 }

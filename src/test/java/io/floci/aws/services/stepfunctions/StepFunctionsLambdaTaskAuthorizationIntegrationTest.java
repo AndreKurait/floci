@@ -15,6 +15,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatcher;
 
 import java.nio.charset.StandardCharsets;
@@ -127,6 +129,30 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
                 .body("status", equalTo("FAILED"))
                 .body("error", equalTo("Lambda.AccessDeniedException"))
                 .body("cause", containsString("because no identity-based policy allows the lambda:InvokeFunction action"));
+
+        verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
+    }
+
+    /** The function's policy and the role's both allow the call, by the function's ARN and by the integration. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anExecutionRoleThatDoesNotTrustStepFunctionsInvokesNoFunction(boolean integration) {
+        String roleArn = createRole(SFN_ACCOUNT, "sfn-exec-" + suffix(), "/", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                INVOKE_ANYTHING);
+        String functionArn = createFunction(SFN_ACCOUNT, "own-" + suffix());
+        addPermission(functionArn, null, Map.of("Principal", roleArn));
+        String resource = integration ? "arn:aws:states:::lambda:invoke" : functionArn;
+        String parameters = integration ? "\"Parameters\":{\"FunctionName\":\"" + functionArn + "\"}," : "";
+
+        run(roleArn, "untrusting-" + suffix(), """
+                {"StartAt":"Call","States":{"Call":{"Type":"Task","Resource":"%s",%s"End":true}}}"""
+                .formatted(resource, parameters), "{}")
+                .body("status", equalTo("FAILED"))
+                .body("error", equalTo("States.TaskFailed"))
+                .body("cause", equalTo("The principal states.amazonaws.com is not authorized to assume the provided"
+                        + " role. (role: " + roleArn + ")"));
 
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
     }

@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -143,7 +144,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             snapshot = iam.withVerifiedUser(resolvedUserName, existingUserId, current -> {
                 ObjectNode taken = snapshot(r, current);
-                if (!resolvedPath.equals(current.getPath())) {
+                if (!ctx.leaves("AWS::IAM::User", props, "Path") && !resolvedPath.equals(current.getPath())) {
                     taken.withObject("/prior").put("path", current.getPath());
                     iam.updateUser(resolvedUserName, resolvedPath, existingUserId);
                     taken.withObject("/changes").put("path", iam.getUser(resolvedUserName).getPath());
@@ -174,21 +175,28 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> detachedByThisAttempt = new LinkedHashMap<>();
         // How this attempt puts a policy it detached back, which can be one that may no longer be attached by hand.
         Map<String, Runnable> reattach = new HashMap<>();
-        LinkedHashSet<String> inlineWrittenByThisAttempt = new LinkedHashSet<>();
+        LinkedHashSet<String> inlineOfTheTemplate = new LinkedHashSet<>();
         List<InlinePolicyUndo> inlineChanges = new ArrayList<>();
         LoginProfileChange loginProfileChange = LoginProfileChange.NONE;
 
         String userId = JsonNodes.asText(snapshot.path("id"));
+        boolean existed = !createdUser;
+        // What the update leaves as the template had it stays as the user has it, also where it was changed outside
+        // the stack.
+        Predicate<String> left = property -> existed && ctx.leaves("AWS::IAM::User", props, property);
+        boolean leavesGroups = left.test("Groups");
+        boolean leavesManaged = left.test("ManagedPolicyArns");
+        boolean leavesInline = left.test("Policies");
 
         try {
             // createUser() only applies PermissionsBoundary on first create. On adoption, set a
             // changed boundary, and remove one only if the user has one and the template dropped it.
             // ID-verified like the path write, here and in the rollback restore.
-            if (!createdUser) {
+            if (!createdUser && !left.test("PermissionsBoundary")) {
                 changeBoundary(snapshot, resolvedUserName, permissionsBoundary, userId);
             }
 
-            for (String groupName : groups) {
+            for (String groupName : leavesGroups ? List.<String>of() : groups) {
                 iam.withVerifiedUser(resolvedUserName, userId, current -> {
                     if (!current.getGroupNames().contains(groupName)) {
                         iam.addUserToGroup(groupName, resolvedUserName);
@@ -201,7 +209,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iam.canonicalPolicyArn(policyArn);
                 iam.withVerifiedUser(resolvedUserName, userId, current -> {
-                    if (!current.getAttachedPolicyArns().contains(canonicalArn)) {
+                    if (!leavesManaged && !current.getAttachedPolicyArns().contains(canonicalArn)) {
                         iam.attachUserPolicy(resolvedUserName, canonicalArn);
                         attachedByThisAttempt.put(canonicalArn, iam.getCustomerPolicyId(canonicalArn).orElse(null));
                     }
@@ -230,7 +238,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
 
             for (String stale : previousInlineNames) {
-                if (originalInlinePolicies.containsKey(stale)
+                if (!leavesInline && originalInlinePolicies.containsKey(stale)
                         && !originalInlinePolicies.get(stale).equals(desiredInlinePolicies.get(stale))) {
                     inlineChanges.add(new InlinePolicyUndo(stale, null,
                             iam.deleteUserPolicyWithRollback(resolvedUserName, stale)));
@@ -238,12 +246,14 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             // Release replaced documents before writing, including policies that retain their names.
             for (Map.Entry<String, String> policy : desiredInlinePolicies.entrySet()) {
-                inlineChanges.add(new InlinePolicyUndo(policy.getKey(), policy.getValue(),
-                        iam.putUserPolicyWithRollback(resolvedUserName, policy.getKey(), policy.getValue())));
-                inlineWrittenByThisAttempt.add(policy.getKey());
+                if (!leavesInline) {
+                    inlineChanges.add(new InlinePolicyUndo(policy.getKey(), policy.getValue(),
+                            iam.putUserPolicyWithRollback(resolvedUserName, policy.getKey(), policy.getValue())));
+                }
+                inlineOfTheTemplate.add(policy.getKey());
             }
             for (String stale : previousManagedArns) {
-                if (!canonicalPolicyArns.contains(stale)) {
+                if (!leavesManaged && !canonicalPolicyArns.contains(stale)) {
                     iam.withVerifiedUser(resolvedUserName, userId, current -> {
                         if (current.getAttachedPolicyArns().contains(stale)) {
                             reattach.put(stale, iam.detachUserPolicyWithRollback(resolvedUserName, stale));
@@ -254,7 +264,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             for (String stale : previousGroups) {
-                if (!groups.contains(stale)) {
+                if (!leavesGroups && !groups.contains(stale)) {
                     iam.withVerifiedUser(resolvedUserName, userId, current -> {
                         if (current.getGroupNames().contains(stale)) {
                             iam.removeUserFromGroup(stale, resolvedUserName);
@@ -264,13 +274,13 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     });
                 }
             }
-            if (!createdUser || !tags.isEmpty()) {
+            if (createdUser ? !tags.isEmpty() : !ctx.leavesTags(r)) {
                 changeTags(resolvedUserName, userId, tags, tagsBefore, tagChanges);
             }
             // Last, so the one write that can be refused for the password alone (the account's password
             // policy) leaves every earlier change to be rolled back by the handler below.
             // A user made again, as the one the stack knew is gone, has no password yet.
-            if (createdUser || !ctx.leaves("AWS::IAM::User", props, "LoginProfile")) {
+            if (!left.test("LoginProfile")) {
                 loginProfileChange = applyLoginProfile(resolvedUserName, loginProfile, loginProfileDropped);
             }
         } catch (RuntimeException failure) {
@@ -299,9 +309,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             throw failure;
         }
 
-        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineWrittenByThisAttempt);
-        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, canonicalPolicyArns);
-        CfnTrackedSets.write(r, GROUPS_ATTR, groups);
+        CfnTrackedSets.write(r, INLINE_NAMES_ATTR,
+                CfnTrackedSets.after(leavesInline, previousInlineNames, inlineOfTheTemplate));
+        CfnTrackedSets.write(r, MANAGED_ARNS_ATTR,
+                CfnTrackedSets.after(leavesManaged, previousManagedArns, canonicalPolicyArns));
+        CfnTrackedSets.write(r, GROUPS_ATTR, CfnTrackedSets.after(leavesGroups, previousGroups, groups));
         if (ctx.isUpdate()) {
             recordChanges(snapshot, inlineChanges, attachedByThisAttempt, detachedByThisAttempt,
                     groupsAddedByThisAttempt, groupsRemovedByThisAttempt, tagsBefore, tagChanges);

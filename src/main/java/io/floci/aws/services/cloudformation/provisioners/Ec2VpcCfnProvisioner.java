@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpcEncryptionControlService;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
@@ -30,8 +31,8 @@ import java.util.stream.Stream;
  *
  * <p>Property and attribute contract follows
  * https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-ec2-vpc.html:
- * {@code CidrBlock}, {@code Ipv4IpamPoolId} and {@code Ipv4NetmaskLength} are create-only and a change
- * replaces the VPC, one that has its block from a pool as well; {@code InstanceTenancy} is
+ * {@code CidrBlock}, {@code Ipv4IpamPoolId}, {@code Ipv4NetmaskLength} and {@code VpcEncryptionControl} are
+ * create-only and a change replaces the VPC, one that has its block from a pool as well; {@code InstanceTenancy} is
  * applied in place only for the {@code dedicated} to {@code default} direction AWS allows, any
  * other change replaces; {@code EnableDnsSupport}, {@code EnableDnsHostnames} and {@code Tags} are
  * applied in place on every provision. {@code Ref} is the VPC id; {@code Fn::GetAtt} exposes
@@ -69,11 +70,14 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
 
     private final Ec2Service ec2Service;
     private final Ec2IpamService ipams;
+    private final Ec2VpcEncryptionControlService encryptionControls;
 
     @Inject
-    public Ec2VpcCfnProvisioner(Ec2Service ec2Service, Ec2IpamService ipams) {
+    public Ec2VpcCfnProvisioner(Ec2Service ec2Service, Ec2IpamService ipams,
+                                Ec2VpcEncryptionControlService encryptionControls) {
         this.ec2Service = ec2Service;
         this.ipams = ipams;
+        this.encryptionControls = encryptionControls;
     }
 
     @Override
@@ -100,7 +104,9 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         boolean declaredDnsHostnames = Boolean.parseBoolean(
                 ctx.resolveOrDefault(props, "EnableDnsHostnames", "false"));
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
-        Vpc reconciled = anotherPool(ofPool, props, ctx) ? null
+        JsonNode encryptionControl = props == null ? null
+                : ctx.engine().resolveNode(props.get("VpcEncryptionControl"));
+        Vpc reconciled = needsAnotherVpc(ofPool, props, ctx) ? null
                 : existingVpcToReconcile(ctx.isUpdate() ? ctx.priorPhysicalId() : null, cidr, desiredTenancy, region);
         boolean reused = reconciled != null;
         // An attribute the update leaves keeps the value the VPC has: it may have been changed outside the stack since.
@@ -111,6 +117,12 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         // Only the keys the last deployment wrote are the stack's to remove; a new VPC has no tags.
         String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
         Set<String> ownedTags = reused ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
+        Ec2VpcEncryptionControlService.Settings encryption = reused || encryptionControl == null
+                || encryptionControl.isNull() ? null
+                : Ec2VpcEncryptionControlCfnProvisioner.settings(encryptionControl, "");
+        if (encryption != null) {
+            Ec2VpcEncryptionControlService.requireValidForNewVpc(encryption);
+        }
         if (!reused) {
             ctx.requireCreate(r, props, ctx.isUpdate()
                     && !ec2Service.describeVpcs(region, List.of(ctx.priorPhysicalId()), Map.of()).isEmpty());
@@ -137,6 +149,11 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
             }
             if (!reused) {
                 requireDnsAttributes(r, vpc, dnsSupport, dnsHostnames, ctx);
+                if (encryption != null) {
+                    ctx.requireCall(r, "ec2:CreateVpcEncryptionControl",
+                            MAPPER.createObjectNode().put("VpcId", vpcId));
+                }
+                encryptionControls.startVpc(region, vpcId, encryption, Ec2Tags.validatedTags(desiredTags));
             }
             ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", String.valueOf(dnsSupport));
             ec2Service.modifyVpcAttribute(region, vpcId, "enableDnsHostnames", String.valueOf(dnsHostnames));
@@ -173,10 +190,13 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
                 .ifPresent(aclId -> r.getAttributes().put("DefaultNetworkAcl", aclId));
     }
 
-    /** Whether the update gives the VPC its block in another way, which is another VPC even if the block is the same. */
-    private static boolean anotherPool(Ec2IpamService.WantedBlock ofPool, JsonNode props, ProvisionContext ctx) {
+    /**
+     * Whether the update gives the VPC its block in another way, which is another VPC even if the block is the same, or
+     * another encryption control, which only a new VPC takes.
+     */
+    private static boolean needsAnotherVpc(Ec2IpamService.WantedBlock ofPool, JsonNode props, ProvisionContext ctx) {
         PropertyChanges changes = ctx.changes(TYPE, props);
-        return Stream.of("Ipv4IpamPoolId", "Ipv4NetmaskLength", "CidrBlock")
+        return Stream.of("Ipv4IpamPoolId", "Ipv4NetmaskLength", "VpcEncryptionControl", "CidrBlock")
                 .filter(property -> ofPool.ofPool() || !property.equals("CidrBlock"))
                 .map(changes::kindOf)
                 .anyMatch(kind -> kind != null && kind != PropertyChanges.Kind.UNCHANGED);

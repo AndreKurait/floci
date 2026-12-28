@@ -31,12 +31,12 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
  * authorization alike, so that IAM checks the resources the launch applies: the template's image, key pair, security
  * groups, network interfaces and capacity reservation, the snapshots its block device mappings make volumes
  * from, and the instance type and EBS optimization of the instances it makes, each where the request gives none of
- * its own, and the tags it gives what the launch makes. A
- * template's other resources (its placement group, license configurations) are not applied by the
- * launch, and are not taken, nor are its security groups or subnet where the launch uses an existing interface, which
- * brings its own ({@code Ec2Service.runInstances}). And what each launch of a fleet takes from its config's launch
- * template beside the config's override, read by the fleet and by its authorization alike ({@link #fleetConfigs},
- * {@link #fleetTaken}).
+ * its own, its placement group where the request names none, and the tags it gives what the launch makes. A
+ * template's other resources (its license configurations) and the rest of its placement (its tenancy, host and
+ * affinity) are not applied by the launch, and are not taken, nor are its security groups or subnet where the launch
+ * uses an existing interface, which brings its own ({@code Ec2Service.runInstances}). And what each launch of a fleet
+ * takes from its config's launch template beside the config's override, read by the fleet and by its authorization
+ * alike ({@link #fleetConfigs}, {@link #fleetTaken}).
  */
 public final class Ec2LaunchTemplateInputs {
 
@@ -50,8 +50,9 @@ public final class Ec2LaunchTemplateInputs {
      * interface; its interfaces where the request sends none, the primary one first, without its groups, which travel
      * as the launch's, and without its subnet where it names an existing interface; its capacity reservation where the
      * request sends none; its block device mappings, as the launch applies them, for each device the request gives no
-     * snapshot of its own ({@link #takenMappings}); its instance type and EBS optimization where the request gives
-     * none that is not blank; and its tags, which the launch gives each resource of their type it makes, the request's
+     * snapshot of its own ({@link #takenMappings}); its placement group, with the partition of it, where the request
+     * names no group; its instance type and EBS optimization where the request gives
+     * none that is not blank; its license configurations where the request gives none; and its tags, which the launch gives each resource of their type it makes, the request's
      * own of that type over them: those of a network interface where the launch makes one.
      */
     public static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
@@ -93,8 +94,20 @@ public final class Ec2LaunchTemplateInputs {
         if (request.keySet().stream().noneMatch(name -> name.startsWith("CapacityReservationSpecification."))) {
             taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
         }
+        LaunchTemplateData.Placement group = template.getPlacement();
+        if (group != null && (isSet(group.getGroupName()) || isSet(group.getGroupId()))
+                && !isSet(request.getFirst("Placement.GroupName")) && !isSet(request.getFirst("Placement.GroupId"))) {
+            LaunchTemplateData.Placement placement = new LaunchTemplateData.Placement();
+            placement.setGroupName(group.getGroupName());
+            placement.setGroupId(group.getGroupId());
+            placement.setPartitionNumber(group.getPartitionNumber());
+            taken.setPlacement(placement);
+        }
         if (!isSet(request.getFirst("InstanceType"))) {
             taken.setInstanceType(template.getInstanceType());
+        }
+        if (licenseSpecifications(request, "").isEmpty()) {
+            taken.setLicenseSpecifications(template.getLicenseSpecifications());
         }
         if (boolParam(request, "EbsOptimized") == null) {
             taken.setEbsOptimized(template.getEbsOptimized());
@@ -263,6 +276,57 @@ public final class Ec2LaunchTemplateInputs {
         return networkInterface;
     }
 
+    /**
+     * Reads into {@code data} what a launch request, or launch template data under {@code prefix}, says of the options
+     * {@link Ec2InstanceLaunchSettings} keeps, {@code ramDisk} being its name of the RAM disk's member.
+     */
+    static void readInstanceOptions(LaunchTemplateData data, MultivaluedMap<String, String> p, String prefix,
+                                    String ramDisk) {
+        data.setKernelId(p.getFirst(prefix + "KernelId"));
+        data.setRamDiskId(p.getFirst(prefix + ramDisk));
+        data.setEbsOptimized(boolParam(p, prefix + "EbsOptimized"));
+        data.setDisableApiTermination(boolParam(p, prefix + "DisableApiTermination"));
+        data.setDisableApiStop(boolParam(p, prefix + "DisableApiStop"));
+        Boolean monitored = boolParam(p, prefix + "Monitoring.Enabled");
+        if (monitored != null) {
+            LaunchTemplateData.Monitoring monitoring = new LaunchTemplateData.Monitoring();
+            monitoring.setEnabled(monitored);
+            data.setMonitoring(monitoring);
+        }
+        if (anyParamStartsWith(p, prefix + "CpuOptions.")) {
+            LaunchTemplateData.CpuOptions cpuOptions = new LaunchTemplateData.CpuOptions();
+            cpuOptions.setCoreCount(intParam(p, prefix + "CpuOptions.CoreCount"));
+            cpuOptions.setThreadsPerCore(intParam(p, prefix + "CpuOptions.ThreadsPerCore"));
+            cpuOptions.setAmdSevSnp(p.getFirst(prefix + "CpuOptions.AmdSevSnp"));
+            data.setCpuOptions(cpuOptions);
+        }
+        Boolean enclaved = boolParam(p, prefix + "EnclaveOptions.Enabled");
+        if (enclaved != null) {
+            LaunchTemplateData.EnclaveOptions enclaveOptions = new LaunchTemplateData.EnclaveOptions();
+            enclaveOptions.setEnabled(enclaved);
+            data.setEnclaveOptions(enclaveOptions);
+        }
+        Boolean hibernates = boolParam(p, prefix + "HibernationOptions.Configured");
+        if (hibernates != null) {
+            LaunchTemplateData.HibernationOptions hibernationOptions = new LaunchTemplateData.HibernationOptions();
+            hibernationOptions.setConfigured(hibernates);
+            data.setHibernationOptions(hibernationOptions);
+        }
+        String autoRecovery = p.getFirst(prefix + "MaintenanceOptions.AutoRecovery");
+        if (isSet(autoRecovery)) {
+            LaunchTemplateData.MaintenanceOptions maintenanceOptions = new LaunchTemplateData.MaintenanceOptions();
+            maintenanceOptions.setAutoRecovery(autoRecovery);
+            data.setMaintenanceOptions(maintenanceOptions);
+        }
+        data.setLicenseSpecifications(licenseSpecifications(p, prefix));
+    }
+
+    private static List<LaunchTemplateData.LicenseSpecification> licenseSpecifications(
+            MultivaluedMap<String, String> p, String prefix) {
+        return fieldOfEach(p, prefix + "LicenseSpecification", "LicenseConfigurationArn").stream()
+                .map(LaunchTemplateData.LicenseSpecification::new).toList();
+    }
+
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */
     static boolean suppliesInterfaces(MultivaluedMap<String, String> request) {
         return request.keySet().stream().anyMatch(name -> name.startsWith("NetworkInterface."));
@@ -366,15 +430,6 @@ public final class Ec2LaunchTemplateInputs {
     static String instanceType(MultivaluedMap<String, String> request, LaunchTemplateData taken) {
         String own = request.getFirst("InstanceType");
         return isSet(own) || taken == null ? own : taken.getInstanceType();
-    }
-
-    /**
-     * The EBS optimization a launch applies: its own, else its launch template's ({@link #taken}), else null where
-     * neither gives one. Read by the launch and by IAM's check of the instances it makes, as {@link #instanceType} is.
-     */
-    static Boolean ebsOptimized(MultivaluedMap<String, String> request, LaunchTemplateData taken) {
-        Boolean own = boolParam(request, "EbsOptimized");
-        return own != null || taken == null ? own : taken.getEbsOptimized();
     }
 
     /**
@@ -547,7 +602,8 @@ public final class Ec2LaunchTemplateInputs {
      * takes ({@link #fleetTemplateSubnetId}) where the override gives none that is not blank, as its primary
      * interface's; the interfaces it makes beside that one; its capacity reservation; and its block device mappings, as
      * the launch merges its override's over them, for each device its override gives no snapshot of its own
-     * ({@link #takenMappings}), the snapshots of which the launch makes volumes from; and its tags. A fleet
+     * ({@link #takenMappings}), the snapshots of which the launch makes volumes from; its tags; and its license
+     * configurations. A fleet
      * places no launch on an interface its template names.
      */
     static LaunchTemplateData fleetTaken(LaunchTemplateData template, FleetOverride override) {
@@ -569,6 +625,7 @@ public final class Ec2LaunchTemplateInputs {
         taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
         taken.setBlockDeviceMappings(takenMappings(template, override.blockDeviceMappings()));
         taken.setTagSpecifications(template.getTagSpecifications());
+        taken.setLicenseSpecifications(template.getLicenseSpecifications());
         return taken;
     }
 

@@ -1,4 +1,3 @@
-AWS::AppConfig::ConfigurationProfile	KmsKeyArn	Floci's AppConfig keeps the KmsKeyIdentifier a profile is given as written and does not resolve it to a key ARN
 AWS::Bedrock::Guardrail	FailureRecommendations	AWS gives it only for a guardrail whose status is FAILED, which none of Floci's is
 AWS::Bedrock::Guardrail	StatusReasons	AWS gives it only for a guardrail whose status is FAILED, which none of Floci's is
 AWS::BedrockAgentCore::ApiKeyCredentialProvider	ApiKeySecretArn	the dotted ApiKeySecretArn.SecretArn is set instead, the form AWS's GetAtt exposes for the nested object
@@ -46,6 +45,7 @@ AWS::EC2::TransitGatewayPeeringAttachment	MultipathResilienceStatus	Floci has no
 AWS::EC2::TransitGatewayPeeringAttachment	RequesterAllowMultipathResilience	Floci has no multipath resilience
 AWS::EC2::TransitGatewayPeeringAttachment	RequesterMultipathResilienceMode	Floci has no multipath resilience
 AWS::EC2::TransitGatewayPeeringAttachment	Status	Floci keeps no status message of an attachment
+AWS::EC2::VPCEncryptionControl	ResourceExclusions	the dotted ResourceExclusions.<Resource>.State and .StateMessage are set instead, the form AWS's GetAtt exposes
 AWS::EC2::VPCEndpoint	NetworkInterfaceIds	endpoint ENIs are not created
 AWS::EC2::VPCGatewayAttachment	AttachmentType	the exact literal AWS returns (internet vs vpn gateway) is not given by the schema
 AWS::ElastiCache::Snapshot	AutoMinorVersionUpgrade	not published: Floci does not keep it with the snapshot

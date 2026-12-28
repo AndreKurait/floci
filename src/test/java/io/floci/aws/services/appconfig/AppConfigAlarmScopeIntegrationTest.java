@@ -84,7 +84,7 @@ class AppConfigAlarmScopeIntegrationTest {
         String profile = service.createConfigurationProfile(
                 app, Map.of("Name", "same-profile", "LocationUri", "hosted")).getId();
         cleanup.add(() -> RequestScopes.runAs(owner.account(), owner.region(),
-                () -> service.deleteConfigurationProfile(app, profile)));
+                () -> service.deleteConfigurationProfileById(app, profile)));
         for (String value : List.of("baseline", "candidate")) {
             service.createHostedConfigurationVersion(
                     app, profile, value.getBytes(StandardCharsets.UTF_8), "text/plain", null);
@@ -104,7 +104,7 @@ class AppConfigAlarmScopeIntegrationTest {
                         "AlarmArn", regions.buildArn("cloudwatch", owner.region(), "alarm:" + alarmName),
                         "AlarmRoleArn", "arn:aws:iam::000000000000:role/appconfig-alarm-monitor")))).getId();
         cleanup.add(() -> RequestScopes.runAs(owner.account(), owner.region(),
-                () -> service.deleteEnvironment(app, environment)));
+                () -> service.deleteEnvironment(app, environment, null)));
         service.startDeployment(app, environment, Map.of(
                 "ConfigurationProfileId", profile, "ConfigurationVersion", "1", "DeploymentStrategyId", fast));
         service.startDeployment(app, environment, Map.of(

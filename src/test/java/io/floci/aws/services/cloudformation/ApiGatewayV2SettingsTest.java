@@ -370,15 +370,17 @@ class ApiGatewayV2SettingsTest {
     }
 
     @Test
-    void aRouteSettingAddedByAnUpdateIsStoredAndOneTheTemplateDropsIsKept() throws Exception {
+    void aRouteSettingAddedByAnUpdateIsStoredAndOneTheTemplateDropsIsKeptSaveTheParameters() throws Exception {
         StackResource created = create(ROUTE, route(""));
 
         update(created, route(""), route(ROUTE_SETTINGS));
         assertRouteSettings(created);
 
         update(created, route(ROUTE_SETTINGS), route(",\"Target\":\"integrations/int-1\""));
-        assertRouteSettings(created);
-        assertEquals("integrations/int-1", service.getRoute(REGION, apiId, created.getPhysicalId()).getTarget());
+        Route route = service.getRoute(REGION, apiId, created.getPhysicalId());
+        assertKeptRouteSettings(route);
+        assertNull(route.getRequestParameters());
+        assertEquals("integrations/int-1", route.getTarget());
     }
 
     @Test
@@ -514,13 +516,18 @@ class ApiGatewayV2SettingsTest {
 
     private void assertRouteSettings(StackResource resource) {
         Route route = service.getRoute(REGION, apiId, resource.getPhysicalId());
+        assertKeptRouteSettings(route);
+        assertEquals(Map.of("route.request.querystring.token", new Route.ParameterConstraints(true),
+                "route.request.header.X-Id", new Route.ParameterConstraints(null)), route.getRequestParameters());
+    }
+
+    /** What UpdateRoute keeps where it is given no value. A request parameter has a delete of its own. */
+    private static void assertKeptRouteSettings(Route route) {
         assertTrue(route.isApiKeyRequired());
         assertEquals("connect", route.getOperationName());
         assertEquals("$request.body.kind", route.getModelSelectionExpression());
         assertEquals("$default", route.getRouteResponseSelectionExpression());
         assertEquals(Map.of("$default", "Order"), route.getRequestModels());
-        assertEquals(Map.of("route.request.querystring.token", new Route.ParameterConstraints(true),
-                "route.request.header.X-Id", new Route.ParameterConstraints(null)), route.getRequestParameters());
     }
 
     private String route(String settings) {

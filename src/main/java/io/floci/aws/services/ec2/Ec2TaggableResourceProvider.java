@@ -1,5 +1,9 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.services.ec2.model.Tag;
+
+import java.util.List;
+
 /**
  * Implemented by an EC2 service that models a taggable resource type outside {@link Ec2Service}, so CreateTags
  * fails for an id of that type the region does not hold, as it does for the types EC2 models itself, instead of
@@ -12,4 +16,11 @@ public interface Ec2TaggableResourceProvider {
 
     /** Throws the error the type's own Describe call gives when the region holds no such resource. */
     void requireResource(String region, String resourceId);
+
+    /**
+     * Takes the tags a resource of the type has after CreateTags or DeleteTags, for a service whose own record holds
+     * them too.
+     */
+    default void tagged(String region, String resourceId, List<Tag> tags) {
+    }
 }

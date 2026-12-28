@@ -15,7 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.CloudMapRequests.call;
+import static io.floci.aws.testing.CloudMapRequests.callIn;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
@@ -35,9 +36,6 @@ import static org.hamcrest.Matchers.startsWith;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CloudMapIntegrationTest {
 
-    private static final String CT = "application/x-amz-json-1.1";
-    private static final String PREFIX = "Route53AutoNaming_v20170314.";
-
     private static String namespaceId;
     private static String serviceId;
     private static final String INSTANCE_ID = "i-cloudmap-1";
@@ -45,11 +43,6 @@ class CloudMapIntegrationTest {
     @BeforeAll
     static void configure() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static Response call(String action, String body) {
-        return given().contentType(CT).header("X-Amz-Target", PREFIX + action)
-                .body(body).when().post("/");
     }
 
     @Test
@@ -262,6 +255,9 @@ class CloudMapIntegrationTest {
         assertThat(soaTtl(publicId), equalTo(120));
         assertThat(soaTtl(privateId), equalTo(0));
         assertThat(soaTtl(defaultId), equalTo(15));
+        assertThat(zoneSoaTtl(publicId), equalTo("120"));
+        assertThat(zoneSoaTtl(privateId), equalTo("0"));
+        assertThat(zoneSoaTtl(defaultId), equalTo("15"));
     }
 
     @Test
@@ -346,12 +342,6 @@ class CloudMapIntegrationTest {
         callIn("us-east-1", "DeleteNamespace", "{\"Id\":\"" + nsId + "\"}").then().statusCode(200);
     }
 
-    private static Response callIn(String region, String action, String body) {
-        return given().contentType(CT).header("X-Amz-Target", PREFIX + action)
-                .header("Authorization", auth("test", region, "servicediscovery"))
-                .body(body).when().post("/");
-    }
-
     private static String createDnsNamespace(String action, String body) {
         String operationId = call(action, body).then().statusCode(200)
                 .extract().jsonPath().getString("OperationId");
@@ -366,6 +356,12 @@ class CloudMapIntegrationTest {
         Map<String, Object> props = (Map<String, Object>) ns.get("Properties");
         Map<String, Object> dns = (Map<String, Object>) props.get("DnsProperties");
         return (Integer) ((Map<String, Object>) dns.get("SOA")).get("TTL");
+    }
+
+    private static String zoneSoaTtl(String nsId) {
+        return given().get("/2013-04-01/hostedzone/" + hostedZoneId(nsId) + "/rrset").then().statusCode(200)
+                .extract().xmlPath().getString("ListResourceRecordSetsResponse.ResourceRecordSets.ResourceRecordSet"
+                        + ".find { it.Type == 'SOA' }.TTL");
     }
 
     @SuppressWarnings("unchecked")

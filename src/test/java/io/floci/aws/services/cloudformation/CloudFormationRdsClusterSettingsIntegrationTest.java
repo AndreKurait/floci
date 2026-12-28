@@ -43,6 +43,9 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
     @Inject
     RdsService rdsService;
 
+    @Inject
+    CloudFormationService cloudFormationService;
+
     @Test
     void aClusterTakesItsSettingsFromTheTemplateAndFollowsThemInPlace() {
         String clusterId = output(stack.create(template(settings(7, true, "[\"postgresql\"]", 31), false)),
@@ -209,6 +212,7 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
                     + ", \"EnableIAMDatabaseAuthentication\": \"{{resolve:ssm:" + name + "signin}}\"";
             String clusterId = output(stack.create(template(before, false)), "ClusterId");
             ssm.deleteParameters(request -> request.names(name + "retention", name + "window", name + "signin"));
+            forgetParameterValues();
             String after = settings(14, false, "[\"upgrade\"]", 62)
                     + ", \"PreferredBackupWindow\": \"07:00-08:00\", \"EnableIAMDatabaseAuthentication\": false";
 
@@ -240,6 +244,7 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
                       "PerformanceInsightsRetentionPeriod": 465, "DatabaseInsightsMode": "advanced"
                     """.formatted(name), false)), "ClusterId");
             ssm.deleteParameter(request -> request.name(name));
+            forgetParameterValues();
 
             stack.update(template("""
                     , "BackupRetentionPeriod": 9, "PerformanceInsightsEnabled": false,
@@ -265,6 +270,7 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
             String clusterId = output(stack.create(managed), "ClusterId");
             assertNotNull(describe(clusterId).masterUserSecret());
             ssm.deleteParameter(request -> request.name(name));
+            forgetParameterValues();
 
             stack.update(template("", true), "UPDATE_ROLLBACK_COMPLETE");
             assertThat(failedResourceReason(stack.name()), containsString("launch template does not exist"));
@@ -274,6 +280,11 @@ class CloudFormationRdsClusterSettingsIntegrationTest {
             assertNull(describe(clusterId).masterUserSecret());
             assertEquals("password123", rdsService.getDbCluster(clusterId).getMasterPassword());
         }
+    }
+
+    /** As on a stack stored before the values were kept, where what the cluster has stands in for one that is gone. */
+    private void forgetParameterValues() {
+        cloudFormationService.describeStacks(stack.name(), "us-east-1").getFirst().replaceSsmReferenceValues(Map.of());
     }
 
     @Test

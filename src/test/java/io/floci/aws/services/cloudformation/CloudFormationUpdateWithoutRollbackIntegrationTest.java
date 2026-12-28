@@ -254,6 +254,28 @@ class CloudFormationUpdateWithoutRollbackIntegrationTest {
         }
     }
 
+    /** The stack keeps the value over the rollback too, for the next one. */
+    @Test
+    void rollbackStackGoesBackToTheValueOfAParameterThatIsGone() {
+        SsmClient ssm = stack.client(SsmClient.builder());
+        String stored = "/" + stack.name() + "/value";
+        ssm.putParameter(request -> request.name(stored).value("then").type("String"));
+        try {
+            stack.create(template(parameter("Good", "{{resolve:ssm:" + stored + "}}")));
+        } finally {
+            ssm.deleteParameter(request -> request.name(stored));
+        }
+        for (String value : List.of("b", "c")) {
+            update(template(parameter("Good", value), parameter("Bad", value + MISMATCH, "Good")), "UPDATE_FAILED");
+            assertEquals(List.of(value), values("Good"));
+
+            cloudFormation().rollbackStack(request -> request.stackName(stack.name()));
+            CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals(List.of("then"), values("Good"));
+        }
+    }
+
     private static String template(String... resources) {
         return ("{'Resources':{" + String.join(",", resources) + "}}").replace('\'', '"');
     }

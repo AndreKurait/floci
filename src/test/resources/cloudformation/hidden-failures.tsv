@@ -2,6 +2,7 @@
 # stack need not be told of it, or "gap:" where it should be. CfnHiddenFailureSourceTest compares them with the code.
 ApiGatewayV2CfnProvisioner.rollbackBodyReplacement	told: the undo of the update tries it again and reports it
 AppConfigDeploymentCfnProvisioner.delete	no undo: the deployment ended before, so nothing is left to stop
+CfnDynamicReferences.plainParameters	no undo: no value is kept of a reference that does not resolve, and a resource that reads one fails for it
 Ec2InstanceCfnProvisioner.rollbackUpdate	told: the failure it is attached to is thrown
 EcsCfnProvisioner.deleteService	no undo: a service named without its ARN is deleted by its name
 ElbV2CfnLoadBalancerAttributes.apply	told: the first failure is thrown once every attribute was tried

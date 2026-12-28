@@ -17,8 +17,8 @@ import java.net.URI;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * With IAM enforcement on, a schedule has to name an execution role that Scheduler can assume for the schedule's group,
@@ -54,8 +54,8 @@ class SchedulerRoleTrustIntegrationTest {
         String name = "missing-role-" + suffix;
 
         create(name, null, "arn:aws:iam::" + account + ":role/not-there-" + suffix, "rate(1 day)")
-                .statusCode(400).body("__type", containsString("ValidationException"))
-                .body("message", equalTo(NOT_ASSUMABLE));
+                .statusCode(400).header("x-amzn-ErrorType", startsWith("ValidationException:"))
+                .body("Message", equalTo(NOT_ASSUMABLE));
 
         get(name, null).statusCode(404);
     }
@@ -65,7 +65,7 @@ class SchedulerRoleTrustIntegrationTest {
         String name = "untrusting-" + suffix;
         String role = role("untrusting", trust("ecs-tasks.amazonaws.com", null));
 
-        create(name, null, role, "rate(1 day)").statusCode(400).body("message", equalTo(NOT_ASSUMABLE));
+        create(name, null, role, "rate(1 day)").statusCode(400).body("Message", equalTo(NOT_ASSUMABLE));
 
         get(name, null).statusCode(404);
     }
@@ -87,7 +87,7 @@ class SchedulerRoleTrustIntegrationTest {
         String untrusting = role("other", trust("ecs-tasks.amazonaws.com", null));
         create(name, null, trusted, "rate(1 day)").statusCode(200);
 
-        update(name, null, untrusting, "rate(2 days)").statusCode(400).body("message", equalTo(NOT_ASSUMABLE));
+        update(name, null, untrusting, "rate(2 days)").statusCode(400).body("Message", equalTo(NOT_ASSUMABLE));
 
         get(name, null).statusCode(200).body("Target.RoleArn", equalTo(trusted))
                 .body("ScheduleExpression", equalTo("rate(1 day)"));
@@ -119,7 +119,7 @@ class SchedulerRoleTrustIntegrationTest {
         get(name, null).statusCode(200).body("Target.RoleArn", equalTo(role))
                 .body("ScheduleExpression", equalTo("rate(2 days)"));
         update(name, null, "arn:aws:iam::" + account + ":role/not-there-" + suffix, "rate(3 days)")
-                .statusCode(400).body("message", equalTo(NOT_ASSUMABLE));
+                .statusCode(400).body("Message", equalTo(NOT_ASSUMABLE));
     }
 
     @Test
@@ -130,7 +130,7 @@ class SchedulerRoleTrustIntegrationTest {
                 + account + "\"}}", groupArn(denied)));
 
         create("in-denied-" + suffix, denied, role, "rate(1 day)").statusCode(400)
-                .body("message", equalTo(NOT_ASSUMABLE));
+                .body("Message", equalTo(NOT_ASSUMABLE));
         get("in-denied-" + suffix, denied).statusCode(404);
         create("in-open-" + suffix, open, role, "rate(1 day)").statusCode(200);
 
@@ -148,7 +148,7 @@ class SchedulerRoleTrustIntegrationTest {
 
         create("in-default-" + suffix, null, role, "rate(1 day)").statusCode(200);
         create("in-named-" + suffix, named, role, "rate(1 day)").statusCode(400)
-                .body("message", equalTo(NOT_ASSUMABLE));
+                .body("Message", equalTo(NOT_ASSUMABLE));
         get("in-named-" + suffix, named).statusCode(404);
 
         setTrust(role, trust("scheduler.amazonaws.com", "{\"StringEquals\":{\"aws:SourceArn\":[\""

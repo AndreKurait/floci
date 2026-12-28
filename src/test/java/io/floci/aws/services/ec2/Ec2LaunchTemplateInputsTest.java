@@ -55,6 +55,31 @@ class Ec2LaunchTemplateInputsTest {
     }
 
     @Test
+    void aTemplatesPlacementGroupIsTakenWhereTheRequestNamesNoneAndTheRestOfItsPlacementIsNot() {
+        LaunchTemplateData template = template();
+        template.getPlacement().setGroupName(" ");
+        template.getPlacement().setGroupId("pg-0123456789abcdef0");
+        template.getPlacement().setPartitionNumber(2);
+        template.getPlacement().setTenancy("host");
+        template.getPlacement().setHostId("h-0123456789abcdef0");
+        template.getPlacement().setAffinity("host");
+        for (MultivaluedMap<String, String> request : List.of(request(),
+                request("Placement.GroupName", "", "Placement.GroupId", " ", "Placement.Tenancy", "dedicated"))) {
+            LaunchTemplateData.Placement taken = Ec2LaunchTemplateInputs.taken(template, request).getPlacement();
+            assertEquals("pg-0123456789abcdef0", taken.getGroupId());
+            assertEquals(2, taken.getPartitionNumber());
+            assertNull(taken.getTenancy());
+            assertNull(taken.getHostId());
+            assertNull(taken.getAffinity());
+        }
+        for (String own : List.of("Placement.GroupName", "Placement.GroupId")) {
+            assertNull(Ec2LaunchTemplateInputs.taken(template, request(own, "pg-own")).getPlacement(), own);
+        }
+        template.getPlacement().setGroupId(null);
+        assertNull(Ec2LaunchTemplateInputs.taken(template, request()).getPlacement());
+    }
+
+    @Test
     void aLaunchGivingNothingTakesTheResourcesTheHandlerAppliesAndNoOthers() {
         LaunchTemplateData taken = Ec2LaunchTemplateInputs.taken(template(), request());
         assertEquals("ami-template", taken.getImageId());
@@ -65,8 +90,7 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals("subnet-template", taken.primaryNetworkInterface().getSubnetId());
         assertTrue(taken.primaryNetworkInterface().getGroups().isEmpty());
         assertEquals("eni-secondary", taken.getNetworkInterfaces().getLast().getNetworkInterfaceId());
-        // A placement group the launch does not apply is not taken.
-        assertNull(taken.getPlacement());
+        assertEquals("pg-template", taken.getPlacement().getGroupName());
         assertEquals("arn:aws:resource-groups:us-east-1:000000000000:group/crg", taken
                 .getCapacityReservationSpecification().getCapacityReservationTarget()
                 .getCapacityReservationResourceGroupArn());

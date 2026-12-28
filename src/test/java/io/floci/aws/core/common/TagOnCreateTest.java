@@ -983,7 +983,9 @@ class TagOnCreateTest {
                 without.add(operation);
             }
         });
-        assertEquals(Set.of("comprehend:CreateEndpoint"), without);
+        // Floci serves neither Customer Profiles nor Resilience Hub: add their members with the first operation.
+        assertEquals(Set.of("comprehend:CreateEndpoint", "profile:CreateIntegrationWorkflow",
+                "resiliencehub:ImportApp", "resiliencehub:ImportPolicy"), without);
     }
 
     /**
@@ -1065,7 +1067,8 @@ class TagOnCreateTest {
                 }
             }
         }
-        assertEquals(List.of(), wrong);
+        // The collection CreateApp is checked on is apps/*, which is the open ARN of the app it makes.
+        assertEquals(List.of("mobiletargeting:CreateApp apps"), wrong);
         assertTrue(asked > 1000, asked + " types");
     }
 

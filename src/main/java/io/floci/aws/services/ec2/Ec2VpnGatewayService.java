@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.VpcEncryptionExclusion;
 import io.floci.aws.services.ec2.model.VpnGateway;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -169,6 +170,15 @@ public class Ec2VpnGatewayService implements Ec2TaggableResourceProvider, VpcDep
     @Override
     public boolean hasVpcDependency(String region, String vpcId) {
         return describe(region, List.of()).stream().anyMatch(gateway -> vpcId.equals(gateway.vpcId()));
+    }
+
+    @Override
+    public List<VpcEncryptionBlocker> encryptionBlockers(String region, String vpcId) {
+        return describe(region, List.of()).stream().filter(gateway -> vpcId.equals(gateway.vpcId()))
+                .map(gateway -> new VpcEncryptionBlocker(gateway.vpnGatewayId(),
+                        Ec2ResourceType.VPN_GATEWAY.typeName(), "Virtual private gateway attached to the VPC",
+                        VpcEncryptionExclusion.VIRTUAL_PRIVATE_GATEWAY))
+                .toList();
     }
 
     VpnGateway requireAvailable(String region, String vpnGatewayId) {

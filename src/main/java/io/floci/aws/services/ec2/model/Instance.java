@@ -74,9 +74,6 @@ public class Instance {
 
     private String rootVolumeId;
 
-    // NOTE: disableApiStop and disableApiTermination are stored but ModifyInstanceAttribute
-    // does not yet wire them through. Terraform reads these via DescribeInstanceAttribute;
-    // without model backing, a modify → plan cycle would show drift. Tracked as a known limitation.
     private boolean disableApiStop = false;
     private boolean disableApiTermination = false;
     private String instanceInitiatedShutdownBehavior;
@@ -97,6 +94,13 @@ public class Instance {
     private LaunchTemplateData.CpuOptions cpuOptions;
     private LaunchTemplateData.HibernationOptions hibernationOptions;
     private LaunchTemplateData.EnclaveOptions enclaveOptions;
+    private LaunchTemplateData.MaintenanceOptions maintenanceOptions = automaticRecovery();
+    // Null where the launch and ModifyInstanceAttribute gave none.
+    private String kernelId;
+    private String ramdiskId;
+    private String sriovNetSupport;
+    // The license configurations of the launch; none for an instance launched without.
+    private List<LaunchTemplateData.LicenseSpecification> licenses = new ArrayList<>();
 
     // The credit option this instance acquired, at launch from the request or from its burstable
     // family's default, or at a resize onto a burstable type. Stored rather than derived from the
@@ -423,10 +427,48 @@ public class Instance {
         this.hibernationOptions = hibernationOptions;
     }
 
+    public List<LaunchTemplateData.LicenseSpecification> getLicenses() { return licenses; }
+    public void setLicenses(List<LaunchTemplateData.LicenseSpecification> licenses) {
+        this.licenses = licenses == null ? new ArrayList<>() : new ArrayList<>(licenses);
+    }
+
     public LaunchTemplateData.EnclaveOptions getEnclaveOptions() { return enclaveOptions; }
     public void setEnclaveOptions(LaunchTemplateData.EnclaveOptions enclaveOptions) {
         this.enclaveOptions = enclaveOptions;
     }
+
+    /** Whether the instance is enabled for AWS Nitro Enclaves. */
+    @JsonIgnore
+    public boolean isEnclaveEnabled() {
+        return enclaveOptions != null && Boolean.TRUE.equals(enclaveOptions.getEnabled());
+    }
+
+    public LaunchTemplateData.MaintenanceOptions getMaintenanceOptions() { return maintenanceOptions; }
+    public void setMaintenanceOptions(LaunchTemplateData.MaintenanceOptions maintenanceOptions) {
+        this.maintenanceOptions = maintenanceOptions == null || maintenanceOptions.getAutoRecovery() == null
+                ? automaticRecovery() : maintenanceOptions;
+    }
+
+    /** The options of an instance whose launch gives none, which a check of it reads as well. */
+    private static LaunchTemplateData.MaintenanceOptions automaticRecovery() {
+        LaunchTemplateData.MaintenanceOptions options = new LaunchTemplateData.MaintenanceOptions();
+        options.setAutoRecovery("default");
+        return options;
+    }
+
+    /** What the instance does when its hardware fails: {@code default} or {@code disabled}. */
+    public String autoRecovery() {
+        return maintenanceOptions.getAutoRecovery();
+    }
+
+    public String getKernelId() { return kernelId; }
+    public void setKernelId(String kernelId) { this.kernelId = kernelId; }
+
+    public String getRamdiskId() { return ramdiskId; }
+    public void setRamdiskId(String ramdiskId) { this.ramdiskId = ramdiskId; }
+
+    public String getSriovNetSupport() { return sriovNetSupport; }
+    public void setSriovNetSupport(String sriovNetSupport) { this.sriovNetSupport = sriovNetSupport; }
 
     public LaunchTemplateData.MetadataOptions getMetadataOptions() { return metadataOptions; }
     public void setMetadataOptions(LaunchTemplateData.MetadataOptions metadataOptions) { this.metadataOptions = metadataOptions; }

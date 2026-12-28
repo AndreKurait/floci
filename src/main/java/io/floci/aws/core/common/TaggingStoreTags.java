@@ -4,8 +4,9 @@ import java.util.Map;
 
 /**
  * The tags the Resource Groups Tagging API's own store keeps for a resource: those a TagResources request wrote for an
- * ARN whose service does not take them itself. Looked up lazily by {@code IamConditionContextResolver} through
- * {@code Instance<TaggingStoreTags>}, so IAM never depends on that service directly.
+ * ARN whose service does not take them itself, and those Glue and EventBridge write there for their own resources.
+ * Looked up lazily by {@code IamConditionContextResolver} through {@code Instance<TaggingStoreTags>}, so IAM never
+ * depends on that service directly.
  */
 public interface TaggingStoreTags {
 

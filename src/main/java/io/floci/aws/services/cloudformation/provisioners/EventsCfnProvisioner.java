@@ -1050,7 +1050,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put("policy", bus.getPolicy());
             snapshot.put("managedPolicy", r.getAttributes().get(EVENT_BUS_MANAGED_POLICY_ATTR));
         }
-        CfnRollback.putTagSnapshot(snapshot, touchedKeys, bus.getTags());
+        CfnRollback.putTagSnapshot(snapshot, leavesTags ? Set.of() : touchedKeys, bus.getTags());
         r.getAttributes().put(CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         if (!leavesTags) {
             reconcileEventBusTags(bus.getArn(), managedKeys, tags, region);

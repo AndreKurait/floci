@@ -108,7 +108,8 @@ public class CloudWatchMetricStreamCfnProvisioner implements CfnResourceProvisio
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
         snapshot.set("stream", MAPPER.valueToTree(held));
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), streams.listTagsForResource(arn, region));
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags),
+                streams.listTagsForResource(arn, region));
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {

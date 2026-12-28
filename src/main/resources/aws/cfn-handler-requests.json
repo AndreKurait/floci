@@ -908,6 +908,352 @@
         }
       }
     },
+    "AWS::Amplify::App": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplify:CreateApp",
+            "call": "amplify:CreateApp",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplify:UpdateApp",
+            "call": "amplify:UpdateApp",
+            "members": {
+              "appId": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplify:DeleteApp",
+            "call": "amplify:DeleteApp",
+            "members": {
+              "appId": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplify:TagResource",
+            "call": "amplify:TagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplify:UntagResource",
+            "call": "amplify:UntagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Amplify::Branch": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplify:CreateBranch",
+            "call": "amplify:CreateBranch",
+            "members": {
+              "appId": "AppId",
+              "branchName": "BranchName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplify:UpdateBranch",
+            "call": "amplify:UpdateBranch",
+            "members": {
+              "appId": "AppId",
+              "branchName": "BranchName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplify:DeleteBranch",
+            "call": "amplify:DeleteBranch",
+            "members": {
+              "appId": "AppId",
+              "branchName": "BranchName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplify:TagResource",
+            "call": "amplify:TagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplify:UntagResource",
+            "call": "amplify:UntagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Amplify::Domain": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplify:CreateDomainAssociation",
+            "call": "amplify:CreateDomainAssociation",
+            "members": {
+              "appId": "AppId",
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "amplify:UpdateDomainAssociation",
+            "call": "amplify:UpdateDomainAssociation",
+            "members": {
+              "appId": "AppId",
+              "domainName": "DomainName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplify:DeleteDomainAssociation",
+            "call": "amplify:DeleteDomainAssociation",
+            "members": {
+              "appId": "AppId",
+              "domainName": "DomainName"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::Amplify::Webhook": {
+      "identifier": [
+        "Arn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplify:CreateWebHook",
+            "call": "amplify:CreateWebhook",
+            "members": {
+              "appId": "AppId",
+              "branchName": "BranchName"
+            }
+          }
+        ],
+        "update": [
+          {
+            "action": "amplify:UpdateWebHook",
+            "call": "amplify:UpdateWebhook",
+            "members": {
+              "webhookId": "Arn"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplify:DeleteWebHook",
+            "call": "amplify:DeleteWebhook",
+            "members": {
+              "webhookId": "Arn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplify:TagResource",
+            "call": "amplify:TagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplify:UntagResource",
+            "call": "amplify:UntagResource",
+            "members": {
+              "resourceArn": "Arn"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component": {
+      "identifier": [
+        "AppId",
+        "EnvironmentName",
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifyuibuilder:CreateComponent",
+            "call": "amplifyuibuilder:CreateComponent",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifyuibuilder:UpdateComponent",
+            "call": "amplifyuibuilder:UpdateComponent",
+            "members": {
+              "appId": "AppId",
+              "environmentName": "EnvironmentName",
+              "id": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifyuibuilder:DeleteComponent",
+            "call": "amplifyuibuilder:DeleteComponent",
+            "members": {
+              "appId": "AppId",
+              "environmentName": "EnvironmentName",
+              "id": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifyuibuilder:TagResource",
+            "call": "amplifyuibuilder:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifyuibuilder:UntagResource",
+            "call": "amplifyuibuilder:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form": {
+      "identifier": [
+        "AppId",
+        "EnvironmentName",
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifyuibuilder:CreateForm",
+            "call": "amplifyuibuilder:CreateForm",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifyuibuilder:UpdateForm",
+            "call": "amplifyuibuilder:UpdateForm",
+            "members": {
+              "appId": "AppId",
+              "environmentName": "EnvironmentName",
+              "id": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifyuibuilder:DeleteForm",
+            "call": "amplifyuibuilder:DeleteForm",
+            "members": {
+              "appId": "AppId",
+              "environmentName": "EnvironmentName",
+              "id": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifyuibuilder:TagResource",
+            "call": "amplifyuibuilder:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifyuibuilder:UntagResource",
+            "call": "amplifyuibuilder:UntagResource"
+          }
+        ]
+      }
+    },
+    "AWS::AmplifyUIBuilder::Theme": {
+      "identifier": [
+        "AppId",
+        "EnvironmentName",
+        "Id"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifyuibuilder:CreateTheme",
+            "call": "amplifyuibuilder:CreateTheme",
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifyuibuilder:UpdateTheme",
+            "call": "amplifyuibuilder:UpdateTheme",
+            "members": {
+              "appId": "AppId",
+              "environmentName": "EnvironmentName",
+              "id": "Id"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifyuibuilder:DeleteTheme",
+            "call": "amplifyuibuilder:DeleteTheme",
+            "members": {
+              "appId": "AppId",
+              "environmentName": "EnvironmentName",
+              "id": "Id"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifyuibuilder:TagResource",
+            "call": "amplifyuibuilder:TagResource"
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifyuibuilder:UntagResource",
+            "call": "amplifyuibuilder:UntagResource"
+          }
+        ]
+      }
+    },
     "AWS::ApiGateway::Account": {
       "identifier": [
         "Id"
@@ -8707,7 +9053,8 @@
       "creating": {
         "CognitoEvents": [
           {
-            "action": "cognito-sync:SetCognitoEvents"
+            "action": "cognito-sync:SetCognitoEvents",
+            "call": "cognito-sync:SetCognitoEvents"
           }
         ]
       }
@@ -13253,7 +13600,9 @@
             "members": {
               "AllocationId": "AllocationId",
               "SubnetId": "SubnetId",
-              "VpcId": "VpcId"
+              "VpcId": "VpcId",
+              "AvailabilityZoneAddresses[].AllocationIds[]": "AvailabilityZoneAddresses[]/AllocationIds",
+              "SecondaryAllocationIds[]": "SecondaryAllocationIds"
             },
             "requestTags": true
           }
@@ -13263,7 +13612,6 @@
             "action": "ec2:AssociateNatGatewayAddress",
             "call": "ec2:AssociateNatGatewayAddress",
             "members": {
-              "AllocationIds[]": "AllocationId",
               "NatGatewayId": "NatGatewayId"
             }
           },
@@ -14990,6 +15338,72 @@
             "members": {
               "DhcpOptionsId": "DhcpOptionsId",
               "VpcId": "VpcId"
+            }
+          }
+        ]
+      }
+    },
+    "AWS::EC2::VPCEncryptionControl": {
+      "identifier": [
+        "VpcEncryptionControlId"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "ec2:CreateVpcEncryptionControl",
+            "call": "ec2:CreateVpcEncryptionControl",
+            "members": {
+              "VpcId": "VpcId"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "ec2:ModifyVpcEncryptionControl",
+            "call": "ec2:ModifyVpcEncryptionControl",
+            "members": {
+              "VpcEncryptionControlId": "VpcEncryptionControlId"
+            },
+            "changed": {
+              "ApiGatewayV2Exclusion": "ApiGatewayV2ExclusionInput",
+              "EgressOnlyInternetGatewayExclusion": "EgressOnlyInternetGatewayExclusionInput",
+              "ElasticFileSystemExclusion": "ElasticFileSystemExclusionInput",
+              "GlobalAcceleratorExclusion": "GlobalAcceleratorExclusionInput",
+              "InternetGatewayExclusion": "InternetGatewayExclusionInput",
+              "LambdaExclusion": "LambdaExclusionInput",
+              "Mode": "Mode",
+              "NatGatewayExclusion": "NatGatewayExclusionInput",
+              "VirtualPrivateGatewayExclusion": "VirtualPrivateGatewayExclusionInput",
+              "VpcLatticeExclusion": "VpcLatticeExclusionInput",
+              "VpcPeeringExclusion": "VpcPeeringExclusionInput"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "ec2:DeleteVpcEncryptionControl",
+            "call": "ec2:DeleteVpcEncryptionControl",
+            "members": {
+              "VpcEncryptionControlId": "VpcEncryptionControlId"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "ec2:CreateTags",
+            "call": "ec2:CreateTags",
+            "members": {
+              "Resources[]": "VpcEncryptionControlId"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "ec2:DeleteTags",
+            "call": "ec2:DeleteTags",
+            "members": {
+              "Resources[]": "VpcEncryptionControlId"
             }
           }
         ]
@@ -18531,6 +18945,9 @@
               "ApplicationName": "ApplicationName",
               "TemplateName": "TemplateName"
             },
+            "conditions": {
+              "SolutionStackName": "SolutionStackName"
+            },
             "requestTags": true,
             "tagsIncluded": true
           }
@@ -18571,6 +18988,9 @@
               "EnvironmentName": "EnvironmentName",
               "ApplicationName": "ApplicationName"
             },
+            "conditions": {
+              "SolutionStackName": "SolutionStackName"
+            },
             "requestTags": true,
             "tagsIncluded": true
           }
@@ -18582,6 +19002,10 @@
             "members": {
               "ApplicationName": "ApplicationName",
               "EnvironmentName": "EnvironmentName"
+            },
+            "changed": {
+              "TemplateName": "TemplateName",
+              "VersionLabel": "VersionLabel"
             }
           },
           {
@@ -39250,6 +39674,9 @@
     "AWS::ApiGateway::RestApi delete": "makes apigateway:DELETE, which names no operation the request table reads",
     "AWS::ApiGateway::RestApi update": "makes apigateway:PATCH, which names no operation the request table reads",
     "AWS::EC2::KeyPair create": "makes several calls: ec2:CreateKeyPair, ec2:ImportKeyPair",
+    "AWS::Glue::Database create": "makes several calls: glue:CreateDatabase, glue:GetDatabase",
+    "AWS::Glue::Database delete": "makes several calls: glue:DeleteDatabase, glue:GetDatabase",
+    "AWS::Glue::Database update": "makes several calls: glue:UpdateDatabase, glue:GetDatabase",
     "AWS::IAM::ManagedPolicy create": "makes iam:CreatePolicy, which names its resource by PolicyName",
     "AWS::IoT::JobTemplate create": "makes several calls: iot:CreateJobTemplate, iot:DescribeJobTemplate",
     "AWS::IoT::Thing create": "makes several calls: iot:CreateThing, iot:DescribeThing",

@@ -964,6 +964,14 @@ public class Ec2ContainerManager {
     }
 
     /**
+     * Whether the work {@link #stop()} interrupted has ended. Until then a worker can still write an instance back
+     * to the store, as {@link #stop()} interrupts the work without waiting for it.
+     */
+    boolean workersStopped() {
+        return executor.isTerminated() && serviceNetworkRetryExecutor.isTerminated();
+    }
+
+    /**
      * Launches a Docker container for the given EC2 instance.
      * The instance starts in pending state; an async thread transitions it to running
      * and handles SSH key injection and UserData execution. With no Docker daemon
@@ -5796,7 +5804,9 @@ public class Ec2ContainerManager {
         String script = String.join("\n",
                 "set -eu",
                 "name=$(cat /proc/sys/kernel/hostname)",
-                "hosts=$(awk -v name=\"$name\" '{ for (i = 2; i <= NF; i++) if ($i == name) next; print }' \"$3\")",
+                // As text: awk reads a container id such as 41e981025755 as a number otherwise.
+                "hosts=$(awk -v name=\"$name\" '{ for (i = 2; i <= NF; i++) if ($i \"\" == name \"\") next; print }' "
+                        + "\"$3\")",
                 "printf '%s\\n%s\\t%s%s\\n' \"$hosts\" \"$1\" \"${2:+$2 ${2%%.*} }\" \"$name\" > \"$3\"");
         return new String[] {"sh", "-c", script, "own-name", privateAddress,
                 privateDnsName == null ? "" : privateDnsName, hostsFile};

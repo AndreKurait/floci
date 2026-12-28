@@ -353,7 +353,8 @@ public class S3KmsEncryption {
         }
         for (IamAuthorizedActions.Forwarded use : uses) {
             roleAccess.forwardedSessionRefusal(caller.policies(), caller.session(), use, keyArn, region,
-                    forwardedRequest(use.context(), encryptionContext)).ifPresent(refusal -> {
+                    forwardedRequest(use.context(), encryptionContext), request.getForwardedVia())
+                    .ifPresent(refusal -> {
                         throw new AwsException("AccessDenied", refusal, 403);
                     });
         }

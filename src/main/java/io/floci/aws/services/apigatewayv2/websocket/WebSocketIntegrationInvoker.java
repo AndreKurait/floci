@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CallerCallAuthorizer;
 import io.floci.aws.core.common.HttpRelay;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
@@ -442,19 +443,11 @@ public class WebSocketIntegrationInvoker {
                     action, resource, regionResolver.getPartition(),
                     IamEnforcementFilter.withUnnamedForwardedCall(Map.of()));
         }
-        // Every role backend call also passes mayCallIntegration, which evaluates the registered session.
+        // Every role backend call also passes the integration authorizer, which evaluates the registered session.
         return integrationAuthorizer.evaluatesRegisteredRoleSessions(credentials)
                 ? Decision.ALLOW
                 : serviceRoleCallAuthorizer.authorizeWithoutSourceContext("apigateway", credentials,
                         action, resource, account, regionResolver.getPartition());
-    }
-
-    private boolean mayCallIntegration(String credentials, String action, String resource, String region,
-                                       String sourceArn, String account, InvocationContext invocation) {
-        if (passesCallerThrough(credentials) && invocation.callerIdentityRequired()) {
-            return integrationAuthorizer.mayCall(credentials, action, resource, region, sourceArn, account);
-        }
-        return integrationAuthorizer.mayCallWithoutCallerIdentity(credentials, action, resource, region, sourceArn, account);
     }
 
     private void requireLambdaAccess(Integration integration, String apiRegion, String routeKey, String eventJson,
@@ -470,7 +463,9 @@ public class WebSocketIntegrationInvoker {
             throw new AwsException("AccessDeniedException", "API Gateway cannot invoke a function in another partition", 403);
         }
         String credentials = invocation.credentials();
-        if (!mayCallIntegration(credentials, "lambda:InvokeFunction", functionArn, region, sourceArn, account, invocation)) {
+        boolean callerIdentified = passesCallerThrough(credentials) && invocation.callerIdentityRequired();
+        if (!integrationAuthorizer.mayInvokeFunction(credentials, functionArn, region, sourceArn, account,
+                callerIdentified)) {
             throw new AwsException("AccessDeniedException", "API Gateway is not allowed to invoke " + functionArn
                     + " for integration " + integration.getIntegrationId(), 403);
         }
@@ -677,7 +672,8 @@ public class WebSocketIntegrationInvoker {
             if (caller == null || callerCallAuthorizer == null) {
                 return Decision.DENY;
             }
-            Map<String, List<String>> forwarded = IamEnforcementFilter.withUnnamedForwardedCall(context);
+            Map<String, List<String>> forwarded = IamConditionContextResolver.forwardedCall(context) ? context
+                    : IamEnforcementFilter.withUnnamedForwardedCall(context);
             return "*".equals(resource)
                     ? callerCallAuthorizer.authorizeUnscoped(caller.accessKey(), caller.accountId(),
                             caller.userArn(), action, region, forwarded)

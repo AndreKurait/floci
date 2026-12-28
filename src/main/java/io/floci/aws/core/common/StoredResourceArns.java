@@ -91,7 +91,8 @@ import java.util.function.Predicate;
  * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
  * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
  * a deployment parameter; Service Catalog, for the product a name or a provisioning artifact's id names, the portfolio
- * or product a tag option is associated with, and the tags of either); looked up lazily
+ * or product a tag option is associated with, and the tags of either; AWS Amplify, for the tags of an app, a branch or a
+ * webhook); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
@@ -134,6 +135,16 @@ public interface StoredResourceArns {
      */
     default Optional<String> resolveNamedForOperation(String operation, String type, String name, String region) {
         return Optional.empty();
+    }
+
+    /**
+     * Whether the service holds the resource of the type whose ARN gives its format's variables {@code values}, in the
+     * account and Region they name: of the ways an ARN of a type with two variables that may each hold a {@code /}
+     * splits (an Elastic Beanstalk application version's {@code applicationversion/a/b/c}), the one naming what the
+     * service holds. False by default, which leaves such an ARN unsplit.
+     */
+    default boolean holds(String type, Map<String, String> values) {
+        return false;
     }
 
     /**
@@ -480,6 +491,23 @@ public interface StoredResourceArns {
      */
     default boolean usable(String arn) {
         return true;
+    }
+
+    /**
+     * The error the service refuses to act on the resource {@code arn} names with, one {@link #usable} is false for: a
+     * disabled KMS key's {@code DisabledException}. Empty for a usable resource, and where the service gives none.
+     */
+    default Optional<AwsException> unusableError(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The error the service answers a request on {@code name} with where {@link #findInAccount} finds no resource of
+     * {@code type} under it: KMS's {@code NotFoundException} for a key it has deleted. Empty where the service gives
+     * none.
+     */
+    default Optional<AwsException> missingError(String type, String name, String account, String region) {
+        return Optional.empty();
     }
 
     /**

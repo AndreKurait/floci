@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -47,6 +48,7 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
             "\"TimeToLiveSpecification\":{\"AttributeName\":\"until\",\"Enabled\":true},";
     private static final String TAG = "dynamodb:TagResource";
     private static final String UNTAG = "dynamodb:UntagResource";
+    private static final String CREATE_ROLE = "iam:CreateServiceLinkedRole";
 
     private final String table = "global-" + suffix;
     private DynamoDbClient dynamoDb;
@@ -118,15 +120,33 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
     void aReplicasActionsAreCheckedAsCalledInItsRegion() {
         String make = String.join(",", home(CREATE), home(UPDATE));
 
-        assertCreateRefused(caller(STACKS_ONLY, make, home(DELETE), calledIn(HOME, replica(WEST))),
+        assertCreateRefused(caller(STACKS_ONLY, make, home(DELETE), calledIn(HOME, replicaTable(WEST))),
                 globalTable("", HOME, WEST), ADD_REPLICA, arn(WEST));
         deleteStack(root);
-        deploy("CreateStack", caller(STACKS_ONLY, make, calledIn(WEST, replica(WEST))), globalTable("", HOME, WEST),
-                "CREATE_COMPLETE");
+        deploy("CreateStack", caller(STACKS_ONLY, make, calledIn(WEST, replicaTable(WEST)), replicationRole()),
+                globalTable("", HOME, WEST), "CREATE_COMPLETE");
         assertEquals(Set.of(WEST), replicas());
         deploy("UpdateStack", caller(STACKS_ONLY, home(UPDATE), calledIn(WEST, removed(WEST))), globalTable("", HOME),
                 "UPDATE_COMPLETE");
         assertEquals(Set.of(), replicas());
+        deleteStack(root);
+    }
+
+    /** DynamoDB creates the role that replicates tables with an account's first replica, and asks for it no more. */
+    @Test
+    void theFirstReplicaIsAddedOnlyByWhoMayHaveItsRoleMade() {
+        String template = globalTable("", HOME, WEST);
+        String make = String.join(",", home(CREATE), home(UPDATE), home(DELETE), replicaTable(WEST));
+
+        assertCreateRefused(caller(STACKS_ONLY, make), template, CREATE_ROLE, replicationRoleArn());
+        deleteStack(root);
+        assertEquals(List.of(), dynamoDb.listTables().tableNames());
+
+        deploy("CreateStack", caller(STACKS_ONLY, make, replicationRole()), template, "CREATE_COMPLETE");
+        assertEquals(Set.of(WEST), replicas());
+        deleteStack(root);
+        deploy("CreateStack", caller(STACKS_ONLY, make), template, "CREATE_COMPLETE");
+        assertEquals(Set.of(WEST), replicas());
         deleteStack(root);
     }
 
@@ -424,8 +444,22 @@ class CloudFormationGlobalTableReplicaIamIntegrationTest extends CloudFormationE
                 + "\"}}}");
     }
 
-    /** What a replica that is added needs on the table in its Region. */
+    /** What a replica that is added needs, the role of an account's first one among it. */
     private String replica(String region) {
+        return replicaTable(region) + "," + replicationRole();
+    }
+
+    private String replicationRole() {
+        return statement("Allow", CREATE_ROLE, replicationRoleArn());
+    }
+
+    private String replicationRoleArn() {
+        return "arn:aws:iam::" + account + ":role/aws-service-role/" + DynamoDbEnforcementFixtures.REPLICATION + "/"
+                + DynamoDbEnforcementFixtures.REPLICATION_ROLE;
+    }
+
+    /** What a replica that is added needs on the table in its Region. */
+    private String replicaTable(String region) {
         return "{\"Effect\":\"Allow\",\"Resource\":\"" + arn(region) + "\",\"Action\":[" + Stream.of(ADD_REPLICA, CREATE,
                 "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:GetItem",
                 "dynamodb:DeleteItem", "dynamodb:BatchWriteItem").map(action -> "\"" + action + "\"")

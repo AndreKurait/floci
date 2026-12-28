@@ -94,8 +94,6 @@ class Ec2CapacityReservationAssociationServiceTest {
         try (Fixture fixture = new Fixture("memory", directory)) {
             CapacityReservation original = fixture.createWithToken(REGION);
             CapacityReservation stored = fixture.store.get(REGION + "::" + original.getCapacityReservationId()).orElseThrow();
-            stored.setRequestParameters(List.of());
-            stored.setRequestTags(Map.of());
             fixture.store.put(REGION + "::" + original.getCapacityReservationId(), stored);
             fixture.service.modifyCapacityReservation(REGION, original.getCapacityReservationId(), 3, null, null, null);
             fixture.service.createTags(REGION, List.of(original.getCapacityReservationId()),
@@ -167,25 +165,22 @@ class Ec2CapacityReservationAssociationServiceTest {
         }
     }
 
+    /** A retry it can't be compared with is refused, so it reserves no capacity twice. */
     @Test
-    void priorScheduledRawSnapshotReplaysAfterActivation() {
+    void aReservationStoredWithoutItsCreationParametersRefusesARetry() {
         try (Fixture fixture = new Fixture("memory", directory)) {
             Instant now = Instant.parse("2026-10-01T00:00:00Z");
             Instant start = now.plus(Duration.ofDays(7));
             doReturn(now).when(fixture.service).capacityReservationNow();
             CapacityReservation scheduled = fixture.scheduleWithTags(start, List.of(new Tag("Name", "original")));
-            CapacityReservation stored = fixture.store.get(REGION + "::" + scheduled.getCapacityReservationId()).orElseThrow();
+            String key = REGION + "::" + scheduled.getCapacityReservationId();
+            CapacityReservation stored = fixture.store.get(key).orElseThrow();
             stored.setCreationParameters(Map.of());
-            fixture.store.put(REGION + "::" + scheduled.getCapacityReservationId(), stored);
-            fixture.service.createTags(REGION, List.of(scheduled.getCapacityReservationId()),
-                    List.of(new Tag("Name", "updated")));
-            doReturn(start).when(fixture.service).capacityReservationNow();
-            CapacityReservation replay = fixture.scheduleWithTags(start, List.of(new Tag("Name", "original")));
-            assertEquals(scheduled.getCapacityReservationId(), replay.getCapacityReservationId());
-            assertEquals("active", replay.getState());
-            assertEquals("updated", replay.getTags().getFirst().getValue());
+            fixture.store.put(key, stored);
+
             assertEquals("IdempotentParameterMismatch", assertThrows(AwsException.class,
-                    () -> fixture.scheduleWithTags(start, List.of(new Tag("Name", "changed")))).getErrorCode());
+                    () -> fixture.scheduleWithTags(start, List.of(new Tag("Name", "original")))).getErrorCode());
+            assertEquals(1, fixture.service.describeCapacityReservations(REGION, List.of(), Map.of()).size());
         }
     }
 
@@ -298,7 +293,8 @@ class Ec2CapacityReservationAssociationServiceTest {
             CapacityReservation reservation = fixture.scheduleWithTags(start,
                     List.of(new Tag("Name", "original"), new Tag("team", "one")));
             id = reservation.getCapacityReservationId();
-            assertEquals(Map.of("Name", "original", "team", "one"), reservation.getRequestTags());
+            assertEquals("original", reservation.getCreationParameters().get("Tag.Name"));
+            assertEquals("one", reservation.getCreationParameters().get("Tag.team"));
             assertEquals(2, fixture.service.describeTags(REGION, Map.of("resource-id", List.of(id))).size());
             fixture.service.createTags(REGION, List.of(id), List.of(new Tag("Name", "edited")));
             CapacityReservation replay = fixture.scheduleWithTags(start,

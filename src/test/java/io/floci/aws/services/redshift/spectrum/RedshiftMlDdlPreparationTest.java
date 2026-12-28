@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -49,8 +50,7 @@ class RedshiftMlDdlPreparationTest {
         defaultRole = DEFAULT_ROLE;
         ExternalStatementParser parser = new ExternalStatementParser();
         metadata = new ExternalMetadataWriter(null, new ObjectMapper());
-        LambdaUdfEvaluator evaluator = new LambdaUdfEvaluator(functions,
-                new LambdaUdfInvoker(null, null, null, null, null, null));
+        LambdaUdfEvaluator evaluator = LambdaUdfEvaluatorFixtures.evaluator(functions, models);
         preparation = new SpectrumQueryPreparation(
                 new ExternalCatalogRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
@@ -111,6 +111,55 @@ class RedshiftMlDdlPreparationTest {
                 return Optional.empty();
             }
         };
+    }
+
+    @Test
+    void queriesReferenceThePredictionFunctionFromCreateModelUntilDropModel() {
+        String query = "SELECT predict_churn(age) FROM users";
+        assertFalse(preparation.referencesExternal(query, session));
+
+        preparation.prepare("CREATE MODEL churn FUNCTION predict_churn (int) RETURNS int SAGEMAKER 'churn-ep' "
+                + "IAM_ROLE default", session, backend);
+        assertTrue(preparation.referencesExternalFunction(query, session));
+        assertTrue(preparation.referencesExternal(query, session));
+
+        preparation.prepare("DROP MODEL churn", session, backend);
+        assertFalse(preparation.referencesExternal(query, session));
+    }
+
+    @Test
+    void refusesModelDdlInsideATransaction() {
+        preparation.prepare("CREATE MODEL analytics.churn FUNCTION predict_churn (int) RETURNS int "
+                + "SAGEMAKER 'churn-ep' IAM_ROLE default", session, backend);
+        SpectrumSession inTransaction = new SpectrumSession("000000000000", "c1", "dev", List.of(), true);
+        executedSql.clear();
+
+        for (String sql : List.of(
+                "CREATE MODEL other FUNCTION predict_other (int) RETURNS int SAGEMAKER 'ep' IAM_ROLE default",
+                "DROP MODEL analytics.churn",
+                "DROP SCHEMA analytics CASCADE")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                    () -> preparation.prepare(sql, inTransaction, backend), sql);
+            assertEquals("25001", error.sqlState(), sql);
+        }
+
+        assertEquals(List.of(), executedSql);
+        assertTrue(models.findModel(session, "analytics", "churn").isPresent());
+        assertTrue(models.findModel(session, "public", "other").isEmpty());
+    }
+
+    @Test
+    void forgetsTheModelsOfADeletedClusterOnly() {
+        SpectrumSession other = new SpectrumSession("000000000000", "c2", "dev", List.of(), false);
+        for (SpectrumSession cluster : List.of(session, other)) {
+            preparation.prepare("CREATE MODEL churn FUNCTION predict_churn (int) RETURNS int SAGEMAKER 'churn-ep' "
+                    + "IAM_ROLE default", cluster, backend);
+        }
+
+        preparation.forgetRuntime("000000000000", "c1");
+
+        assertTrue(models.findModel(session, "public", "churn").isEmpty());
+        assertTrue(models.findModel(other, "public", "churn").isPresent());
     }
 
     @Test

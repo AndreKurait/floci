@@ -71,7 +71,7 @@ public class TrailBucketAccess {
                     : new AwsException("InsufficientS3BucketPolicyException",
                             "Incorrect S3 bucket policy is detected for bucket: " + bucket, 400);
         }
-        if (trail.kmsKeyId() != null && serviceCalls.enforcementEnabled()) {
+        if (trail.kmsKeyId() != null && serviceCalls.enforces()) {
             requireKey(trail);
         }
     }

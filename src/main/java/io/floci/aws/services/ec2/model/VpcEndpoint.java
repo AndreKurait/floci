@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -127,11 +128,13 @@ public class VpcEndpoint {
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
 
     public List<String> getCreationParameters() { return creationParameters; }
+    @JsonAlias("requestParameters")
     public void setCreationParameters(List<String> creationParameters) {
         this.creationParameters = creationParameters != null ? creationParameters : new ArrayList<>();
     }
 
     public Map<String, String> getCreationTags() { return creationTags; }
+    @JsonAlias("requestTags")
     public void setCreationTags(Map<String, String> creationTags) {
         this.creationTags = creationTags != null ? creationTags : new HashMap<>();
     }

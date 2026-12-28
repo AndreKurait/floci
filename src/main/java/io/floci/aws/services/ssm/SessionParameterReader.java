@@ -138,7 +138,8 @@ public class SessionParameterReader {
         roleAccess.requestRefusalAs(GET_PARAMETERS, SentRequest.json(request),
                 regionResolver.partitionForRegion(region), region, regionResolver.getAccountId(),
                 (check, context) -> roleAccess.sessionRefusal(reader.policies(), reader.session(), check.action(),
-                        check.resource(), region, context, request))
+                        check.resource(), region, context, request),
+                roleAccess.sessionHeldDecision(reader.policies(), reader.session()))
                 .ifPresent(refusal -> {
                     throw new AwsException("AccessDeniedException", refusal, REFUSAL_STATUS);
                 });

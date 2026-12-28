@@ -4,8 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.dns.SrvRecord;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
@@ -565,9 +565,9 @@ class Route53DnsResolutionTest {
         addRecord(id, name, "SRV", " \t65535\t 65535  65535\tTarget." + zone + ". \t", 0L);
         DnsAnswer answer = resolveFromVpc(name.toUpperCase() + ".", 33).orElseThrow();
         assertEquals(0, answer.ttlSeconds());
-        assertEquals(List.of(new DnsRecord.Srv(65535, 65535, 65535, "Target." + zone + ".")), answer.records());
+        assertEquals(List.of(new SrvRecord(65535, 65535, 65535, "Target." + zone + ".")), answer.records());
         addRecord(id, "_unavailable._tcp." + zone, "SRV", "0 0 0 .");
-        assertEquals(List.of(new DnsRecord.Srv(0, 0, 0, ".")),
+        assertEquals(List.of(new SrvRecord(0, 0, 0, ".")),
                 resolveFromVpc("_unavailable._tcp." + zone, 33).orElseThrow().records());
     }
 
@@ -587,7 +587,7 @@ class Route53DnsResolutionTest {
         DnsAnswer answer = resolveFromVpc(name, 33).orElseThrow();
         assertEquals(0, answer.responseCode());
         assertEquals(expectedTtl, answer.ttlSeconds());
-        assertEquals(List.of(new DnsRecord.Srv(0, 0, 8080, "target." + zone)), answer.records());
+        assertEquals(List.of(new SrvRecord(0, 0, 8080, "target." + zone)), answer.records());
     }
 
     @ParameterizedTest

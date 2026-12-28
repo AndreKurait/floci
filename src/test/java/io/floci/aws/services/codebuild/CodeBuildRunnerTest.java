@@ -10,6 +10,7 @@ import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -62,7 +63,7 @@ class CodeBuildRunnerTest {
         }
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, null, null,
                 null, null, null, null, null, null, null, null);
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(),
                 "empty".equals(scenario) ? List.of() : List.of("./build.sh"), 1,
                 new AtomicBoolean("stopped".equals(scenario)), phaseLog);
         assertEquals("empty".equals(scenario) || "success".equals(scenario), result.succeeded());
@@ -90,7 +91,7 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, null, null, null,
                 null, null, null, null, null, null, null);
 
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(),
                 List.of("./build.sh"), 60, new AtomicBoolean(false), null);
 
         assertTrue(result.failed());
@@ -118,10 +119,12 @@ class CodeBuildRunnerTest {
                 null, null, null, null, null, null, null);
 
         ResultCallback.Adapter<Frame> phaseLog = mock(ResultCallback.Adapter.class);
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(),
                 List.of("./build.sh"), 0, new AtomicBoolean(false), phaseLog);
 
         assertEquals("Phase timed out after 0 minutes", result.errorMessage());
+        assertTrue(result.timedOut());
+        assertTrue(result.failed());
         verify(neverCompletes).close();
         verify(phaseLog).onComplete();
         verifyNoMoreInteractions(phaseLog);
@@ -135,7 +138,7 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, null, null, null,
                 null, null, null, null, null, null, null);
 
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(),
                 List.of("./test.sh"), 60, new AtomicBoolean(false), null);
 
         assertEquals("Exit code 1: tests failed", result.errorMessage());
@@ -173,7 +176,7 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, streamer,
                 null, null, null, null, null, null, null, null, null);
 
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(),
                 List.of("./build.sh"), 1, new AtomicBoolean(false),
                 streamer.execLineLogCallbackForAccount("111111111111", "/aws/codebuild/project",
                         "build-stream", "ap-northeast-3"));
@@ -198,7 +201,7 @@ class CodeBuildRunnerTest {
         CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, streamer, null,
                 null, null, null, null, null, null, null, null);
 
-        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(), List.of("./build.sh"),
+        ContainerCommands.Result result = runner.runPhase("container-1", "/src", List.of(), List.of("./build.sh"),
                 60, new AtomicBoolean(false),
                 streamer.execLineCallbackForAccount("111122223333", "/aws/codebuild/p", "2026/12/05/p/1", "us-east-1",
                         "codebuild:p:1"));

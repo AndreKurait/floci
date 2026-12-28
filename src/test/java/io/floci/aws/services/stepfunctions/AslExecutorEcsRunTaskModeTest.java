@@ -6,10 +6,12 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
+import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
+import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -102,7 +104,7 @@ class AslExecutorEcsRunTaskModeTest {
 
     @SuppressWarnings("unchecked")
     private AslExecutorFixture.Builder executorBuilder() {
-        // A real handler so parseNetworkConfiguration / parseContainerOverrides actually run.
+        // A real handler, so the task's parameters are read as a direct RunTask's are.
         EcsJsonHandler ecsJsonHandler = new EcsJsonHandler(ecsService, objectMapper,
                 new HostVolumePolicy(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
         Instance<StepFunctionsService> instance = mock(Instance.class);
@@ -229,6 +231,46 @@ class AslExecutorEcsRunTaskModeTest {
         assertEquals(Map.of("team", "data"), captor.getValue().getTags());
         assertEquals("TASK_DEFINITION", captor.getValue().getPropagateTags());
         assertTrue(captor.getValue().isEnableECSManagedTags());
+    }
+
+    /** The task runs with the settings and the task override a direct RunTask of the same parameters gives it. */
+    @Test
+    void everySettingAndTheTaskOverrideArePassedToRunTask() throws Exception {
+        when(ecsService.runTask(any(RunTaskRequest.class), any())).thenReturn(new ArrayList<>());
+
+        run("arn:aws:states:::ecs:runTask", """
+                {
+                  "TaskDefinition": "my-task-def",
+                  "Cluster": null,
+                  "CapacityProviderStrategy": [{"CapacityProvider": "FARGATE_SPOT", "Weight": 2, "Base": 1}],
+                  "PlatformVersion": "1.4.0",
+                  "EnableExecuteCommand": true,
+                  "ReferenceId": "reference",
+                  "Overrides": {
+                    "Cpu": "512",
+                    "Memory": "1024",
+                    "TaskRoleArn": "arn:aws:iam::000000000000:role/task",
+                    "ExecutionRoleArn": "arn:aws:iam::000000000000:role/execution",
+                    "ContainerOverrides": [{"Name": "app", "Command": ["run"]}]
+                  }
+                }
+                """);
+
+        ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(captor.capture(), eq(REGION));
+        RunTaskRequest request = captor.getValue();
+        assertNull(request.getCluster());
+        assertEquals(List.of(new CapacityProviderStrategyItem("FARGATE_SPOT", 2, 1)),
+                request.getCapacityProviderStrategy());
+        assertEquals("1.4.0", request.getPlatformVersion());
+        assertTrue(request.isEnableExecuteCommand());
+        assertEquals("reference", request.getReferenceId());
+        TaskOverride overrides = request.getOverrides();
+        assertEquals("512", overrides.getCpu());
+        assertEquals("1024", overrides.getMemory());
+        assertEquals("arn:aws:iam::000000000000:role/task", overrides.getTaskRoleArn());
+        assertEquals("arn:aws:iam::000000000000:role/execution", overrides.getExecutionRoleArn());
+        assertEquals(List.of("run"), overrides.getContainerOverrides().getFirst().getCommand());
     }
 
     @Test

@@ -1,5 +1,6 @@
 package io.floci.aws.services.secretsmanager.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -17,6 +18,7 @@ public class SecretVersion {
     private List<String> versionStages;
     private Instant createdDate;
     private Instant lastAccessedDate;
+    @JsonAlias("encryptionKeyArn")
     private String kmsKey;
     private String previousKmsKey;
 

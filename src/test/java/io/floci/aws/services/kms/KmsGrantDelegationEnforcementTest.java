@@ -218,8 +218,8 @@ class KmsGrantDelegationEnforcementTest {
         ResourcePolicyDecision decision = evaluator.evaluateResourcePolicyFor(effective, principal, action, keyArn,
                 context);
         decision = ResourcePolicyProviders.withGrants(providers, evaluator,
-                IamPolicyEvaluator.withRequirement(decision, effective != null, keyArn), principal, action, keyArn,
-                context, () -> body);
+                IamPolicyEvaluator.withRequirement(decision, effective != null, action, keyArn), principal, action,
+                keyArn, context, () -> body);
         if (decision == ResourcePolicyDecision.NEUTRAL
                 && policies.stream().anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired)) {
             decision = ResourcePolicyDecision.EXPLICIT_DENY;

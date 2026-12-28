@@ -140,7 +140,7 @@ class AppConfigDeployedLabelScopeIntegrationTest {
                 environments.add(() -> {
                     assertEquals(marker, environment.getName());
                     assertEquals(marker, environment.getDescription());
-                    service.deleteEnvironment(app.getId(), environment.getId());
+                    service.deleteEnvironment(app.getId(), environment.getId(), null);
                     assertMissing(() -> service.getEnvironment(app.getId(), environment.getId()));
                 });
             }
@@ -172,7 +172,7 @@ class AppConfigDeployedLabelScopeIntegrationTest {
         }
         assertAll("Each hosted version is removed before its profile", versions);
         assertEquals(List.of(), service.listHostedConfigurationVersions(app.getId(), profile.getId()));
-        service.deleteConfigurationProfile(app.getId(), profile.getId());
+        service.deleteConfigurationProfile(app.getId(), profile.getId(), null);
         assertMissing(() -> service.getConfigurationProfile(app.getId(), profile.getId()));
     }
 

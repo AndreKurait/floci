@@ -74,6 +74,19 @@ public class ServiceRoleS3Access {
         });
     }
 
+    /** As {@link #read}, the current object with its content still to be read, which the caller closes. */
+    public S3Service.ObjectRead open(ServiceRole role, String region, String bucket, String key) {
+        return as(role, region, () -> {
+            if (!enforced()) {
+                return s3.openObject(bucket, key, null);
+            }
+            String object = S3ResourceArns.object(s3.bucketPartition(bucket), bucket, key);
+            require(role, "s3:GetObject", object, region,
+                    conditions.objectVersionConditions("s3:GetObject", object, null));
+            return s3.openObjectAs(session(role), bucket, key, null);
+        });
+    }
+
     /** Every object of {@code bucket} under {@code prefix}, without its content. */
     public List<S3Object> list(ServiceRole role, String region, String bucket, String prefix) {
         return as(role, region, () -> {

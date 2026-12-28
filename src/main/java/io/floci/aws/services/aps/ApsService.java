@@ -261,18 +261,19 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
 
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
                                                String kmsKeyArn, String clientToken) {
-        return createWorkspace(region, alias, tags, kmsKeyArn, clientToken, workspaceArn -> () -> { });
+        return createWorkspace(region, alias, tags, kmsKeyArn, clientToken,
+                workspaceArn -> ApsWorkspaceKeys.Grants.NONE);
     }
 
     /**
      * As above, running {@code created} with the ARN of a workspace about to be stored, after a retry of an earlier
      * create has been answered and right before the workspace is stored, so it runs once for each workspace and one it
      * refuses stores nothing: the requests AMP makes to AWS KMS for a workspace's customer managed key, the grant among
-     * them. What it answers undoes what it made, and runs if the workspace cannot be stored.
+     * them. The workspace keeps the grants it answers, whose retirement runs if the workspace cannot be stored.
      */
     public PrometheusWorkspace createWorkspace(String region, String alias, Map<String, String> tags,
                                                String kmsKeyArn, String clientToken,
-                                               Function<String, Runnable> created) {
+                                               Function<String, ApsWorkspaceKeys.Grants> created) {
         PrometheusWorkspace workspace = recordWorkspace(region, alias, tags, kmsKeyArn, clientToken, created);
         coverEndpointHost(region);
         return workspace;
@@ -292,7 +293,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
     // ponytail: serialize token claims; use per-token locks if workspace-create throughput matters.
     private synchronized PrometheusWorkspace recordWorkspace(String region, String alias, Map<String, String> tags,
                                                              String kmsKeyArn, String clientToken,
-                                                             Function<String, Runnable> created) {
+                                                             Function<String, ApsWorkspaceKeys.Grants> created) {
         if (clientToken != null) {
             ApsRequestShapes.checkClientToken("CreateWorkspace", clientToken);
         }
@@ -327,10 +328,12 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         workspace.setKmsKeyArn(kmsKeyArn);
         workspace.setTags(tags);
 
-        PrometheusWorkspace response = clientToken != null ? copyWorkspace(workspace) : workspace;
-        // Made last, so nothing but the store follows it, and undone if the store fails.
-        Runnable undo = created.apply(arn);
+        // Made last, so nothing but the store follows it, and undone if anything after it fails.
+        ApsWorkspaceKeys.Grants grants = created.apply(arn);
+        PrometheusWorkspace response;
         try {
+            workspace.setKmsGrantIds(grants.ids().isEmpty() ? null : grants.ids());
+            response = clientToken != null ? copyWorkspace(workspace) : workspace;
             if (clientToken != null) {
                 // One commit keeps the receipt and resource together in snapshots and WAL replay.
                 storage.putAllAtomically(Map.of(key(region, workspaceId), workspace,
@@ -340,7 +343,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
             }
         } catch (RuntimeException e) {
             try {
-                undo.run();
+                grants.retire().run();
             } catch (RuntimeException undone) {
                 e.addSuppressed(undone);
             }
@@ -360,6 +363,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         copy.setPrometheusEndpoint(source.getPrometheusEndpoint());
         copy.setCreatedAt(source.getCreatedAt());
         copy.setKmsKeyArn(source.getKmsKeyArn());
+        copy.setKmsGrantIds(source.getKmsGrantIds());
         copy.setTags(source.getTags());
         return copy;
     }
@@ -1635,11 +1639,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
      * workspace's are, and deleted one by one. Its samples, which no workspace reaches, hold up nothing.
      */
     private void deleteUnstored(String url, Set<TenantNamespace> stored, Set<String> storedDefinitions) {
-        Set<String> workspaces = new HashSet<>();
-        for (PrometheusWorkspace workspace : AccountAwareStorageBackend.valuesInEveryAccount(storage,
-                key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
-            workspaces.add(tenant(workspace));
-        }
+        Set<String> workspaces = new HashSet<>(workspacesByTenant().keySet());
         workspaces.removeAll(purgedTenants);
         Map<String, Set<String>> namespaces = cortex.ruleNamespaces(url);
         Set<String> definitions = cortex.alertManagerTenants(url);
@@ -2145,25 +2145,47 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         return Optional.empty();
     }
 
-    /**
-     * Whether the workspace {@code workspaceArn} names exists, read in the account and Region the ARN names, outside a
-     * request of that account: a scraper's collector checks its destination by it.
-     */
+    /** Whether the workspace {@code workspaceArn} names exists, as {@link #workspaceAt} reads it. */
     public boolean workspaceExists(String workspaceArn) {
+        return workspaceAt(workspaceArn).isPresent();
+    }
+
+    /**
+     * The workspace {@code workspaceArn} names, read in the account and Region the ARN names, outside a request of that
+     * account: a scraper's collector checks its destination by it.
+     */
+    Optional<PrometheusWorkspace> workspaceAt(String workspaceArn) {
         if (!AwsArnUtils.isArnFor(workspaceArn, "aps")) {
-            return false;
+            return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(workspaceArn);
         List<String> ids = resourceIds(parsed.resource());
-        return ids.size() == 1 && AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(),
-                        key(parsed.region(), ids.get(0)))
-                .filter(workspace -> workspaceArn.equals(workspace.getArn()))
-                .isPresent();
+        if (ids.size() != 1) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(storage, parsed.accountId(), key(parsed.region(), ids.get(0)))
+                .filter(workspace -> workspaceArn.equals(workspace.getArn()));
     }
 
     /** The workspace of {@code accountId} in {@code region}, read outside a request of the account. */
     Optional<PrometheusWorkspace> workspaceIn(String accountId, String region, String workspaceId) {
         return AccountAwareStorageBackend.readInAccount(storage, accountId, key(region, workspaceId));
+    }
+
+    /** Every workspace of every account and Region, by the Cortex tenant {@link #tenant(String, String)} names. */
+    Map<String, PrometheusWorkspace> workspacesByTenant() {
+        Map<String, PrometheusWorkspace> workspaces = new HashMap<>();
+        for (PrometheusWorkspace workspace : AccountAwareStorageBackend.valuesInEveryAccount(storage,
+                key -> !key.startsWith(WORKSPACE_REQUEST_PREFIX))) {
+            workspaces.put(tenant(workspace), workspace);
+        }
+        return workspaces;
+    }
+
+    /** The rule groups namespace {@code name} of a workspace of {@code accountId}, read outside its requests. */
+    Optional<RuleGroupsNamespace> namespaceIn(String accountId, String region, String workspaceId, String name) {
+        return AccountAwareStorageBackend.readInAccount(namespaceStorage, accountId,
+                namespaceKey(region, workspaceId, name));
     }
 
     /**

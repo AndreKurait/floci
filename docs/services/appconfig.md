@@ -98,7 +98,7 @@ Existing deployments keep their original version number.
 - `CreateEnvironment`
 - `GetEnvironment`
 - `ListEnvironments`
-- `UpdateEnvironment` (IDs only)
+- `UpdateEnvironment`
 - `DeleteEnvironment`
 - `CreateConfigurationProfile`
 - `GetConfigurationProfile`
@@ -119,6 +119,8 @@ Existing deployments keep their original version number.
 - `StopDeployment`
 - `GetDeployment`
 - `ListDeployments` (`GET /applications/{ApplicationId}/environments/{EnvironmentId}/deployments`)
+- `GetAccountSettings`
+- `UpdateAccountSettings`
 - `GetConfiguration` (deprecated by AWS in favor of the [data plane](#data-plane))
 
 `GetConfiguration` accepts application, environment and configuration profile names or IDs, and requires
@@ -156,13 +158,18 @@ compilation is deferred until content validation, so malformed schemas can be st
 validate or deploy configuration. `StartDeployment`
 validates the retrieved hosted or S3 version before creating a deployment or changing active content.
 `ValidateConfiguration` performs the same validation without deploying and returns HTTP 204.
+`StartDeployment` returns `ConflictException` when the version or the profile's validators change while they run.
+`CreateHostedConfigurationVersion` runs none, as on AWS. Content that is not JSON is checked as a string. Feature
+flags are not checked against AWS's own schema.
 
 `UpdateConfigurationProfile` changes only supplied fields. An empty `Validators` list clears validation;
 a schema update does not change already deployed bytes. CloudFormation updates replace mutable fields,
 clear validators omitted from the template, and restore the prior schema on rollback. Stored validators
-survive restart. External schema references and other inline schema drafts are refused.
-`CreateConfigurationProfile` and `UpdateConfigurationProfile` store a `KmsKeyIdentifier` and return it. Floci looks up no
-key and checks no key permission, hosted content is not encrypted with it, and the response carries no `KmsKeyArn`.
+survive restart. External schema references are refused, and an inline schema is read as version 4 whichever version
+its `$schema` names.
+`CreateConfigurationProfile` and `UpdateConfigurationProfile` store a `KmsKeyIdentifier` and return it with the
+`KmsKeyArn` built from it. Floci looks up no key and checks no key permission, and hosted content is not encrypted
+with it.
 
 Clearing `Description` with an empty string returns `Description: ""` in the update response.
 The following `GetConfigurationProfile` response omits `Description`; other fields retain their values.
@@ -189,9 +196,7 @@ stored record is replaced. Persistent and WAL storage publish each replacement a
 succeeds; hybrid storage retains asynchronous durability. Updates preserve resource IDs, environment state, strategy names and
 `ReplicateTo`, and survive storage reloads. Predefined strategies cannot be updated.
 
-`UpdateEnvironment` currently requires the application and environment IDs. AWS also documents name
-selectors; this PATCH implementation does not resolve them. Existing Get operations retain their
-name lookup behavior. The PATCH operations do not change rollout behavior or environment state spelling.
+`UpdateEnvironment` accepts the application and environment by ID or name. The PATCH operations do not change rollout behavior or environment state spelling.
 CloudFormation continues to replace all mutable properties, including clearing omitted template fields.
 
 With IAM enforcement enabled, these PATCH requests check their own action and concrete resources:
@@ -202,13 +207,30 @@ no role. Environment and strategy resource-tag conditions are not implemented by
 
 `CreateEnvironment` keeps up to five `Monitors`, each a CloudWatch `AlarmArn` with an optional IAM role
 `AlarmRoleArn`, as the API reference's `Monitor` has them, and environment reads return them; an environment created
-without monitors returns none. `UpdateEnvironment` takes the same monitors. More than five monitors, a monitor
+without monitors returns none. More than five monitors, a monitor
 without `AlarmArn`, or an `AlarmRoleArn` that is not an IAM role ARN, returns `BadRequestException`.
+
+The update operations change only what the request holds. `UpdateEnvironment` requires an `AlarmRoleArn` for each
+monitor, as AWS does. `UpdateConfigurationProfile` refuses a `Type`; an empty `Validators` list or an empty
+`KmsKeyIdentifier` clears what the profile has. A profile's `KmsKeyArn` is built from the identifier.
 
 Applications, environments, configuration profiles and deployment strategies retain their tags.
 Create-time tags and later `TagResource`/`UntagResource` changes are returned by
 `ListTagsForResource` and supplied to IAM resource-tag conditions. Tags must be a map of strings.
 Unsupported resource types are not silently accepted as tag stores.
+
+### Deletion protection
+
+`UpdateAccountSettings` turns deletion protection on and sets its period (15 to 1440 minutes, 60 by default) for the
+account in the Region. `DeleteEnvironment` and `DeleteConfigurationProfile` then refuse a resource that
+`GetLatestConfiguration` or `GetConfiguration` read through within the period, unless it was created in the past hour.
+`DeletionProtectionCheck` overrides the setting: `APPLY` always checks, including new resources, and `BYPASS` never
+does. `VendedMetrics` is kept and returned; Floci publishes no AppConfig metrics.
+
+`DeleteConfigurationProfile` refuses a profile that still has hosted configuration versions, whatever
+`DeletionProtectionCheck` says. Delete the versions first.
+
+### Permissions and deployments
 
 With [IAM enforcement](iam.md#iam-enforcement-mode) on, `GetDeployment` and `StopDeployment` are checked on the
 deployment's ARN, `application/<application id>/environment/<environment id>/deployment/<number>`, beside its
@@ -342,7 +364,8 @@ Floci provisions these resource types:
 - `AWS::AppConfig::Deployment`
 
 For the first four types, `Ref` returns the AppConfig ID, which `Fn::GetAtt` also returns as `ApplicationId`, `EnvironmentId`,
-`ConfigurationProfileId` and `Id`. A configuration profile's `KmsKeyArn` is not set.
+`ConfigurationProfileId` and `Id`. `Fn::GetAtt` also returns a configuration profile's `KmsKeyArn` when the profile
+has a `KmsKeyIdentifier`.
 
 For a hosted version, `Ref` and `Fn::GetAtt VersionNumber` return the version number as a string.
 CFN resource descriptions, resource lists, events and change-set previews expose the version number as
@@ -384,9 +407,9 @@ Alarm-triggered rollback fails an in-progress stack deployment and restores the 
 configuration. This lifecycle does not add gradual per-client content delivery.
 
 An update that changes only mutable properties keeps the ID and changes the resource in place: the name and
-description of an application, environment or configuration profile, a profile's `RetrievalRoleArn` and `Validators`,
-an environment's `Monitors`, `Tags` on all four resource types, and a deployment strategy's description, duration, final bake time, growth factor
-and growth type. A property
+description of an application, environment or configuration profile, a profile's `KmsKeyIdentifier`,
+`RetrievalRoleArn` and `Validators`, an environment's `Monitors`, `Tags` on all four resource types, and a deployment
+strategy's description, duration, final bake time, growth factor and growth type. A property
 the template drops is cleared, or set back to its default (`FinalBakeTimeInMinutes` 0, `GrowthType` `LINEAR`). A
 change to a createOnly property (`ApplicationId` on an environment or configuration profile, `LocationUri` on a
 configuration profile, `Name` or `ReplicateTo` on a deployment strategy) replaces the resource: the new one is
@@ -401,8 +424,8 @@ versions and admitted S3 content. Tags supplied at creation and through `TagReso
 environments, configuration profiles and custom deployment strategies. `TagResource` merges keys, `UntagResource`
 removes the named keys, and `ListTagsForResource` reads the remaining map. Tags persist with their resource and
 use the same account, region and parent-application identity. CloudFormation replaces the complete tag set on an
-in-place update and restores it on rollback. A configuration profile's `KmsKeyIdentifier`
-is stored as written and `DeletionProtectionCheck` is accepted and not stored. `ReplicateTo: SSM_DOCUMENT` writes no SSM document.
+in-place update and restores it on rollback. `DeletionProtectionCheck` is accepted and not stored: a stack's delete is
+not checked for deletion protection. `ReplicateTo: SSM_DOCUMENT` writes no SSM document.
 `AWS::AppConfig::Extension` and `ExtensionAssociation` are not provisioned.
 
 A stack created before Floci provisioned these types holds stubs for them, and an update creates the real resource in

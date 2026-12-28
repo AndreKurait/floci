@@ -82,7 +82,9 @@ class CloudFormationStackPersistenceTest {
         stack.setDeleteOnCreateFailure(true);
         stack.setTemplateBody("{\"Resources\":{}}");
         stack.setLastStableState(new StackUpdateSnapshot("{}", "{ }", Map.of("Env", "dev"), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of(), Map.of("stage", "one")));
+                Map.of(), Map.of(), Map.of(), Map.of("stage", "one"), null, null, null,
+                Map.of("{{resolve:ssm:/app/zone}}", "first")).storedByTheFailedUpdate().withAttemptedResources("{}"));
+        stack.replaceSsmReferenceValues(Map.of("{{resolve:ssm:/app/zone}}", "second"));
         stack.setDeployedTemplateBody("{\"Resources\":{\"MyBucket\":{}}}");
         stack.getParameters().put("Env", "prod");
         stack.getOutputs().put("BucketArn", "arn:aws:s3:::my-bucket");
@@ -151,6 +153,8 @@ class CloudFormationStackPersistenceTest {
         assertTrue(loaded.isDeleteOnCreateFailure());
         assertEquals("{\"Resources\":{\"MyBucket\":{}}}", loaded.getDeployedTemplateBody());
         assertEquals("{ }", loaded.getLastStableState().originalTemplateBody());
+        assertEquals(Map.of("{{resolve:ssm:/app/zone}}", "second"), loaded.ssmReferenceValuesSnapshot());
+        assertEquals(Map.of("{{resolve:ssm:/app/zone}}", "first"), loaded.getLastStableState().ssmReferenceValues());
         assertEquals(Map.of("stage", "one"), loaded.getLastStableState().tags());
         assertEquals("arn:aws:cloudformation:us-east-1:000000000000:stack/my-stack/abc123", loaded.getStackId());
         assertNotNull(loaded.getCreationTime(), "Instant fields must round-trip");
@@ -229,6 +233,24 @@ class CloudFormationStackPersistenceTest {
                 loaded.eventsSnapshot().stream().map(StackEvent::getEventId).toList());
         assertEquals(List.of("CREATE_COMPLETE", "UPDATE_COMPLETE"),
                 loaded.eventsSnapshot().stream().map(StackEvent::getResourceStatus).toList());
+    }
+
+    @Test
+    void aStackStoredBeforeParameterValuesWereKeptHasNone() throws Exception {
+        Path filePath = tempDir.resolve("no-kept-values.json");
+        Files.writeString(filePath, """
+                {"%s":{"stackName":"my-stack","templateBody":"{}","lastStableState":{"templateBody":"{}",
+                  "parameters":{},"resolvedParameters":{},"outputs":{},"exports":{},"outputExportNames":{},
+                  "resources":{},"tags":{}}}}
+                """.formatted(KEY));
+        PersistentStorage<String, Stack> storage = new PersistentStorage<>(
+                filePath, new TypeReference<Map<String, Stack>>() {});
+
+        storage.load();
+
+        Stack loaded = storage.get(KEY).orElseThrow();
+        assertEquals(Map.of(), loaded.ssmReferenceValuesSnapshot());
+        assertNull(loaded.getLastStableState().ssmReferenceValues());
     }
 
     @Test

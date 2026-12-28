@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -210,8 +211,8 @@ class ForwardedRequestAuthorizerTest {
     void aRequestMadeForACallerIsCheckedAsCalledThroughItsService() {
         SentRequest request = SentRequest.json(JsonNodeFactory.instance.objectNode().put("ServiceNamespace", "dynamodb"));
         String target = "arn:aws:application-autoscaling:eu-west-1:111111111111:scalable-target/*";
-        when(roles.requestRefusalAs(eq(REGISTER), eq(request), eq("aws"), eq(REGION), eq("111111111111"), any()))
-                .thenAnswer(call -> call.getArgument(5, RoleResourceAccessAuthorizer.CheckDecision.class)
+        when(roles.requestRefusalAs(eq(REGISTER), eq(request), eq("aws"), eq(REGION), eq("111111111111"), any(),
+                any())).thenAnswer(call -> call.getArgument(5, RoleResourceAccessAuthorizer.CheckDecision.class)
                         .refusal(new RequestChecks.Check(REGISTER, target, Map.of()), Map.of("own:key", List.of("v"))));
         when(roles.refusal(eq(ROLE), eq(REGISTER), eq(target), eq(REGION), any(), eq(request.body())))
                 .thenReturn(Optional.of("refused"));
@@ -233,10 +234,40 @@ class ForwardedRequestAuthorizerTest {
         assertEquals(Optional.empty(), madeFor(null, request));
     }
 
+    /**
+     * What an operation then has its service ask for the same caller, DynamoDB's {@code kms:Decrypt} on a table's key,
+     * is decided for that caller as called through both services, in order; a key that no longer works is refused
+     * whatever the policies say.
+     */
+    @Test
+    void whatTheOperationHasItsServiceAskIsCheckedAsCalledThroughBoth() {
+        IamAuthorizedActions.Forwarded decrypt = IamAuthorizedActions.heldUses("dynamodb:GetItem").getFirst().use();
+        String key = "arn:aws:kms:eu-west-1:111111111111:key/k";
+        AtomicBoolean usable = new AtomicBoolean(true);
+        when(roles.requestRefusalAs(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> call
+                .getArgument(6, RoleResourceAccessAuthorizer.HeldDecision.class)
+                .refusal(new RoleResourceAccessAuthorizer.HeldRequest(decrypt, key, "111111111111", REGION,
+                        Map.of("own:key", List.of("v")), null, usable.get())));
+        SentRequest request = SentRequest.json(JsonNodeFactory.instance.objectNode());
+
+        assertEquals(Optional.empty(), authorizer.madeForRefusal(Caller.role(ROLE), "cloudformation.amazonaws.com",
+                "dynamodb:GetItem", request, "aws", REGION, "111111111111"));
+
+        ArgumentCaptor<Map<String, List<String>>> keys = ArgumentCaptor.captor();
+        verify(roles).refusal(eq(ROLE), eq("kms:Decrypt"), eq(key), eq(REGION), keys.capture(), any());
+        assertEquals(List.of("v"), keys.getValue().get("own:key"));
+        assertEquals(List.of("cloudformation.amazonaws.com", "dynamodb.amazonaws.com"),
+                keys.getValue().get("aws:CalledVia"));
+
+        usable.set(false);
+        assertTrue(madeFor(Caller.role(ROLE), request).isPresent());
+        verify(roles, times(1)).refusal(any(), any(), any(), any(), any(), any());
+    }
+
     /** No AWS page says how {@code aws:CalledVia} names some services: for those, what names one is unknown. */
     @Test
     void aRequestOfAServiceNoPageNamesHasAnUnknownCaller() {
-        when(roles.requestRefusalAs(any(), any(), any(), any(), any(), any())).thenAnswer(call -> call
+        when(roles.requestRefusalAs(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> call
                 .getArgument(5, RoleResourceAccessAuthorizer.CheckDecision.class)
                 .refusal(new RequestChecks.Check(REGISTER, "*", Map.of()), Map.of()));
         when(roles.refusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.of("refused"));

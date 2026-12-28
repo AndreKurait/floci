@@ -335,6 +335,34 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void restApiUpdatePatchesOnlyTheSettingsThatChange() throws Exception {
+        existingApi(restApiWithSettings(List.of("image/png", "image/gif"), "AUTHORIZER", 1024));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "BinaryMediaTypes": ["image/png", "application/x~y"],
+                 "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 0}
+                """), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1gif"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/application~1x~0y"),
+                op("replace", "/minimumCompressionSize", "0")));
+    }
+
+    @Test
+    void restApiUpdatePutsBackTheDefaultOnlyOfASettingTheTemplateDrops() throws Exception {
+        existingApi(restApiWithSettings(List.of("image/png"), "AUTHORIZER", 1024));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"ApiKeySourceType\": \"AUTHORIZER\"}")));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/apiKeySource", "HEADER")));
+    }
+
+    @Test
     void restApiRollbackOfAnUpdateThatAppliedABodyIsNotImplemented() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
@@ -669,10 +697,10 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         verify(api).updateRestApi("us-east-1", "api-1", List.of(
                 op("replace", "/name", "shop"), op("replace", "/description", null),
-                op("replace", "/apiKeySource", "AUTHORIZER"), op("replace", "/minimumCompressionSize", "10"),
-                op("replace", "/version", "v2"), op("replace", "/disableExecuteApiEndpoint", "true"),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/text~1x~0y"),
                 Map.of("op", "add", "path", "/binaryMediaTypes/application~1octet-stream"),
-                Map.of("op", "remove", "path", "/binaryMediaTypes/text~1x~0y")));
+                op("replace", "/apiKeySource", "AUTHORIZER"), op("replace", "/minimumCompressionSize", "10"),
+                op("replace", "/version", "v2"), op("replace", "/disableExecuteApiEndpoint", "true")));
     }
 
     @Test
@@ -705,7 +733,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         verify(api).updateRestApi("us-east-1", "api-1", List.of(
                 op("replace", "/name", "shop"), op("replace", "/description", null),
-                op("replace", "/minimumCompressionSize", null)));
+                op("replace", "/minimumCompressionSize", "")));
     }
 
     @Test
@@ -769,10 +797,10 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         verify(api).updateRestApi("us-east-1", "api-1", List.of(
                 op("replace", "/name", "shop"), op("replace", "/description", null),
-                op("replace", "/apiKeySource", "HEADER"), op("replace", "/minimumCompressionSize", "10"),
-                op("replace", "/version", "v1"), op("replace", "/disableExecuteApiEndpoint", "false"),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/text~1plain"),
                 Map.of("op", "add", "path", "/binaryMediaTypes/image~1png"),
-                Map.of("op", "remove", "path", "/binaryMediaTypes/text~1plain")));
+                op("replace", "/apiKeySource", "HEADER"), op("replace", "/minimumCompressionSize", "10"),
+                op("replace", "/version", "v1"), op("replace", "/disableExecuteApiEndpoint", "false")));
     }
 
     @Test
@@ -867,14 +895,15 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiUpdateOfABodyKeepsItsModeAndFailOnWarningsAndReappliesItsSettingsAfterTheImport() throws Exception {
         RestApi existing = restApi("api-1", "shop", null, "REGIONAL");
         existingApi(existing);
-        // The import's extensions replaced the types the template declares.
+        // The import's extensions set types of their own, which the declared ones join, and the compression size the
+        // document gives the API stays.
         RestApi imported = restApi("api-1", "shop", null, "REGIONAL");
         imported.setBinaryMediaTypes(List.of("image/jpeg"));
         when(api.getRestApi("us-east-1", "api-1")).thenReturn(existing).thenReturn(imported);
 
         provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
                 {"Name": "shop", "Mode": "merge", "FailOnWarnings": true, "MinimumCompressionSize": 10,
-                 "BinaryMediaTypes": ["image/png"], "Body": {"openapi": "3.0.1", "paths": {}}}
+                 "Version": "v2", "BinaryMediaTypes": ["image/png"], "Body": {"openapi": "3.0.1", "paths": {}}}
                 """), ctx("api-1"));
 
         InOrder order = inOrder(api);
@@ -882,9 +911,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 eq(RestApiImportParameters.NONE));
         order.verify(api).updateRestApi("us-east-1", "api-1", List.of(
                 op("replace", "/name", "shop"), op("replace", "/description", null),
-                op("replace", "/minimumCompressionSize", "10"),
                 Map.of("op", "add", "path", "/binaryMediaTypes/image~1png"),
-                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1jpeg")));
+                op("replace", "/version", "v2")));
     }
 
     @Test
@@ -2469,6 +2497,15 @@ class ApiGatewayRestApiCfnProvisionerTest {
         endpoint.setTypes(List.of(EndpointType.valueOf(endpointType)));
         endpoint.setVpcEndpointIds(List.of(vpcEndpointIds));
         restApi.setEndpointConfiguration(endpoint);
+        return restApi;
+    }
+
+    private static RestApi restApiWithSettings(List<String> binaryMediaTypes, String apiKeySource,
+                                               Integer minimumCompressionSize) {
+        RestApi restApi = restApi("api-1", "shop", null, "REGIONAL");
+        restApi.setBinaryMediaTypes(binaryMediaTypes);
+        restApi.setApiKeySource(apiKeySource);
+        restApi.setMinimumCompressionSize(minimumCompressionSize);
         return restApi;
     }
 

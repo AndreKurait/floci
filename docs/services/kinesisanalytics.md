@@ -28,6 +28,13 @@ state backed by a live Flink job on Floci's Docker network.
 | `DescribeApplicationSnapshot` | Returns details about an application snapshot |
 | `ListApplicationSnapshots` | Lists the snapshots for an application |
 | `DeleteApplicationSnapshot` | Deletes an application snapshot |
+| `ListApplicationVersions` | Lists the versions of an application, with paging |
+| `DescribeApplicationVersion` | Returns an application as it was in one of its versions |
+| `AddApplicationCloudWatchLoggingOption` | Sends the application's logs to a CloudWatch log stream |
+| `DeleteApplicationCloudWatchLoggingOption` | Removes a CloudWatch logging option |
+| `AddApplicationVpcConfiguration` | Adds a VPC configuration, checked against EC2 |
+| `DeleteApplicationVpcConfiguration` | Removes a VPC configuration |
+| `UpdateApplicationMaintenanceConfiguration` | Moves the 8 hour maintenance window |
 <!-- floci:actions:end -->
 
 `StartApplication`, `UpdateApplication`, `CreateApplicationSnapshot` and `CreateApplicationPresignedUrl` answer a
@@ -136,12 +143,6 @@ aws kinesisanalyticsv2 create-application \
 `DescribeApplication` echoes them back under
 `ApplicationConfigurationDescription.EnvironmentPropertyDescriptions.PropertyGroupDescriptions`.
 
-### VPC configuration
-
-An application keeps the `ApplicationConfiguration.VpcConfigurations` it is created with, and `DescribeApplication`
-returns it with the VPC of its subnets under `VpcConfigurationDescriptions`. Its containers join no network of that VPC,
-and `AddApplicationVpcConfiguration`, `DeleteApplicationVpcConfiguration` and an update of it are not supported.
-
 ### Snapshots (savepoints)
 
 `CreateApplicationSnapshot` triggers a real Flink [savepoint](https://nightlies.apache.org/flink/flink-docs-stable/docs/ops/state/savepoints/)
@@ -204,6 +205,26 @@ removed the reset fails, keeps that application and the rest of the state, and c
 containers and volume of an earlier run of Floci are left behind, with a warning in the log, when no
 Docker daemon answers. Closing an account with Organizations removes its applications' clusters and
 volumes the same way.
+
+### Versions, logging options and VPC configurations
+
+Every change of an application makes a new version. `ListApplicationVersions` lists them and
+`DescribeApplicationVersion` returns the configuration an earlier one had. An application created
+before Floci kept versions only has the ones made since. A change names the version it is based on with
+`CurrentApplicationVersionId`, or with the `ConditionalToken` that `DescribeApplication` returns.
+
+The logs of a running application go to the log stream of its first CloudWatch logging option, set by
+`CreateApplication` or `AddApplicationCloudWatchLoggingOption`. An added, moved or deleted option takes
+effect at once, for what is logged from then on. Without an option the logs go to the
+`/aws/kinesis-analytics/<application name>` group. Under IAM enforcement they are written as the
+application's [execution role](#configuration).
+
+A VPC configuration is checked against Floci's EC2 subnets and security groups and returned with its
+VPC. The Flink containers join no network of that VPC. From the next `StartApplication` on, Floci counts them as a
+workload in the VPC and security groups of the first configuration where it decides what a workload reaches in a VPC.
+
+`UpdateApplicationMaintenanceConfiguration` moves the 8 hour maintenance window, which starts at the hour
+AWS documents for the Region. Floci does no maintenance in it.
 
 ### CloudWatch Logs format
 
@@ -289,9 +310,11 @@ naming what is missing, and a running job is left alone.
 
 The application's logs are written as the same role, which
 [needs `logs:PutLogEvents`](https://docs.aws.amazon.com/managed-flink/latest/java/cloudwatch-logs.html) on
-`/aws/kinesis-analytics/<application>`. The log group and stream are Floci's own to create, as on AWS they are there
-before the application writes to them. Lines the role may not write are in Floci's own log alone, and the application
-runs on.
+`/aws/kinesis-analytics/<application>`, or on the log stream its first logging option names. The log group and stream
+under `/aws/kinesis-analytics` are Floci's own to create, as on AWS they are there before the application writes to them.
+One that a logging option names and that does not exist is created as the role, which then needs `logs:CreateLogGroup`
+and `logs:CreateLogStream` for it. Lines the role may not write are in Floci's own log alone, and the application runs
+on.
 
 The application's `ServiceExecutionRole` is not vended: with IAM enforcement on, its Flink containers get no AWS
 credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).

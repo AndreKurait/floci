@@ -3,6 +3,8 @@ package io.floci.aws.core.common.dns;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsTarget;
 import io.floci.core.docker.ContainerDetector;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -70,7 +72,7 @@ class EmbeddedDnsReverseLookupTest {
             for (String address : List.of("10.79.0.190", "172.20.3.4", "192.168.7.9", "169.254.169.254")) {
                 String[] octets = address.split("\\.");
                 String question = octets[3] + "." + octets[2] + "." + octets[1] + "." + octets[0] + ".in-addr.arpa";
-                DnsRecord.Ptr name = (DnsRecord.Ptr) answer(dns.planQuery(question, client, FLOCI, PTR))
+                PtrRecord name = (PtrRecord) answer(dns.planQuery(question, client, FLOCI, PTR))
                         .records().getFirst();
                 assertEquals(List.of(address), answer(dns.planQuery(name.target(), client, FLOCI, 1)).addresses());
             }
@@ -117,7 +119,7 @@ class EmbeddedDnsReverseLookupTest {
     @CsvSource({"., false", "arpa, false", "in-addr.arpa, false", "10.in-addr.arpa, true", "79.10.in-addr.arpa, true",
             "190.0.79.10.in-addr.arpa, true", "11.in-addr.arpa, false"})
     void aForwardingRuleForTheRangeOrAPartOfItGoesFirst(String domain, boolean forwarded) {
-        List<DnsForwardingRule.Target> targets = List.of(new DnsForwardingRule.Target("192.0.2.53"));
+        List<DnsTarget> targets = List.of(new DnsTarget("192.0.2.53"));
         EmbeddedDnsServer ruled = new EmbeddedDnsServer(List.of(), List.of(),
                 List.of((account, region, vpc) -> List.of(DnsForwardingRule.forwardTo(domain, targets))), List.of(VPC));
         EmbeddedDnsServer.QueryPlan plan = ruled.planQuery(PRIVATE, GUEST, FLOCI, PTR);
@@ -130,7 +132,7 @@ class EmbeddedDnsReverseLookupTest {
 
     @Test
     void aRuleForEveryNameTakesTheRangesThatHaveNoRuleOfTheirOwn() {
-        List<DnsForwardingRule.Target> targets = List.of(new DnsForwardingRule.Target("192.0.2.53"));
+        List<DnsTarget> targets = List.of(new DnsTarget("192.0.2.53"));
         EmbeddedDnsServer ruled = new EmbeddedDnsServer(List.of(), List.of(),
                 List.of((account, region, vpc) -> List.of(DnsForwardingRule.forwardTo(".", targets))), List.of(VPC));
         assertEquals(EmbeddedDnsServer.QueryPlan.forwardingTo(targets),
@@ -139,7 +141,7 @@ class EmbeddedDnsReverseLookupTest {
 
     @Test
     void whatAZoneHoldsForTheRangeGoesFirst() {
-        DnsAnswer held = DnsAnswer.typedRecords(List.of(new DnsRecord.Ptr("db.corp.internal")), 17);
+        DnsAnswer held = DnsAnswer.typedRecords(List.of(new PtrRecord("db.corp.internal")), 17);
         DnsRecordSource zone = new DnsRecordSource() {
             @Override
             public Optional<DnsAnswer> resolveIpv4(String name) {
@@ -181,13 +183,13 @@ class EmbeddedDnsReverseLookupTest {
             ByteBuffer packet = ByteBuffer.wrap(response);
             assertEquals(1, packet.getShort(6), "one answer");
             packet.position(DnsTestQuery.query(PRIVATE, PTR, 1234).length);
-            assertEquals(PRIVATE, EmbeddedDnsServer.readName(packet, response));
+            assertEquals(PRIVATE, DnsPackets.readName(packet, response));
             assertEquals(PTR, packet.getShort());
             assertEquals(1, packet.getShort());
             assertEquals(300, packet.getInt());
             int length = packet.getShort();
             assertEquals(length, packet.remaining());
-            assertEquals("ip-10-79-0-190.eu-west-1.compute.internal", EmbeddedDnsServer.readName(packet, response));
+            assertEquals("ip-10-79-0-190.eu-west-1.compute.internal", DnsPackets.readName(packet, response));
 
             assertEquals(3, DnsTestQuery.rcode(DnsTestQuery.query(socket.get(), "7.7.254.169.in-addr.arpa", PTR)));
             assertEquals(5, DnsTestQuery.rcode(DnsTestQuery.query(socket.get(), "8.8.8.8.in-addr.arpa", PTR)));
@@ -202,6 +204,6 @@ class EmbeddedDnsReverseLookupTest {
     }
 
     private static void assertName(String expected, EmbeddedDnsServer.QueryPlan plan) {
-        assertEquals(DnsAnswer.typedRecords(List.of(new DnsRecord.Ptr(expected)), 300), answer(plan));
+        assertEquals(DnsAnswer.typedRecords(List.of(new PtrRecord(expected)), 300), answer(plan));
     }
 }

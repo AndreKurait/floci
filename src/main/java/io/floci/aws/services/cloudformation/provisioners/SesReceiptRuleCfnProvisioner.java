@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
@@ -48,7 +49,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         // The dispatcher reconstructs resource metadata without its prior UPDATE_FAILED status.
         if (resource.getAttributes().containsKey(UPDATE_ATTR)) {
-            rollbackUpdate(resource);
+            ctx.finishUndo(resource, () -> rollbackUpdate(resource));
         }
         JsonNode props = ctx.engine().resolveNodeOmittingNoValue(properties);
         if (props == null || !props.isObject()) {
@@ -76,7 +77,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
         Identity target = new Identity(ruleSet, name);
         boolean replacement = prior == null || !prior.equals(target);
         if (replacement) {
-            ctx.requireCreate(resource, properties);
+            ctx.requireCreate(resource, properties, prior != null);
         }
         deletePending(resource);
         ObjectNode snapshot = null;
@@ -180,36 +181,53 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         String region = JsonNodes.asText(snapshot.path("region"));
-        if (JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
-            // Ref is name-only, so both addresses must survive even when their names are equal.
-            if (!JsonNodes.asBoolean(snapshot.path("rollbackStarted"), false)) {
-                setCleanup(resource, identity(snapshot.path("target")), region, false);
-                snapshot.put("rollbackStarted", true);
-                resource.getAttributes().put(UPDATE_ATTR, snapshot.toString());
-            }
+        Runnable restore = () -> {
             resource.setPhysicalId(JsonNodes.asText(snapshot.path("physicalId")));
-            if (snapshot.has("set")) {
-                setIdentity(resource, identity(snapshot));
-            } else {
-                resource.getAttributes().remove(SET_ATTR);
-            }
-            deletePending(resource);
-        } else {
-            ReceiptRule previous;
-            try {
-                previous = MAPPER.treeToValue(snapshot.path("rule"), ReceiptRule.class);
-            } catch (JacksonException e) {
-                throw new IllegalStateException("Invalid SES receipt rule snapshot", e);
-            }
-            rules.updateReceiptRule(JsonNodes.asText(snapshot.path("set")), previous, region,
-                    sender -> identities.isVerifiedSender(sender, region));
-            rules.setReceiptRulePosition(JsonNodes.asText(snapshot.path("set")), previous.getName(),
-                    JsonNodes.asText(snapshot.path("after"), null), region);
+            resource.getAttributes().clear();
+            snapshot.path("attributes").properties().iterator().forEachRemaining(e ->
+                    resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
+        };
+        Optional<StackResource> made = undoDeletes(resource);
+        if (made.isPresent()) {
+            UndeletedReplacement.undo(resource, made.get(), restore, () -> delete(identity(made.get()), region));
+            return true;
         }
-        resource.getAttributes().clear();
-        snapshot.path("attributes").properties().iterator().forEachRemaining(e ->
-                resource.getAttributes().put(e.getKey(), JsonNodes.asText(e.getValue())));
+        ReceiptRule previous;
+        try {
+            previous = MAPPER.treeToValue(snapshot.path("rule"), ReceiptRule.class);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Invalid SES receipt rule snapshot", e);
+        }
+        rules.updateReceiptRule(JsonNodes.asText(snapshot.path("set")), previous, region,
+                sender -> identities.isVerifiedSender(sender, region));
+        rules.setReceiptRulePosition(JsonNodes.asText(snapshot.path("set")), previous.getName(),
+                JsonNodes.asText(snapshot.path("after"), null), region);
+        restore.run();
         return true;
+    }
+
+    @Override
+    public Optional<StackResource> undoDeletes(StackResource resource) {
+        ObjectNode snapshot = read(resource, UPDATE_ATTR);
+        return snapshot == null || !JsonNodes.asBoolean(snapshot.path("replacement"), false) ? Optional.empty()
+                : Optional.of(entity(resource, identity(snapshot.path("target"))));
+    }
+
+    @Override
+    public Optional<StackResource> owedDelete(StackResource resource) {
+        return updateCleanupPhysicalId(resource) == null ? Optional.empty()
+                : Optional.of(entity(resource, identity(read(resource, CLEANUP_ATTR))));
+    }
+
+    @Override
+    public void forgetOwedDelete(StackResource resource) {
+        resource.getAttributes().remove(CLEANUP_ATTR);
+    }
+
+    /** The rule of {@code resource} that has {@code identity}. */
+    private static StackResource entity(StackResource resource, Identity identity) {
+        return UndeletedReplacement.of(resource, identity.name(), Map.of("RuleSetName", identity.set(),
+                "RuleName", identity.name()), Map.of(SET_ATTR, identity.set()));
     }
 
     @Override

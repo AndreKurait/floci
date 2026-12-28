@@ -74,8 +74,8 @@ class SsmSecureStringReadsSessionTest {
 
     @Test
     void aSessionTheKeyRefusesIsRefusedAsAccessDeniedAndNothingIsDecrypted() {
-        when(roleAccess.forwardedSessionRefusal(any(), any(), any(Forwarded.class), any(), any(), any(), any()))
-                .thenReturn(Optional.of("not authorized to perform: kms:Decrypt"));
+        when(roleAccess.forwardedSessionRefusal(any(), any(), any(Forwarded.class), any(), any(), any(),
+                any(JsonNode.class))).thenReturn(Optional.of("not authorized to perform: kms:Decrypt"));
         Stored encrypted = new Stored(PARAMETER_ARN, KEY, "plaintext", "Y2lwaGVy");
 
         AwsException refused = assertThrows(AwsException.class,

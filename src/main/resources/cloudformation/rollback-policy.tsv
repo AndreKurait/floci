@@ -1,3 +1,10 @@
+AWS::Amplify::App	own
+AWS::Amplify::Branch	own
+AWS::Amplify::Domain	own
+AWS::Amplify::Webhook	own
+AWS::AmplifyUIBuilder::Component	own
+AWS::AmplifyUIBuilder::Form	own
+AWS::AmplifyUIBuilder::Theme	own
 AWS::ACMPCA::Certificate	own
 AWS::ACMPCA::CertificateAuthority	own
 AWS::ACMPCA::CertificateAuthorityActivation	own
@@ -232,8 +239,8 @@ AWS::EC2::PrefixList	own
 AWS::EC2::Route	own
 AWS::EC2::RouteTable	own
 AWS::EC2::SecurityGroup	own
-AWS::EC2::SecurityGroupEgress	none:no property is updated in place
-AWS::EC2::SecurityGroupIngress	none:no property is updated in place
+AWS::EC2::SecurityGroupEgress	own
+AWS::EC2::SecurityGroupIngress	own
 AWS::EC2::SecurityGroupVpcAssociation	own
 AWS::EC2::Snapshot	own
 AWS::EC2::SnapshotBlockPublicAccess	own
@@ -253,6 +260,7 @@ AWS::EC2::TransitGatewayVpcAttachment	own
 AWS::EC2::VPC	own
 AWS::EC2::VPCCidrBlock	own
 AWS::EC2::VPCDHCPOptionsAssociation	own
+AWS::EC2::VPCEncryptionControl	own
 AWS::EC2::VPCEndpoint	own
 AWS::EC2::VPCEndpointService	replay
 AWS::EC2::VPCEndpointServicePermissions	replay

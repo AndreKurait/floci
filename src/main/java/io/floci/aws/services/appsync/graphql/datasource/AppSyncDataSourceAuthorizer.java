@@ -13,6 +13,7 @@ import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
@@ -36,7 +37,7 @@ public class AppSyncDataSourceAuthorizer {
 
     private final IamService iamService;
     private final AssumeRolePolicyEvaluator trustEvaluator;
-    private final RoleResourceAccessAuthorizer access;
+    private final RoleResourceAccessAuthorizer roleAccess;
     private final RdsService rdsService;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
@@ -44,24 +45,72 @@ public class AppSyncDataSourceAuthorizer {
     @Inject
     public AppSyncDataSourceAuthorizer(IamService iamService,
                                        AssumeRolePolicyEvaluator trustEvaluator,
-                                       RoleResourceAccessAuthorizer access,
+                                       RoleResourceAccessAuthorizer roleAccess,
                                        RdsService rdsService,
                                        RegionResolver regionResolver,
                                        EmulatorConfig config) {
         this.iamService = iamService;
         this.trustEvaluator = trustEvaluator;
-        this.access = access;
+        this.roleAccess = roleAccess;
         this.rdsService = rdsService;
         this.regionResolver = regionResolver;
         this.config = config;
     }
 
+    /**
+     * Checks {@code dataSource}'s role before a resolver reaches the resource behind it: that the role is one AppSync
+     * may take on for the data source, and that it may act on the resource a Lambda or relational database data source
+     * names. A DynamoDB data source's role is decided on each request its invoker sends
+     * ({@link #authorizeRequest}).
+     */
     public void authorize(DataSource dataSource, String region) {
         // HTTP authorization depends on its optional signing configuration and is handled by its invoker.
         if (dataSource.getType() == DataSourceType.NONE || dataSource.getType() == DataSourceType.HTTP
                 || !config.services().iam().enforcementEnabled()) {
             return;
         }
+        assumableRole(dataSource);
+        List<Permission> permissions = permissions(dataSource, region);
+        if (permissions.isEmpty()) {
+            // Let the invoker report a malformed/unsupported operation or missing configuration.
+            return;
+        }
+        String roleArn = dataSource.getServiceRoleArn();
+        for (Permission permission : permissions) {
+            Optional<String> refusal = roleAccess.failClosedResourceRefusal(roleArn, permission.action(),
+                    permission.resource(), region, Map.of());
+            if (refusal.isPresent()) {
+                throw refused(dataSource, permission, refusal.get(), roleArn);
+            }
+        }
+    }
+
+    /**
+     * Refuses the request for {@code operation}, as {@code <namespace>:<Operation>}, that a resolver has DynamoDB
+     * make as the data source's role, unless the role may make it as the same request made directly may be made
+     * ({@link RoleResourceAccessAuthorizer#requestRefusal}): the action, its resources and their keys come from the
+     * generated tables, a query of an index on the index, and the role also needs what the request has DynamoDB ask of
+     * another service as the caller, a table's customer managed key among them. Nothing is checked with IAM
+     * enforcement off.
+     */
+    public void authorizeRequest(DataSource dataSource, String operation, JsonNode request, String region) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        AwsArnUtils.Arn role = assumableRole(dataSource);
+        String roleArn = dataSource.getServiceRoleArn();
+        Optional<String> refusal = roleAccess.requestRefusal(roleArn, operation, SentRequest.json(request),
+                role.partition(), region, role.accountId());
+        if (refusal.isPresent()) {
+            throw new AwsException(DYNAMODB_REFUSAL, asAppSyncSession(refusal.get(), roleArn), 403);
+        }
+    }
+
+    /**
+     * The ARN of {@code dataSource}'s role. Refuses a data source with no role, one not of an IAM role, of another
+     * account or partition, one IAM does not hold, or one that does not trust AppSync for the data source's API.
+     */
+    private AwsArnUtils.Arn assumableRole(DataSource dataSource) {
         String roleArn = dataSource.getServiceRoleArn();
         if (roleArn == null || roleArn.isBlank()) {
             throw denied(dataSource, "no serviceRoleArn is configured");
@@ -105,41 +154,7 @@ public class AppSyncDataSourceAuthorizer {
         if (!trustEvaluator.allowsService(role.get(), servicePrincipal, sourceArn, sourceAccount)) {
             throw denied(dataSource, "service role does not trust " + servicePrincipal);
         }
-        if (dataSource.getType() == DataSourceType.AMAZON_DYNAMODB) {
-            // Its permission is checked on the request DynamoDB gets, once the invoker has made it.
-            return;
-        }
-
-        List<Permission> permissions = permissions(dataSource, region);
-        if (permissions.isEmpty()) {
-            // Let the invoker report a malformed/unsupported operation or missing configuration.
-            return;
-        }
-        for (Permission permission : permissions) {
-            Optional<String> refusal = access.failClosedResourceRefusal(roleArn, permission.action(),
-                    permission.resource(), region, Map.of());
-            if (refusal.isPresent()) {
-                throw refused(dataSource, permission, refusal.get(), roleArn);
-            }
-        }
-    }
-
-    /**
-     * Checks that the data source's role, which {@link #authorize} has accepted, may make {@code request}, the one
-     * DynamoDB gets for {@code operation}: on the table or index it names and with the condition keys it carries, as
-     * the same request signed by the role is checked.
-     */
-    void authorizeDynamoDb(DataSource dataSource, String operation, JsonNode request, String region) {
-        if (!config.services().iam().enforcementEnabled()) {
-            return;
-        }
-        String roleArn = dataSource.getServiceRoleArn();
-        AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
-        Optional<String> refusal = access.requestRefusal(roleArn, "dynamodb:" + operation, SentRequest.json(request),
-                role.partition(), region, role.accountId());
-        if (refusal.isPresent()) {
-            throw new AwsException(DYNAMODB_REFUSAL, asAppSyncSession(refusal.get(), roleArn), 403);
-        }
+        return roleId;
     }
 
     private static String asAppSyncSession(String refusal, String roleArn) {
@@ -150,7 +165,7 @@ public class AppSyncDataSourceAuthorizer {
     /**
      * The error for a role the backing service refuses. AppSync does not answer for the service: it relays the
      * service's own refusal, naming the role's {@code APPSYNC_ASSUME_ROLE} session, under that service's error
-     * type, {@code Lambda:IllegalArgument} for a function and, from {@link #authorizeDynamoDb},
+     * type, {@code Lambda:IllegalArgument} for a function and, from {@link #authorizeRequest},
      * {@code DynamoDB:DynamoDbException} for a table.
      * Lambda's refusal is recorded whole, as the AWS SDK for Java 2.x's exception for the call that failed.
      * DynamoDB's is recorded by the action it names, so its text is the refusal alone. A data source of another
@@ -168,6 +183,7 @@ public class AppSyncDataSourceAuthorizer {
 
     private List<Permission> permissions(DataSource dataSource, String region) {
         return switch (dataSource.getType()) {
+            case AMAZON_DYNAMODB -> List.of();
             case AWS_LAMBDA -> lambdaPermissions(dataSource);
             case RELATIONAL_DATABASE -> relationalPermissions(dataSource, region);
             default -> throw denied(dataSource, "data source type is not supported for role authorization");
@@ -176,7 +192,8 @@ public class AppSyncDataSourceAuthorizer {
 
     private List<Permission> lambdaPermissions(DataSource dataSource) {
         String functionArn = text(dataSource.getLambdaConfig(), "lambdaFunctionArn");
-        return functionArn == null ? List.of() : List.of(new Permission("lambda:InvokeFunction", functionArn));
+        return functionArn == null ? List.of()
+                : List.of(new Permission(IamAuthorizedActions.actionFor("lambda", "Invoke"), functionArn));
     }
 
     /** The secret is decided where the Data API reads it as the role ({@code SecretKeyAuthorizer.getSecretValue}). */
@@ -194,7 +211,7 @@ public class AppSyncDataSourceAuthorizer {
         String endpointRegion = text(endpoint, "awsRegion");
         String clusterArn = RelationalClusterArn.of(rdsService, cluster,
                 endpointRegion == null ? region : endpointRegion, regionResolver.getAccountId());
-        return List.of(new Permission("rds-data:ExecuteStatement", clusterArn));
+        return List.of(new Permission(IamAuthorizedActions.actionFor("rds-data", "ExecuteStatement"), clusterArn));
     }
 
     private static String text(Map<?, ?> values, String key) {

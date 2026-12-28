@@ -111,11 +111,13 @@ public class SsoPermissionSetCfnProvisioner implements CfnResourceProvisioner {
                 .put("ownedTagKeys", r.getAttributes().get(TAG_KEYS_ATTR));
         snapshot.set("permissionSet", MAPPER.valueToTree(current));
         sso.accountsWithEarlierVersion(target.arn()).forEach(snapshot.putArray("waitingAccounts")::add);
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), sso.storedTags(target.arn()));
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), sso.storedTags(target.arn()));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> {
             settle(target, settings.orElse(current));
-            reconcileTags(target, owned, tags);
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(target, owned, tags);
+            }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
             provisionToAccounts(target, Set.of());
         });

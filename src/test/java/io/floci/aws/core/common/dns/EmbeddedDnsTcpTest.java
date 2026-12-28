@@ -2,6 +2,8 @@ package io.floci.aws.core.common.dns;
 
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.dns.DnsRecord;
+import io.floci.core.dns.DnsTarget;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
@@ -327,7 +329,7 @@ class EmbeddedDnsTcpTest {
 
     private static EmbeddedDnsServer forwarding(int targetPort) {
         DnsForwardingRule rule = DnsForwardingRule.forwardTo("corp.internal",
-                List.of(new DnsForwardingRule.Target(ADDRESS, targetPort)));
+                List.of(new DnsTarget(ADDRESS, targetPort)));
         return new EmbeddedDnsServer(List.of(), List.of(), List.of((account, region, vpc) -> List.of(rule)),
                 List.of(client -> Optional.of(new DnsClientVpcSource.ClientVpc("111111111111", "us-east-1", "vpc-dns"))));
     }

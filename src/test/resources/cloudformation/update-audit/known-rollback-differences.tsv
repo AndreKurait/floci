@@ -35,6 +35,8 @@ LambdaNetworkConnector	both	lambda-network-connectors.latestVersion	the update a
 LambdaNetworkConnector	both	lambda-network-connectors.stateReason	the update and its rollback each make a new version
 LambdaNetworkConnector	both	lambda-network-connectors.versions	the update and its rollback each make a new version
 OrganizationsPolicy	ab	organizations-policies.description	taken away by an empty one, as an update does
+ParameterTier	ab	ssm-parameters.Policies	CloudFormation puts the previous properties, and policies stay until others or empty ones are put, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html
+ParameterTier	ab	ssm-parameters.Tier	an advanced parameter cannot become a standard one again, https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html
 PrometheusWorkspace	both	aps-workspace-configurations.outOfOrderTimeWindowInSeconds	written out as the default a resource has that never named it
 PrometheusWorkspace	both	aps-workspace-configurations.ruleQueryOffsetInSeconds	written out as the default a resource has that never named it
 RDSDBCluster	ab	rds-clusters.iamDatabaseAuthenticationEnabled	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420

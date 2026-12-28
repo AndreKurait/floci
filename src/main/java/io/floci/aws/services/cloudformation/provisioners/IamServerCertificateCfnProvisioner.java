@@ -104,12 +104,13 @@ public class IamServerCertificateCfnProvisioner implements CfnResourceProvisione
     private void settleUpdate(StackResource r, String path, Map<String, String> tags, ProvisionContext ctx) {
         ServerCertificate held = iam.getServerCertificate(ctx.priorPhysicalId());
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+        Set<String> managed = ctx.leavesTags(r) ? Set.of() : Ec2Tags.touched(owned, tags);
         ObjectNode snapshot = MAPPER.createObjectNode().put("path", held.getPath());
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), held.getTags());
+        CfnRollback.putTagSnapshot(snapshot, managed, held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
-                () -> settle(ctx.priorPhysicalId(), path, owned, tags));
+                () -> settle(ctx.priorPhysicalId(), path, managed, CfnRollback.valuesOf(tags, managed)));
     }
 
     private void restore(StackResource r, JsonNode snapshot) {

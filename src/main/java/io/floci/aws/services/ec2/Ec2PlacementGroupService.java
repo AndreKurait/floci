@@ -6,21 +6,31 @@ import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-/** Native placement-group metadata. Instance placement and mutable tags are not modeled here. */
+/**
+ * Native placement groups, with the rules for the instances a launch or ModifyInstancePlacement puts into one. Which
+ * instances those are is recorded on the instances. A group's record holds its tags, which IAM and Describe read, and
+ * EC2's tag store has them too, as CreateTags, DeleteTags and DescribeTags know every resource's.
+ */
 @ApplicationScoped
-public class Ec2PlacementGroupService {
+public class Ec2PlacementGroupService implements Ec2TaggableResourceProvider {
 
     private static final Set<String> FILTERS = Set.of(
             "group-name", "group-id", "group-arn", "strategy", "state", "spread-level", "tag-key");
@@ -29,6 +39,11 @@ public class Ec2PlacementGroupService {
     private final RegionResolver regionResolver;
     private final Ec2PlacementGroupRequest request;
     private final Object registry = new Object();
+    // How many launches and changes are putting an instance into a group now, by the group's generation.
+    private final Map<String, Integer> holds = new HashMap<>();
+    // Null on the hand-built ones of tests, which have no instances.
+    @Inject
+    Instance<Ec2Service> ec2;
 
     @Inject
     public Ec2PlacementGroupService(StorageFactory factory, RegionResolver regionResolver,
@@ -44,6 +59,18 @@ public class Ec2PlacementGroupService {
         this.request = request;
     }
 
+    /** A group stored before EC2's tag store had its tags holds them alone. */
+    void onStart(@Observes StartupEvent ignored) {
+        groups.scanAllAccounts().stream().filter(group -> group.groupId() != null).forEach(this::storeTags);
+    }
+
+    private void storeTags(Ec2PlacementGroup group) {
+        if (!group.tags().isEmpty() && ec2 != null && ec2.isResolvable()) {
+            ec2.get().adoptTags(group.accountId(), group.region(), group.groupId(), group.tags().entrySet().stream()
+                    .map(tag -> new Tag(tag.getKey(), tag.getValue())).toList());
+        }
+    }
+
     public record Scope(String accountId, String region, String partition) {
     }
 
@@ -55,6 +82,9 @@ public class Ec2PlacementGroupService {
                                     String spreadLevel, Map<String, String> tags, boolean dryRun) {
         Scope scope = scope(region);
         validateName(name);
+        if ("spread".equals(strategy) && spreadLevel == null) {
+            spreadLevel = "rack";
+        }
         validateStrategy(strategy, partitionCount, spreadLevel);
         Map<String, String> copiedTags = Map.copyOf(tags);
         List<Tag> suppliedTags = copiedTags.entrySet().stream()
@@ -66,7 +96,7 @@ public class Ec2PlacementGroupService {
         synchronized (registry) {
             if (groups.getForAccount(scope.accountId(), key(scope, name)).isPresent()) {
                 throw new AwsException("InvalidPlacementGroup.Duplicate",
-                        "A placement group named '" + name + "' already exists.", 400);
+                        "The placement group '" + name + "' already exists.", 400);
             }
             checkDryRun(dryRun);
             String id;
@@ -77,6 +107,7 @@ public class Ec2PlacementGroupService {
             Ec2PlacementGroup group = new Ec2PlacementGroup(scope.accountId(), scope.region(), scope.partition(),
                     name, id, UUID.randomUUID().toString(), strategy, partitionCount, spreadLevel, copiedTags);
             groups.putAllAtomicallyForAccount(scope.accountId(), Map.of(key(scope, name), group));
+            storeTags(group);
             return group;
         }
     }
@@ -119,6 +150,160 @@ public class Ec2PlacementGroupService {
         }
     }
 
+    /** A group an instance is put into, which is not deleted until this is closed. */
+    public final class Hold implements AutoCloseable {
+        private final Ec2PlacementGroup group;
+
+        private Hold(Ec2PlacementGroup group) {
+            this.group = group;
+        }
+
+        Ec2PlacementGroup group() {
+            return group;
+        }
+
+        @Override
+        public void close() {
+            synchronized (registry) {
+                holds.computeIfPresent(group.generation(), (generation, count) -> count == 1 ? null : count - 1);
+            }
+        }
+    }
+
+    /**
+     * The group {@code placement} names, held until the instance it is asked for is in it; null where it names none.
+     * Refused where an instance of {@code tenancy} may not be in the group, or the partition is none of its.
+     */
+    Hold hold(String region, InstancePlacementRequest placement, String tenancy) {
+        if (!placement.namesGroup()) {
+            return null;
+        }
+        Scope scope = scope(region);
+        synchronized (registry) {
+            Ec2PlacementGroup group = named(scope, placement);
+            requireTenancy(group, tenancy);
+            requirePartition(group, placement.partitionNumber());
+            holds.merge(group.generation(), 1, Integer::sum);
+            return new Hold(group);
+        }
+    }
+
+    private Ec2PlacementGroup named(Scope scope, InstancePlacementRequest placement) {
+        String id = placement.groupId();
+        if (id == null || id.isBlank()) {
+            Ec2PlacementGroup group = find(scope, placement.groupName());
+            if (group == null) {
+                throw missing(placement.groupName());
+            }
+            return group;
+        }
+        if (placement.groupName() != null && !placement.groupName().isEmpty()) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You can specify GroupId or GroupName, but not both.", 400);
+        }
+        if (!id.startsWith("pg-")) {
+            throw new AwsException("InvalidPlacementGroupId.Malformed",
+                    "Invalid id: \"" + id + "\" (expecting \"pg-...\")", 400);
+        }
+        return ownedGroups(scope).stream().filter(group -> group.groupId().equals(id)).findFirst()
+                .orElseThrow(() -> missing(id));
+    }
+
+    /** Refuses a tenancy that an instance placed so may not have in the group it stays in. */
+    void requireTenancy(String region, Placement placed, String tenancy) {
+        Optional<Ec2PlacementGroup> group = placed.getGroupId() != null ? heldById(region, placed.getGroupId())
+                : held(region, placed.getGroupName());
+        group.ifPresent(held -> requireTenancy(held, tenancy));
+    }
+
+    private static void requireTenancy(Ec2PlacementGroup group, String tenancy) {
+        String rule = switch (tenancy) {
+            case "host" -> "Dedicated Hosts can't be launched in placement groups.";
+            case "dedicated" -> {
+                if ("spread".equals(group.strategy())) {
+                    yield "Spread placement groups are not supported for Dedicated Instances.";
+                }
+                yield group.partitionCount() == null || group.partitionCount() <= 2 ? null
+                        : "A partition placement group with Dedicated Instances can have a maximum of two partitions.";
+            }
+            default -> null;
+        };
+        if (rule != null) {
+            throw new AwsException("InvalidParameterCombination", rule, 400);
+        }
+    }
+
+    private static void requirePartition(Ec2PlacementGroup group, Integer partition) {
+        if (partition == null) {
+            return;
+        }
+        if (group.partitionCount() == null) {
+            throw new AwsException("InvalidParameterCombination",
+                    "PartitionNumber can only be given with a partition placement group.", 400);
+        }
+        if (partition < 1 || partition > group.partitionCount()) {
+            throw new AwsException("InvalidParameterValue", "Value '" + partition + "' is not a valid value for"
+                    + " PartitionNumber. Use a value between 1 and " + group.partitionCount() + ".", 400);
+        }
+    }
+
+    /** Whether a cluster placement group takes no instances of the type: "burstable performance", Mac1 and M7i-flex. */
+    static boolean excludesFromClusters(String instanceType) {
+        return Ec2InstanceTypeCatalog.isBurstablePerformanceType(instanceType)
+                || instanceType.startsWith("mac1.") || instanceType.startsWith("m7i-flex.");
+    }
+
+    /** The caller's group of that name, read in place. */
+    public Optional<Ec2PlacementGroup> held(String region, String name) {
+        Scope scope = scope(region);
+        synchronized (registry) {
+            return Optional.ofNullable(find(scope, name));
+        }
+    }
+
+    /** The caller's group of that id, read in place. */
+    public Optional<Ec2PlacementGroup> heldById(String region, String id) {
+        Scope scope = scope(region);
+        synchronized (registry) {
+            return ownedGroups(scope).stream().filter(group -> group.groupId().equals(id)).findFirst();
+        }
+    }
+
+    @Override
+    public String resourceIdPrefix() {
+        return "pg";
+    }
+
+    @Override
+    public void requireResource(String region, String resourceId) {
+        if (heldById(region, resourceId).isEmpty()) {
+            throw missing(resourceId);
+        }
+    }
+
+    @Override
+    public void tagged(String region, String resourceId, List<Tag> tags) {
+        Scope scope = scope(region);
+        Map<String, String> held = new HashMap<>();
+        tags.forEach(tag -> held.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue()));
+        synchronized (registry) {
+            Optional<Ec2PlacementGroup> group = heldById(region, resourceId);
+            if (group.isEmpty()) {
+                // Deleted while the request tagged it, so the tags just stored go with it.
+                dropTags(scope, resourceId);
+                return;
+            }
+            groups.putAllAtomicallyForAccount(scope.accountId(),
+                    Map.of(key(scope, group.get().groupName()), group.get().withTags(held)));
+        }
+    }
+
+    private void dropTags(Scope scope, String groupId) {
+        if (ec2 != null && ec2.isResolvable()) {
+            ec2.get().removeTags(scope.accountId(), scope.region(), groupId);
+        }
+    }
+
     /** Reads without migration or writes, and preserves absence against a later creation of the same name. */
     public Ec2PlacementGroup authorizationTarget(String region, String name) {
         Scope scope = scope(region);
@@ -145,8 +330,18 @@ public class Ec2PlacementGroupService {
             if (current == null) {
                 throw missing(name);
             }
+            if (target != null && !current.tags().equals(target.group().tags())) {
+                throw new AwsException("ConcurrentTagAccess",
+                        "The tags of placement group '" + name + "' changed during the request. Please retry.", 400);
+            }
+            if (holds.containsKey(current.generation())
+                    || ec2 != null && ec2.isResolvable() && ec2.get().hasInstanceIn(region, current)) {
+                throw new AwsException("InvalidPlacementGroup.InUse",
+                        "The placement group '" + name + "' is in use and may not be deleted.", 400);
+            }
             checkDryRun(dryRun);
             groups.deleteAllAtomicallyForAccounts(Map.of(scope.accountId(), Set.of(key(scope, name))));
+            dropTags(scope, current.groupId());
         }
     }
 
@@ -213,8 +408,11 @@ public class Ec2PlacementGroupService {
         if (strategy == null || strategy.isBlank()) {
             throw new AwsException("MissingParameter", "Strategy is required.", 400);
         }
-        if (!Set.of("cluster", "partition", "spread").contains(strategy)) {
+        if ("precision-time".equals(strategy)) {
             throw new AwsException("UnsupportedOperation", "This placement strategy is not supported.", 400);
+        }
+        if (!Set.of("cluster", "partition", "spread").contains(strategy)) {
+            throw new AwsException("InvalidParameterValue", "The placement strategy is invalid.", 400);
         }
         if ("partition".equals(strategy)) {
             if (partitionCount == null || partitionCount < 1 || partitionCount > 7 || spreadLevel != null) {
@@ -225,9 +423,12 @@ public class Ec2PlacementGroupService {
             throw new AwsException("InvalidParameterCombination", "PartitionCount requires partition strategy.", 400);
         }
         if ("spread".equals(strategy)) {
-            if (!"rack".equals(spreadLevel)) {
+            if ("host".equals(spreadLevel)) {
                 throw new AwsException("UnsupportedOperation",
-                        "Spread placement requires explicit rack SpreadLevel.", 400);
+                        "Spread placement across hosts is only for Outposts, which are not supported.", 400);
+            }
+            if (!"rack".equals(spreadLevel)) {
+                throw new AwsException("InvalidParameterValue", "The placement strategy is invalid.", 400);
             }
         } else if (spreadLevel != null) {
             throw new AwsException("InvalidParameterCombination", "SpreadLevel requires spread strategy.", 400);
@@ -242,6 +443,6 @@ public class Ec2PlacementGroupService {
 
     private static AwsException missing(String name) {
         return new AwsException("InvalidPlacementGroup.Unknown",
-                "The placement group '" + name + "' does not exist in this request's scope.", 400);
+                "The Placement Group '" + name + "' is unknown.", 400);
     }
 }

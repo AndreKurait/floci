@@ -2,6 +2,8 @@ package io.floci.aws.core.common.dns;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsConfigSource;
+import io.floci.core.dns.DnsRecord;
+import io.floci.core.dns.DnsTarget;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -139,7 +141,7 @@ class EmbeddedDnsPublicAwsApiTest {
     @Test
     void ordinaryForwardingRulesStillResolveOutsideAwsSpoofing() {
         DnsForwardingRule rule = DnsForwardingRule.forwardTo("corp.example",
-                List.of(new DnsForwardingRule.Target("10.87.0.53")));
+                List.of(new DnsTarget("10.87.0.53")));
         DnsForwardingRuleSource source = (account, region, vpc) -> List.of(rule);
         EmbeddedDnsServer dns = server(true, List.of(), List.of(source), VPC);
         assertEquals(rule.targets(), dns.planQuery("api.corp.example", CLIENT, CONTROL, 1).ruleTargets());
@@ -231,7 +233,7 @@ class EmbeddedDnsPublicAwsApiTest {
         EmbeddedDnsServer dns = server(true, List.of(records), List.of(), VPC, List.of("api.peer.example"));
         assertEquals(List.of("10.87.2.7"), addresses(dns, "api.peer.example", CLIENT));
         DnsForwardingRule rule = DnsForwardingRule.forwardTo("peer.example",
-                List.of(new DnsForwardingRule.Target("10.87.0.53")));
+                List.of(new DnsTarget("10.87.0.53")));
         DnsForwardingRuleSource source = (account, region, vpc) -> List.of(rule);
         assertEquals(rule.targets(), server(true, List.of(records), List.of(source), VPC,
                 List.of("api.peer.example")).planQuery("api.peer.example", CLIENT, CONTROL, 1).ruleTargets());
@@ -273,7 +275,7 @@ class EmbeddedDnsPublicAwsApiTest {
             }
         };
         DnsForwardingRule rule = DnsForwardingRule.forwardTo("corp.example",
-                List.of(new DnsForwardingRule.Target("10.87.0.53")));
+                List.of(new DnsTarget("10.87.0.53")));
         DnsForwardingRuleSource rules = (account, region, vpc) -> List.of(rule);
         EmbeddedDnsServer dns = server(true, List.of(records), List.of(rules), VPC, List.of(), CONTROL);
         assertEquals(List.of(CONTROL), addresses(dns, "native.peer.example", CLIENT));

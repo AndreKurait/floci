@@ -1009,6 +1009,37 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
+    void theProtectionsOfTheLaunchTemplateAreSetOnlyOnceTheLaunchHasSettled() throws Exception {
+        LaunchTemplateData data = templateVersion("lt-1", "1");
+        data.setDisableApiStop(true);
+        data.setDisableApiTermination(true);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "1"}}
+                """), ctx());
+
+        assertNull(appliedSettings().options().getDisableApiStop());
+        assertNull(appliedSettings().options().getDisableApiTermination());
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).awaitContainerLaunch(instance);
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiStop", "true");
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+    }
+
+    @Test
+    void anAdditionalInfoFailsBeforeAnythingLaunches() {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"AdditionalInfo\": \"Testing this property\"}"), ctx()));
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        assertEquals("Bad property set: [Testing this property]", e.getMessage());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
     void launchDeclaringNoTerminationProtectionLeavesTheAttributeAlone() throws Exception {
         Instance instance = new Instance();
         instance.setInstanceId("i-1");
@@ -1042,8 +1073,22 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
     }
 
-    // The two tests below pin the DisableApiTermination row of drop-policy.tsv: a dropped one goes back
-    // to the default the RunInstances page gives, false, and one never declared is left as it is.
+    // The three tests below pin the DisableApiTermination row of drop-policy.tsv: a dropped one goes back
+    // to what the launch template gives, else to the default the RunInstances page gives, false, and one
+    // never declared is left as it is.
+    @Test
+    void aDroppedDisableApiTerminationTakesTheLaunchTemplatesValue() throws Exception {
+        LaunchTemplateData data = templateVersion("lt-1", "1");
+        data.setDisableApiTermination(true);
+        reusable("i-1");
+        String template = "\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\", \"Version\": \"1\"}";
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", " + template + "}"), ctx("i-1",
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": false, " + template + "}")));
+
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+    }
+
     @Test
     void aDroppedDisableApiTerminationGoesBackToFalse() throws Exception {
         reusable("i-1").setDisableApiTermination(true);
@@ -1956,7 +2001,7 @@ class Ec2InstanceCfnProvisionerTest {
         assertEquals(1, applied.cpuOptions().getThreadsPerCore());
         assertTrue(applied.hibernationOptions().getConfigured());
         assertFalse(applied.enclaveOptions().getEnabled());
-        verify(ec2).validateInstanceLaunchSettings("us-east-1", applied);
+        verify(ec2).validateInstanceLaunchSettings("us-east-1", "t3.micro", applied);
     }
 
     @Test
@@ -1967,7 +2012,11 @@ class Ec2InstanceCfnProvisionerTest {
 
         provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx());
 
-        assertTrue(appliedSettings().isEmpty());
+        Ec2InstanceLaunchSettings applied = appliedSettings();
+        assertNull(applied.placementGroupName());
+        assertNull(applied.cpuOptions());
+        assertNull(applied.hibernationOptions());
+        assertNull(applied.enclaveOptions());
     }
 
     @Test
@@ -1997,7 +2046,7 @@ class Ec2InstanceCfnProvisionerTest {
     @Test
     void launchSettingsTheServiceRefusesFailBeforeAnythingLaunches() throws Exception {
         doThrow(new AwsException("InvalidPlacementGroup.Unknown", "The placement group 'pg-1' does not exist", 400))
-                .when(ec2).validateInstanceLaunchSettings(eq("us-east-1"), any());
+                .when(ec2).validateInstanceLaunchSettings(eq("us-east-1"), any(), any());
         StackResource r = resource("Server");
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,

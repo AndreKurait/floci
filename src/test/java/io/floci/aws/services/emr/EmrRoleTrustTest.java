@@ -68,7 +68,7 @@ class EmrRoleTrustTest {
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, evaluator, providers,
                 new ResourceArnBuilder(), conditions, new PassedRoleLookups(iam, List.of()));
         roleTrust = new EmrRoleTrust(config, new ServiceRoleAuthorizer(config, iam, trusts, access),
-                new RoleAssumptionAuthorizer(iam, evaluator, trusts, access));
+                new RoleAssumptionAuthorizer(iam, evaluator, trusts));
     }
 
     @ParameterizedTest

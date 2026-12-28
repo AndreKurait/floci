@@ -12,9 +12,10 @@ import java.util.Optional;
 
 /**
  * What IAM asks SES of the resources a request names: the tags it keeps on an identity, a configuration set, a
- * template, a contact list, a custom verification email template, a dedicated IP pool or a tenant, which the
- * request-resources table's resource-tag keys for those types take as their values ({@code aws:ResourceTag/<key>}),
- * the configuration set a send naming none uses, and the identity a metric query's name means.
+ * template, a contact list, a custom verification email template, a dedicated IP pool, a tenant or a multi-region
+ * endpoint, which the request-resources table's resource-tag keys for those types take as their values
+ * ({@code aws:ResourceTag/<key>}), the configuration set a send naming none uses, and the identity a metric query's
+ * name means.
  */
 @ApplicationScoped
 public class SesStoredResourceArns implements StoredResourceArns {

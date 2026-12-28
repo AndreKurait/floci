@@ -3,11 +3,11 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.LaunchTemplateData.PrivateDnsNameOptions;
+import io.floci.core.dns.DnsRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.util.List;

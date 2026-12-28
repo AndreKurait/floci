@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.ec2.model.Instance;
 import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
 import software.amazon.awssdk.services.ec2.model.Volume;
 
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -27,7 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The {@code DisableApiTermination} and {@code PropagateTagsToVolumeOnCreation} of an
  * {@code AWS::EC2::Instance} through the AWS SDK: a create sets the protection and tags the
  * volumes, TerminateInstances and a stack delete refuse the protected instance, and an update that
- * drops the property lifts the protection on the same instance.
+ * drops the property lifts the protection on the same instance. The protections its launch template
+ * gives hold as well.
  */
 @QuarkusTest
 class CloudFormationEc2InstanceProtectionIntegrationTest {
@@ -103,6 +105,34 @@ class CloudFormationEc2InstanceProtectionIntegrationTest {
         CfnStackWaits.awaitStatus(cfn, stackId, "DELETE_COMPLETE");
         stackId = null;
         protectedInstanceId = null;
+    }
+
+    @Test
+    void theProtectionsOfItsLaunchTemplateHoldForTheInstance() {
+        String body = """
+                {"Resources": {
+                  "Template": {"Type": "AWS::EC2::LaunchTemplate", "Properties": {"LaunchTemplateData": {
+                    "ImageId": "ami-12345678", "InstanceType": "t3.micro", "DisableApiTermination": true,
+                    "DisableApiStop": true}}},
+                  "Server": {"Type": "AWS::EC2::Instance", "Properties": {"LaunchTemplate": {
+                    "LaunchTemplateId": {"Ref": "Template"},
+                    "Version": {"Fn::GetAtt": ["Template", "LatestVersionNumber"]}}}}},
+                 "Outputs": {"InstanceId": {"Value": {"Ref": "Server"}}}}
+                """;
+        Stack created = CfnStackWaits.createStack(cfn, stackName, body, "CREATE_COMPLETE");
+        stackId = created.stackId();
+        String id = CfnStackWaits.output(created, "InstanceId");
+        protectedInstanceId = id;
+
+        assertTrue(protectedAgainstTermination(id));
+        for (Runnable end : List.<Runnable>of(() -> ec2.terminateInstances(request -> request.instanceIds(id)),
+                () -> ec2.stopInstances(request -> request.instanceIds(id)))) {
+            Ec2Exception refused = assertThrows(Ec2Exception.class, end::run);
+            assertEquals("OperationNotPermitted", refused.awsErrorDetails().errorCode());
+        }
+        assertEquals("running", describe(id).state().nameAsString());
+
+        ec2.modifyInstanceAttribute(request -> request.instanceId(id).disableApiStop(value -> value.value(false)));
     }
 
     private boolean protectedAgainstTermination(String instanceId) {

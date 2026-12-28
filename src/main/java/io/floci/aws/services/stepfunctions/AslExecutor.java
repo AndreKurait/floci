@@ -37,10 +37,7 @@ import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
-import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.EcsTask;
-import io.floci.aws.services.ecs.model.LaunchType;
-import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.eventbridge.EventBridgeHandler;
@@ -1716,7 +1713,7 @@ public class AslExecutor {
             NestedTaskCredentials.validateShape(credentials);
         }
         lambdaTaskAuthorizer.authorize(sm, credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn")),
-                required.get().deniedError(), required.get().permissions(), required.get().checksExecutionRole());
+                required.get());
     }
 
     /** The DynamoDB table of a name in the state machine's Region, as its task's call finds it; null for none. */
@@ -1950,7 +1947,7 @@ public class AslExecutor {
             // Credentials name once the execution role has assumed it. The role's policies or the
             // function's have to allow the call, and both when the function is in another account.
             if (iamEnforcementEnabled()) {
-                lambdaTaskAuthorizer.requireOwnAccountExecutionRole(sm);
+                lambdaTaskAuthorizer.requireExecutionRole(sm);
                 String invokingRoleArn = sm.getRoleArn();
                 if (credentialsRoleArn != null) {
                     Optional<String> assumeRefusal = lambdaTaskAuthorizer.assumeRefusal(sm.getRoleArn(),
@@ -2065,7 +2062,7 @@ public class AslExecutor {
             }
         }
 
-        String taskRoleArn = credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
+        String taskRoleArn = callingRole(sm, credentialsRoleArn);
 
         // DynamoDB optimized integrations (4 actions)
         if (integration.isOptimizedService("dynamodb")) {
@@ -2088,22 +2085,19 @@ public class AslExecutor {
         // AWS SDK service integrations: Redshift Data API (provisioned clusters and Serverless workgroups)
         if (integration.isSdkService("redshiftdata") && integration.suffix().isEmpty()) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkRedshiftData(integration, input, region,
-                    Caller.role(credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn));
+            return invokeAwsSdkRedshiftData(integration, input, region, Caller.role(taskRoleArn));
         }
 
         // AWS SDK service integration: RDS Data API ExecuteStatement
         if (integration.isSdkService("rdsdata")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkRdsData(integration, input, region,
-                    Caller.role(credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn));
+            return invokeAwsSdkRdsData(integration, input, region, Caller.role(taskRoleArn));
         }
 
         // SQS optimized integration
         if (integration.is("sqs", "sendMessage")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeOptimizedSqsSendMessage(input, region,
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeOptimizedSqsSendMessage(input, region, taskRoleArn);
         }
 
         // HTTP optimized integration
@@ -2115,22 +2109,19 @@ public class AslExecutor {
         // AWS SDK service integration: SQS SendMessage
         if (integration.isSdk("sqs", "sendMessage")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkSqsSendMessage(input, region,
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeAwsSdkSqsSendMessage(input, region, taskRoleArn);
         }
 
         // SNS optimized integration
         if (integration.is("sns", "publish")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeSnsPublish(input, region, "SNS.",
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeSnsPublish(input, region, "SNS.", taskRoleArn);
         }
 
         // AWS SDK service integration: SNS Publish
         if (integration.isSdk("sns", "publish")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeSnsPublish(input, region, "Sns.",
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeSnsPublish(input, region, "Sns.", taskRoleArn);
         }
 
         // AWS SDK service integration: CloudFormation (query protocol → JSON)
@@ -2147,7 +2138,7 @@ public class AslExecutor {
 
         // S3 PutObject — optimized and aws-sdk integrations
         if (integration.is("s3", "putObject") || integration.isSdk("s3", "putObject")) {
-            return invokeS3PutObject(input, credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeS3PutObject(input, taskRoleArn);
         }
 
         if (SdkManagementTaskInvoker.supports(integration)) {
@@ -2197,8 +2188,7 @@ public class AslExecutor {
         // AWS SDK service integrations: Step Functions
         if (integration.isSdkService("sfn")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkSfn(integration, input, region,
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+            return invokeAwsSdkSfn(integration, input, region, taskRoleArn);
         }
 
         // AWS SDK service integrations: EventBridge Scheduler
@@ -2299,7 +2289,7 @@ public class AslExecutor {
             ObjectNode region = objectMapper.createObjectNode();
             region.put("RegionName", name.id());
             region.put("Endpoint", partition.regionalHostname("ec2", name.id()));
-            region.put("OptInStatus", "opt-in-not-required");
+            region.put("OptInStatus", ec2Service.regionOptInStatus(name));
             regions.add(region);
         }
         result.set("Regions", regions);
@@ -2445,6 +2435,14 @@ public class AslExecutor {
             return "{}";
         }
         return node.isString() ? JsonNodes.asText(node) : objectMapper.writeValueAsString(node);
+    }
+
+    /**
+     * The role a task calls an API as: its {@code Credentials} role, {@code credentialsRoleArn}, else the role of the
+     * state machine's execution.
+     */
+    private static String callingRole(StateMachine sm, String credentialsRoleArn) {
+        return credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
     }
 
     /**
@@ -2919,43 +2917,19 @@ public class AslExecutor {
     private JsonNode invokeEcsRunTask(String mode, JsonNode input, String region, String executionArn,
                                       long executionDeadlineNanos, long taskDeadlineNanos,
                                       Consumer<JsonNode> jobSubmitted, CancelGuard cancels) throws Exception {
-        // The parameters in the lowerCamelCase of the data-plane API, as the ECS handler's parsers read them. It is the
-        // request TaskPermissions checks, so the task runs what its role was checked on.
+        // The parameters in the lowerCamelCase of the data-plane API, as the ECS handler reads a RunTask request. It is
+        // the request TaskPermissions checks, so the task runs what its role was checked on.
         JsonNode parameters = recaseKeys(objectMapper, input, false);
         String taskDefinition = JsonNodes.asText(parameters.path("taskDefinition"), null);
         if (taskDefinition == null || taskDefinition.isBlank()) {
             throw new FailStateException("States.TaskFailed",
                     "TaskDefinition is required for the ecs:runTask integration");
         }
-        String cluster = parameters.hasNonNull("cluster") ? JsonNodes.asText(parameters.path("cluster")) : null;
-        int count = JsonNodes.asInt(parameters.path("count"), 1);
+        String cluster = JsonNodes.asText(parameters.path("cluster"), null);
 
-        LaunchType launchType = null;
-        String launchTypeRaw = JsonNodes.asText(parameters.path("launchType"), null);
-        if (launchTypeRaw != null && !launchTypeRaw.isBlank()) {
-            try {
-                launchType = LaunchType.valueOf(launchTypeRaw);
-            } catch (IllegalArgumentException e) {
-                throw new FailStateException("States.TaskFailed", "Unsupported LaunchType: " + launchTypeRaw);
-            }
-        }
-        String group = JsonNodes.asText(parameters.path("group"), null);
-        String startedBy = JsonNodes.asText(parameters.path("startedBy"), null);
-
-        List<ContainerOverride> overrides = ecsJsonHandler.parseContainerOverrides(
-                parameters.path("overrides").path("containerOverrides"));
-
-        // NetworkConfiguration (awsvpc) is threaded through so it is not dropped at the boundary;
-        // awsvpc ENI attachments themselves are not emulated in the local mock profile.
-        NetworkConfiguration networkConfiguration = ecsJsonHandler.parseNetworkConfiguration(
-                parameters.path("networkConfiguration"));
-
-        RunTaskRequest request = EcsService.runTaskRequest(cluster, taskDefinition, count, launchType, group,
-                startedBy, overrides, networkConfiguration);
         List<EcsTask> launched;
         try {
-            // The tags are authorized as a direct RunTask's are (TaskPermissions), so they tag the tasks as its do.
-            ecsJsonHandler.readRunTaskTagging(parameters, request);
+            RunTaskRequest request = ecsJsonHandler.parseRunTaskRequest(parameters);
             launched = ecsService.runTask(request, region);
         } catch (AwsException e) {
             throw new FailStateException("ECS." + e.getErrorCode(), e.getMessage());

@@ -222,6 +222,8 @@ def test_the_name_rule_reads_tagging_and_untagging_actions_in_any_case():
     ("Grants permission to add tags to a resource", ("tag",)),
     ("Grants permission to Tag a Bedrock resource", ("tag",)),
     ("Grants permission to add or update the specified tags for the specified log group", ("tag",)),
+    ("Grants permission to call TagResource API to tag a resource", ("tag",)),
+    ("Grants permission to call UntagResource API to untag a resource", ("untag",)),
     ("Grants permission to add or overwrites one or more tags for the specified resource", ("tag",)),
     ("Grants permission to put or replace tags on an existing Amazon S3 Storage Lens configuration", ("tag",)),
     ("Controls permission to create or update tags that are attached to an AWS KMS key", ("tag",)),

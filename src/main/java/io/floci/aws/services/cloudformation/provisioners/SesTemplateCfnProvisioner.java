@@ -86,12 +86,14 @@ public class SesTemplateCfnProvisioner implements CfnResourceProvisioner {
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("arn", arn).put("region", region)
                 .put("subject", held.getSubject()).put("text", held.getTextPart()).put("html", held.getHtmlPart());
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags), tagMap(held.getTags()));
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), tagMap(held.getTags()));
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
             templates.updateTemplate(template, region);
-            retag(arn, region, owned, tags);
+            if (!ctx.leavesTags(r)) {
+                retag(arn, region, owned, tags);
+            }
         });
     }
 

@@ -1,3 +1,10 @@
+AWS::Amplify::App	engine
+AWS::Amplify::Branch	engine
+AWS::Amplify::Domain	engine
+AWS::Amplify::Webhook	engine
+AWS::AmplifyUIBuilder::Component	engine
+AWS::AmplifyUIBuilder::Form	engine
+AWS::AmplifyUIBuilder::Theme	engine
 AWS::ACMPCA::Certificate	engine
 AWS::ACMPCA::CertificateAuthority	provisioner
 AWS::ACMPCA::CertificateAuthorityActivation	engine
@@ -92,11 +99,11 @@ AWS::BedrockAgentCore::Gateway	engine
 AWS::BedrockAgentCore::GatewayRule	engine
 AWS::BedrockAgentCore::GatewayTarget	engine
 AWS::BedrockAgentCore::Harness	engine
-AWS::BedrockAgentCore::Memory	provisioner
+AWS::BedrockAgentCore::Memory	engine
 AWS::BedrockAgentCore::OAuth2CredentialProvider	engine
 AWS::BedrockAgentCore::ResourcePolicy	engine
-AWS::BedrockAgentCore::Runtime	provisioner
-AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
+AWS::BedrockAgentCore::Runtime	engine
+AWS::BedrockAgentCore::RuntimeEndpoint	engine
 AWS::Budgets::Budget	engine
 AWS::Budgets::BudgetsAction	engine
 AWS::CDK::Metadata	unchecked:not read yet
@@ -232,8 +239,8 @@ AWS::EC2::PrefixList	engine
 AWS::EC2::Route	engine
 AWS::EC2::RouteTable	engine
 AWS::EC2::SecurityGroup	unchecked:not read yet
-AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one; a replacement with a rule equal to the default egress is recorded instead.
-AWS::EC2::SecurityGroupIngress	inline:Provision revokes the previous rule after authorizing the new one.
+AWS::EC2::SecurityGroupEgress	own:The rule that EC2 has decides. Another resource of the stack may have the previous rule or the new one.
+AWS::EC2::SecurityGroupIngress	own:The rule that EC2 has decides. Another resource of the stack may have the previous rule or the new one.
 AWS::EC2::SecurityGroupVpcAssociation	engine
 AWS::EC2::Snapshot	engine
 AWS::EC2::SnapshotBlockPublicAccess	engine
@@ -253,9 +260,10 @@ AWS::EC2::TransitGatewayVpcAttachment	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCCidrBlock	provisioner
 AWS::EC2::VPCDHCPOptionsAssociation	provisioner
+AWS::EC2::VPCEncryptionControl	engine
 AWS::EC2::VPCEndpoint	provisioner
 AWS::EC2::VPCEndpointService	own:Every property updates in place, so no resource is displaced.
-AWS::EC2::VPCEndpointServicePermissions	inline:Provision revokes the previous service's permissions when ServiceId changes.
+AWS::EC2::VPCEndpointServicePermissions	engine
 AWS::EC2::VPCGatewayAttachment	provisioner
 AWS::EC2::VPCPeeringConnection	engine
 AWS::EC2::VPNConnection	engine
@@ -435,7 +443,7 @@ AWS::Logs::Destination	engine
 AWS::Logs::LogAnomalyDetector	engine
 AWS::Logs::LogGroup	engine
 AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
-AWS::Logs::MetricFilter	unchecked:not read yet
+AWS::Logs::MetricFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
 AWS::Logs::QueryDefinition	engine
 AWS::Logs::ResourcePolicy	engine
 AWS::Logs::SubscriptionFilter	inline:Provision deletes the old filter before creating its replacement, even with Retain.
@@ -626,10 +634,10 @@ AWS::StepFunctions::StateMachineVersion	provisioner
 AWS::Transfer::Server	own:Another Domain makes another server. One held by its ID gets its ARN in place.
 AWS::Transfer::User	provisioner
 AWS::VerifiedPermissions::IdentitySource	engine
-AWS::VerifiedPermissions::Policy	provisioner
+AWS::VerifiedPermissions::Policy	engine
 AWS::VerifiedPermissions::PolicyStore	unchecked:not read yet
 AWS::VerifiedPermissions::PolicyStoreAlias	engine
-AWS::VerifiedPermissions::PolicyTemplate	provisioner
+AWS::VerifiedPermissions::PolicyTemplate	engine
 AWS::WAFv2::IPSet	own:An in-place update returns before recording and preserves any pending rollback delete retry.
 AWS::WAFv2::LoggingConfiguration	provisioner
 AWS::WAFv2::RegexPatternSet	engine

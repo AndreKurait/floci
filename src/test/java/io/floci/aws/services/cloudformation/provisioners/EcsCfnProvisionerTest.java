@@ -734,7 +734,7 @@ class EcsCfnProvisionerTest {
         assertEquals(SERVICE_ARN, r.getPhysicalId());
         assertEquals("front", r.getAttributes().get("Name"));
         assertEquals(SERVICE_ARN, r.getAttributes().get("ServiceArn"));
-        assertEquals(Set.of("Name", "ServiceArn"), r.getAttributes().keySet());
+        assertEquals(Set.of("Name", "ServiceArn", EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR), r.getAttributes().keySet());
         ArgumentCaptor<CreateServiceRequest> request = ArgumentCaptor.forClass(CreateServiceRequest.class);
         verify(ecs).createService(request.capture(), eq(REGION));
         assertEquals("web", request.getValue().getCluster());
@@ -917,7 +917,7 @@ class EcsCfnProvisionerTest {
         InOrder order = inOrder(ecs);
         order.verify(ecs).createService(creating("web", "front"), eq(REGION));
         order.verify(ecs).awaitServiceStable(created);
-        assertEquals(Set.of("Name", "ServiceArn"), r.getAttributes().keySet(),
+        assertEquals(Set.of("Name", "ServiceArn", EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR), r.getAttributes().keySet(),
                 "a stable service is no longer marked for the create rollback");
     }
 
@@ -1045,6 +1045,186 @@ class EcsCfnProvisionerTest {
         order.verify(ecs).updateService(updating("web", "front", TASK_DEF_ARN, 1), eq(REGION));
         order.verify(ecs).awaitServiceStable(restored);
         assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void anInPlaceUpdateThatDoesNotStabilizePutsBackTheTaskSettingsItDeclared() {
+        EcsServiceModel prior = service("front");
+        prior.setTaskDefinition(TASK_DEF_ARN);
+        prior.setEnableECSManagedTags(true);
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        EcsServiceModel updated = service("front");
+        EcsServiceModel restored = service("front");
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated, restored);
+        doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
+        StackResource r = resource("AWS::ECS::Service", "Service");
+        r.getAttributes().put("Name", "front");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, mapper.createObjectNode()
+                .put("Cluster", "web").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN)
+                .put("EnableExecuteCommand", true).put("PropagateTags", "SERVICE")
+                .put("HealthCheckGracePeriodSeconds", 30), ctx(SERVICE_ARN)));
+
+        ArgumentCaptor<UpdateServiceRequest> requests = ArgumentCaptor.forClass(UpdateServiceRequest.class);
+        verify(ecs, times(2)).updateService(requests.capture(), eq(REGION));
+        UpdateServiceRequest update = requests.getAllValues().getFirst();
+        assertEquals(true, update.getEnableExecuteCommand());
+        assertNull(update.getEnableECSManagedTags());
+        assertEquals("SERVICE", update.getPropagateTags());
+        assertEquals(30, update.getHealthCheckGracePeriodSeconds());
+        UpdateServiceRequest restore = requests.getAllValues().getLast();
+        assertEquals(false, restore.getEnableExecuteCommand());
+        assertNull(restore.getEnableECSManagedTags());
+        assertEquals("NONE", restore.getPropagateTags());
+        assertEquals(0, restore.getHealthCheckGracePeriodSeconds());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NONE", "service", ""})
+    void anUnsupportedPropagateTagsIsRefusedBeforeTheServiceIsCreated(String value) {
+        ObjectNode props = mapper.createObjectNode()
+                .put("Cluster", "web").put("TaskDefinition", TASK_DEF_ARN).put("PropagateTags", value);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx()));
+
+        assertEquals("InvalidRequest", refused.getErrorCode());
+        assertEquals("Model validation failed (#/PropagateTags: " + value + " is not a valid enum value)",
+                refused.getMessage());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void aServiceIsCreatedWithTheTemplatesTags() {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), withTeamTag("core"), ctx());
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals(Map.of("team", "core"), create.getValue().getTags());
+    }
+
+    @Test
+    void aServiceTagTheEcsApiRefusesIsRefusedBeforeTheServiceIsCreated() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Service", "Service"), withTeamTag("v".repeat(257)), ctx()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void aServiceTagWithAReservedKeyIsRefusedBeforeTheServiceIsCreated() {
+        ObjectNode props = withTeamTag("core");
+        props.withArray("Tags").addObject().put("Key", "aws:ecs:serviceName").put("Value", "other");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void anUpdateDrivesTheStacksOwnServiceTagsBeforeItStartsTasks() {
+        EcsServiceModel prior = service("front");
+        prior.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(prior);
+        StackResource r = taggedService();
+
+        provisioner.provision(r, withTeamTag("platform"), ctx(SERVICE_ARN));
+
+        InOrder order = inOrder(ecs);
+        order.verify(ecs).untagResource(SERVICE_ARN, List.of("env"));
+        order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "platform"));
+        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        assertEquals("[\"team\"]", r.getAttributes().get(EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void aRefusedUpdatePutsTheServiceTagsBack() {
+        EcsServiceModel prior = service("front");
+        prior.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        AwsException refused = new AwsException("InvalidParameterException", "refused", 400);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenThrow(refused);
+
+        assertSame(refused, assertThrows(AwsException.class,
+                () -> provisioner.provision(taggedService(), withTeamTag("platform"), ctx(SERVICE_ARN))));
+
+        InOrder order = inOrder(ecs);
+        order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "platform"));
+        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "core", "env", "dev"));
+    }
+
+    @Test
+    void anUpdateThatDoesNotStabilizePutsTheServiceTagsBackBeforeItRestartsTasks() {
+        EcsServiceModel prior = service("front");
+        prior.setTags(Map.of("owner", "ops"));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        EcsServiceModel updated = service("front");
+        EcsServiceModel restored = service("front");
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated, restored);
+        doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(taggedService(), withTeamTag("platform"), ctx(SERVICE_ARN)));
+
+        InOrder order = inOrder(ecs);
+        order.verify(ecs).awaitServiceStable(updated);
+        order.verify(ecs).untagResource(SERVICE_ARN, List.of("team", "env"));
+        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        order.verify(ecs).awaitServiceStable(restored);
+    }
+
+    /** The owner is a tag from outside the stack. A stack of an earlier build noted every tag, the owner too. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRollbackPutsTheServiceTagsTheUpdateChangedBackBeforeItRestartsTasks(boolean notedAll) {
+        Map<String, String> before = Map.of("team", "core", "env", "dev", "owner", "ops");
+        EcsServiceModel prior = service("front");
+        prior.setTags(before);
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(prior);
+        StackResource r = taggedService();
+        provisioner.provision(r, withTeamTag("platform"), ctx(SERVICE_ARN));
+        if (notedAll) {
+            ObjectNode snapshot = (ObjectNode) mapper.readTree(
+                    r.getAttributes().get(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR));
+            ((ObjectNode) snapshot.get("service")).set("tags", mapper.valueToTree(before));
+            ((ObjectNode) snapshot.get("service")).remove("changedTags");
+            snapshot.remove("tagKeys");
+            r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        }
+        when(ecs.listTagsForResource(SERVICE_ARN)).thenReturn(Map.of("team", "platform", "owner", "ops"));
+        Mockito.clearInvocations(ecs);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(ecs);
+        order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "core", "env", "dev"));
+        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        verify(ecs, never()).untagResource(any(), any());
+        assertEquals(notedAll ? "[\"team\"]" : "[\"team\",\"env\"]",
+                r.getAttributes().get(EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR));
+    }
+
+    /** A service whose last deployment wrote the tags {@code team} and {@code env}. */
+    private StackResource taggedService() {
+        StackResource r = resource("AWS::ECS::Service", "Service");
+        r.getAttributes().put("Name", "front");
+        r.getAttributes().put(EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR, "[\"team\",\"env\"]");
+        return r;
+    }
+
+    private ObjectNode withTeamTag(String value) {
+        ObjectNode props = serviceProps();
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", value);
+        return props;
     }
 
     @Test
@@ -2537,6 +2717,7 @@ class EcsCfnProvisionerTest {
     void anInPlaceServiceUpdateSendsTheDeclaredMembersAndBringsTagsToTheDeclaredOnes() {
         EcsServiceModel live = service("front");
         live.setTags(new LinkedHashMap<>(Map.of("a", "1", "gone", "x", "aws:cloudformation:stack-name", "s")));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(live);
         when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(live);
         ObjectNode props = serviceWithMembers();
         props.remove("Role");
@@ -2544,8 +2725,7 @@ class EcsCfnProvisionerTest {
         props.remove("Tags");
         withTag(props, "a", "2");
         props.put("EnableECSManagedTags", false);
-        ObjectNode prior = serviceProps();
-        withTag(prior, "a", "1");
+        ObjectNode prior = withTag(withTag(serviceProps(), "a", "1"), "gone", "x");
 
         provisioner.provision(existingService(), props, ctx(SERVICE_ARN, prior));
 
@@ -2575,6 +2755,7 @@ class EcsCfnProvisionerTest {
     void aDroppedServiceTagsPropertyRemovesTheTagsTheStackWrote() {
         EcsServiceModel live = service("front");
         live.setTags(new LinkedHashMap<>(Map.of("env", "dev")));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(live);
         when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(live);
 
         provisioner.provision(existingService(), serviceProps(),

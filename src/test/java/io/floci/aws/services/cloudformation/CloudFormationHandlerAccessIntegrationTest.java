@@ -32,6 +32,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.Availability
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.GetFunctionUrlConfigResponse;
 import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.ssm.SsmClient;
 
 import java.net.URI;
 import java.util.List;
@@ -732,6 +733,47 @@ class CloudFormationHandlerAccessIntegrationTest {
         return """
                 {"Resources": {"Topic": {"Type": "AWS::SNS::Topic", "Properties": {
                   "TopicName": "%s", "Subscription": [%s]}}}}""".formatted(stack, subscriptions);
+    }
+
+    /** The template stays, and the parameter it reads names another target. */
+    @Test
+    void aTargetThatAParameterNamesIsChangedOnlyByWhoMayRegisterIt() {
+        String parameter = "/" + stack + "/target";
+        String template = """
+                {"Resources": {"Group": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup", "Properties": {
+                  "TargetType": "ip", "Protocol": "HTTP", "Port": 80, "VpcId": "%s",
+                  "Targets": [{"Id": "{{resolve:ssm:%s}}"}]}}}}"""
+                .formatted(Ec2Service.defaultVpcId("us-east-1", ACCOUNT), parameter);
+        try (SsmClient ssm = AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1)) {
+            ssm.putParameter(request -> request.name(parameter).type("String").value("172.31.0.10"));
+            cleanup.register(() -> {
+                try (SsmClient client = AwsTestClients.create(SsmClient.builder(), "test", Region.US_EAST_1)) {
+                    client.deleteParameter(request -> request.name(parameter));
+                }
+            });
+            CfnStackWaits.createStack(root, stack, template, "CREATE_COMPLETE");
+            ssm.putParameter(request -> request.name(parameter).type("String").value("172.31.0.11").overwrite(true));
+        }
+
+        grant("ssm:GetParameters", "elasticloadbalancing:ModifyTargetGroup");
+        CfnStackWaits.updateStack(deployer, stack, template, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "elasticloadbalancing:RegisterTargets");
+        grant("ssm:GetParameters", "elasticloadbalancing:RegisterTargets");
+        CfnStackWaits.updateStack(deployer, stack, template, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "elasticloadbalancing:DeregisterTargets");
+        assertEquals(List.of("172.31.0.10"), targets());
+
+        grant("ssm:GetParameters", "elasticloadbalancing:RegisterTargets", "elasticloadbalancing:DeregisterTargets");
+        CfnStackWaits.updateStack(deployer, stack, template, "UPDATE_COMPLETE");
+        assertEquals(List.of("172.31.0.11"), targets());
+    }
+
+    private List<String> targets() {
+        try (ElasticLoadBalancingV2Client client = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
+                "test", Region.US_EAST_1)) {
+            return client.describeTargetHealth(request -> request.targetGroupArn(physicalId("Group")))
+                    .targetHealthDescriptions().stream().map(health -> health.target().id()).toList();
+        }
     }
 
     /** A policy on the networks of a hosted zone holds for each that a stack joins one to. */

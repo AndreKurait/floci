@@ -1,7 +1,9 @@
 package io.floci.aws.services.account;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.MutableClock;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,6 +50,8 @@ class AccountRegionLifecycleIntegrationTest {
     private static final Set<String> STATUSES = Set.of(
             "DISABLED", "DISABLING", "ENABLED", "ENABLING", "ENABLED_BY_DEFAULT");
     private static final ExecutionAttribute<WireCall> WIRE = new ExecutionAttribute<>("account-region-wire");
+    @Inject
+    MutableClock clock;
     private final List<AccountClient> clients = new ArrayList<>();
     private final List<Reservation> reservations = new ArrayList<>();
     private final List<WireCall> calls = new ArrayList<>();
@@ -304,12 +308,7 @@ class AccountRegionLifecycleIntegrationTest {
             if (!Set.of("ENABLING", "DISABLING").contains(status)) {
                 return status;
             }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException failure) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for the owned target", failure);
-            }
+            clock.advance(Duration.ofMillis(50));
         }
         throw new AssertionError("Owned target did not reach a terminal state within the fixture budget");
     }

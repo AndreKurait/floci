@@ -1458,8 +1458,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         req.put("routeResponseSelectionExpression",
                 ctx.resolveOptionalWritten(props, "RouteResponseSelectionExpression"));
         req.put("requestModels", resolveStringMap(props, "RequestModels", ctx.engine()));
-        req.put("requestParameters",
-                parameterConstraints(objectOrNull(props, "RequestParameters", ctx.engine()), ctx));
+        Map<String, Object> requestParameters = routeParameters(props, ctx.engine());
+        req.put("requestParameters", requestParameters);
 
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(ROUTE_SNAPSHOT);
@@ -1470,10 +1470,13 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         } else {
             routeId = r.getPhysicalId();
             Set<String> dropped = ctx.changes(ROUTE, props).dropped();
+            Set<String> droppedParameters =
+                    new LinkedHashSet<>(routeParameters(ctx.priorProperties(), ctx.priorEngine()).keySet());
+            droppedParameters.removeAll(requestParameters.keySet());
             checkDefaultAuthorization(r, region, apiId, routeId, ctx.resolveOptional(props, "AuthorizationType"), ctx);
             rememberRoute(r, region, apiId, routeId);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackRouteUpdate(r),
-                    () -> updateRoute(region, apiId, routeId, req, dropped));
+                    () -> updateRoute(region, apiId, routeId, req, dropped, droppedParameters));
         }
         r.setPhysicalId(routeId);
         r.getAttributes().put("RouteId", routeId);
@@ -1501,8 +1504,15 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void updateRoute(String region, String apiId, String routeId, Map<String, Object> req,
-                             Set<String> dropped) {
+                             Set<String> dropped, Set<String> droppedParameters) {
         Route route = apiGatewayV2Service.updateRoute(region, apiId, routeId, req);
+        // UpdateRoute only adds to and changes the parameters, so each one the template dropped is deleted.
+        for (String key : droppedParameters) {
+            if (route.getRequestParameters() != null && route.getRequestParameters().containsKey(key)) {
+                apiGatewayV2Service.deleteRouteRequestParameter(region, apiId, routeId, key);
+                route = apiGatewayV2Service.getRoute(region, apiId, routeId);
+            }
+        }
         if (dropped.contains("AuthorizerId") || dropped.contains("Target")) {
             // UpdateRoute keeps a field it is not given, so a dropped one is cleared here and the
             // other keeps what the update left, a value set outside the stack included.
@@ -1516,21 +1526,24 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** The constraints of each request parameter, by its {@code route.request.*} name. */
-    private static Map<String, Object> parameterConstraints(JsonNode parameters, ProvisionContext ctx) {
-        if (parameters == null) {
-            return null;
+    /** A route's {@code RequestParameters} as CreateRoute takes them, empty when the template declares none. */
+    private static Map<String, Object> routeParameters(JsonNode props, CloudFormationTemplateEngine engine) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        JsonNode declared = objectOrNull(props, "RequestParameters", engine);
+        if (declared == null) {
+            return parameters;
         }
-        Map<String, Object> out = new LinkedHashMap<>();
-        for (String name : parameters.propertyNames()) {
-            JsonNode constraints = objectOrNull(parameters, name, ctx.engine());
-            if (constraints != null) {
-                Map<String, Object> parameter = new HashMap<>();
-                parameter.put("required", ctx.resolveOptionalBoolean(constraints, "Required"));
-                out.put(name, parameter);
+        for (Map.Entry<String, JsonNode> parameter : declared.properties()) {
+            Map<String, Object> constraints = new HashMap<>();
+            JsonNode required = parameter.getValue().path("Required");
+            if (!required.isMissingNode() && !required.isNull()) {
+                String text = JsonNodes.asText(required);
+                // CloudFormation takes a boolean written as a string, and API Gateway refuses anything else.
+                constraints.put("required", "true".equals(text) || "false".equals(text) ? Boolean.valueOf(text) : text);
             }
+            parameters.put(parameter.getKey(), constraints);
         }
-        return out;
+        return parameters;
     }
 
     private void rememberRoute(StackResource resource, String region, String apiId, String routeId) {
@@ -1956,7 +1969,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             if (!tags.isEmpty()) {
                 req.put("tags", tags);
             }
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             vpcLinkId = apiGatewayV2Service.createVpcLink(region, req).getVpcLinkId();
         }
         r.setPhysicalId(vpcLinkId);

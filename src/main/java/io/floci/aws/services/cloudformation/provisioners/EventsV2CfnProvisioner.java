@@ -199,7 +199,7 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
                 subscriber = prior.get();
             }
         } else {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior.isPresent());
             request.remove("ResumePosition");
             if (prior.isPresent() && prior.get().getName().equals(JsonNodes.asText(request.path("Name")))) {
                 ctx.requireDelete(r);

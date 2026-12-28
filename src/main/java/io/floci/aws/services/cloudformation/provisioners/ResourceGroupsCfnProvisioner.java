@@ -228,21 +228,21 @@ public class ResourceGroupsCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     Map<String, String> heldTags(String arn, String region) {
-        return groups.tagged(region, accountOf(arn), arn).tags();
+        return groups.groupTags(region, accountOf(arn), MAPPER.createObjectNode().put("Arn", arn));
     }
 
     @Override
     void tag(String arn, Map<String, String> tags, String region) {
-        ObjectNode request = MAPPER.createObjectNode();
+        ObjectNode request = MAPPER.createObjectNode().put("Arn", arn);
         tags.forEach(request.putObject("Tags")::put);
-        groups.tag(region, accountOf(arn), arn, request);
+        groups.tag(region, accountOf(arn), request);
     }
 
     @Override
     void untag(String arn, List<String> keys, String region) {
-        ObjectNode request = MAPPER.createObjectNode();
+        ObjectNode request = MAPPER.createObjectNode().put("Arn", arn);
         keys.forEach(request.putArray("Keys")::add);
-        groups.untag(region, accountOf(arn), arn, request);
+        groups.untag(region, accountOf(arn), request);
     }
 
     private static String accountOf(String arn) {

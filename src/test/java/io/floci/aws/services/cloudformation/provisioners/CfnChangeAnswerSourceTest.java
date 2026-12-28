@@ -59,7 +59,8 @@ class CfnChangeAnswerSourceTest {
             }
         }
         assertEquals(List.of(), offenders,
-                "ask ctx.changes(...) whether a property changed, or resolve both sides: the prior with ctx.priorEngine()");
+                "ask ctx.changes(...) whether a property changed, or resolve both sides: the prior with ctx.priorEngine(), "
+                        + "or ctx.replacementEngine() where another value replaces the resource or is refused");
     }
 
     @Test
@@ -81,6 +82,8 @@ class CfnChangeAnswerSourceTest {
         String asks = "if (ctx.changes(TYPE, props).kindOf(\"Key\") == Kind.UNCHANGED) { return; }";
         String resolved = "if (!Set.copyOf(declared).equals(Set.copyOf(resolveList(ctx.priorProperties(), \"K\", "
                 + "ctx.priorEngine())))) { fail(); }";
+        String replaces = "boolean moves = !zone.equals(resolve(ctx.priorProperties(), \"K\", "
+                + "ctx.replacementEngine()));";
         String commented = "// PropertyChanges.between(TYPE, true, prior, props) is the engine's\n"
                 + "/* Objects.equals(a, ctx.priorProperties()) */";
         String reads = "JsonNode prior = ctx.priorProperties(); return prior != null;";
@@ -89,6 +92,7 @@ class CfnChangeAnswerSourceTest {
         assertEquals(0, ownAnswers(asks).size());
         assertEquals(0, rawPriorComparisons(asks).size());
         assertEquals(0, rawPriorComparisons(resolved).size());
+        assertEquals(0, rawPriorComparisons(replaces).size());
         assertEquals(0, ownAnswers(commented).size());
         assertEquals(0, rawPriorComparisons(commented).size());
         assertEquals(0, rawPriorComparisons(reads).size());
@@ -109,7 +113,7 @@ class CfnChangeAnswerSourceTest {
 
     /**
      * The {@code equals} calls that have the previous template's raw properties on either side, and do not
-     * resolve that side with its own deployment's engine.
+     * resolve that side with its own deployment's engine, or the one for what only another resource can have.
      */
     static List<String> rawPriorComparisons(String source) {
         String code = withoutComments(source);
@@ -121,7 +125,7 @@ class CfnChangeAnswerSourceTest {
             String arguments = code.substring(open, close + 1);
             String receiver = code.substring(Math.max(0, call.start() - RECEIVER_REACH), call.start());
             boolean readsRawPrior = arguments.contains("priorProperties()") || PRIOR_RECEIVER.matcher(receiver).find();
-            if (readsRawPrior && !arguments.contains("priorEngine()")) {
+            if (readsRawPrior && !arguments.contains("priorEngine()") && !arguments.contains("replacementEngine()")) {
                 found.add(code.substring(Math.max(0, call.start() - RECEIVER_REACH / 2), close + 1)
                         .strip().replaceAll("\\s+", " "));
             }

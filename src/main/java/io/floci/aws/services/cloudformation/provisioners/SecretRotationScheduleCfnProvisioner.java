@@ -74,9 +74,9 @@ public class SecretRotationScheduleCfnProvisioner implements CfnResourceProvisio
             if (update) {
                 ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
                 if (ctx.priorProperties() != null) {
-                    snapshot.set("immediately", ctx.priorEngine().resolveNodeOmittingNoValue(
+                    snapshot.set("immediately", ctx.deployedEngine().resolveNodeOmittingNoValue(
                             ctx.priorProperties().get("RotateImmediatelyOnUpdate")));
-                    snapshot.set("role", ctx.priorEngine().resolveNodeOmittingNoValue(
+                    snapshot.set("role", ctx.deployedEngine().resolveNodeOmittingNoValue(
                             ctx.priorProperties().get(EXTERNAL_ROLE)));
                 }
                 snapshot.set("settings", MAPPER.valueToTree(earlier));

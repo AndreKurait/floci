@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -116,6 +117,7 @@ class DynamoDbPolicyBackendBoundaryTest {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
             when(config.services().dynamodb().backend()).thenReturn(configured);
             when(config.storage().services().dynamodb().itemLayout()).thenReturn("single-file");
+            when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
             DynamoDbBackendSelector selector = new DynamoDbBackendSelector(
                     config, mock(NativeDynamoDbBackend.class), external);
             boolean local = configured.contains("LoCaL");

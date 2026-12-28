@@ -176,7 +176,22 @@ public class S3Controller {
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
 
     private static final Logger LOG = Logger.getLogger(S3Controller.class);
+    /** The end of S3's XML timestamps, after the seconds: {@link #ISO_FORMAT}'s and {@link #isoSeconds}'s. */
+    private static final String ISO_MILLIS_SUFFIX = ".000Z";
+    /**
+     * S3's timestamps in its XML responses, to the second with {@code .000} milliseconds, as the API Reference's
+     * examples of ListObjects, ListObjectVersions, ListParts, ListMultipartUploads, CopyObject and UploadPartCopy
+     * show them ({@code 2009-10-12T17:50:30.000Z}), and botocore's recorded ListBuckets, ListObjects and
+     * ListObjectVersions responses carry them.
+     */
     static final DateTimeFormatter ISO_FORMAT = DateTimeFormatter
+            .ofPattern("yyyy-MM-dd'T'HH:mm:ss'" + ISO_MILLIS_SUFFIX + "'")
+            .withZone(ZoneId.of("UTC"));
+    /**
+     * The timestamps of XML responses no AWS example or recorded response shows, an object's RetainUntilDate and an
+     * annotation's LastModified, kept to the second without milliseconds.
+     */
+    static final DateTimeFormatter ISO_SECONDS_FORMAT = DateTimeFormatter
             .ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
             .withZone(ZoneId.of("UTC"));
     static final DateTimeFormatter RFC_822 = DateTimeFormatter
@@ -2242,11 +2257,11 @@ public class S3Controller {
      * Checks a PutObject, CopyObject or CreateMultipartUpload, as {@code operation}, against the bucket
      * policy as the enforcement filter checks it against identity policies: s3:PutObject, and the action
      * each setting it applies to the new object needs besides it (see
-     * {@link S3ObjectActions#settingActions}), offered the condition keys the request sets, its
-     * tags and Object Lock settings, and those it carries, as the request condition key table reads them for
-     * {@code operation} ({@link IamConditionContextResolver#withFoundResourceArns}): the ARN of the KMS key its
-     * encryption header names by its ID or an alias, found in the bucket's Region, where S3 reads it
-     * ({@link S3Service#creationKmsKey}); and the tagging action its tags need, offered the keys
+     * {@link S3ObjectActions#settingActions}), offered the condition keys the request carries, as the request
+     * condition key table reads them for {@code operation}, its Object Lock settings and tags, and the ARN of the KMS
+     * key its encryption header names ({@link S3ObjectActions#objectCreationConditions}) by its ID or an alias, found in the bucket's Region, where S3 reads it
+     * ({@link IamConditionContextResolver#withFoundResourceArns}, {@link S3Service#creationKmsKey}); and the tagging
+     * action its tags need, offered the keys
      * the tag-on-create table gives that action ({@link RequestTagChecks}). An anonymous creation that a
      * public bucket ACL admits may apply its settings (see {@link S3Service#authorizeObjectCreationSetting}).
      */
@@ -2259,7 +2274,7 @@ public class S3Controller {
                 ResteasyRequests.queryParameters(uriInfo), null);
         List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString);
         Map<String, List<String>> carried = conditionContextResolver.withFoundResourceArns(operation,
-                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString, clock.instant()), null,
+                S3ObjectActions.objectCreationConditions(operation, httpHeaders::getHeaderString, clock.instant()), null,
                 s3Service.findBucketRegion(bucket).orElse(null));
         for (Map<String, List<String>> conditions : withRequestTags(carried,
                 tags.map(RequestTagChecks::own).orElse(List.of()))) {
@@ -3527,7 +3542,7 @@ public class S3Controller {
                    .elem("AnnotationName", annotation.getAnnotationName())
                    .elem("ChecksumAlgorithm", annotation.getChecksumAlgorithm())
                    .elem("ETag", annotation.getETag())
-                   .elem("LastModified", ISO_FORMAT.format(annotation.getLastModified()))
+                   .elem("LastModified", ISO_SECONDS_FORMAT.format(annotation.getLastModified()))
                    .elem("Size", annotation.getSize())
                    .end("AnnotationEntry");
             }
@@ -3675,7 +3690,7 @@ public class S3Controller {
                 .start("Retention", AwsNamespaces.S3)
                 .elem("Mode", obj.getObjectLockMode());
         if (obj.getRetainUntilDate() != null) {
-            xml.elem("RetainUntilDate", ISO_FORMAT.format(obj.getRetainUntilDate()));
+            xml.elem("RetainUntilDate", ISO_SECONDS_FORMAT.format(obj.getRetainUntilDate()));
         }
         xml.end("Retention");
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
@@ -3823,12 +3838,7 @@ public class S3Controller {
     }
 
     private static void appendServerSideEncryptionHeaders(Response.ResponseBuilder response, MultipartUpload upload) {
-        if (upload.effectiveServerSideEncryption() != null) {
-            response.header("x-amz-server-side-encryption", upload.effectiveServerSideEncryption());
-        }
-        if (upload.effectiveSseKmsKeyId() != null) {
-            response.header("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
-        }
+        S3Service.uploadEncryptionHeaders(upload).forEach(response::header);
         appendBucketKeyHeader(response, upload.isBucketKeyEnabled());
     }
 
@@ -4326,7 +4336,7 @@ public class S3Controller {
         if (year < 1000 || year > 9999) {
             return ISO_FORMAT.format(instant);
         }
-        StringBuilder sb = new StringBuilder(20);
+        StringBuilder sb = new StringBuilder(24);
         appendTwoDigits(sb, year / 100);
         appendTwoDigits(sb, year % 100);
         sb.append('-');
@@ -4339,7 +4349,7 @@ public class S3Controller {
         appendTwoDigits(sb, time.getMinute());
         sb.append(':');
         appendTwoDigits(sb, time.getSecond());
-        return sb.append('Z').toString();
+        return sb.append(ISO_MILLIS_SUFFIX).toString();
     }
 
     private static void appendTwoDigits(StringBuilder sb, int value) {
@@ -4530,11 +4540,12 @@ public class S3Controller {
         // surface which input was rejected, and EntityTooSmall and EntityTooLarge the proposed and
         // allowed sizes. Multipart size errors also identify the rejected part, MethodNotAllowed
         // the method and the kind of resource that refused it, NoSuchKey and NoSuchVersion
-        // the key and version that are missing, and InvalidObjectState the storage class.
+        // the key and version that are missing, and InvalidObjectState the storage class. A policy
+        // refused for a statement carries the Detail locating it.
         // They travel through AwsException.extendedData.
         if (e.getExtendedData() != null) {
-            for (String field : List.of("StorageClass", "Key", "VersionId", "Method", "ResourceType", "ProposedSize",
-                    "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag")) {
+            for (String field : List.of("Detail", "StorageClass", "Key", "VersionId", "Method", "ResourceType",
+                    "ProposedSize", "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag")) {
                 Object value = e.getExtendedData().get(field);
                 if (value != null) {
                     xmlBuilder.elem(field, value.toString());
@@ -4795,9 +4806,18 @@ public class S3Controller {
         for (Map.Entry<String, String> e : fields.entrySet()) {
             lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
         }
+        // A form field standing for a header of the operation the form's fields are (postObjectFields: PutObject), as
+        // the POST Object page says they are, read as that header is, trimmed, both for the keys the request condition
+        // key table reads from the header and for what the upload applies, so the two never differ. A header no form
+        // field the page names stands for, If-None-Match or x-amz-acl, is not read from the form.
+        Function<String, String> headerField = name -> {
+            String value = IamAuthorizedActions.postObjectFormField(name)
+                    ? lcFields.get(name.toLowerCase(Locale.ROOT)) : null;
+            return value == null ? null : value.trim();
+        };
         String encryption = S3Service.normalizeServerSideEncryption(
             lcFields.get("x-amz-server-side-encryption"));
-        String kmsKeyId = lcFields.get("x-amz-server-side-encryption-aws-kms-key-id");
+        String kmsKeyId = headerField.apply("x-amz-server-side-encryption-aws-kms-key-id");
         if (S3Service.kmsKeyIdWithoutKmsEncryption(encryption, kmsKeyId)) {
             throw new AwsException("InvalidArgument",
                 "KMS key ID requires aws:kms or aws:kms:dsse server-side encryption.", 400);
@@ -4817,8 +4837,8 @@ public class S3Controller {
         rejectUnknownPostRegion(credential);
         rejectClosedPostAccount(credential);
         String formCredential = credential == null || credential.isEmpty() ? null : AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
-        // The form's KMS key is read as the header of the operation its fields are is (postObjectFields: PutObject),
-        // where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
+        // The form's fields give the keys the request condition key table reads from the headers they stand for
+        // (headerField). Its KMS key is found where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
         // request of that account, as KMS reads a caller's own keys, the AWS managed key under alias/aws/s3 included.
         // A form naming none is read in the request's.
         String formAccount = credential == null || credential.isEmpty() ? requestContext.getAccountId()
@@ -4826,7 +4846,8 @@ public class S3Controller {
         String bucketRegion = s3Service.findBucketRegion(bucket).orElse(null);
         Map<String, List<String>> requestConditions = new HashMap<>(requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
-                        S3ObjectActions.encryptionConditions(encryption, kmsKeyId), null, bucketRegion)));
+                        IamConditionContextResolver.headerConditions(IamAuthorizedActions.postObjectFields(), false,
+                                headerField), null, bucketRegion)));
         RequestSigning formSigning = null;
         if (credential != null && !credential.isEmpty()) {
             // A form naming a credential is decided as its principal below, so it is a presigned POST to a policy,
@@ -4957,12 +4978,13 @@ public class S3Controller {
                     .withBucketKeyEnabled(bucketKeyChoice(lcFields.get(BUCKET_KEY_HEADER)))
                     .withSseKmsEncryptionContext(S3Service.providedEncryptionContext(
                             lcFields.get(S3Service.ENCRYPTION_CONTEXT_HEADER)))
-                    .withSseCustomerAlgorithm(lcFields.get("x-amz-server-side-encryption-customer-algorithm"))
+                    .withSseCustomerAlgorithm(headerField.apply("x-amz-server-side-encryption-customer-algorithm"))
                     .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
                     .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
                     .withTagging(formTags)
+                    .withStorageClass(headerField.apply("x-amz-storage-class"))
                     .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
-                            lcFields.get("x-amz-website-redirect-location"))));
+                            headerField.apply("x-amz-website-redirect-location"))));
         } finally {
             requestContext.setAccessKeyId(previousAccessKey);
             requestContext.setSessionToken(previousSessionToken);

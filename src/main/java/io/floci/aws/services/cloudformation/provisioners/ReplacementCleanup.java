@@ -53,7 +53,7 @@ public final class ReplacementCleanup {
 
     private static final Logger LOG = Logger.getLogger(ReplacementCleanup.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final int MAX_ATTEMPTS = 3;
+    private static final int MAX_ATTEMPTS = UpdateCleanupResult.MAX_ATTEMPTS;
     /** On an entity owed a delete: what {@link CfnEntityIdentities} tells it by. */
     private static final String IDENTITY = "identity";
     /** The same for the replacement of the update being run, which nothing lists while it is the live entity. */
@@ -645,7 +645,7 @@ public final class ReplacementCleanup {
             }
         }
         if (!left.isEmpty()) {
-            release(r, left.keySet());
+            release(r, left::containsKey);
         }
         if (!unread.isEmpty()) {
             refuse(r, (type, physicalId, attributes) -> Optional.ofNullable(unread.get(physicalId)));
@@ -706,13 +706,20 @@ public final class ReplacementCleanup {
         return attributes;
     }
 
-    /** Takes {@code heldByOthers}, the physical IDs other resources of the stack hold by now, off the delete list. */
-    static void release(StackResource r, Set<String> heldByOthers) {
+    /** Takes what {@code heldByOthers} says another resource of the stack has by now off the delete list. */
+    static void release(StackResource r, Predicate<String> heldByOthers) {
         ObjectNode cleanup = read(r);
         if (cleanup == null) {
             return;
         }
-        heldByOthers.forEach(physicalId -> removeDisplaced(cleanup, physicalId));
+        List<String> released = new ArrayList<>();
+        for (JsonNode entry : cleanup.path("displaced")) {
+            String physicalId = JsonNodes.asText(entry.path("physicalId"), null);
+            if (physicalId != null && heldByOthers.test(physicalId)) {
+                released.add(physicalId);
+            }
+        }
+        released.forEach(physicalId -> removeDisplaced(cleanup, physicalId));
         write(r, cleanup);
     }
 

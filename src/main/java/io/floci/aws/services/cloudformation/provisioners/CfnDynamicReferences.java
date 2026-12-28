@@ -8,10 +8,14 @@ import io.floci.aws.services.secretsmanager.SecretsManagerResourceType;
 import io.floci.aws.services.ssm.SessionParameterReader.ParameterValue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +34,10 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 public class CfnDynamicReferences {
+
+    private static final Logger LOG = Logger.getLogger(CfnDynamicReferences.class);
+    private static final String SSM = "ssm";
+    private static final Set<String> PARAMETER_GONE = Set.of("ParameterNotFound", "ParameterVersionNotFound");
 
     private final CfnReadAccess reads;
     private final ObjectMapper objectMapper;
@@ -62,6 +70,57 @@ public class CfnDynamicReferences {
      * MasterUserPassword sourced from a generated secret). Unsupported services are left verbatim.
      */
     public String resolveDynamicReferences(String value, String region, boolean allowSsmSecure) {
+        return resolve(value, region, allowSsmSecure, Map.of(), false);
+    }
+
+    /**
+     * As {@link #resolveDynamicReferences} without {@code ssm-secure}, for a value of the template that is deployed: a
+     * reference to a parameter, or a version of one, that is gone resolves to what {@code kept} has for it, the value
+     * of the deployment ({@link #plainParameters}). A parameter the reader may not read is refused as ever.
+     */
+    public String resolveDeployed(String value, String region, Map<String, String> kept) {
+        return resolve(value, region, false, kept, false);
+    }
+
+    /**
+     * As {@link #resolveDynamicReferences}, for what a rollback puts back: each reference that {@code kept} has the
+     * value of the deployment for resolves to that, and the parameter, which may hold another by now, is not read. Any
+     * other reference is read as ever.
+     */
+    public String resolveAsDeployed(String value, String region, boolean allowSsmSecure, Map<String, String> kept) {
+        return resolve(value, region, allowSsmSecure, kept, true);
+    }
+
+    /** Whether {@code text} holds no dynamic reference but those that {@code kept} has a value for. */
+    public static boolean holdsOnlyKept(String text, Map<String, String> kept) {
+        return !holdsDynamicReference(DYNAMIC_REF.matcher(text).replaceAll(reference ->
+                kept.containsKey(reference.group()) ? "-" : Matcher.quoteReplacement(reference.group())));
+    }
+
+    /**
+     * The {@code {{resolve:ssm:...}}} references in {@code value} with what each resolves to now, but those that do not
+     * resolve. Parameter Store holds such a value in plain text; one of an {@code ssm-secure} or a
+     * {@code secretsmanager} reference is not here.
+     */
+    public Map<String, String> plainParameters(String value, String region) {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (MatchResult reference : DYNAMIC_REF.matcher(value).results().toList()) {
+            if (!SSM.equals(reference.group(1))) {
+                continue;
+            }
+            try {
+                values.put(reference.group(), resolveDynamicRef(SSM, reference.group(2), region, false));
+            } catch (AwsException e) {
+                LOG.debugv("The dynamic reference {0} does not resolve, so no value is kept for it: {1}",
+                        reference.group(), e.getErrorCode());
+            }
+        }
+        return values;
+    }
+
+    /** @param keptFirst whether a kept value counts for a parameter that is still there, too */
+    private String resolve(String value, String region, boolean allowSsmSecure, Map<String, String> kept,
+                           boolean keptFirst) {
         if (value == null || !holdsDynamicReference(value)) {
             return value;
         }
@@ -70,7 +129,17 @@ public class CfnDynamicReferences {
         int previousEnd = 0;
         while (m.find()) {
             rejectUnclosedDynamicReference(value.substring(previousEnd, m.start()));
-            String replacement = resolveDynamicRef(m.group(1), m.group(2), region, allowSsmSecure);
+            String former = SSM.equals(m.group(1)) ? kept.get(m.group()) : null;
+            String replacement;
+            try {
+                replacement = keptFirst && former != null ? former
+                        : resolveDynamicRef(m.group(1), m.group(2), region, allowSsmSecure);
+            } catch (AwsException e) {
+                if (former == null || !PARAMETER_GONE.contains(e.getErrorCode())) {
+                    throw e;
+                }
+                replacement = former;
+            }
             m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
             previousEnd = m.end();
         }

@@ -214,6 +214,7 @@ public class AppConfigDataService {
         int pollInterval = normalizePollInterval(session.getRequiredMinimumPollIntervalInSeconds());
         session.setRequiredMinimumPollIntervalInSeconds(pollInterval);
 
+        appConfigService.configurationRead(session.getEnvironmentId(), session.getConfigurationProfileId());
         String activeVersion = appConfigService.getActiveVersion(session.getEnvironmentId(), session.getConfigurationProfileId());
         boolean changed = activeVersion != null && !activeVersion.equals(session.getLastConfigurationVersion());
 
@@ -336,6 +337,7 @@ public class AppConfigDataService {
         if (active == null) {
             throw new AwsException("BadRequestException", "No configuration is deployed", 400);
         }
+        appConfigService.configurationRead(env.getId(), profile.getId());
         ConfigurationContent version = configurationContent(profile, active);
         if (active.equals(clientVersion)) {
             return new LegacyConfiguration(new byte[0], version.contentType(), active, AppConfigS3Source.matches(profile));

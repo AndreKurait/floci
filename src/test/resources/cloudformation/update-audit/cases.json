@@ -493,7 +493,7 @@
     "type": "AWS::EC2::Instance",
     "fixed": {"ImageId": "ami-0abcdef1234567890", "SubnetId": "@{SubnetA}"},
     "a": {"InstanceType": "t3.micro", "SecurityGroupIds": ["@{SgAId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}], "IamInstanceProfile": "@{ProfileA}", "PrivateDnsNameOptions": {"HostnameType": "ip-name", "EnableResourceNameDnsARecord": false}},
-    "b": {"InstanceType": "t3.small", "SecurityGroupIds": ["@{SgBId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "IamInstanceProfile": "@{ProfileB}", "PrivateDnsNameOptions": {"HostnameType": "resource-name", "EnableResourceNameDnsARecord": true}, "UserData": "Y2hhbmdlZA==", "MetadataOptions": {"HttpTokens": "required"}, "DisableApiTermination": true, "Monitoring": true, "SourceDestCheck": false}
+    "b": {"InstanceType": "t3.small", "SecurityGroupIds": ["@{SgBId}"], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}], "IamInstanceProfile": "@{ProfileB}", "PrivateDnsNameOptions": {"HostnameType": "resource-name", "EnableResourceNameDnsARecord": true}, "UserData": "Y2hhbmdlZA==", "MetadataOptions": {"HttpTokens": "required"}, "DisableApiTermination": true, "Monitoring": true, "SourceDestCheck": false, "Tenancy": "dedicated"}
   },
   "TargetGroup": {
     "type": "AWS::ElasticLoadBalancingV2::TargetGroup",
@@ -1865,6 +1865,13 @@
     "fixed": {"AvailabilityZone": "us-east-1a", "InstanceType": "m5.large"},
     "a": {"AutoPlacement": "on", "HostRecovery": "off", "HostMaintenance": "on", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
     "b": {"AutoPlacement": "off", "HostRecovery": "on", "HostMaintenance": "off", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "EncryptionControl": {
+    "type": "AWS::EC2::VPCEncryptionControl",
+    "extra": {"V": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.0.0.0/16"}}},
+    "fixed": {"VpcId": {"Ref": "V"}},
+    "a": {"Mode": "enforce", "NatGatewayExclusionInput": "enable", "LambdaExclusionInput": "disable", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "y"}]},
+    "b": {"Mode": "enforce", "NatGatewayExclusionInput": "disable", "LambdaExclusionInput": "enable", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   },
   "PaymentAlias": {
     "type": "AWS::PaymentCryptography::Alias",
@@ -3308,5 +3315,58 @@
     "fixed": {"ClusterArn": {"Ref": "C"}},
     "a": {"SecretArnList": [{"Ref": "S"}]},
     "b": {"SecretArnList": [{"Ref": "T"}]}
+  },
+  "AmplifyApp": {
+    "type": "AWS::Amplify::App",
+    "a": {"Name": "one-{S}", "Description": "one", "Platform": "WEB", "BuildSpec": "version: 1", "ComputeRoleArn": "@{RoleAArn}", "IAMServiceRole": "@{RoleAArn}", "CacheConfig": {"Type": "AMPLIFY_MANAGED"}, "JobConfig": {"BuildComputeType": "STANDARD_8GB"}, "CustomRules": [{"Source": "/one", "Target": "/index.html", "Status": "200"}], "EnvironmentVariables": [{"Name": "A", "Value": "1"}, {"Name": "B", "Value": "2"}], "BasicAuthConfig": {"EnableBasicAuth": true, "Username": "one", "Password": "update-audit"}, "AutoBranchCreationConfig": {"EnableAutoBranchCreation": true, "AutoBranchCreationPatterns": ["one/*"], "Stage": "DEVELOPMENT", "Framework": "one", "EnableAutoBuild": false, "EnvironmentVariables": [{"Name": "PREVIEW", "Value": "one"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Name": "two-{S}", "Description": "two", "Platform": "WEB_COMPUTE", "BuildSpec": "version: 2", "ComputeRoleArn": "@{RoleBArn}", "IAMServiceRole": "@{RoleBArn}", "CacheConfig": {"Type": "AMPLIFY_MANAGED_NO_COOKIES"}, "JobConfig": {"BuildComputeType": "LARGE_16GB"}, "CustomRules": [{"Source": "/two", "Target": "/index.html", "Status": "200"}], "EnvironmentVariables": [{"Name": "A", "Value": "3"}], "BasicAuthConfig": {"EnableBasicAuth": true, "Username": "two", "Password": "update-audit"}, "AutoBranchCreationConfig": {"EnableAutoBranchCreation": true, "AutoBranchCreationPatterns": ["two/*"], "Stage": "BETA", "Framework": "two", "EnableAutoBuild": true, "EnvironmentVariables": [{"Name": "PREVIEW", "Value": "two"}]}, "CustomHeaders": "customHeaders: []", "EnableBranchAutoDeletion": true, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AmplifyBranch": {
+    "type": "AWS::Amplify::Branch",
+    "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
+    "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "BranchName": "trunk-{S}"},
+    "a": {"Description": "one", "Stage": "DEVELOPMENT", "BuildSpec": "version: 1", "ComputeRoleArn": "@{RoleAArn}", "EnableAutoBuild": true, "EnablePerformanceMode": false, "EnablePullRequestPreview": true, "EnableSkewProtection": false, "PullRequestEnvironmentName": "one", "EnvironmentVariables": [{"Name": "A", "Value": "1"}, {"Name": "B", "Value": "2"}], "BasicAuthConfig": {"EnableBasicAuth": true, "Username": "one", "Password": "update-audit"}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Description": "two", "Stage": "BETA", "BuildSpec": "version: 2", "ComputeRoleArn": "@{RoleBArn}", "EnableAutoBuild": false, "EnablePerformanceMode": true, "EnablePullRequestPreview": false, "EnableSkewProtection": true, "PullRequestEnvironmentName": "two", "EnvironmentVariables": [{"Name": "A", "Value": "3"}], "BasicAuthConfig": {"EnableBasicAuth": true, "Username": "two", "Password": "update-audit"}, "Framework": "React", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AmplifyDomain": {
+    "type": "AWS::Amplify::Domain",
+    "region": "eu-west-1",
+    "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}, "One": {"Type": "AWS::Amplify::Branch", "Properties": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "BranchName": "one"}}, "Two": {"Type": "AWS::Amplify::Branch", "Properties": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "BranchName": "two"}}},
+    "dependsOn": ["One", "Two"],
+    "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "DomainName": "{S}.test"},
+    "a": {"SubDomainSettings": [{"Prefix": "www", "BranchName": "one"}], "EnableAutoSubDomain": true, "AutoSubDomainCreationPatterns": ["a*"], "AutoSubDomainIAMRole": "@{RoleAArn}"},
+    "b": {"SubDomainSettings": [{"Prefix": "www", "BranchName": "two"}, {"Prefix": "shop", "BranchName": "one"}], "EnableAutoSubDomain": false, "AutoSubDomainCreationPatterns": ["b*", "c*"], "AutoSubDomainIAMRole": "@{RoleBArn}", "CertificateSettings": {"CertificateType": "AMPLIFY_MANAGED"}}
+  },
+  "AmplifyWebhook": {
+    "type": "AWS::Amplify::Webhook",
+    "region": "eu-west-1",
+    "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
+    "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}},
+    "a": {"BranchName": "one", "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"BranchName": "two", "Description": "two", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AmplifyUiComponent": {
+    "type": "AWS::AmplifyUIBuilder::Component",
+    "region": "eu-west-2",
+    "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
+    "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "EnvironmentName": "staging"},
+    "a": {"Name": "Header", "ComponentType": "Text", "Properties": {"label": {"Value": "one"}}, "Variants": [{"VariantValues": {"platform": "web"}, "Overrides": {"Header": {"label": "wide"}}}], "Overrides": {"Header": {"color": "red"}}, "BindingProperties": {"label": {"Type": "String", "DefaultValue": "one"}}, "SchemaVersion": "1.0", "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"Name": "Footer", "ComponentType": "View", "Properties": {"label": {"Value": "two"}}, "Variants": [], "Overrides": {"Footer": {"color": "blue"}}, "BindingProperties": {"text": {"Type": "String"}}, "Children": [{"ComponentType": "Text", "Name": "Child", "Properties": {"label": {"Value": "child"}}}], "CollectionProperties": {"items": {"Model": "Post", "Sort": [{"Field": "title", "Direction": "ASC"}]}}, "Events": {"click": {"Action": "Amplify.Navigation"}}, "SourceId": "1:2", "SchemaVersion": "1.1", "Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "AmplifyUiForm": {
+    "type": "AWS::AmplifyUIBuilder::Form",
+    "region": "eu-west-2",
+    "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
+    "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "EnvironmentName": "staging"},
+    "a": {"Name": "Create", "DataType": {"DataSourceType": "DataStore", "DataTypeName": "Post"}, "FormActionType": "create", "SchemaVersion": "1.0", "Fields": {"title": {"Label": "Title"}}, "Style": {"OuterPadding": {"Value": "16px"}}, "SectionalElements": {}, "LabelDecorator": "required", "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"Name": "Change", "DataType": {"DataSourceType": "Custom", "DataTypeName": "Note"}, "FormActionType": "update", "SchemaVersion": "1.1", "Fields": {"title": {"Label": "Subject", "InputType": {"Type": "TextField", "Required": true}}, "body": {"Label": "Body"}}, "Style": {"OuterPadding": {"Value": "8px"}, "HorizontalGap": {"Value": "4px"}}, "SectionalElements": {"head": {"Type": "Heading", "Level": 2, "Text": "Note"}}, "LabelDecorator": "optional", "Cta": {"Position": "bottom", "Submit": {"Children": "Send"}}, "Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "AmplifyUiTheme": {
+    "type": "AWS::AmplifyUIBuilder::Theme",
+    "region": "eu-west-2",
+    "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
+    "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "EnvironmentName": "staging"},
+    "a": {"Name": "Light", "Values": [{"Key": "font", "Value": {"Value": "Inter"}}], "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
+    "b": {"Name": "Dark", "Values": [{"Key": "font", "Value": {"Value": "Arial"}}, {"Key": "colors", "Value": {"Children": [{"Key": "primary", "Value": {"Value": "red"}}]}}], "Overrides": [{"Key": "font", "Value": {"Value": "Serif"}}], "Tags": {"kept": "1", "changed": "new", "added": "y"}}
   }
 }

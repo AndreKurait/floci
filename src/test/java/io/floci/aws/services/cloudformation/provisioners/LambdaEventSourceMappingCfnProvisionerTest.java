@@ -1012,4 +1012,96 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         props.putObject("SelfManagedEventSource").putObject("Endpoints").putArray("KafkaBootstrapServers").add(broker);
         return props;
     }
+
+    /** As {@link #replaced}, and returns the request the new mapping was created from. */
+    private Map<String, Object> replacedRequest(EventSourceMapping existing, ObjectNode before, ObjectNode after) {
+        replaced(existing, before, after);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).createEventSourceMapping(anyString(), captor.capture(), any());
+        return captor.getValue();
+    }
+
+    // Ported from main's tests (provisionReplaces..., provisionKeeps...): main's two-argument create becomes dev's
+    // three-argument one, and the stored mapping they start from is stubbed, as dev's path reads it. NOT RUN.
+
+    @Test
+    void provisionReplacesTheMappingWhenUpdatingSelfManagedEventSource() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setSelfManagedEventSource(Map.of(
+                "Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("localhost:9092"))));
+
+        Map<String, Object> req = replacedRequest(existing, brokerMapping("localhost:9092"),
+                brokerMapping("localhost:9093"));
+
+        assertTrue(String.valueOf(req.get("SelfManagedEventSource")).contains("localhost:9093"),
+                String.valueOf(req.get("SelfManagedEventSource")));
+    }
+
+    @Test
+    void provisionReplacesTheMappingWhenUpdatingEventSourceArn() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setEventSourceArn(QUEUE + "old-queue");
+        ObjectNode before = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("EventSourceArn", QUEUE + "old-queue");
+        ObjectNode after = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("EventSourceArn", QUEUE + "new-queue");
+
+        Map<String, Object> req = replacedRequest(existing, before, after);
+
+        assertEquals(QUEUE + "new-queue", req.get("EventSourceArn"));
+    }
+
+    @Test
+    void provisionReplacesTheMappingWhenUpdatingStartingPosition() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setStartingPosition("TRIM_HORIZON");
+        ObjectNode before = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("StartingPosition", "TRIM_HORIZON");
+        ObjectNode after = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("StartingPosition", "LATEST");
+
+        Map<String, Object> req = replacedRequest(existing, before, after);
+
+        assertEquals("LATEST", req.get("StartingPosition"));
+    }
+
+    @Test
+    void provisionReplacesTheMappingWhenUpdatingStartingPositionTimestamp() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setStartingPositionTimestamp(1_000_000_000L);
+        ObjectNode before = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("StartingPositionTimestamp", "1000000");
+        ObjectNode after = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("StartingPositionTimestamp", "2000000");
+
+        Map<String, Object> req = replacedRequest(existing, before, after);
+
+        assertEquals(2000000.0, req.get("StartingPositionTimestamp"));
+    }
+
+    @Test
+    void provisionKeepsTheMappingWhenNoCreateOnlyPropertyChanges() {
+        EventSourceMapping existing = storedMapping("existing-esm-uuid", "us-east-1");
+        existing.setEventSourceArn("arn:aws:dynamodb:us-east-1:000000000000:table/t/stream/1");
+        existing.setStartingPosition("LATEST");
+        existing.setStartingPositionTimestamp(1_500L);
+        when(lambdaService.getEventSourceMapping("existing-esm-uuid")).thenReturn(existing);
+        ObjectNode prior = mapper.createObjectNode();
+        prior.put("EventSourceArn", "arn:aws:dynamodb:us-east-1:000000000000:table/t/stream/1");
+        prior.put("StartingPosition", "LATEST");
+        prior.put("StartingPositionTimestamp", "1.5");
+        ObjectNode props = prior.deepCopy();
+        props.put("FunctionName", "my-function");
+        props.put("BatchSize", 7);
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        r.setPhysicalId("existing-esm-uuid");
+
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, props,
+                ProvisionContexts.standalone("existing-esm-uuid", prior));
+
+        assertEquals("existing-esm-uuid", updated.getPhysicalId());
+        verify(lambdaService, never()).createEventSourceMapping(anyString(), any(), any());
+    }
 }

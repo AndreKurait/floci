@@ -53,7 +53,7 @@ class NestedTaskCredentialsTest {
         when(iam.findRole("000000000222", "target")).thenReturn(Optional.of(role));
         LambdaTaskAuthorizer authorizer = mock(LambdaTaskAuthorizer.class);
         doThrow(new AslExecutor.FailStateException("States.Permissions", "another account's role"))
-                .when(authorizer).requireOwnAccountExecutionRole(any());
+                .when(authorizer).requireExecutionRole(any());
         StateMachine machine = new StateMachine();
         machine.setStateMachineArn("arn:aws:states:us-east-1:000000000111:stateMachine:parent");
         machine.setRoleArn("arn:aws:iam::000000000333:role/exec");

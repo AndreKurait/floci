@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.valuesInEveryAccount;
 
 /**
  * Owns initialized environments separately from the on-demand idle pool.
@@ -245,9 +246,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     @PostConstruct
     void start() {
         synchronized (lock) {
-            List<Configuration> stored = storage instanceof AccountAwareStorageBackend<Configuration> aware
-                    ? aware.scanAllAccounts() : storage.scan(ignored -> true);
-            for (Configuration configuration : stored) {
+            for (Configuration configuration : valuesInEveryAccount(storage, key -> true)) {
                 allocations.put(configuration.key(), allocate(configuration));
                 concurrencyLimiter.setProvisioned(configuration.functionArn(),
                         configuration.qualifier(), configuration.requested());

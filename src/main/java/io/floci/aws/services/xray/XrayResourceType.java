@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 
 /** ARN resource prefixes owned by this resource category. */
 public enum XrayResourceType implements ArnResourcePrefix {
+    GROUP("group/"),
     SAMPLING_RULE("sampling-rule/");
 
     private final String prefix;

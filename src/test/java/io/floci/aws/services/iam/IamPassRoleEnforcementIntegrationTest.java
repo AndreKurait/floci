@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestAccounts;
@@ -91,7 +90,7 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void creatingAFunctionNeedsPassRoleOnItsExecutionRoleForLambda() {
-        String role = lambdaRole("fn-exec");
+        String role = roleTrusting(LAMBDA, "fn-exec");
         User user = user("passrole-create-fn");
         String name = "passrole-fn-" + suffix();
         String body = """
@@ -119,7 +118,7 @@ class IamPassRoleEnforcementIntegrationTest {
         String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
                 "fn-exec-foreign-" + suffix(), "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                         + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
-        String own = lambdaRole("fn-exec-own");
+        String own = roleTrusting(LAMBDA, "fn-exec-own");
         User user = user("passrole-foreign-fn");
         String name = "passrole-fn-" + suffix();
         String body = """
@@ -531,8 +530,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void updatingAFunctionNeedsPassRoleOnlyWhenItSetsTheRole() {
-        String first = lambdaRole("fn-first");
-        String second = lambdaRole("fn-second");
+        String first = roleTrusting(LAMBDA, "fn-first");
+        String second = roleTrusting(LAMBDA, "fn-second");
         String name = "passrole-update-" + suffix();
         admin("lambda").contentType("application/json")
                 .body("""
@@ -784,8 +783,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void runningATaskNeedsPassRoleOnItsTaskDefinitionsRolesAndOnAnyOverride() {
-        String taskRole = taskRole("ecs-run");
-        String override = taskRole("ecs-override");
+        String taskRole = roleTrusting(ECS_TASKS, "ecs-run");
+        String override = roleTrusting(ECS_TASKS, "ecs-override");
         String family = registerTaskDefinition(taskRole);
         String cluster = cluster();
         User user = user("passrole-ecs-run");
@@ -933,8 +932,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aScheduleNeedsTheSchedulerActionOnItsArnAndPassRoleOnItsTargetsRole() {
-        String role = schedulerRole("scheduler");
-        String other = schedulerRole("scheduler-other");
+        String role = roleTrusting(SCHEDULER, "scheduler");
+        String other = roleTrusting(SCHEDULER, "scheduler-other");
         User user = user("passrole-scheduler");
         String name = "passrole-schedule-" + suffix();
         String path = "/schedules/" + name;
@@ -2674,29 +2673,10 @@ class IamPassRoleEnforcementIntegrationTest {
                         + "[\"sqs:SendMessage\",\"sqs:GetQueueUrl\"],\"Resource\":\"" + queueArn + "\"}]}");
     }
 
-    /** A role EventBridge Scheduler can assume, as a schedule's target role has to be. */
-    private String schedulerRole(String name) {
+    /** A role {@code service} can assume, named by {@code name}. */
+    private String roleTrusting(String service, String name) {
         return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
-                        + "{\"Service\":\"" + SCHEDULER + "\"},\"Action\":\"sts:AssumeRole\"}]}",
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
-                        + "\"Resource\":\"*\"}]}");
-    }
-
-    /** A role Lambda can assume, as a function's execution role has to be. */
-    private String lambdaRole(String name) {
-        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
-                IamTestPolicies.LAMBDA_TRUST_POLICY,
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
-                        + "\"Resource\":\"*\"}]}");
-    }
-
-    /** A role Amazon ECS may assume for a task. */
-    private String taskRole(String name) {
-        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(), """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
-                  "Action":"sts:AssumeRole"}]}""".formatted(ECS_TASKS),
-                "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}");
+                EnforcementFixtures.serviceTrust(service), EnforcementFixtures.policyOf(allow("s3:*", "*")));
     }
 
     private String instanceProfile(String roleName) {

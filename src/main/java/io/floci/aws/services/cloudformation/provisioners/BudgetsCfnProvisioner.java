@@ -172,7 +172,7 @@ public class BudgetsCfnProvisioner extends ApiCfnLifecycle {
     @Override
     Object held(String resourceType, String physicalId, String region) {
         ObjectNode request = named(resourceType, physicalId).put("AccountId", regionResolver.getAccountId());
-        return BUDGET.equals(resourceType) ? budgets.describeBudget(request).getBudget()
+        return BUDGET.equals(resourceType) ? budgets.describeBudget(request)
                 : budgets.describeBudgetAction(request).getAction();
     }
 

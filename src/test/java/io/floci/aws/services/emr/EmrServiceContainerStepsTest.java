@@ -107,6 +107,7 @@ class EmrServiceContainerStepsTest {
     private static final String SQOOP = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Sqoop\"}]";
     private static final String TRINO = "[{\"Name\": \"Trino\"}]";
     private static final String HUE = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Spark\"}, {\"Name\": \"Hue\"}]";
+    private static final String JUPYTERHUB = "[{\"Name\": \"JupyterHub\"}]";
     // A cluster's classifications that put its HBase's root folder in S3 (Release Guide, "HBase on Amazon S3").
     private static final String HBASE_ON_S3 = """
             [{"Classification": "hbase", "Properties": {"hbase.emr.storageMode": "s3"}},
@@ -1161,6 +1162,331 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void theNodesOfAClusterWhoseSecurityConfigurationAllowsOnlyImdsV2RefuseImdsV1AsItWasCreated() {
+        service.createSecurityConfiguration("imds-v2", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 2, \"HttpPutResponseHopLimit\": 2}}", REGION);
+        service.createSecurityConfiguration("imds-v1", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 1}}", REGION);
+        EmrCluster requested = cluster("imds-v2", true);
+        requested.setSecurityConfiguration("imds-v2");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        EmrCluster v2 = service.runJobFlow(requested, REGION);
+        EmrCluster v1 = cluster("imds-v1", true);
+        v1.setSecurityConfiguration("imds-v1");
+        v1 = service.runJobFlow(v1, REGION);
+        EmrCluster none = service.runJobFlow(cluster("imds-none", true), REGION);
+        // What the cluster was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("imds-v2", REGION);
+        service.createSecurityConfiguration("imds-v2", "{}", REGION);
+
+        // Its primary and core nodes' metadata refuse a read without a token; the others', with IMDSv1, take one.
+        assertEquals("required", service.nodeInstance(v2, ACCOUNT, 0, 1).effectiveMetadataOptions().getHttpTokens());
+        assertEquals("required", service.nodeInstance(v2, ACCOUNT, 1, 1).effectiveMetadataOptions().getHttpTokens());
+        assertEquals("optional", service.nodeInstance(v1, ACCOUNT, 0, 1).effectiveMetadataOptions().getHttpTokens());
+        assertEquals("optional",
+                service.nodeInstance(none, ACCOUNT, 0, 1).effectiveMetadataOptions().getHttpTokens());
+    }
+
+    @Test
+    void aClustersHdfsEncryptsWhatItsBlocksCarryAsItsSecurityConfigurationsLocalDiskEncryptionSaidAsItWasCreated() {
+        fixture.clusterStorage.ownNetwork = true;
+        service.createSecurityConfiguration("local-disk", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}}}}""", REGION);
+        service.createSecurityConfiguration("s3-only", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"S3EncryptionConfiguration": {"EncryptionMode": "SSE-S3"}}}}""",
+                REGION);
+        service.createSecurityConfiguration("local-disk-off", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": false,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}}}}""", REGION);
+        EmrCluster requested = cluster("encrypted", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("local-disk");
+        // A setting its own Configurations name takes the place of the security configuration's; the rest of its own
+        // hdfs-site does not reach the daemons.
+        requested.setConfigurations("[{\"Classification\": \"hdfs-site\", \"Properties\": "
+                + "{\"dfs.encrypt.data.transfer.cipher.key.bitlength\": \"128\", "
+                + "\"dfs.namenode.handler.count\": \"20\"}}]");
+        service.runJobFlow(requested, REGION);
+        // What it was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("local-disk", REGION);
+        service.createSecurityConfiguration("local-disk", "{}", REGION);
+        fixture.runLastStepThread();
+        for (String other : List.of("s3-only", "local-disk-off")) {
+            EmrCluster plain = cluster(other, true, sparkStep(other, "CONTINUE"));
+            plain.setSecurityConfiguration(other);
+            service.runJobFlow(plain, REGION);
+            fixture.runLastStepThread();
+        }
+
+        // Its NameNode and DataNodes encrypt the blocks they carry, with AES and the cluster's own key length, and give
+        // their clients block access tokens, without which they could not.
+        Map<String, String> encrypting = new LinkedHashMap<>(EmrService.HDFS_TRANSFER_ENCRYPTION);
+        encrypting.put("dfs.encrypt.data.transfer.cipher.key.bitlength", "128");
+        assertEquals(encrypting, fixture.clusterStorage.yarns.get(0).hdfsSite());
+        assertEquals(Map.of("dfs.encrypt.data.transfer", "true",
+                "dfs.encrypt.data.transfer.cipher.suites", "AES/CTR/NoPadding",
+                "dfs.encrypt.data.transfer.cipher.key.bitlength", "256", "dfs.block.access.token.enable", "true"),
+                EmrService.HDFS_TRANSFER_ENCRYPTION);
+        // Encryption at rest of S3 alone, or local disk encryption with encryption at rest off, gives HDFS none.
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(1).hdfsSite());
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(2).hdfsSite());
+        assertEquals(3, fixture.clusterStorage.yarns.size());
+    }
+
+    @Test
+    void eachNodeOfAClustersHdfsTakesTheEncryptionSettingsItsOwnGroupsConfigurationsGiveIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        service.createSecurityConfiguration("local-disk", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}}}}""", REGION);
+        EmrCluster requested = cluster("groups", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("local-disk");
+        requested.setConfigurations("""
+                [{"Classification": "hdfs-site", "Properties": {
+                  "dfs.encrypt.data.transfer.cipher.key.bitlength": "128"}}]""");
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setConfigurations("""
+                [{"Classification": "hdfs-site", "Properties": {
+                  "dfs.encrypt.data.transfer.cipher.key.bitlength": "192"}}]""");
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations("""
+                [{"Classification": "hdfs-site", "Properties": {
+                  "dfs.encrypt.data.transfer.cipher.key.bitlength": "256", "dfs.namenode.handler.count": "20"}}]""");
+        // Settings other than the primary node's, but its hdfs-site as the primary node's.
+        EmrInstanceGroup task = group("TASK", 1);
+        task.setConfigurations("""
+                [{"Classification": "hdfs-site", "Properties": {
+                  "dfs.encrypt.data.transfer.cipher.key.bitlength": "192"}},
+                 {"Classification": "spark-defaults", "Properties": {"spark.executor.cores": "2"}}]""");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, core, task)));
+        service.runJobFlow(requested, REGION);
+        fixture.runLastStepThread();
+
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        // The primary node's daemons, and so its steps, with its master group's.
+        assertEquals("192", yarn.hdfsSite().get("dfs.encrypt.data.transfer.cipher.key.bitlength"));
+        ClusterStorage.Node coreNode = yarn.nodes().stream().filter(ClusterStorage.Node::core).findFirst()
+                .orElseThrow();
+        assertEquals(EmrService.HDFS_TRANSFER_ENCRYPTION, coreNode.hdfsSite());
+        ClusterStorage.Node taskNode = yarn.nodes().stream().filter(node -> !node.core()).findFirst().orElseThrow();
+        assertNull(taskNode.hdfsSite());
+    }
+
+    @Test
+    void aClustersMapReduceShuffleTakesTlsWithThePemCertificatesItsSecurityConfigurationNamedAsItWasCreated() {
+        fixture.clusterStorage.ownNetwork = true;
+        String inTransit = """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "%s", "S3Object": "arn:aws:s3:::certificates/artifacts/certs.zip"}}}}""";
+        service.createSecurityConfiguration("pem", inTransit.formatted("PEM"), REGION);
+        service.createSecurityConfiguration("custom", inTransit.formatted("Custom"), REGION);
+        EmrCluster requested = cluster("pem", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("pem");
+        requested.setConfigurations("""
+                [{"Classification": "hadoop-ssl-server", "Properties": {
+                  "ssl.server.exclude.cipher.list": "TLS_RSA_WITH_AES_128_CBC_SHA"}},
+                 {"Classification": "hadoop-ssl-client", "Properties": {
+                  "ssl.client.truststore.reload.interval": "5000"}}]""");
+        // A group whose own mapred-site turns its NodeManagers' shuffle TLS off, and whose own hadoop-ssl-server
+        // excludes another cipher.
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations("""
+                [{"Classification": "mapred-site", "Properties": {"mapreduce.shuffle.ssl.enabled": "false"}},
+                 {"Classification": "hadoop-ssl-server", "Properties": {
+                  "ssl.server.exclude.cipher.list": "TLS_RSA_WITH_AES_256_CBC_SHA"}}]""");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), core)));
+        EmrCluster pem = service.runJobFlow(requested, REGION);
+        // What it was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("pem", REGION);
+        service.createSecurityConfiguration("pem", "{}", REGION);
+        fixture.runLastStepThread();
+        EmrCluster custom = cluster("custom", true, sparkStep("custom", "CONTINUE"));
+        custom.setSecurityConfiguration("custom");
+        service.runJobFlow(custom, REGION);
+        fixture.runLastStepThread();
+
+        // Its nodes hold its certificates, with its own ssl-server.xml and ssl-client.xml properties, and their
+        // NodeManagers serve the shuffle over TLS, but where a node's group says otherwise.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        assertEquals(new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip",
+                Map.of("ssl.server.exclude.cipher.list", "TLS_RSA_WITH_AES_128_CBC_SHA"),
+                Map.of("ssl.client.truststore.reload.interval", "5000")), yarn.tls());
+        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "true"), yarn.mapredSite());
+        ClusterStorage.Node coreNode = yarn.nodes().stream().filter(ClusterStorage.Node::core).findFirst()
+                .orElseThrow();
+        assertEquals(Map.of(EmrService.SHUFFLE_SSL, "false"), coreNode.mapredSite());
+        assertEquals(new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip",
+                Map.of("ssl.server.exclude.cipher.list", "TLS_RSA_WITH_AES_256_CBC_SHA"),
+                Map.of("ssl.client.truststore.reload.interval", "5000")), coreNode.tls());
+        // Its steps' jobs, whose reducers fetch over TLS.
+        assertEquals("true", runner.jobs.get(0).mapredSite().get(EmrService.SHUFFLE_SSL));
+        assertEquals("arn:aws:s3:::certificates/artifacts/certs.zip", pem.getTlsCertificates());
+        // Certificates of a custom provider Floci does not make: no shuffle TLS, but Spark's AES all the same.
+        assertNull(fixture.clusterStorage.yarns.get(1).tls());
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(1).mapredSite());
+        assertFalse(runner.jobs.get(1).mapredSite().containsKey(EmrService.SHUFFLE_SSL));
+        assertEquals("true", runner.jobs.get(1).sparkDefaults().get("spark.network.crypto.enabled"));
+        // EMR sets it on the cluster, not in the Configurations it gives back.
+        String configurations = service.describeCluster(pem.getId()).getConfigurations();
+        assertTrue(configurations == null || !configurations.contains(EmrService.SHUFFLE_SSL));
+        // A PEM provider with no S3Object, whose nodes then fail to start (EmrTlsCertificates#object), not a cluster
+        // without TLS.
+        service.createSecurityConfiguration("pem-nowhere", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM"}}}}""", REGION);
+        EmrCluster nowhere = cluster("nowhere", true, sparkStep("nowhere", "CONTINUE"));
+        nowhere.setSecurityConfiguration("pem-nowhere");
+        service.runJobFlow(nowhere, REGION);
+        fixture.runLastStepThread();
+        assertEquals("", fixture.clusterStorage.yarns.get(2).tls().location());
+        assertEquals("true", runner.jobs.get(2).mapredSite().get(EmrService.SHUFFLE_SSL));
+    }
+
+    @Test
+    void aClustersHdfsServesItsWebInterfacesOverTlsBesideHttpWithThePemCertificatesItsSecurityConfigurationNamed() {
+        fixture.clusterStorage.ownNetwork = true;
+        String inTransit = """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": %s,
+                  "AtRestEncryptionConfiguration": {"LocalDiskEncryptionConfiguration": {
+                    "EncryptionKeyProviderType": "AwsKms",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/disks"}},
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "%s", "S3Object": "arn:aws:s3:::certificates/artifacts/certs.zip"}}}}""";
+        service.createSecurityConfiguration("pem", inTransit.formatted("false", "PEM"), REGION);
+        service.createSecurityConfiguration("pem-and-disks", inTransit.formatted("true", "PEM"), REGION);
+        service.createSecurityConfiguration("custom", inTransit.formatted("false", "Custom"), REGION);
+        for (String name : List.of("pem", "pem-and-disks", "custom")) {
+            EmrCluster requested = cluster(name, true, sparkStep(name, "CONTINUE"));
+            requested.setSecurityConfiguration(name);
+            service.runJobFlow(requested, REGION);
+            fixture.runLastStepThread();
+        }
+        EmrCluster own = cluster("own", true, sparkStep("own", "CONTINUE"));
+        own.setSecurityConfiguration("pem");
+        own.setConfigurations(
+                "[{\"Classification\": \"hdfs-site\", \"Properties\": {\"dfs.http.policy\": \"HTTP_ONLY\"}}]");
+        service.runJobFlow(own, REGION);
+        fixture.runLastStepThread();
+
+        // Its NameNode and DataNodes serve their web interfaces over TLS beside HTTP, with block transfers encrypted
+        // too where its local disks are.
+        Map<String, String> tls = Map.of("dfs.http.policy", "HTTP_AND_HTTPS");
+        assertEquals(tls, fixture.clusterStorage.yarns.get(0).hdfsSite());
+        Map<String, String> both = new LinkedHashMap<>(EmrService.HDFS_TRANSFER_ENCRYPTION);
+        both.putAll(tls);
+        assertEquals(both, fixture.clusterStorage.yarns.get(1).hdfsSite());
+        // Certificates Floci does not make give it none, and the cluster's own policy takes the place of the
+        // configuration's.
+        assertEquals(Map.of(), fixture.clusterStorage.yarns.get(2).hdfsSite());
+        assertEquals(Map.of("dfs.http.policy", "HTTP_ONLY"), fixture.clusterStorage.yarns.get(3).hdfsSite());
+        assertEquals(4, fixture.clusterStorage.yarns.size());
+    }
+
+    @Test
+    void aClustersSparkStepsEncryptTheirRpcWithAesAsItsSecurityConfigurationsInTransitEncryptionSaidAsItWasCreated() {
+        String inTransit = """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": %s, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/artifacts/certs.zip"}}}}""";
+        service.createSecurityConfiguration("in-transit", inTransit.formatted("true"), REGION);
+        service.createSecurityConfiguration("in-transit-off", inTransit.formatted("false"), REGION);
+        EmrCluster requested = cluster("encrypted", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("in-transit");
+        EmrCluster encrypted = service.runJobFlow(requested, REGION);
+        // What it was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("in-transit", REGION);
+        service.createSecurityConfiguration("in-transit", "{}", REGION);
+        fixture.runLastStepThread();
+        // A setting its own Configurations name takes the place of the security configuration's.
+        service.createSecurityConfiguration("in-transit-own", inTransit.formatted("true"), REGION);
+        EmrCluster own = cluster("own", true, sparkStep("own", "CONTINUE"));
+        own.setSecurityConfiguration("in-transit-own");
+        own.setConfigurations("[{\"Classification\": \"spark-defaults\", \"Properties\": "
+                + "{\"spark.network.crypto.enabled\": \"false\"}}]");
+        service.runJobFlow(own, REGION);
+        fixture.runLastStepThread();
+        EmrCluster off = cluster("off", true, sparkStep("off", "CONTINUE"));
+        off.setSecurityConfiguration("in-transit-off");
+        service.runJobFlow(off, REGION);
+        fixture.runLastStepThread();
+
+        Map<String, String> first = runner.jobs.get(0).sparkDefaults();
+        assertEquals(List.of("true", "true"), List.of(first.get("spark.authenticate"),
+                first.get("spark.network.crypto.enabled")));
+        Map<String, String> second = runner.jobs.get(1).sparkDefaults();
+        assertEquals(List.of("true", "false"), List.of(second.get("spark.authenticate"),
+                second.get("spark.network.crypto.enabled")));
+        // In-transit encryption off gives none.
+        assertFalse(runner.jobs.get(2).sparkDefaults().containsKey("spark.authenticate"));
+        assertFalse(runner.jobs.get(2).sparkDefaults().containsKey("spark.network.crypto.enabled"));
+        assertEquals(Map.of("spark.authenticate", "true", "spark.network.crypto.enabled", "true"),
+                EmrService.SPARK_RPC_ENCRYPTION);
+        // EMR sets them on the cluster, not in the Configurations it gives back.
+        String configurations = service.describeCluster(encrypted.getId()).getConfigurations();
+        assertTrue(configurations == null || !configurations.contains("spark.authenticate"));
+    }
+
+    @Test
+    void aClustersStepsWriteToS3EncryptedAsItsSecurityConfigurationSaidAsItWasCreated() {
+        service.createSecurityConfiguration("s3-kms", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"S3EncryptionConfiguration": {"EncryptionMode": "SSE-KMS",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/cluster",
+                    "Overrides": [{"BucketName": "plain", "EncryptionMode": "SSE-S3"},
+                      {"BucketName": "own", "EncryptionMode": "SSE-S3"},
+                      {"BucketName": "client", "EncryptionMode": "CSE-KMS",
+                       "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/client"}]}}}}""", REGION);
+        service.createSecurityConfiguration("s3-off", """
+                {"EncryptionConfiguration": {"EnableAtRestEncryption": false,
+                  "AtRestEncryptionConfiguration": {"S3EncryptionConfiguration": {"EncryptionMode": "SSE-S3"}}}}""",
+                REGION);
+        EmrCluster requested = cluster("encrypted", true, sparkStep("first", "CONTINUE"));
+        requested.setSecurityConfiguration("s3-kms");
+        // Its groups' nodes run the cluster's with their group's over them, the security configuration's among them.
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        // A bucket's encryption its own Configurations name, which take the place of the security configuration's.
+        requested.setConfigurations("[{\"Classification\": \"core-site\", \"Properties\": "
+                + "{\"fs.s3a.bucket.own.encryption.algorithm\": \"SSE-KMS\", "
+                + "\"fs.s3a.bucket.own.encryption.key\": \"arn:aws:kms:us-east-1:111122223333:key/own\"}}]");
+        EmrCluster encrypted = service.runJobFlow(requested, REGION);
+        // What it was created with holds, whatever later becomes of the configuration's name.
+        service.deleteSecurityConfiguration("s3-kms", REGION);
+        service.createSecurityConfiguration("s3-kms", "{}", REGION);
+        fixture.runStepThread();
+        EmrCluster off = cluster("off", true, sparkStep("off", "CONTINUE"));
+        off.setSecurityConfiguration("s3-off");
+        service.runJobFlow(off, REGION);
+        fixture.runLastStepThread();
+
+        // Its Spark writes through S3A with the cluster's key, AES256 to the bucket that asks for SSE-S3, with a blank
+        // key, and without encryption to the bucket whose client-side encryption S3A has not; its hadoop command too.
+        Map<String, String> spark = runner.jobs.get(0).sparkDefaults();
+        assertEquals("SSE-KMS", spark.get("spark.hadoop.fs.s3a.encryption.algorithm"));
+        assertEquals("arn:aws:kms:us-east-1:111122223333:key/cluster", spark.get("spark.hadoop.fs.s3a.encryption.key"));
+        assertEquals("AES256", spark.get("spark.hadoop.fs.s3a.bucket.plain.encryption.algorithm"));
+        assertEquals(" ", spark.get("spark.hadoop.fs.s3a.bucket.plain.encryption.key"));
+        assertEquals(" ", spark.get("spark.hadoop.fs.s3a.bucket.client.encryption.algorithm"));
+        assertEquals(" ", spark.get("spark.hadoop.fs.s3a.bucket.client.encryption.key"));
+        assertEquals("SSE-KMS", spark.get("spark.hadoop.fs.s3a.bucket.own.encryption.algorithm"));
+        assertEquals("arn:aws:kms:us-east-1:111122223333:key/own",
+                spark.get("spark.hadoop.fs.s3a.bucket.own.encryption.key"));
+        assertEquals("SSE-KMS", runner.jobs.get(0).coreSite().get("fs.s3a.encryption.algorithm"));
+        // At rest encryption off, none.
+        assertFalse(runner.jobs.get(1).sparkDefaults().keySet().stream().anyMatch(key -> key.contains("encryption")));
+        // DescribeCluster gives its own Configurations back alone.
+        assertFalse(service.describeCluster(encrypted.getId()).getConfigurations().contains("key/cluster"));
+    }
+
+    @Test
     void aNodeOfAGroupWithItsOwnAmiRunsThatAmiAndHasThePublicAddressItsNameNames() {
         EmrCluster requested = cluster("own-ami", true);
         requested.setCustomAmiId("ami-0000000000000c1a5");
@@ -1745,13 +2071,7 @@ class EmrServiceContainerStepsTest {
     @Test
     void aFlinkClustersStepsWithoutARuntimeRoleGiveItsYarnApplicationsOneSessionOfItsInstanceProfilesRole() {
         // A session's JobManager and TaskManagers outlive the step that started them, whose credentials end with it.
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
         withIam.clusterStorage.ownNetwork = true;
         EmrService withFlink = withIam.withFlink();
@@ -1825,13 +2145,7 @@ class EmrServiceContainerStepsTest {
 
     @Test
     void aClusterWithoutFlocisFlinkAsksForNoSessionOfItsInstanceProfilesRole() {
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
         withIam.clusterStorage.ownNetwork = true;
         EmrStep step = sparkStep("report", "CONTINUE");
@@ -2226,14 +2540,222 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersHbaseRunsWithItsMasterGroupsConfigurationsOnThePrimaryNodeAndItsCoreGroupsOnTheCoreNodes() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"60\", \"hbase.rpc.timeout\": \"90000\"}}]");
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"70\"}}]");
+        EmrInstanceGroup task = group("TASK", 1);
+        task.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"80\"}}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, group("CORE", 1), task)));
+        EmrCluster cluster = withHbase.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The primary node's master, and the step, which runs there, take its master group's over the cluster's.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        assertEquals(Map.of("hbase.regionserver.handler.count", "70", "hbase.rpc.timeout", "90000"),
+                yarn.hbase().site());
+        assertTrue(runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>hbase.regionserver.handler.count</name><value>70</value></property>"));
+        // The core node's region server the cluster's, as its group has none; a task node runs none.
+        assertEquals(List.of("1-1", "2-1"), yarn.nodes().stream().map(ClusterStorage.Node::id).toList());
+        assertEquals(Map.of("hbase.regionserver.handler.count", "60", "hbase.rpc.timeout", "90000"),
+                yarn.nodes().get(0).hbase().site());
+        assertNull(yarn.nodes().get(1).hbase());
+
+        // Its HBase's start as the cluster becomes ready.
+        runStepThreads();
+        String core = cluster.getInstanceGroups().get(1).getId();
+        withHbase.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(core,
+                null, "[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"90\"}}]", null)));
+        runStepThreads();
+
+        // A reconfiguration of its core group reaches its nodes as a resize does, its region server taking the
+        // group's over the cluster's; one that makes them the primary node's leaves it to that.
+        ClusterStorage.Node node = fixture.clusterStorage.resizes.get(0).nodes().get(0);
+        assertEquals(Map.of("hbase.regionserver.handler.count", "90", "hbase.rpc.timeout", "90000"),
+                node.hbase().site());
+        withHbase.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(core,
+                null, "[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"70\"}}]", null)));
+        runStepThreads();
+        assertNull(fixture.clusterStorage.resizes.get(1).nodes().get(0).hbase());
+    }
+
+    // Runs each step thread waiting, and those they start, up to ten.
+    private void runStepThreads() {
+        for (int k = 0; k < 10 && fixture.stepThreadsWaiting() > 0; k++) {
+            fixture.runStepThread();
+        }
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aCoreGroupsRegionServerKeepsItsClustersHbaseWhereThePrimaryNodeSaysItKeepsItsData() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrCluster requested = cluster("hbase-s3", true, sparkStep("hbase", "CONTINUE"));
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations(HBASE_ON_S3);
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations("[{\"Classification\": \"hbase\", \"Properties\": {\"hbase.emr.storageMode\": "
+                + "\"hdfs\"}}, {\"Classification\": \"hbase-site\", \"Properties\": {\"hbase.rootdir\": "
+                + "\"s3://other/hbase/\", \"hbase.regionserver.handler.count\": \"90\"}}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), core)));
+        withHbase.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // Its own handlers, on S3 at the cluster's root folder, as HBase's master and every region server share it.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        ClusterStorage.Hbase regionServer = yarn.nodes().get(0).hbase();
+        assertEquals(Map.of("hbase.rootdir", "s3://tables/hbase/", "hbase.regionserver.handler.count", "90"),
+                regionServer.site());
+        assertTrue(regionServer.s3());
+        assertEquals(yarn.hbase().role(), regionServer.role());
+    }
+
+    @Test
+    void aClustersTrinoCoordinatorRunsWithItsMasterGroupsConfigurationsAndEachWorkerWithItsNodesGroups() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrStep query = sparkStep("query", "CONTINUE");
+        query.setArgs(List.of("trino-cli", "--execute", "SHOW CATALOGS"));
+        EmrCluster requested = cluster("trino", true, query);
+        requested.setApplications(TRINO);
+        requested.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"query.max-memory-per-node\": \"1GB\"}}]");
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"http-server.http.port\": \"8890\"}}]");
+        EmrInstanceGroup task = group("TASK", 1);
+        task.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"query.max-memory-per-node\": \"2GB\"}}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, group("CORE", 1), task)));
+        EmrCluster cluster = withTrino.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The coordinator on the primary node, which the step's CLI reaches at the port its master group names.
+        assertEquals(Map.of("query.max-memory-per-node", "1GB", "http-server.http.port", "8890"),
+                fixture.clusterStorage.metastores.get(0).queryEngine().config());
+        String host = fixture.clusterStorage.hdfs.get(0).get(1);
+        assertEquals("http://" + host + ":8890", runner.jobs.get(0).environment().get("FLOCI_TRINO_SERVER"));
+        assertEquals(8890, withTrino.queryEngineCluster(cluster.getId()).orElseThrow().port());
+        // A worker runs with its node's group's over the cluster's: the core node's, whose group has none, the
+        // cluster's alone, as the coordinator's are not; the task node's, its group's.
+        List<ClusterStorage.Node> nodes = fixture.clusterStorage.yarns.get(0).nodes();
+        assertEquals(Map.of("query.max-memory-per-node", "1GB"), nodes.get(0).engine().config());
+        assertEquals(Map.of("query.max-memory-per-node", "2GB"), nodes.get(1).engine().config());
+        assertNull(nodes.get(1).hbase());
+    }
+
+    @Test
+    void aClusterOfInstanceFleetsRunsHbaseWithTheConfigurationsOfTheInstanceTypeEachFleetsNodesAre() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"60\", \"hbase.rpc.timeout\": \"90000\"}}]");
+        // The core fleet's nodes are its first instance type's, as Floci provisions them; its second's are not run.
+        requested.setInstanceFleets(new ArrayList<>(List.of(
+                typedFleet("MASTER", List.of("m5.xlarge"), handlers("m5.xlarge", "70")),
+                typedFleet("CORE", List.of("m5.xlarge", "r5.xlarge"),
+                        handlers("m5.xlarge", "90") + ", " + handlers("r5.xlarge", "100")))));
+        EmrCluster cluster = withHbase.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The primary node's master, and the step, take the master fleet's instance type's over the cluster's.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        assertEquals(Map.of("hbase.regionserver.handler.count", "70", "hbase.rpc.timeout", "90000"),
+                yarn.hbase().site());
+        assertTrue(runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>hbase.regionserver.handler.count</name><value>70</value></property>"));
+        assertEquals(Map.of("hbase.regionserver.handler.count", "90", "hbase.rpc.timeout", "90000"),
+                yarn.nodes().get(0).hbase().site());
+
+        // Its HBase's start as the cluster becomes ready.
+        runStepThreads();
+        String core = cluster.getInstanceFleets().get(1).getId();
+        withHbase.modifyInstanceFleet(cluster.getId(), core, new EmrService.InstanceFleetModification(null, null,
+                null, "[" + handlers("r5.xlarge", "100") + ", " + handlers("m5.xlarge", "95") + "]",
+                List.of("r5.xlarge", "m5.xlarge"), null));
+        runStepThreads();
+
+        // A reconfiguration of the core fleet reaches its nodes as a resize does: they take the config of their own
+        // instance type, whatever order the request names the fleet's instance types in.
+        assertEquals(Map.of("hbase.regionserver.handler.count", "95", "hbase.rpc.timeout", "90000"),
+                fixture.clusterStorage.resizes.get(0).nodes().get(0).hbase().site());
+        // The master fleet's, as they were, leave the primary node as it is.
+        String masterFleet = cluster.getInstanceFleets().get(0).getId();
+        int started = fixture.clusterStorage.yarns.size();
+        withHbase.modifyInstanceFleet(cluster.getId(), masterFleet, new EmrService.InstanceFleetModification(null,
+                null, null, "[" + handlers("m5.xlarge", "70") + "]", List.of("m5.xlarge"), null));
+        runStepThreads();
+        assertEquals(started, fixture.clusterStorage.yarns.size());
+        withHbase.modifyInstanceFleet(cluster.getId(), masterFleet, new EmrService.InstanceFleetModification(null,
+                null, null, "[" + handlers("m5.xlarge", "75") + "]", List.of("m5.xlarge"), null));
+        runStepThreads();
+
+        // The master fleet's, the primary node, brought to them as a master group's reconfiguration brings it.
+        List<ClusterStorage.Yarn> yarns = fixture.clusterStorage.yarns;
+        assertTrue(yarns.size() > started);
+        assertEquals(Map.of("hbase.regionserver.handler.count", "75", "hbase.rpc.timeout", "90000"),
+                yarns.get(yarns.size() - 1).hbase().site());
+    }
+
+    @Test
+    void aTrinoWorkerOnAnInstanceFleetRunsWithTheConfigurationsOfItsInstanceType() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withTrino = fixture.withTrino();
+        EmrStep query = sparkStep("query", "CONTINUE");
+        query.setArgs(List.of("trino-cli", "--execute", "SHOW CATALOGS"));
+        EmrCluster requested = cluster("trino", true, query);
+        requested.setApplications(TRINO);
+        requested.setConfigurations("[{\"Classification\": \"trino-config\", \"Properties\": "
+                + "{\"query.max-memory-per-node\": \"1GB\"}}]");
+        List<String> m5 = List.of("m5.xlarge");
+        requested.setInstanceFleets(new ArrayList<>(List.of(
+                typedFleet("MASTER", m5, "{\"InstanceType\": \"m5.xlarge\"}"),
+                typedFleet("CORE", m5, "{\"InstanceType\": \"m5.xlarge\"}"),
+                typedFleet("TASK", m5, "{\"InstanceType\": \"m5.xlarge\", \"Configurations\": [{\"Classification\": "
+                        + "\"trino-config\", \"Properties\": {\"query.max-memory-per-node\": \"2GB\"}}]}"))));
+        withTrino.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // The coordinator and the core node's worker, whose instance types' configs have none, the cluster's; the
+        // task node's worker, its instance type's.
+        assertEquals(Map.of("query.max-memory-per-node", "1GB"),
+                fixture.clusterStorage.metastores.get(0).queryEngine().config());
+        List<ClusterStorage.Node> nodes = fixture.clusterStorage.yarns.get(0).nodes();
+        assertNull(nodes.get(0).engine());
+        assertEquals(Map.of("query.max-memory-per-node", "2GB"), nodes.get(1).engine().config());
+    }
+
+    // An instance type config giving HBase's region servers that many handlers.
+    private static String handlers(String instanceType, String count) {
+        return "{\"InstanceType\": \"" + instanceType + "\", \"Configurations\": [{\"Classification\": "
+                + "\"hbase-site\", \"Properties\": {\"hbase.regionserver.handler.count\": \"" + count + "\"}}]}";
+    }
+
+    @Test
     void aClusterWithHbaseOnS3RunsItThereAndItsStepsReachFlocisS3WhereTheirEnvironmentSays() {
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
         withIam.clusterStorage.ownNetwork = true;
         EmrService withHbase = withIam.withHbase();
@@ -2259,6 +2781,46 @@ class EmrServiceContainerStepsTest {
                 "<property><name>fs.s3a.endpoint</name><value>${env.AWS_ENDPOINT_URL}</value></property>"));
         assertTrue(site.contains(
                 "<property><name>fs.s3a.endpoint.region</name><value>${env.AWS_REGION}</value></property>"));
+    }
+
+    @Test
+    void hbaseOnS3WritesEncryptedAsTheClustersSecurityConfigurationSaysWithTheClustersOwnSettingsInTheirPlace() {
+        IamService iam = instanceProfileIam();
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrService withHbase = withIam.withHbase();
+        withHbase.createSecurityConfiguration("s3-kms", """
+                {"EncryptionConfiguration": {"EnableAtRestEncryption": true,
+                  "AtRestEncryptionConfiguration": {"S3EncryptionConfiguration": {"EncryptionMode": "SSE-KMS",
+                    "AwsKmsKey": "arn:aws:kms:us-east-1:111122223333:key/cluster",
+                    "Overrides": [{"BucketName": "logs", "EncryptionMode": "SSE-S3"}]}}}}""", REGION);
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase-s3", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations(HBASE_ON_S3.replace("[{", "[{\"Classification\": \"core-site\", \"Properties\": "
+                + "{\"fs.s3a.encryption.key\": \"arn:aws:kms:us-east-1:111122223333:key/own\"}}, {"));
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        requested.setSecurityConfiguration("s3-kms");
+        withHbase.runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+
+        // Its daemons' hbase-site, where their S3A settings are, has the security configuration's, the cluster's own
+        // key in place of its key, before the cluster's hbase-site.
+        assertEquals(List.of("fs.s3a.encryption.algorithm", "fs.s3a.encryption.key",
+                "fs.s3a.bucket.logs.encryption.algorithm", "fs.s3a.bucket.logs.encryption.key", "hbase.rootdir"),
+                List.copyOf(withIam.clusterStorage.yarns.get(0).hbase().site().keySet()));
+        Map<String, String> site = withIam.clusterStorage.yarns.get(0).hbase().site();
+        assertEquals("SSE-KMS", site.get("fs.s3a.encryption.algorithm"));
+        assertEquals("arn:aws:kms:us-east-1:111122223333:key/own", site.get("fs.s3a.encryption.key"));
+        assertEquals("AES256", site.get("fs.s3a.bucket.logs.encryption.algorithm"));
+        assertEquals(" ", site.get("fs.s3a.bucket.logs.encryption.key"));
+        // Its step's hbase too, the blank key kept in the file, as Hadoop keeps a blank value where it drops an empty
+        // one.
+        String stepSite = runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE);
+        assertTrue(stepSite.contains(
+                "<property><name>fs.s3a.bucket.logs.encryption.key</name><value> </value></property>"));
     }
 
     @Test
@@ -2599,6 +3161,156 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aStepRunsWithItsMasterGroupsConfigurationsOverItsClustersAndThoseAReconfigurationGivesTheGroupAfter() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("groups", true, sparkStep("first", "CONTINUE"));
+        requested.setConfigurations("""
+                [{"Classification": "spark-defaults", "Properties": {"spark.driver.memory": "1g",
+                  "spark.executor.memory": "2g"}}]""");
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setConfigurations("""
+                [{"Classification": "spark-defaults", "Properties": {"spark.executor.memory": "4g"}}]""");
+        // A core group's, which no step reads, as each runs on the primary node.
+        EmrInstanceGroup core = group("CORE", 1);
+        core.setConfigurations("""
+                [{"Classification": "spark-defaults", "Properties": {"spark.executor.cores": "8"}}]""");
+        requested.setInstanceGroups(new ArrayList<>(List.of(master, core)));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        // Its new Configurations take the place of the group's old ones, the cluster's staying.
+        service.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(
+                cluster.getInstanceGroups().get(0).getId(), null,
+                "[{\"Classification\": \"spark-defaults\", \"Properties\": {\"spark.executor.cores\": \"2\"}}]",
+                "OVERWRITE")));
+        service.addJobFlowSteps(cluster.getId(), List.of(sparkStep("second", "CONTINUE")));
+        fixture.runLastStepThread();
+
+        Map<String, String> first = runner.jobs.get(0).sparkDefaults();
+        assertEquals(List.of("1g", "4g"), List.of(first.get("spark.driver.memory"),
+                first.get("spark.executor.memory")));
+        assertNull(first.get("spark.executor.cores"));
+        Map<String, String> second = runner.jobs.get(1).sparkDefaults();
+        assertEquals(List.of("1g", "2g", "2"), List.of(second.get("spark.driver.memory"),
+                second.get("spark.executor.memory"), second.get("spark.executor.cores")));
+    }
+
+    @Test
+    void aReconfigurationOfItsMasterGroupStartsAgainEachServerWhoseSettingsItChangesAndNoOther() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService both = fixture.withZeppelin(true, false);
+        EmrCluster requested = cluster("both", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}, {\"Name\": \"Zeppelin\"}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        EmrCluster cluster = both.runJobFlow(requested, REGION);
+        String id = cluster.getId();
+        String master = cluster.getInstanceGroups().get(0).getId();
+        AtomicBoolean reconfigured = new AtomicBoolean();
+        // Reconfigured while Livy's server, whose command runs first, runs, and Zeppelin's has started.
+        runner.whileRunning = () -> {
+            if (!reconfigured.getAndSet(true)) {
+                both.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(master, null,
+                        "[{\"Classification\": \"livy-conf\", \"Properties\": {\"livy.server.port\": \"8999\"}}]",
+                        null)));
+            }
+        };
+
+        // Each server's thread, then each one's command, Livy's first.
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        // The resize every ModifyInstanceGroups reaches the nodes with, the primary node brought to the new settings,
+        // Livy's server, stopped, starting again on a thread of its own, and Livy's command, which Zeppelin's started
+        // first, as each command does where a server has stopped (the thread of Livy's then starts none).
+        assertEquals(4, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(EmrLivy.PORT, EmrZeppelin.PORT, 0, 8999),
+                runner.jobs.stream().map(SparkJobRunner.Job::listenPort).toList());
+        assertEquals(List.of("true"), runner.jobs.get(2).command());
+        assertEquals(Set.of(runner.jobs.get(0).runId()), runner.stopped);
+        // The node it runs on publishes its new port.
+        assertTrue(fixture.clusterStorage.yarns.get(fixture.clusterStorage.yarns.size() - 1).serverPorts()
+                .contains(8999));
+        assertEquals("livy.server.port = 8999", runner.jobs.get(3).environment().get(EmrLivy.CONF_VARIABLE));
+        assertEquals(8999, both.livyCluster(id).orElseThrow().port());
+    }
+
+    @Test
+    void aServerAReconfigurationReplacesBeforeItsCommandRunsNeverStartsWithItsOldSettings() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        EmrCluster cluster = withLivy.runJobFlow(requested, REGION);
+        // Its server's thread hands its command to another, which has not run yet.
+        fixture.runStepThread();
+
+        withLivy.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(
+                cluster.getInstanceGroups().get(0).getId(), null,
+                "[{\"Classification\": \"livy-conf\", \"Properties\": {\"livy.server.port\": \"8999\"}}]",
+                null)));
+        // As the Docker runner, which drops a stop that comes before the run is handed to it.
+        runner.stopped.clear();
+        fixture.runStepThread();
+        // Cancelled, it starts again: the resize every ModifyInstanceGroups reaches the nodes with, the primary node
+        // brought to the new settings, which starts the server first, and the server's own thread, which then starts
+        // none; then the server's command.
+        assertEquals(3, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        List<SparkJobRunner.Job> livy = runner.jobs.stream().filter(job -> job.listenPort() > 0).toList();
+        assertEquals(List.of(EmrLivy.PORT, 8999), livy.stream().map(SparkJobRunner.Job::listenPort).toList());
+        assertFalse(runner.driversStarted.contains(livy.get(0).runId()));
+        assertTrue(runner.driversStarted.contains(livy.get(1).runId()));
+    }
+
+    @Test
+    void aServerThatEndedStartsAgainOnceAReconfigurationOfItsMasterGroupChangesItsSettingsAndNotBefore() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1))));
+        EmrCluster cluster = withLivy.runJobFlow(requested, REGION);
+        String id = cluster.getId();
+        String master = cluster.getInstanceGroups().get(0).getId();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // One that leaves its settings as they were starts none: the threads are the resize every
+        // ModifyInstanceGroups reaches the nodes with, and the primary node brought to the new settings.
+        withLivy.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(master, null,
+                "[{\"Classification\": \"hive-site\", \"Properties\": {\"hive.exec.parallel\": \"true\"}}]",
+                null)));
+        assertEquals(2, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals(0, fixture.stepThreadsWaiting());
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(0);
+        withLivy.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(master, null,
+                "[{\"Classification\": \"livy-conf\", \"Properties\": {\"livy.server.port\": \"8999\"}}]",
+                null)));
+        // Its resize, the server's thread, which runs its command on another, and the primary node's.
+        assertEquals(3, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertEquals(List.of(EmrLivy.PORT, 8999), runner.jobs.stream().filter(job -> job.listenPort() > 0)
+                .map(SparkJobRunner.Job::listenPort).toList());
+    }
+
+    @Test
     void aClusterWithLivyRunsNoServerWhereFlocisLivyIsOffNorWithIamEnforcementOnWhereItsHostRefusesIt() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster off = cluster("livy-off", true);
@@ -2744,6 +3456,61 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithHiveRunsItsHiveServer2AsAHiveCommandOnItsPrimaryNodeAsItBecomesReady() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("hive", true);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Hive\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "hive-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"HADOOP_HEAPSIZE": "2048"}}]},
+                 {"Classification": "hive-site", "Properties": {"hive.server2.thrift.port": "10010",
+                  "hive.server2.enable.doAs": "false"}}]""");
+        String id = service.runJobFlow(requested, REGION).getId();
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // EMR's hiveserver2, run as a Hive step's hive is, with Floci's settings, then the proxy users of the nodes'
+        // core-site.xml, then the cluster's hive-site, and its hive-env's variables.
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(SparkJobRunner.Engine.HIVE, job.engine());
+        assertEquals(List.of(EmrHiveServer2.COMMAND), job.command());
+        assertTrue(job.runId().startsWith("hiveserver2-" + id + "-"), job.runId());
+        List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(EmrHiveServer2.PROXY_USER));
+        arguments.addAll(List.of("--hiveconf", "hive.server2.thrift.port=10010", "--hiveconf",
+                "hive.server2.enable.doAs=false"));
+        assertEquals(arguments, job.application());
+        // As the hive user, as on EMR, which the nodes and the metastore service let act for its users.
+        assertEquals(Map.of("HIVESERVER2_HADOOP_OPTS", "-DHADOOP_USER_NAME=hive", "HADOOP_HEAPSIZE", "2048"),
+                job.environment());
+        assertEquals(EmrHiveServer2.PROXY_USER, fixture.clusterStorage.yarns.get(0).coreSite());
+        // At the port its hive-site names, on the primary node, which publishes it, with no time limit.
+        assertEquals(10010, job.listenPort());
+        assertTrue(job.primaryNode());
+        assertEquals(Duration.ZERO, job.timeout());
+        assertEquals(List.of(10010), fixture.clusterStorage.yarns.get(0).serverPorts());
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterWithHCatalogAloneRunsNoHiveServer2NorOneWithHiveUnderIamEnforcement() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster hcatalog = cluster("hcatalog", true);
+        hcatalog.setApplications("[{\"Name\": \"HCatalog\"}]");
+        service.runJobFlow(hcatalog, REGION);
+        assertEquals(0, fixture.stepThreadsWaiting());
+
+        // It runs as the instance profile and Hive does not authenticate its clients, so a step with a runtime role,
+        // whose jobs cannot use the instance profile, would act as it through the server.
+        EmrCluster hive = cluster("hive", true);
+        hive.setApplications("[{\"Name\": \"Hive\"}]");
+        fixture.withIamEnforcement().runJobFlow(hive, REGION);
+
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
     void aClusterWithFlocisHueStartsItsPrimaryNodeAndHueOfItsReleaseAsItBecomesReadyWithItsHueIni() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withHue = fixture.withHue(false);
@@ -2761,13 +3528,89 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         fixture.runStepThread();
         assertEquals(List.of("true"), runner.jobs.get(0).command());
-        // The release's Hue, at the port its hue-ini names, with that hue-ini's sections.
+        // The release's Hue, at the port its hue-ini names, with that hue-ini's sections, and no Livy or Oozie server
+        // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
-                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n"), yarn.hue());
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0, null), hueOf(yarn));
         // The NameNode lets Hue's user act for those signed in to it.
         assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
         assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClustersHueBrowsesS3AsItsInstanceProfilesRole() {
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, instanceProfileIam());
+        withIam.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("hue", true);
+        requested.setApplications(HUE);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        withIam.withHue(false).runJobFlow(requested, REGION);
+
+        while (withIam.stepThreadsWaiting() > 0) {
+            withIam.runStepThread();
+        }
+
+        assertEquals("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", hueOf(withIam.clusterStorage.yarns.get(0)).role());
+    }
+
+    @Test
+    void aClustersHueReachesItsLivyAndOozieServersAtTheirPortsAndItsOozieLetsHueActForTheUsersSignedInToIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withServers = fixture.withHue(true, true, false);
+        EmrCluster requested = cluster("hue", true);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Spark\"}, {\"Name\": \"Livy\"},"
+                + " {\"Name\": \"Oozie\"}, {\"Name\": \"Hue\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "livy-conf", "Properties": {"livy.server.port": "8999"}},
+                 {"Classification": "oozie-site", "Properties": {"oozie.http.port": "11001",
+                  "oozie.service.ProxyUserService.proxyuser.hue.hosts": "ip-10-0-0-9.ec2.internal"}}]""");
+        withServers.runJobFlow(requested, REGION);
+
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        // Its Spark notebook and Oozie editor reach the servers at the ports the cluster's classifications name.
+        ClusterStorage.Hue hue = hueOf(fixture.clusterStorage.yarns.get(0));
+        assertEquals(8999, hue.livyPort());
+        assertEquals(11001, hue.ooziePort());
+        // Oozie lets Hue act for any user from any host, before the cluster's oozie-site, which may narrow it.
+        SparkJobRunner.Job oozie = runner.jobs.stream().filter(job -> job.runId().startsWith("oozie-")).findFirst()
+                .orElseThrow();
+        Map<String, String> oozieSite = new LinkedHashMap<>();
+        oozieSite.put("oozie.service.ProxyUserService.proxyuser.hue.hosts", "ip-10-0-0-9.ec2.internal");
+        oozieSite.put("oozie.service.ProxyUserService.proxyuser.hue.groups", "*");
+        oozieSite.put("oozie.http.port", "11001");
+        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1)),
+                oozie.environment().get(EmrOozie.SITE_VARIABLE));
+    }
+
+    @Test
+    void aClustersHueReachesItsHiveServer2AtItsPortWhichLetsHueActForTheUsersSignedInToIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHue = fixture.withHue(false);
+        EmrCluster requested = cluster("hue", true);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Hive\"}, {\"Name\": \"Hue\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "hive-site", "Properties": {"hive.server2.thrift.port": "10010"}}]""");
+        withHue.runJobFlow(requested, REGION);
+
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        // Its Hive editor reaches the server at the port the cluster's hive-site names.
+        assertEquals(10010, hueOf(fixture.clusterStorage.yarns.get(0)).hiveServerPort());
+        // The server lets Hue act for any user, as the nodes do, before the cluster's own Hive classifications.
+        SparkJobRunner.Job hiveServer = runner.jobs.stream().filter(job -> job.runId().startsWith("hiveserver2-"))
+                .findFirst().orElseThrow();
+        Map<String, String> proxyUsers = new LinkedHashMap<>(EmrHue.PROXY_USER);
+        proxyUsers.putAll(EmrHiveServer2.PROXY_USER);
+        assertEquals(proxyUsers, fixture.clusterStorage.yarns.get(0).coreSite());
+        List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(proxyUsers));
+        arguments.addAll(List.of("--hiveconf", "hive.server2.thrift.port=10010"));
+        assertEquals(arguments, hiveServer.application());
     }
 
     @Test
@@ -2813,7 +3656,7 @@ class EmrServiceContainerStepsTest {
         }
         assertFalse(fixture.clusterStorage.yarns.isEmpty());
         fixture.clusterStorage.yarns.forEach(yarn -> {
-            assertNull(yarn.hue());
+            assertNull(hueOf(yarn));
             assertEquals(Map.of(), yarn.coreSite());
         });
         // A cluster of emr-5.36.2 runs its release's Hue, 4.10.0.
@@ -2826,7 +3669,109 @@ class EmrServiceContainerStepsTest {
             fixture.runStepThread();
         }
         assertFalse(fixture.clusterStorage.yarns.isEmpty());
-        fixture.clusterStorage.yarns.forEach(yarn -> assertEquals("gethue/hue:4.10.0", yarn.hue().image()));
+        fixture.clusterStorage.yarns.forEach(yarn -> assertEquals("gethue/hue:4.10.0", hueOf(yarn).image()));
+    }
+
+    @Test
+    void aClusterWithFlocisJupyterHubStartsItsPrimaryNodeAndJupyterHubOfItsReleaseAsItBecomesReady() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHub = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, false);
+        EmrCluster requested = cluster("hub", true);
+        requested.setApplications(JUPYTERHUB);
+        requested.setConfigurations("""
+                [{"Classification": "livy-conf", "Properties": {"livy.server.port": "8999"}},
+                 {"Classification": "jupyter-sparkmagic-conf",
+                  "Properties": {"livy_session_startup_timeout_seconds": "120"}}]""");
+
+        String clusterId = withHub.runJobFlow(requested, REGION).getId();
+
+        assertEquals("WAITING", withHub.describeCluster(clusterId).getState());
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        // The release's JupyterHub, from Floci's image of the Jupyter project's, its kernels on the cluster's Livy at
+        // the port its livy-conf names, then its jupyter-sparkmagic-conf; and the Spark History Server, as a cluster
+        // with JupyterHub has Spark.
+        ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
+        String host = EmrService.masterPrivateDnsName(withHub.describeCluster(clusterId));
+        assertEquals(List.of(new ClusterStorage.JupyterHub("jupyter/scipy-notebook:hub-1.5.0", 2048,
+                EmrJupyterHub.sparkmagicConfig(host, 8999, Map.of("livy_session_startup_timeout_seconds", "120"),
+                        EmrService.SNAPSHOT_MAPPER), null, null, EmrJupyterHub.INSTALL)), yarn.sidecars());
+        assertTrue(yarn.sparkHistory());
+        assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aJupyterHubFromAnImageOfTheUsersOwnRunsItAsItIs() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("hub", true, sparkStep("step", "CONTINUE"));
+        requested.setApplications(JUPYTERHUB);
+
+        fixture.withJupyterHub("my/jupyterhub:%s", false, false).runJobFlow(requested, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        ClusterStorage.JupyterHub hub = (ClusterStorage.JupyterHub) fixture.clusterStorage.yarns.get(0).sidecars()
+                .getFirst();
+        assertEquals("my/jupyterhub:1.5.0", hub.image());
+        assertNull(hub.install());
+        assertNull(hub.s3Bucket());
+    }
+
+    @Test
+    void aClustersJupyterS3ConfSavesItsJupyterHubsNotebooksInItsBucket() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("hub", true, sparkStep("step", "CONTINUE"));
+        requested.setApplications(JUPYTERHUB);
+        // As EMR's example sets it.
+        requested.setConfigurations("""
+                [{"Classification": "jupyter-s3-conf",
+                  "Properties": {"s3.persistence.enabled": "true", "s3.persistence.bucket": "MyJupyterBackups"}}]""");
+
+        fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, false).runJobFlow(requested, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        ClusterStorage.JupyterHub hub = (ClusterStorage.JupyterHub) fixture.clusterStorage.yarns.get(0).sidecars()
+                .getFirst();
+        assertEquals("MyJupyterBackups", hub.s3Bucket());
+        assertEquals(EmrJupyterHub.INSTALL, hub.install());
+    }
+
+    @Test
+    void aClustersJupyterHubIsFoundByItsIdAtItsPortAndRefusedWithIamEnforcementOnWhereNoneRuns() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHub = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, false);
+        EmrCluster hub = cluster("hub", true);
+        hub.setApplications(JUPYTERHUB);
+        String hubId = withHub.runJobFlow(hub, REGION).getId();
+        String sparkId = withHub.runJobFlow(cluster("spark", true), REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hubId, "WAITING", 9443,
+                null)), withHub.jupyterHubCluster(hubId));
+        assertEquals(Optional.empty(), withHub.jupyterHubCluster(sparkId));
+        assertEquals(Optional.empty(), withHub.jupyterHubCluster("j-NOSUCHCLUSTER"));
+        // Off, there is no JupyterHub of Floci's to reach.
+        assertEquals(Optional.empty(), service.jupyterHubCluster(hubId));
+        // Its administrator's password is every cluster's, so IAM enforcement refuses it, and none runs.
+        EmrService enforced = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, true);
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hubId, "WAITING", 9443,
+                String.format(EmrJupyterHub.UI_REFUSED, hubId))), enforced.jupyterHubCluster(hubId));
+        // The first cluster's node starts as it became ready, with IAM enforcement off.
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        fixture.clusterStorage.yarns.clear();
+        EmrCluster refused = cluster("refused", true, sparkStep("step", "CONTINUE"));
+        refused.setApplications(JUPYTERHUB);
+        enforced.runJobFlow(refused, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        assertFalse(fixture.clusterStorage.yarns.isEmpty());
+        fixture.clusterStorage.yarns.forEach(yarn -> assertEquals(List.of(), yarn.sidecars()));
     }
 
     /**
@@ -2941,12 +3886,12 @@ class EmrServiceContainerStepsTest {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster trino = cluster("trino", true);
         trino.setApplications(TRINO);
-        EmrCluster hive = cluster("hive", true);
-        hive.setApplications("[{\"Name\": \"Hive\"}]");
+        EmrCluster spark = cluster("spark", true);
+        spark.setApplications("[{\"Name\": \"Spark\"}]");
 
         // Floci's Trino off, and on for a cluster that does not install Trino.
         service.runJobFlow(trino, REGION);
-        fixture.withTrino().runJobFlow(hive, REGION);
+        fixture.withTrino().runJobFlow(spark, REGION);
 
         assertEquals(0, fixture.stepThreadsWaiting());
     }
@@ -3508,13 +4453,7 @@ class EmrServiceContainerStepsTest {
 
     @Test
     void aStepRunsAsItsRuntimeRoleOrElseAsTheClustersInstanceProfileRole() {
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
         EmrStep runtime = sparkStep("runtime", "CONTINUE");
         runtime.setExecutionRoleArn("arn:aws:iam::" + ACCOUNT + ":role/step");
@@ -3666,13 +4605,7 @@ class EmrServiceContainerStepsTest {
 
     @Test
     void aClustersBootstrapActionsRunWhileItIsBootstrappingThenItsStepsRunInTheImageTheyLeft() {
-        IamService iam = mock(IamService.class);
-        InstanceProfile profile = new InstanceProfile();
-        profile.setRoleNames(List.of("emr-ec2"));
-        IamRole role = new IamRole();
-        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
-        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
-        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        IamService iam = instanceProfileIam();
         EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, iam);
         EmrCluster requested = bootstrapped(cluster("bootstrapped", true, sparkStep("report", "CONTINUE")));
         requested.setJobFlowRole("EMR_EC2_DefaultRole");
@@ -4552,6 +5485,14 @@ class EmrServiceContainerStepsTest {
         return cluster;
     }
 
+    // A fleet of one on-demand unit of those instance types, with those instance type configs for them.
+    private static EmrInstanceFleet typedFleet(String type, List<String> instanceTypes, String instanceTypeConfigs) {
+        EmrInstanceFleet fleet = fleet(type, 1, 0);
+        fleet.setInstanceTypes(instanceTypes);
+        fleet.setInstanceTypeConfigs("[" + instanceTypeConfigs + "]");
+        return fleet;
+    }
+
     private static EmrInstanceFleet fleet(String type, int onDemand, int spot) {
         EmrInstanceFleet fleet = new EmrInstanceFleet();
         fleet.setInstanceFleetType(type);
@@ -4578,6 +5519,18 @@ class EmrServiceContainerStepsTest {
         command.addAll(List.of(args));
         step.setArgs(command);
         return step;
+    }
+
+    // IAM holding the account's instance profile EMR_EC2_DefaultRole, whose role is emr-ec2.
+    private static IamService instanceProfileIam() {
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        return iam;
     }
 
     private static EmrStep sparkStep(String name, String actionOnFailure) {
@@ -4683,5 +5636,11 @@ class EmrServiceContainerStepsTest {
         public void removeLeftoverDrivers(String service) {
             // A test's drivers live no longer than its runs.
         }
+    }
+
+    // The Hue among the servers yarn's primary node runs beside it, null where it runs none.
+    private static ClusterStorage.Hue hueOf(ClusterStorage.Yarn yarn) {
+        return yarn.sidecars().stream().filter(ClusterStorage.Hue.class::isInstance)
+                .map(ClusterStorage.Hue.class::cast).findFirst().orElse(null);
     }
 }

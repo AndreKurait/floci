@@ -104,7 +104,9 @@ public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
         CustomDomain existing = ctx.isUpdate() ? findDomain(ctx.priorPhysicalId(), ctx.region()) : null;
         CustomDomain provisioned;
         if (existing != null && ctx.reusesPriorEntity(domainName)) {
-            change(r, ctx, () -> updateDomainInPlace(r, existing, desired, ctx));
+            // It has actions of its own, so an update that leaves it does not write it.
+            boolean leavesMutualTls = ctx.leaves(DOMAIN_NAME_TYPE, props, "MutualTlsAuthentication");
+            change(r, ctx, () -> updateDomainInPlace(r, existing, desired, leavesMutualTls, ctx));
             provisioned = apiGatewayService.getDomainName(ctx.region(), domainName);
         } else {
             ctx.requireCreate(r, props);
@@ -194,7 +196,7 @@ public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
     }
 
     private void updateDomainInPlace(StackResource r, CustomDomain existing, DomainSpec desired,
-                                     ProvisionContext ctx) {
+                                     boolean leavesMutualTls, ProvisionContext ctx) {
         String region = ctx.region();
         List<Map<String, String>> operations = new ArrayList<>();
         addReplace(operations, "/certificateArn", existing.getCertificateArn(), desired.certificateArn());
@@ -207,7 +209,7 @@ public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
                 existing.getIpAddressType(), desired.ipAddressType());
         addReplace(operations, "/ownershipVerificationCertificateArn",
                 existing.getOwnershipVerificationCertificateArn(), desired.ownershipVerificationCertificateArn());
-        if (desired.mutualTls() != null) {
+        if (desired.mutualTls() != null && !leavesMutualTls) {
             addReplace(operations, "/mutualTlsAuthentication/truststoreUri",
                     existing.getMutualTlsTruststoreUri(), desired.mutualTls().get("truststoreUri"));
             addReplace(operations, "/mutualTlsAuthentication/truststoreVersion",

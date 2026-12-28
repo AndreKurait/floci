@@ -214,8 +214,8 @@ class SamStateMachineTest {
     }
 
     private static String trust(String service) {
-        return "{'Version':'2012-10-17','Statement':[{'Effect':'Allow','Action':'sts:AssumeRole',"
-                + "'Principal':{'Service':'" + service + ".amazonaws.com'}}]}";
+        return "{'Version':'2012-10-17','Statement':[{'Effect':'Allow','Action':['sts:AssumeRole'],"
+                + "'Principal':{'Service':['" + service + ".amazonaws.com']}}]}";
     }
 
     private static String start(String name, String target) {

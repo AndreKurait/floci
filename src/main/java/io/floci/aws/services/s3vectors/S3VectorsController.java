@@ -7,6 +7,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorData;
@@ -23,7 +24,6 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -82,7 +82,23 @@ public class S3VectorsController {
             String vectorBucketName,
             String vectorBucketArn,
             double creationTime,
-            Object encryptionConfiguration
+            Object encryptionConfiguration,
+            String defaultIndexMode
+    ) {}
+
+    @RegisterForReflection
+    public record PutVectorBucketDefaultIndexModeRequest(
+            String vectorBucketName,
+            String vectorBucketArn,
+            String defaultIndexMode
+    ) {}
+
+    @RegisterForReflection
+    public record UpdateIndexModeRequest(
+            String vectorBucketName,
+            String indexName,
+            String indexArn,
+            String indexMode
     ) {}
 
     @RegisterForReflection
@@ -140,7 +156,7 @@ public class S3VectorsController {
     public record PutVectorBucketLoggingRequest(
             String vectorBucketName,
             String vectorBucketArn,
-            JsonNode vectorBucketLoggingStatus
+            Object vectorBucketLoggingStatus
     ) {}
 
     @RegisterForReflection
@@ -163,7 +179,51 @@ public class S3VectorsController {
     ) {}
 
     @RegisterForReflection
-    public record MetadataConfiguration(List<String> nonFilterableMetadataKeys) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record MetadataConfiguration(
+            List<String> nonFilterableMetadataKeys,
+            List<TextSearchRepresentation> textSearchConfigurations
+    ) {
+        /** The metadata configuration of {@code index}, null when it has none. */
+        private static MetadataConfiguration of(VectorIndex index) {
+            List<String> keys = index.getNonFilterableMetadataKeys();
+            List<TextSearchRepresentation> searched = index.getTextSearchConfigurations().stream()
+                    .map(c -> new TextSearchRepresentation(c.metadataKey(), c.language(), "ACTIVE")).toList();
+            return keys.isEmpty() && searched.isEmpty() ? null : new MetadataConfiguration(
+                    keys.isEmpty() ? null : keys, searched.isEmpty() ? null : searched);
+        }
+    }
+
+    @RegisterForReflection
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TextSearchRepresentation(
+            String metadataKey,
+            String language,
+            String status
+    ) {
+        private static List<TextSearchConfiguration> configurations(List<TextSearchRepresentation> given) {
+            return given == null ? List.of() : given.stream()
+                    .map(c -> new TextSearchConfiguration(c.metadataKey(), c.language())).toList();
+        }
+    }
+
+    @RegisterForReflection
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TextSearchChange(List<TextSearchRepresentation> textSearchConfigurations) {}
+
+    @RegisterForReflection
+    public record UpdateMetadataConfigurationRequest(
+            String vectorBucketName,
+            String indexName,
+            String indexArn,
+            TextSearchChange add,
+            TextSearchChange delete
+    ) {}
+
+    @RegisterForReflection
+    public record UpdateMetadataConfigurationResponse(
+            String indexArn
+    ) {}
 
     @RegisterForReflection
     public record CreateIndexResponse(
@@ -193,7 +253,8 @@ public class S3VectorsController {
             int dimension,
             String distanceMetric,
             Object metadataConfiguration,
-            Object encryptionConfiguration
+            Object encryptionConfiguration,
+            String indexMode
     ) {}
 
     @RegisterForReflection
@@ -303,17 +364,51 @@ public class S3VectorsController {
             String vectorBucketName,
             String indexName,
             String indexArn,
-            int topK,
+            Integer topK,
             VectorDataRepresentation queryVector,
             Object filter,
+            String queryMode,
             Boolean returnMetadata,
-            Boolean returnDistance
+            Boolean returnDistance,
+            List<QueryText> queryTexts,
+            Boolean returnScores,
+            String nextToken
     ) {}
 
     @RegisterForReflection
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record QueryText(
+            String metadataKey,
+            String text
+    ) {}
+
+    @RegisterForReflection
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record QueryVectorsResponse(
             List<QueryResultRepresentation> vectors,
-            String distanceMetric
+            String distanceMetric,
+            String nextToken
+    ) {}
+
+    @RegisterForReflection
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record QueryScores(
+            List<Bm25Score> bm25Scores,
+            Double fused,
+            Double vectorDistance
+    ) {
+        /** The scores of a result of a query by text, null for one of a query by vector alone. */
+        private static QueryScores of(S3VectorsQuery.Match match, boolean byText) {
+            return !byText ? null : new QueryScores(match.textScores().entrySet().stream()
+                    .map(score -> new Bm25Score(score.getKey(), score.getValue())).toList(), match.fused(),
+                    match.fused() == null ? null : match.distance());
+        }
+    }
+
+    @RegisterForReflection
+    public record Bm25Score(
+            String metadataKey,
+            double score
     ) {}
 
     @RegisterForReflection
@@ -321,7 +416,8 @@ public class S3VectorsController {
     public record QueryResultRepresentation(
             String key,
             Double distance,
-            Map<String, Object> metadata
+            Map<String, Object> metadata,
+            QueryScores scores
     ) {}
 
     @POST
@@ -341,7 +437,8 @@ public class S3VectorsController {
                 request.vectorBucketArn());
         VectorBucket bucket = service.getVectorBucket(target.bucketName(), target.region());
         VectorBucketRepresentation rep = new VectorBucketRepresentation(bucket.getVectorBucketName(),
-                bucket.getVectorBucketArn(), EpochSeconds.fromInstant(bucket.getCreationTime()), bucket.getEncryptionConfiguration());
+                bucket.getVectorBucketArn(), EpochSeconds.fromInstant(bucket.getCreationTime()),
+                bucket.getEncryptionConfiguration(), bucket.getDefaultIndexMode());
         return Response.ok(new GetVectorBucketResponse(rep)).build();
     }
 
@@ -355,6 +452,28 @@ public class S3VectorsController {
                         EpochSeconds.fromInstant(b.getCreationTime())))
                 .toList();
         return Response.ok(new ListVectorBucketsResponse(reps, null)).build();
+    }
+
+    @POST
+    @Path("/PutVectorBucketDefaultIndexMode")
+    public Response putVectorBucketDefaultIndexMode(@Context HttpHeaders headers,
+                                                    PutVectorBucketDefaultIndexModeRequest request) {
+        S3VectorsRequestShapes.checkIndexMode("PutVectorBucketDefaultIndexMode", "defaultIndexMode",
+                request.defaultIndexMode(), true);
+        S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
+                request.vectorBucketArn());
+        service.putDefaultIndexMode(target.bucketName(), request.defaultIndexMode(), target.region());
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/UpdateIndexMode")
+    public Response updateIndexMode(@Context HttpHeaders headers, UpdateIndexModeRequest request) {
+        S3VectorsRequestShapes.checkIndexMode("UpdateIndexMode", "indexMode", request.indexMode(), true);
+        S3VectorsService.ResolvedIndex target = indexOf(headers, request.vectorBucketName(), request.indexName(),
+                request.indexArn());
+        service.updateIndexMode(target.bucketName(), target.indexName(), request.indexMode(), target.region());
+        return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     @POST
@@ -407,7 +526,7 @@ public class S3VectorsController {
     @Path("/PutVectorBucketLogging")
     public Response putVectorBucketLogging(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                            PutVectorBucketLoggingRequest request) {
-        VectorBucketLogging configuration = S3VectorsRequestShapes.logging(request.vectorBucketLoggingStatus());
+        VectorBucketLogging configuration = S3VectorsAccessLogs.loggingOf(request.vectorBucketLoggingStatus());
         S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
                 request.vectorBucketArn());
         Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
@@ -425,8 +544,9 @@ public class S3VectorsController {
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode status = response.putObject("vectorBucketLoggingStatus");
         if (configuration != null) {
-            ObjectNode enabled = status.putObject("loggingEnabled").put("targetBucket", configuration.targetBucket())
-                    .put("targetPrefix", configuration.targetPrefix());
+            ObjectNode enabled = status.putObject("loggingEnabled");
+            enabled.put("targetBucket", configuration.targetBucket());
+            enabled.put("targetPrefix", configuration.targetPrefix());
             enabled.putObject("targetObjectKeyFormat").putObject("partitionedPrefix")
                     .put("partitionDateSource", configuration.partitionDateSource());
         }
@@ -437,6 +557,11 @@ public class S3VectorsController {
     @Path("/CreateIndex")
     public Response createIndex(@Context HttpHeaders headers, CreateIndexRequest request) {
         S3VectorsRequestShapes.checkIndexEncryption(request.encryptionConfiguration());
+        List<TextSearchRepresentation> textSearch = request.metadataConfiguration() == null ? null
+                : request.metadataConfiguration().textSearchConfigurations();
+        // The service checks the non-filterable keys.
+        S3VectorsRequestShapes.checkGiven("CreateIndex", "metadataConfiguration",
+                new MetadataConfiguration(null, textSearch));
         S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
                 request.vectorBucketArn());
         VectorIndex index = service.createIndex(
@@ -447,6 +572,7 @@ public class S3VectorsController {
                 request.distanceMetric() != null ? request.distanceMetric() : "cosine",
                 request.metadataConfiguration() != null && request.metadataConfiguration().nonFilterableMetadataKeys() != null
                         ? request.metadataConfiguration().nonFilterableMetadataKeys() : List.of(),
+                TextSearchRepresentation.configurations(textSearch),
                 request.encryptionConfiguration(),
                 request.tags() != null ? request.tags() : Map.of(),
                 target.region()
@@ -468,11 +594,29 @@ public class S3VectorsController {
                 index.getDataType(),
                 index.getDimension(),
                 index.getDistanceMetric(),
-                index.getNonFilterableMetadataKeys().isEmpty()
-                        ? null : new MetadataConfiguration(index.getNonFilterableMetadataKeys()),
-                index.getEncryptionConfiguration()
+                MetadataConfiguration.of(index),
+                index.getEncryptionConfiguration(),
+                index.getIndexMode()
         );
         return Response.ok(new GetIndexResponse(rep)).build();
+    }
+
+    @POST
+    @Path("/UpdateMetadataConfiguration")
+    public Response updateMetadataConfiguration(@Context HttpHeaders headers,
+                                                UpdateMetadataConfigurationRequest request) {
+        S3VectorsRequestShapes.checkGiven("UpdateMetadataConfiguration", "add", request.add());
+        S3VectorsRequestShapes.checkGiven("UpdateMetadataConfiguration", "delete", request.delete());
+        S3VectorsService.ResolvedIndex target = indexOf(headers, request.vectorBucketName(), request.indexName(),
+                request.indexArn());
+        VectorIndex index = service.updateTextSearch(target.bucketName(), target.indexName(),
+                request.add() == null ? null
+                        : TextSearchRepresentation.configurations(request.add().textSearchConfigurations()),
+                request.delete() == null ? null
+                        : TextSearchRepresentation.configurations(request.delete().textSearchConfigurations()).stream()
+                                .map(TextSearchConfiguration::metadataKey).toList(),
+                target.region());
+        return Response.ok(new UpdateMetadataConfigurationResponse(index.getIndexArn())).build();
     }
 
     @POST
@@ -576,33 +720,30 @@ public class S3VectorsController {
     @POST
     @Path("/QueryVectors")
     public Response queryVectors(@Context HttpHeaders headers, QueryVectorsRequest request) {
-        List<Float> queryVector = (request.queryVector() != null && request.queryVector().float32() != null)
-                ? request.queryVector().float32()
-                : List.of();
+        S3VectorsRequestShapes.checkIndexMode("QueryVectors", "queryMode", request.queryMode(), false);
+        S3VectorsRequestShapes.checkRequired("QueryVectors", "topK", request.topK());
+        S3VectorsRequestShapes.checkGiven("QueryVectors", "queryTexts", request.queryTexts());
+        S3VectorsRequestShapes.checkGiven("QueryVectors", "nextToken", request.nextToken());
         S3VectorsService.ResolvedIndex target = indexOf(headers, request.vectorBucketName(), request.indexName(),
                 request.indexArn());
-        List<S3VectorsService.QueryResult> results = service.queryVectors(
-                target.bucketName(),
-                target.indexName(),
-                queryVector,
-                request.filter(),
-                request.topK() > 0 ? request.topK() : 10,
-                target.region()
-        );
+        List<Float> vector = request.queryVector() == null ? null
+                : request.queryVector().float32() == null ? List.of() : request.queryVector().float32();
+        List<VectorQuery.Text> texts = request.queryTexts() == null ? List.of() : request.queryTexts().stream()
+                .map(text -> new VectorQuery.Text(text.metadataKey(), text.text())).toList();
+        S3VectorsQuery.Page page = service.queryVectors(target.bucketName(), target.indexName(),
+                new VectorQuery(vector, texts, request.filter(), request.topK(), request.queryMode()),
+                request.nextToken(), target.region());
 
-        boolean returnMetadata = request.returnMetadata() != null && request.returnMetadata();
-        boolean returnDistance = request.returnDistance() != null && request.returnDistance();
-
-        List<QueryResultRepresentation> reps = results.stream()
-                .map(res -> {
-                    Map<String, Object> metadata = returnMetadata ? res.getVector().getMetadata() : null;
-                    Double distance = returnDistance ? res.getDistance() : null;
-                    return new QueryResultRepresentation(res.getVector().getKey(), distance, metadata);
-                })
+        List<QueryResultRepresentation> results = page.matches().stream()
+                .map(match -> new QueryResultRepresentation(
+                        match.vector().getKey(),
+                        Boolean.TRUE.equals(request.returnDistance()) ? match.distance() : null,
+                        Boolean.TRUE.equals(request.returnMetadata()) ? match.vector().getMetadata() : null,
+                        Boolean.TRUE.equals(request.returnScores()) ? QueryScores.of(match, !texts.isEmpty()) : null))
                 .toList();
 
         VectorIndex index = service.getIndex(target.bucketName(), target.indexName(), target.region());
-        return Response.ok(new QueryVectorsResponse(reps, index.getDistanceMetric())).build();
+        return Response.ok(new QueryVectorsResponse(results, index.getDistanceMetric(), page.nextToken())).build();
     }
 
     /** The vector bucket a request names by its name or by its ARN. */

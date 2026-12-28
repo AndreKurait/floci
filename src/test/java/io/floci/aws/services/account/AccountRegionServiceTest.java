@@ -1,15 +1,19 @@
 package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartition;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountRegion;
 import io.floci.aws.services.account.model.AccountRegionTransition;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBatch;
@@ -18,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -27,6 +32,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +60,9 @@ class AccountRegionServiceTest {
     private final OrganizationsService organizations = mock(OrganizationsService.class);
     private AccountAwareStorageBackend<AccountRegionTransition> store;
     private InMemoryStorage<String, AccountRegionTransition> backend;
+    private final EventBridgeService eventBridge = mock(EventBridgeService.class);
+    private final List<Runnable> completions = new ArrayList<>();
+    private AccountRegions accountRegions;
     private AccountRegionService service;
 
     @BeforeEach
@@ -71,7 +80,13 @@ class AccountRegionServiceTest {
                 .thenReturn((AccountAwareStorageBackend) store);
         when(factory.create(eq("account"), eq("account-alternate-contacts.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) AccountAwareStorageBackend.inMemory(OWNER));
-        service = new AccountRegionService(factory, new AccountService(factory, organizations, mock(SnsService.class), clock), regions, clock);
+        accountRegions = new AccountRegions(factory, clock);
+        service = new AccountRegionService(accountRegions, new AccountService(factory, organizations,
+                mock(SnsService.class), mock(SesService.class), clock), regions,
+                new AccountEventPublisher(eventBridge, mapper), clock, (task, delayMillis) -> {
+                    assertEquals(500, delayMillis);
+                    completions.add(task);
+                });
     }
 
     @Test
@@ -113,6 +128,60 @@ class AccountRegionServiceTest {
         assertEquals("DISABLED", status(OWNER, TARGET));
         assertEquals("DISABLED", status(OTHER, TARGET));
         assertEquals(Set.of(OWNER + "/" + KEY), snapshot().keySet());
+    }
+
+    @Test
+    void eachChangeSendsAnEventAsItStartsAndOneAsItCompletes() {
+        service.enableRegion(OWNER, target(TARGET));
+        service.enableRegion(OWNER, target(TARGET));
+        assertEvents("ENABLING");
+        clock.advance(500);
+        completions.removeFirst().run();
+        assertEvents("ENABLING", "ENABLED");
+        service.disableRegion(OWNER, target(TARGET));
+        clock.advance(500);
+        completions.removeFirst().run();
+        assertEvents("ENABLING", "ENABLED", "DISABLING", "DISABLED");
+        assertTrue(completions.isEmpty());
+    }
+
+    @Test
+    void theNextChangeOfARegionIsSentAfterTheCompletionOfTheLast() {
+        service.enableRegion(OWNER, target(TARGET));
+        clock.advance(500);
+        service.disableRegion(OWNER, target(TARGET));
+        assertEvents("ENABLING", "ENABLED", "DISABLING");
+        completions.removeFirst().run();
+        assertEvents("ENABLING", "ENABLED", "DISABLING");
+        service.beforeReset();
+        service.clear();
+        service.afterReset();
+        completions.removeFirst().run();
+        assertEvents("ENABLING", "ENABLED", "DISABLING");
+    }
+
+    private void assertEvents(String... statuses) {
+        InOrder inOrder = inOrder(eventBridge);
+        for (String status : statuses) {
+            inOrder.verify(eventBridge).publishServiceEvent("aws.account", "Region Opt-In Status Change",
+                    "{\"accountId\":\"" + OWNER + "\",\"regionName\":\"" + TARGET + "\",\"status\":\"" + status
+                            + "\"}", "arn:aws:account::" + OWNER + ":account", "us-east-1");
+        }
+        verifyNoMoreInteractions(eventBridge);
+    }
+
+    @Test
+    void aRegionIsUsableOnlyWhileItsOwnerHasItEnabled() {
+        AwsPartition.Region region = AwsPartitions.byId("aws").region(TARGET).orElseThrow();
+        assertFalse(accountRegions.isEnabled(OWNER, region));
+        service.enableRegion(OWNER, target(TARGET));
+        assertFalse(accountRegions.isEnabled(OWNER, region));
+        clock.advance(500);
+        assertTrue(accountRegions.isEnabled(OWNER, region));
+        assertFalse(accountRegions.isEnabled(OTHER, region));
+        service.disableRegion(OWNER, target(TARGET));
+        assertFalse(accountRegions.isEnabled(OWNER, region));
+        assertTrue(accountRegions.isEnabled(OWNER, AwsPartitions.byId("aws").region("us-east-1").orElseThrow()));
     }
 
     @Test
@@ -170,8 +239,12 @@ class AccountRegionServiceTest {
                 () -> service.getRegionOptStatus(OWNER, mapper.createObjectNode().put("RegionName", 1)));
         refusal(400, "ValidationException", () -> service.getRegionOptStatus(OWNER, mapper.createObjectNode()));
         refusal(400, "ValidationException", () -> service.getRegionOptStatus(OWNER, target("x".repeat(51))));
-        for (String json : List.of("{\"MaxResults\":0}", "{\"MaxResults\":51}", "{\"MaxResults\":1.5}",
-                "{\"MaxResults\":\"1\"}", "{\"MaxResults\":2147483648}", "{\"NextToken\":123}",
+        for (String json : List.of("{\"MaxResults\":1.5}", "{\"MaxResults\":\"1\"}", "{\"MaxResults\":2147483648}",
+                "{\"NextToken\":123}")) {
+            JsonNode request = mapper.readTree(json);
+            refusal(400, "SerializationException", () -> service.listRegions(OWNER, request));
+        }
+        for (String json : List.of("{\"MaxResults\":0}", "{\"MaxResults\":51}",
                 "{\"NextToken\":\"" + "x".repeat(1001) + "\"}", "{\"RegionOptStatusContains\":[\"bad\"]}")) {
             JsonNode request = mapper.readTree(json);
             refusal(400, "ValidationException", () -> service.listRegions(OWNER, request));

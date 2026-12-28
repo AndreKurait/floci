@@ -112,6 +112,7 @@ public class Ec2KeyPairCfnProvisioner implements CfnResourceProvisioner {
                 // No property changed, and a key has nothing that changes in place.
                 return;
             }
+            ctx.requireReplacement(r, true);
             if (name.equals(ctx.priorPhysicalId())) {
                 throw CfnExceptions.customNamedReplacement(name);
             }
