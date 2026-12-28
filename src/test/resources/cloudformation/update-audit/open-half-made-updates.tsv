@@ -9,7 +9,4 @@ AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguratio
 AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	rollback, continued rollback, next operation	the value of the update stays where the template had none
 AWS::Lambda::NetworkConnector	lambda-network-connectors.stateReason	rollback, continued rollback, next operation	the reason of the state names an update where there was none
 AWS::Lightsail::Instance	lightsail-resources.path	rollback, continued rollback, next operation	a detached disk keeps the path of the update
-AWS::SNS::Subscription	sns-subscriptions.Attributes.DeliveryPolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
-AWS::SNS::Subscription	sns-subscriptions.Attributes.FilterPolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
-AWS::SNS::Subscription	sns-subscriptions.Attributes.RedrivePolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
 AWS::SNS::Topic	[sns-topics.Attributes.FifoThroughputScope = Topic]	rollback, continued rollback, next operation	the undo writes the default where the template had no value
