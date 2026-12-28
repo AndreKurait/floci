@@ -1029,15 +1029,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if ("Policy".equals(attributeName)) {
             requireSnsPolicyActions(attributeValue);
         }
-        commitAttributes(topicKey(region, topicArn), topic, changed -> changed.put(attributeName, attributeValue));
+        commitAttributes(topicArn, region, topic, changed -> changed.put(attributeName, attributeValue));
     }
 
-    /**
-     * Gives the topic a new attribute map, the old one with {@code change} applied, and stores it. The topic's policy is
-     * among the attributes and IAM reads it, so a store that refuses the write leaves the topic the attributes it had,
-     * and a map a reader took is never changed. Callers hold the service monitor, which every write of a stored topic
-     * takes.
-     */
     /** A new attribute map: {@code attributes} with {@code change} applied; the map given is never changed. */
     private static Map<String, String> changed(Map<String, String> attributes, Consumer<Map<String, String>> change) {
         Map<String, String> next = new HashMap<>(attributes);
@@ -1045,18 +1039,22 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         return next;
     }
 
-    private void commitAttributes(String key, Topic topic, Consumer<Map<String, String>> change) {
+    /**
+     * Gives the topic a new attribute map, the old one with {@code change} applied, and stores it in the account its
+     * ARN names, where {@link #findTopic} read it. The topic's policy is among the attributes and IAM reads it, so a
+     * store that refuses the write leaves the topic the attributes it had, and a map a reader took is never changed.
+     * Callers hold the service monitor, which every write of a stored topic takes.
+     */
+    private void commitAttributes(String topicArn, String region, Topic topic, Consumer<Map<String, String>> change) {
         Map<String, String> previous = topic.getAttributes();
-        Map<String, String> next = new HashMap<>(previous);
-        change.accept(next);
-        topic.setAttributes(next);
-        TagCommits.commit(() -> saveTopic(key, topic), previous, topic::setAttributes);
+        topic.setAttributes(changed(previous, change));
+        TagCommits.commit(() -> saveTopic(topicArn, region, topic), previous, topic::setAttributes);
     }
 
-    /** Stores the topic in the account its ARN names, which is not necessarily the caller's. */
-    private void saveTopic(String key, Topic topic) {
+    private void saveTopic(String topicArn, String region, Topic topic) {
+        String key = topicKey(region, topicArn);
         if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
-            aware.putForAccount(topicOwner(topic.getTopicArn()), key, topic);
+            aware.putForAccount(topicOwner(topicArn), key, topic);
         } else {
             topicStore.put(key, topic);
         }
@@ -1099,10 +1097,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /** Exists for CloudFormation rollback: SetTopicAttributes cannot unset an attribute. */
     public synchronized void removeTopicAttribute(String topicArn, String attributeName, String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key)
+        Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
-        commitAttributes(key, topic, changed -> changed.remove(attributeName));
+        commitAttributes(topicArn, region, topic, changed -> changed.remove(attributeName));
     }
 
     /**
@@ -1153,8 +1150,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .toList());
         putOneOrMany(statement, "Action", actionNames.stream().map(action -> "SNS:" + action).toList());
         statement.put("Resource", topicArn);
-        commitAttributes(topicKey(region, topicArn), topic,
-                changed -> changed.put("Policy", policy.toString()));
+        commitAttributes(topicArn, region, topic, changed -> changed.put("Policy", policy.toString()));
     }
 
     /**
@@ -1180,8 +1176,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
         if (removed) {
-            commitAttributes(topicKey(region, topicArn), topic,
-                    changed -> changed.put("Policy", policy.toString()));
+            commitAttributes(topicArn, region, topic, changed -> changed.put("Policy", policy.toString()));
         }
     }
 

@@ -71,6 +71,17 @@ class SnsForeignTopicArnTest {
         assertEquals("the caller's", stored(CALLER, CALLER_ARN).getAttributes().get("DisplayName"));
     }
 
+    /** What a stack that failed does with an attribute the topic did not have before. */
+    @Test
+    void takingAnAttributeBackChangesTheOwnersTopicOnly() {
+        ownerTopic();
+
+        sns.removeTopicAttribute(OWNER_ARN, "DisplayName", REGION);
+
+        assertFalse(stored(OWNER, OWNER_ARN).getAttributes().containsKey("DisplayName"));
+        assertEquals("the caller's", stored(CALLER, CALLER_ARN).getAttributes().get("DisplayName"));
+    }
+
     @Test
     void addPermissionGrantsOnTheOwnersTopicOnly() {
         ownerTopic();
