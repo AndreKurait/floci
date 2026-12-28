@@ -469,7 +469,8 @@ public class KinesisService implements ResourceProvider {
             synchronized (consumerStore) {
                 String parentGeneration = resourcePolicies.clearConsumerPolicy(consumerArn, region);
                 if (parentGeneration == null) {
-                    throw new AwsException("ResourceNotFoundException", "Stream " + streamArn + " not found", 400);
+                    AwsArnUtils.Arn stream = AwsArnUtils.parse(streamArn);
+                    throw KinesisNotFound.stream(stream.resourceId(), stream.accountId());
                 }
                 KinesisConsumer consumer = new KinesisConsumer(consumerName, consumerArn, streamArn);
                 consumer.setConsumerCreationTimestamp(clock.instant());

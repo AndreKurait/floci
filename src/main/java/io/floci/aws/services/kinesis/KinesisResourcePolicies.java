@@ -165,7 +165,7 @@ final class KinesisResourcePolicies {
         if (stream.getResourcePolicies().containsKey(consumerArn) || inlinePolicy) {
             // A successful parent write followed by a failed child write intentionally leaves no policy.
             // The two existing backends do not provide a cross-store transaction.
-            stream = parent(target, true).orElseThrow(() -> missing(target));
+            stream = parent(target, true).orElseThrow(() -> missingStream(target));
             if (inlinePolicy) {
                 Map<String, String> policies = new HashMap<>(stream.getResourcePolicies());
                 policies.put(consumerArn, "");
@@ -191,10 +191,14 @@ final class KinesisResourcePolicies {
         }
     }
 
-    private Resolved resolve(Target target, boolean migrate, boolean checkState) {
-        KinesisStream stream = parent(target, migrate).orElseThrow(() -> missing(target));
+    /**
+     * {@code policyCall}: for a resource policy operation, which needs an active resource and has a text of its own for
+     * a missing consumer.
+     */
+    private Resolved resolve(Target target, boolean migrate, boolean policyCall) {
+        KinesisStream stream = parent(target, migrate).orElseThrow(() -> missingStream(target));
         String status = stream.getStreamStatus(clock.instant());
-        if (checkState && !"ACTIVE".equals(status) && !"UPDATING".equals(status)) {
+        if (policyCall && !"ACTIVE".equals(status) && !"UPDATING".equals(status)) {
             throw new AwsException("ResourceInUseException", "Stream " + stream.getStreamName() + " under account "
                     + target.account() + " not ACTIVE or UPDATING, instead in state " + status, 400);
         }
@@ -204,15 +208,15 @@ final class KinesisResourcePolicies {
         KinesisConsumer consumer = read(consumers, target.account(), target.region() + "::" + target.arn(),
                 value -> target.arn().equals(value.getConsumerArn())
                         && target.parentArn().equals(value.getStreamArn()), migrate)
-                .orElseThrow(() -> missing(target));
+                .orElseThrow(() -> missingConsumer(target, policyCall));
         String recordedGeneration = consumer.getPolicyStreamGeneration();
         boolean legacy = recordedGeneration == null && stream.getResourcePolicyGeneration() == null
                 && consumer.getConsumerCreationTimestamp() != null && stream.getStreamCreationTimestamp() != null
                 && !consumer.getConsumerCreationTimestamp().isBefore(stream.getStreamCreationTimestamp());
         if (!legacy && !Objects.equals(generation(stream), recordedGeneration)) {
-            throw missing(target);
+            throw missingConsumer(target, policyCall);
         }
-        if (checkState && !"ACTIVE".equals(consumer.getConsumerStatus())) {
+        if (policyCall && !"ACTIVE".equals(consumer.getConsumerStatus())) {
             throw new AwsException("ResourceInUseException", "Consumer is not ACTIVE", 400);
         }
         return new Resolved(stream, consumer);
@@ -256,6 +260,10 @@ final class KinesisResourcePolicies {
         }
         Matcher match = RESOURCE.matcher(arn.resource());
         if (!"kinesis".equals(arn.service()) || !arn.accountId().matches("[0-9]{12}") || !match.matches()) {
+            if (arn.resource().startsWith(KinesisResourceType.STREAM.prefix())
+                    && arn.resource().indexOf('/', KinesisResourceType.STREAM.prefix().length()) >= 0) {
+                KinesisConsumerArn.parse(resourceArn);
+            }
             throw invalid("ResourceARN must name a stream or consumer");
         }
         String account = arnAccount ? arn.accountId() : regions.getAccountId();
@@ -264,7 +272,7 @@ final class KinesisResourcePolicies {
                 match.group(2) != null);
         if (!account.equals(arn.accountId()) || !region.equals(arn.region())
                 || !regions.partitionForRegion(region).equals(arn.partition())) {
-            throw missing(target);
+            throw missingStream(target);
         }
         return target;
     }
@@ -376,8 +384,16 @@ final class KinesisResourcePolicies {
         return new AwsException("InvalidArgumentException", message, 400);
     }
 
-    private static AwsException missing(Target target) {
-        return new AwsException("ResourceNotFoundException", "Resource " + target.arn() + " not found", 400);
+    /** Names the stream with the account of the ARN the request gives, which may be another than the caller's. */
+    private static AwsException missingStream(Target target) {
+        return KinesisNotFound.stream(AwsArnUtils.parse(target.parentArn()).resourceId(),
+                AwsArnUtils.parse(target.arn()).accountId());
+    }
+
+    private static AwsException missingConsumer(Target target, boolean policyCall) {
+        KinesisConsumerArn arn = KinesisConsumerArn.parse(target.arn());
+        return policyCall ? KinesisNotFound.consumerOfAPolicy(arn)
+                : KinesisNotFound.consumerNamed(arn.streamArn(), arn.consumerName());
     }
 
     private record Target(String arn, String parentArn, String region, String account, String key, boolean consumer) {}
