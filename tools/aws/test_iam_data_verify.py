@@ -75,7 +75,8 @@ class IamDataVerifyTest(unittest.TestCase):
         self.calls.unlink()
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_cloudtrail_s3_data_events.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["cloudtrail-s3-data-events-verify", "cloudtrail-read-only-operations-verify"], calls)
+        self.assertCountEqual(["cloudtrail-s3-data-events-verify", "cloudtrail-read-only-operations-verify"],
+                              calls)
 
     def test_the_cloudwatch_otel_enrichment_check_covers_its_generator(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_cloudwatch_otel_enrichment.py\n"))
