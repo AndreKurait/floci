@@ -148,4 +148,19 @@ class CloudWatchServiceQuotaTest {
         assertTrue(serviceQuotas.listServiceQuotas("monitoring", null, null, null, null, REGION, ACCOUNT)
                 .path("Quotas").findValuesAsString("QuotaCode").contains("L-8BC498D4"));
     }
+
+    @Test
+    void theUsageMetricsOfFargateAndSnsFindTheirQuotas() {
+        assertEquals(6.0, quotaData("AWS/Usage", "ResourceCount", List.of(new Dimension("Service", "Fargate"),
+                new Dimension("Type", "Resource"), new Dimension("Resource", "vCPU"),
+                new Dimension("Class", "Standard/OnDemand"))).getFirst().values().getFirst());
+        assertEquals(30_000.0, quotaData("AWS/Usage", "ResourceCount", List.of(new Dimension("Service", "SNS"),
+                new Dimension("Type", "Resource"), new Dimension("Class", "None"),
+                new Dimension("Resource", "NumberOfMessagesPublishedPerAccount"))).getFirst().values().getFirst());
+        assertEquals(9_000.0, JsonNodes.asDouble(serviceQuotas.getServiceQuota("sns", "L-F8E2BA85", "eu-west-1", ACCOUNT)
+                .path("Quota").path("Value"), 0.0));
+        assertThrows(AwsException.class, () -> quotaData("AWS/Usage", "ResourceCount", List.of(
+                new Dimension("Service", "Fargate"), new Dimension("Type", "Resource"), new Dimension("Resource", "vCPU"),
+                new Dimension("Class", "Standard/Spot"))));
+    }
 }
