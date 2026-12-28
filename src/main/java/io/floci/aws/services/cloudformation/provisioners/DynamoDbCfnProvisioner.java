@@ -492,11 +492,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         boolean throughputPending = false;
         String importArn = null;
         boolean own = ctx.reusesPriorEntity(tableName);
-        // An update of an imported table finds it here: ImportTable is not asked again whether the table exists.
-        TableDefinition table = own && declares(importSource) ? describeOrNull(scope, tableName) : null;
+        // An update finds its table here. CreateTable is not asked whether it exists: it checks the keys first, and a
+        // table made before Floci checked their order may have them in another one.
+        TableDefinition table = own ? describeOrNull(scope, tableName) : null;
         boolean created = false;
         boolean asksForReplicas = globalTable && access.enforces();
-        TableDefinition standing = own && asksForReplicas ? describeOrNull(scope, tableName) : null;
+        TableDefinition standing = asksForReplicas ? table : null;
         if (standing != null) {
             requireReplicaChanges(r, standing, regions, ctx);
         }
@@ -510,7 +511,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         if (table == null) {
-            if (ctx.isUpdate() && describeOrNull(scope, tableName) == null) {
+            if (ctx.isUpdate() && (own || describeOrNull(scope, tableName) == null)) {
                 ctx.requireCreate(r, props, !own && describeOrNull(scope, ctx.priorPhysicalId()) != null);
             }
             try {
@@ -542,10 +543,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 if (!"ResourceInUseException".equals(e.getErrorCode())) {
                     throw e;
                 }
-                if (!own) {
-                    throw CfnExceptions.alreadyExists(r.getResourceType(), tableName);
-                }
-                table = dynamoDb.tables().describeTable(scope, tableName);
+                throw CfnExceptions.alreadyExists(r.getResourceType(), tableName);
             }
         }
 
@@ -841,8 +839,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 .equals(members(props, "KeySchema", "AttributeName", resolve))) {
             changed.add("KeySchema");
         }
-        if (!members(prior, "LocalSecondaryIndexes", "IndexName", resolvePrior)
-                .equals(members(props, "LocalSecondaryIndexes", "IndexName", resolve))) {
+        if (!localIndexes(prior, resolvePrior).equals(localIndexes(props, resolve))) {
             changed.add("LocalSecondaryIndexes");
         }
         Map<JsonNode, JsonNode> types = members(props, ATTRIBUTE_DEFINITIONS, "AttributeName", resolve);
@@ -852,6 +849,24 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         });
         return changed;
+    }
+
+    /**
+     * The local secondary indexes by their name, each with its keys by theirs: the order of a table's or an index's
+     * HASH and RANGE key says nothing, so putting them in order is no reason to make the table anew.
+     */
+    private static Map<JsonNode, List<Object>> localIndexes(JsonNode props, UnaryOperator<JsonNode> resolve) {
+        Map<JsonNode, List<Object>> indexes = new HashMap<>();
+        members(props, "LocalSecondaryIndexes", "IndexName", resolve).forEach((name, index) -> {
+            Map<String, JsonNode> rest = new HashMap<>();
+            index.properties().forEach(member -> rest.put(member.getKey(), member.getValue()));
+            Map<JsonNode, JsonNode> keys = members(index, "KeySchema", "AttributeName", UnaryOperator.identity());
+            if (!keys.isEmpty()) {
+                rest.remove("KeySchema");
+            }
+            indexes.put(name, List.of(rest, keys));
+        });
+        return indexes;
     }
 
     /** The members of a list property by their name, resolved as far as {@code resolve} does. */

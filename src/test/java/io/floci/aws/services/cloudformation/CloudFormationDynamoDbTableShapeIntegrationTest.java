@@ -1,7 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.dynamodb.DynamoDbService;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -11,12 +14,15 @@ import software.amazon.awssdk.services.cloudformation.model.ResourceChangeDetail
 import software.amazon.awssdk.services.cloudformation.model.ResourceTargetDefinition;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndexDescription;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.Projection;
 import software.amazon.awssdk.services.dynamodb.model.ProjectionType;
 import software.amazon.awssdk.services.dynamodb.model.SSEStatus;
 import software.amazon.awssdk.services.dynamodb.model.TableDescription;
+import software.amazon.awssdk.services.dynamodb.model.Tag;
 
 import java.util.List;
 import java.util.Map;
@@ -38,6 +44,9 @@ class CloudFormationDynamoDbTableShapeIntegrationTest {
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-table-shape");
+
+    @Inject
+    DynamoDbService tables;
 
     @Test
     void anUpdateCreatesAndDeletesAnIndexAndChangesBillingAndEncryption() {
@@ -128,6 +137,41 @@ class CloudFormationDynamoDbTableShapeIntegrationTest {
         Projection projection = table().localSecondaryIndexes().getFirst().projection();
         assertEquals(ProjectionType.INCLUDE, projection.projectionType());
         assertEquals(List.of("title", "us-east-1-price"), projection.nonKeyAttributes());
+    }
+
+    /** CreateTable refuses these keys, but Floci has made tables of them before it checked their order. */
+    @Test
+    void aTableWithItsRangeKeysFirstTakesAnUpdateAndKeepsItsItems() {
+        String hashFirst = "'KeySchema':[{'AttributeName':'pk','KeyType':'HASH'},{'AttributeName':'%s','KeyType':'RANGE'}]";
+        String rangeFirst = "'KeySchema':[{'AttributeName':'%s','KeyType':'RANGE'},{'AttributeName':'pk','KeyType':'HASH'}]";
+        stack.create(withIndexes(hashFirst, "one"));
+        String name = id("Table");
+        TableDefinition stored = tables.describeTable(name, "us-east-1");
+        stored.setKeySchema(stored.getKeySchema().reversed());
+        stored.getLocalSecondaryIndexes().forEach(index -> index.setKeySchema(index.getKeySchema().reversed()));
+        stored.getGlobalSecondaryIndexes().forEach(index -> index.setKeySchema(index.getKeySchema().reversed()));
+        DynamoDbClient client = stack.client(DynamoDbClient.builder());
+        assertEquals(KeyType.RANGE, table().keySchema().getFirst().keyType(), "the table of an older Floci");
+        client.putItem(request -> request.tableName(name).item(Map.of("pk", AttributeValue.fromS("a"),
+                "sk", AttributeValue.fromS("b"))));
+
+        for (Map.Entry<String, String> next : List.of(Map.entry(rangeFirst, "two"), Map.entry(hashFirst, "three"))) {
+            update(withIndexes(next.getKey(), next.getValue()), "UPDATE_COMPLETE");
+
+            assertEquals(name, id("Table"), next.getValue());
+            assertEquals(List.of(next.getValue()), client.listTagsOfResource(request -> request.resourceArn(
+                    table().tableArn())).tags().stream().map(Tag::value).toList());
+            assertEquals(1, client.scan(request -> request.tableName(name)).count(), next.getValue());
+        }
+    }
+
+    private static String withIndexes(String keys, String tag) {
+        String index = "'IndexName':'by-size'," + keys.formatted("size") + ",'Projection':{'ProjectionType':'ALL'}";
+        return ("{'Resources':{'Table':{'Type':'AWS::DynamoDB::Table','Properties':{" + ON_DEMAND + keys.formatted("sk")
+                + ",'AttributeDefinitions':[{'AttributeName':'pk','AttributeType':'S'},{'AttributeName':'sk',"
+                + "'AttributeType':'S'},{'AttributeName':'size','AttributeType':'N'}],'LocalSecondaryIndexes':[{" + index
+                + "}],'GlobalSecondaryIndexes':[{" + index.replace("by-size", "all-by-size")
+                + "}],'Tags':[{'Key':'step','Value':'" + tag + "'}]}}}}").replace('\'', '"');
     }
 
     /** A table with these settings and keys, and an index named after each attribute in {@code indexed}. */
