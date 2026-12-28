@@ -103,6 +103,17 @@ class StsManagedSessionPolicyIntegrationTest {
         assertNoSession(message, ACCOUNT, "GetFederationToken", arn);
     }
 
+    /** The Query protocol's short form of a list restricts the session as the long one does. */
+    @Test
+    void aPolicyNamedInTheShortFormOfTheListRestrictsTheSession() {
+        String policy = policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"));
+        Session session = session(request(ACCOUNT, "AssumeRole", new ArrayList<>(List.of("RoleArn", role(ACCOUNT),
+                "RoleSessionName", "managed", "PolicyArns.1.arn", policy))), "AssumeRole");
+
+        assertServed(session, DESCRIBE_PARAMETERS);
+        assertRefused(session, LIST_DOCUMENTS);
+    }
+
     @Test
     void aSessionFollowsItsManagedPolicy() {
         String policy = policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"));

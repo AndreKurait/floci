@@ -2167,7 +2167,7 @@ public class StsQueryHandler {
     }
 
     /** The ARNs of the managed session policies the request names, whether or not a policy has them. */
-    private static List<String> managedSessionPolicyArns(MultivaluedMap<String, String> params) {
+    static List<String> managedSessionPolicyArns(MultivaluedMap<String, String> params) {
         return memberValues(params, "PolicyArns", ".arn");
     }
 

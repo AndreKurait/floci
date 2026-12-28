@@ -10,12 +10,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
-import java.util.regex.Pattern;
 
 /** Resolves session policy statements before credentials become visible to any consumer. */
 final class StsSessionPolicies {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final Pattern ARN_MEMBER = Pattern.compile("PolicyArns\\.member\\.[0-9]+\\.arn");
 
     private StsSessionPolicies() {
     }
@@ -29,11 +27,10 @@ final class StsSessionPolicies {
     static Resolved resolve(MultivaluedMap<String, String> params, String accountId, String partition,
                           IamService iamService) {
         String inline = params.getFirst("Policy");
-        List<String> arns = params.keySet().stream().filter(key -> ARN_MEMBER.matcher(key).matches())
-                .sorted().map(params::getFirst).toList();
+        List<String> arns = StsQueryHandler.managedSessionPolicyArns(params);
         int length = inline == null ? 0 : inline.length();
         for (String arn : arns) {
-            if (arn == null || arn.isBlank()) {
+            if (arn.isBlank()) {
                 throw new AwsException("ValidationError", "Session policy ARN must not be empty.", 400);
             }
             length += arn.length();
