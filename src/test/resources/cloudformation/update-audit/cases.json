@@ -3330,6 +3330,7 @@
   },
   "AmplifyDomain": {
     "type": "AWS::Amplify::Domain",
+    "region": "eu-west-1",
     "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}, "One": {"Type": "AWS::Amplify::Branch", "Properties": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "BranchName": "one"}}, "Two": {"Type": "AWS::Amplify::Branch", "Properties": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "BranchName": "two"}}},
     "dependsOn": ["One", "Two"],
     "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "DomainName": "{S}.test"},
@@ -3338,6 +3339,7 @@
   },
   "AmplifyWebhook": {
     "type": "AWS::Amplify::Webhook",
+    "region": "eu-west-1",
     "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
     "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}},
     "a": {"BranchName": "one", "Description": "one", "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
@@ -3345,6 +3347,7 @@
   },
   "AmplifyUiComponent": {
     "type": "AWS::AmplifyUIBuilder::Component",
+    "region": "eu-west-2",
     "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
     "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "EnvironmentName": "staging"},
     "a": {"Name": "Header", "ComponentType": "Text", "Properties": {"label": {"Value": "one"}}, "Variants": [{"VariantValues": {"platform": "web"}, "Overrides": {"Header": {"label": "wide"}}}], "Overrides": {"Header": {"color": "red"}}, "BindingProperties": {"label": {"Type": "String", "DefaultValue": "one"}}, "SchemaVersion": "1.0", "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
@@ -3352,6 +3355,7 @@
   },
   "AmplifyUiForm": {
     "type": "AWS::AmplifyUIBuilder::Form",
+    "region": "eu-west-2",
     "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
     "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "EnvironmentName": "staging"},
     "a": {"Name": "Create", "DataType": {"DataSourceType": "DataStore", "DataTypeName": "Post"}, "FormActionType": "create", "SchemaVersion": "1.0", "Fields": {"title": {"Label": "Title"}}, "Style": {"OuterPadding": {"Value": "16px"}}, "SectionalElements": {}, "LabelDecorator": "required", "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
@@ -3359,6 +3363,7 @@
   },
   "AmplifyUiTheme": {
     "type": "AWS::AmplifyUIBuilder::Theme",
+    "region": "eu-west-2",
     "extra": {"App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "app-{S}"}}},
     "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "EnvironmentName": "staging"},
     "a": {"Name": "Light", "Values": [{"Key": "font", "Value": {"Value": "Inter"}}], "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
