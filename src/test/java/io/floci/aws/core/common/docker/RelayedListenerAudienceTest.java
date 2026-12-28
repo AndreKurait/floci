@@ -3,9 +3,12 @@ package io.floci.aws.core.common.docker;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -34,6 +37,7 @@ import static org.mockito.Mockito.when;
 
 /** {@link HostListenerAddresses#behindRelays}: whom a listener in a VPC judges when a client comes through a relay. */
 @Timeout(30)
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RelayedListenerAudienceTest {
 
     private static final VpcNetworkOwner X = new VpcNetworkOwner("123456789012", "us-east-1", "vpc-x");
