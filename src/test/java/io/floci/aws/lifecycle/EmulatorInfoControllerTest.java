@@ -8,6 +8,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.aws.services.dynamodb.backend.DynamoDbInfoContributor;
+import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
+import io.floci.aws.services.ec2.Ec2NativePeerInfoContributor;
 import io.floci.aws.services.floci.ui.UiInfoContributor;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.InitLifecycleState;
@@ -80,6 +82,39 @@ class EmulatorInfoControllerTest {
     }
 
     @Test
+    void health_reportsContainerReadinessProtocol() {
+        when(serviceRegistry.getServices()).thenReturn(Map.of());
+        Map<?, ?> health = (Map<?, ?>) controller.health().getEntity();
+        assertEquals(Map.of("lambda_container_readiness", 1, "ec2_native_peer_dependencies", 1), health.get("features"));
+    }
+
+    @Test
+    void infoAttestsTheParsedNativePeerPolicy() {
+        Ec2NativePeerDependencies policy = new Ec2NativePeerDependencies("""
+                [{"hostname":"api.peer.example","address":"172.18.0.2","port":443}]
+                """);
+        EmulatorConfig manifestConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(serviceRegistry.getServices()).thenReturn(Map.of());
+        Map<?, ?> info = (Map<?, ?>) new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
+                resettables, containerTeardowns, certificateAuthority, manifestConfig,
+                contributors(new DynamoDbInfoContributor(dynamoDbBackendSelector),
+                        new Ec2NativePeerInfoContributor(policy)), Set::of)
+                .info().getEntity();
+        assertEquals(policy.attestation(), info.get("ec2_native_peer_dependencies"));
+        assertEquals(1, ((Map<?, ?>) info.get("ec2_native_peer_dependencies")).get("count"));
+        assertEquals("aws", info.get("cloud"));
+    }
+
+    @Test
+    void healthAdvertisesNativePeerAttestationOnBothControllers() {
+        when(serviceRegistry.getServices()).thenReturn(Map.of());
+        Map<?, ?> health = (Map<?, ?>) controller.health().getEntity();
+        assertEquals(Map.of("lambda_container_readiness", 1, "ec2_native_peer_dependencies", 1), health.get("features"));
+        assertEquals(health, new HealthController(serviceRegistry).health().getEntity());
+        assertEquals("UP", health.get("status"));
+    }
+
+    @Test
     @DisplayName("Should report the selected DynamoDB backend in info")
     void info_reportsTheSelectedDynamoDbBackend() {
         when(dynamoDbBackendSelector.selected()).thenReturn("local");
@@ -141,6 +176,9 @@ class EmulatorInfoControllerTest {
         assertEquals("{\"manifest_version\":1,\"console_contract\":2,\"cloud\":\"aws\",\"emulator\":\"floci\","
                         + "\"version\":\"" + FlociVersion.current() + "\",\"edition\":\"community\","
                         + "\"original_edition\":\"floci-always-free\",\"dynamodb_backend\":\"native\","
+                        + "\"ec2_native_peer_dependencies\":"
+                        + JacksonConfig.jsonMapper().writeValueAsString(new Ec2NativePeerDependencies("[]").attestation())
+                        + ","
                         + "\"endpoint\":\"http://floci.example.test\",\"health_url\":\"/_floci/health\","
                         + "\"tls\":{\"enabled\":false},\"services\":{\"s3\":\"enabled\",\"sqs\":\"enabled\"},"
                         + "\"defaults\":{\"region\":\"us-east-1\",\"account_id\":\"000000000000\"},"
@@ -197,8 +235,12 @@ class EmulatorInfoControllerTest {
 
     @SuppressWarnings("unchecked")
     private static Instance<InfoContributor> contributors(InfoContributor... contributors) {
+        List<InfoContributor> configured = new ArrayList<>(List.of(contributors));
+        if (configured.stream().noneMatch(Ec2NativePeerInfoContributor.class::isInstance)) {
+            configured.add(new Ec2NativePeerInfoContributor(new Ec2NativePeerDependencies("[]")));
+        }
         Instance<InfoContributor> instance = mock(Instance.class);
-        when(instance.iterator()).thenAnswer(invocation -> new ArrayList<>(List.of(contributors)).iterator());
+        when(instance.iterator()).thenAnswer(invocation -> new ArrayList<>(configured).iterator());
         return instance;
     }
 
@@ -228,6 +270,18 @@ class EmulatorInfoControllerTest {
         controller.reset();
 
         verify(batchTeardown).stopManagedContainers();
+        verify(storageFactory).clearAll(anySet());
+    }
+
+    @Test
+    @DisplayName("nuke should stop managed containers just like reset")
+    void nuke_alsoStopsManagedContainers() {
+        when(containerTeardowns.iterator()).thenReturn(List.of(sageMakerTeardown).iterator());
+        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
+
+        controller.nuke();
+
+        verify(sageMakerTeardown).stopManagedContainers();
         verify(storageFactory).clearAll(anySet());
     }
 

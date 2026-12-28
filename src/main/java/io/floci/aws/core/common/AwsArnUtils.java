@@ -47,7 +47,7 @@ public final class AwsArnUtils {
          * the request scope, or the same call would mint different ARNs depending on the thread.
          */
         public static Arn global(String partition, String service, String accountId, String resource) {
-            return new Arn(partition, service, "", accountId, resource);
+            return new Arn(partition, service, "", accountId, resource); // partition-literal[global-arn-region]: the global ARN factory
         }
 
         /**
@@ -113,11 +113,16 @@ public final class AwsArnUtils {
         if (arn == null || arn.isBlank()) {
             throw new IllegalArgumentException("ARN must not be null or blank");
         }
-        String[] parts = arn.split(":", 6); // partition-literal: the one ARN parser
-        if (parts.length < 6 || !"arn".equals(parts[0])) {
+        if (!isArn(arn)) {
             throw new IllegalArgumentException("Invalid ARN: " + arn);
         }
-        return new Arn(parts[1], parts[2], parts[3], parts[4], parts[5]);
+        int partition = arn.indexOf(':') + 1;
+        int service = arn.indexOf(':', partition) + 1;
+        int region = arn.indexOf(':', service) + 1;
+        int account = arn.indexOf(':', region) + 1;
+        int resource = arn.indexOf(':', account) + 1;
+        return new Arn(arn.substring(partition, service - 1), arn.substring(service, region - 1),
+                arn.substring(region, account - 1), arn.substring(account, resource - 1), arn.substring(resource));
     }
 
     /**
@@ -189,6 +194,25 @@ public final class AwsArnUtils {
     }
 
     /**
+     * The text after the last {@code /} of {@code value}, or {@code value} itself when it has none: the name of a
+     * {@code role/path/name}, {@code user/name} or {@code instance/id} resource, taken from an ARN or from a bare name a
+     * parameter allows in its place. A cut at a separator names no partition, so every partition's ARN gives the same
+     * answer. Where the value is known to be an ARN, {@link Arn#resourceId} reads it.
+     */
+    public static String afterLastSlash(String value) {
+        return value.substring(value.lastIndexOf('/') + 1); // partition-literal[arn-slice]: the one last-segment cut
+    }
+
+    /**
+     * The text after the last {@code :} of {@code value}, or {@code value} itself when it has none: the version or alias
+     * of a {@code function:name:version} ARN, or the bucket of {@code arn:aws:s3:::bucket}. Like
+     * {@link #afterLastSlash}, the cut names no partition.
+     */
+    public static String afterLastColon(String value) {
+        return value.substring(value.lastIndexOf(':') + 1); // partition-literal[arn-slice]: the one last-segment cut
+    }
+
+    /**
      * Regex fragment matching any AWS partition id: {@code aws}, {@code aws-cn},
      * {@code aws-us-gov}, and the classified {@code aws-iso*} and {@code aws-eusc} partitions.
      *
@@ -207,7 +231,8 @@ public final class AwsArnUtils {
      * of which is {@code arn}. Says nothing about whether the resource part is well formed for
      * its service, which only that service can decide.
      *
-     * <p>The partition-tolerant replacement for a {@code startsWith("arn:aws:")} probe.
+     * <p>The partition-tolerant replacement for a {@code startsWith("arn:aws:")} probe. A request asks this many
+     * times over, so it makes nothing of the value.
      */
     public static boolean isArn(String value) {
         return looksLikeArn(value) && afterColons(value, 0, 5) >= 0;
@@ -364,9 +389,12 @@ public final class AwsArnUtils {
     /**
      * Converts an SQS ARN to a queue URL using the given base URL.
      * Example: arn:aws:sqs:us-east-1:000000000000:my-queue → http://localhost:4566/000000000000/my-queue
+     *
+     * <p>SQS finds a queue by the last two segments of its URL, so a slash in the ARN's account or name, which no
+     * queue has, is escaped: the URL names no queue rather than one of another account.
      */
     public static String arnToQueueUrl(String arn, String baseUrl) {
         Arn parsed = parse(arn);
-        return baseUrl + "/" + parsed.accountId() + "/" + parsed.resource();
+        return baseUrl + "/" + parsed.accountId().replace("/", "%2F") + "/" + parsed.resource().replace("/", "%2F");
     }
 }

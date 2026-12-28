@@ -1,26 +1,34 @@
 package io.floci.aws.services.apigateway.model;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
+import java.util.Map;
 
 /**
- * A snapshot of the documentation parts a REST API had when it was taken.
+ * Immutable documentation captured separately from a deployment's API definition.
  *
- * @param sequence    the snapshot's place among those of its API, which are listed as they were created
  * @param createdDate in epoch seconds
+ * @param sequence    the snapshot's place among those of its API, which are listed as they were created
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @RegisterForReflection
-@JsonInclude(JsonInclude.Include.NON_NULL)
 public record DocumentationVersion(String version, String description, long createdDate, long sequence,
-                                   List<DocumentationPart> parts) {
+                                   String accountId, String region, String apiId, List<Part> parts) {
 
     public DocumentationVersion {
-        parts = parts == null ? List.of() : List.copyOf(parts);
+        parts = List.copyOf(parts);
     }
 
     public DocumentationVersion withDescription(String newDescription) {
-        return new DocumentationVersion(version, newDescription, createdDate, sequence, parts);
+        return new DocumentationVersion(version, newDescription, createdDate, sequence, accountId, region, apiId, parts);
+    }
+
+    @RegisterForReflection
+    public record Part(Map<String, String> location, String properties) {
+        public Part {
+            location = Map.copyOf(location);
+        }
     }
 }

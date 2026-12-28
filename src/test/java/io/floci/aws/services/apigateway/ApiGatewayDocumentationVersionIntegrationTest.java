@@ -1,9 +1,11 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -39,6 +41,9 @@ class ApiGatewayDocumentationVersionIntegrationTest {
     private static final String UNKNOWN = "Invalid Documentation version specified";
     private static final String EXTENSION = "'x-amazon-apigateway-documentation'";
 
+    @Inject
+    MutableClock clock;
+
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
@@ -48,6 +53,8 @@ class ApiGatewayDocumentationVersionIntegrationTest {
 
     @BeforeEach
     void createADocumentedApi() {
+        // Every read moves the clock on, and classes before this one read it too.
+        clock.reset();
         client = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
                 Apache5HttpClient.builder());
         cleanup.register(client::close);

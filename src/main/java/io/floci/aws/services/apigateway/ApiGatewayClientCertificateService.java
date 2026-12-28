@@ -117,19 +117,19 @@ public class ApiGatewayClientCertificateService {
         certificates.delete(key(region, id));
     }
 
-    synchronized void tag(String region, String id, Map<String, String> tags) {
+    public synchronized void tag(String region, String id, Map<String, String> tags) {
         Map<String, String> merged = new HashMap<>(get(region, id).tags());
         merged.putAll(tags);
         replaceTags(region, id, merged);
     }
 
-    synchronized void untag(String region, String id, List<String> tagKeys) {
+    public synchronized void untag(String region, String id, List<String> tagKeys) {
         Map<String, String> remaining = new HashMap<>(get(region, id).tags());
         tagKeys.forEach(remaining::remove);
         replaceTags(region, id, remaining);
     }
 
-    public synchronized void replaceTags(String region, String id, Map<String, String> tags) {
+    private void replaceTags(String region, String id, Map<String, String> tags) {
         ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags);
         store(region, get(region, id).withTags(tags));
     }
@@ -159,11 +159,14 @@ public class ApiGatewayClientCertificateService {
         });
     }
 
-    /** What a stage using {@code certificateId} presents to a backend that asks for a certificate. */
+    /**
+     * What a stage using {@code certificateId} presents to a backend that asks for a certificate; null for a generated
+     * one that does not exist, which a stage can name that was stored before they were checked.
+     */
     ClientIdentity identity(String region, String certificateId) {
         if (!AwsArnUtils.looksLikeArn(certificateId)) {
-            ClientCertificate certificate = get(region, certificateId);
-            return new ClientIdentity(certificate.certificatePem(), certificate.privateKeyPem());
+            return certificates.get(key(region, certificateId)).map(certificate ->
+                    new ClientIdentity(certificate.certificatePem(), certificate.privateKeyPem())).orElse(null);
         }
         Certificate certificate = acmCertificate(region, certificateId);
         String chain = certificate.getCertificateChain();

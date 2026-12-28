@@ -29,7 +29,9 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 
 @Path("{prefix:(_floci|_localstack)}")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -44,7 +46,7 @@ public class EmulatorInfoController {
     private final InitLifecycleState initLifecycleState;
     private final String version;
 
-    private final StorageFactory storageFactory;
+    private final Consumer<Set<java.nio.file.Path>> clearStorage;
     private final Instance<Resettable> resettables;
     private final Instance<ContainerTeardown> containerTeardowns;
     private final FlociCertificateAuthority certificateAuthority;
@@ -62,9 +64,36 @@ public class EmulatorInfoController {
                                   EmulatorConfig config,
                                   Instance<InfoContributor> infoContributors,
                                   ResetPreservedPaths resetPreservedPaths) {
+        this(serviceRegistry, initLifecycleState, storageFactory == null ? null : storageFactory::clearAll,
+                resettables, containerTeardowns, certificateAuthority, config, infoContributors, resetPreservedPaths);
+    }
+
+    // Preserve the AWS account-scoped factory's clear callback for existing reset callers.
+    public EmulatorInfoController(ServiceRegistry serviceRegistry,
+                                  InitLifecycleState initLifecycleState,
+                                  io.floci.aws.core.storage.StorageFactory storageFactory,
+                                  Instance<Resettable> resettables,
+                                  Instance<ContainerTeardown> containerTeardowns,
+                                  FlociCertificateAuthority certificateAuthority,
+                                  EmulatorConfig config,
+                                  Instance<InfoContributor> infoContributors,
+                                  ResetPreservedPaths resetPreservedPaths) {
+        this(serviceRegistry, initLifecycleState, storageFactory == null ? null : storageFactory::clearAll,
+                resettables, containerTeardowns, certificateAuthority, config, infoContributors, resetPreservedPaths);
+    }
+
+    private EmulatorInfoController(ServiceRegistry serviceRegistry,
+                                   InitLifecycleState initLifecycleState,
+                                   Consumer<Set<java.nio.file.Path>> clearStorage,
+                                   Instance<Resettable> resettables,
+                                   Instance<ContainerTeardown> containerTeardowns,
+                                   FlociCertificateAuthority certificateAuthority,
+                                   EmulatorConfig config,
+                                   Instance<InfoContributor> infoContributors,
+                                   ResetPreservedPaths resetPreservedPaths) {
         this.serviceRegistry = serviceRegistry;
         this.initLifecycleState = initLifecycleState;
-        this.storageFactory = storageFactory;
+        this.clearStorage = clearStorage;
         this.resettables = resettables;
         this.containerTeardowns = containerTeardowns;
         this.certificateAuthority = certificateAuthority;
@@ -139,6 +168,9 @@ public class EmulatorInfoController {
      * and the manifest's field order must not change from one start to the next.
      */
     private void contribute(InfoContributor.Section section, Map<String, Object> body) {
+        if (infoContributors == null) {
+            return;
+        }
         List<InfoContributor> contributors = new ArrayList<>();
         for (InfoContributor contributor : infoContributors) {
             if (contributor.section() == section) {
@@ -231,6 +263,12 @@ public class EmulatorInfoController {
         return Response.ok(Map.of("status", "OK")).build();
     }
 
+    @POST
+    @Path("/state/nuke")
+    public Response nuke() {
+        return reset();
+    }
+
     private static void checkReset(List<Resettable> services) {
         List<Resettable> checked = new ArrayList<>();
         try {
@@ -269,7 +307,7 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll(resetPreservedPaths.paths());
+            clearStorage.accept(resetPreservedPaths.paths());
             for (Resettable service : services) {
                 service.clear();
             }

@@ -2,6 +2,7 @@ package io.floci.aws.services.resourceexplorer2;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -192,16 +193,16 @@ public class ResourceExplorer2Service implements StoredResourceArns {
             return;
         }
         String indexArn = regionResolver.buildArn("resource-explorer-2", region,
-                "index/" + UUID.randomUUID());
+                ResourceExplorer2ResourceType.INDEX.prefix() + UUID.randomUUID());
         Index index = new Index(indexArn, region, IndexType.AGGREGATOR,
-                IndexState.ACTIVE, new HashMap<>(), Instant.now());
+                IndexState.ACTIVE, new HashMap<>(), Instant.now()).asBaseline();
         indexStore.put(indexArn, index);
 
         String viewId = UUID.randomUUID().toString();
         String viewArn = regionResolver.buildArn("resource-explorer-2", region,
-                "view/" + DEFAULT_VIEW_NAME + "/" + viewId);
+                ResourceExplorer2ResourceType.VIEW.prefix() + DEFAULT_VIEW_NAME + "/" + viewId);
         View view = new View(viewArn, DEFAULT_VIEW_NAME, accountId,
-                regionResolver.buildGlobalArn("iam", accountId, "root"),
+                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()),
                 null,
                 List.of(new IncludedProperty("tags")),
                 new HashMap<>(), Instant.now());
@@ -246,12 +247,39 @@ public class ResourceExplorer2Service implements StoredResourceArns {
                     "An index already exists for region: " + region, 409);
         }
         String indexArn = regionResolver.buildArn("resource-explorer-2", region,
-                "index/" + UUID.randomUUID());
+                ResourceExplorer2ResourceType.INDEX.prefix() + UUID.randomUUID());
         // Stored ACTIVE (floci is synchronous); the controller emits CREATING on the create response.
         Index index = new Index(indexArn, region, IndexType.LOCAL, IndexState.ACTIVE,
                 tags != null ? new HashMap<>(tags) : new HashMap<>(), Instant.now());
         indexStore.put(indexArn, index);
         return index;
+    }
+
+    /**
+     * As {@link #createIndex}, for a stack, which gives the type at once and gets the index Floci made by itself in
+     * the default Region as if the Region had none: an account that never turned Resource Explorer on has none either.
+     */
+    public synchronized Index createIndexOfStack(String region, IndexType type, Map<String, String> tags) {
+        Index baseline = activeIndex(region).filter(index -> Boolean.TRUE.equals(index.baseline())).orElse(null);
+        if (type == IndexType.AGGREGATOR) {
+            requireNoOtherAggregator(baseline == null ? null : baseline.arn());
+        }
+        Index index = baseline == null ? createIndex(region, tags).withType(type)
+                : new Index(baseline.arn(), region, type, IndexState.ACTIVE, new HashMap<>(tags), Instant.now());
+        indexStore.put(index.arn(), index);
+        return index;
+    }
+
+    private void requireNoOtherAggregator(String indexArn) {
+        boolean aggregatorExistsElsewhere = indexStore.scan(_ -> true).stream()
+                .anyMatch(i -> !i.arn().equals(indexArn)
+                        && i.type() == IndexType.AGGREGATOR
+                        && i.state() != IndexState.DELETED);
+        if (aggregatorExistsElsewhere) {
+            throw new AwsException("ConflictException",
+                    "You already have an AGGREGATOR index in a different AWS Region. "
+                            + "Only one aggregator index is allowed per account.", 409);
+        }
     }
 
     public Index getIndex(String region) {
@@ -265,17 +293,22 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         Index index = indexStore.get(indexArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Index not found: " + indexArn, 404));
+        if (index.state() == IndexState.DELETED) {
+            throw new AwsException("ValidationException",
+                    "The index " + indexArn + " is in the DELETED state.", 400);
+        }
         Index deleted = index.withState(IndexState.DELETED).withLastUpdatedAt(Instant.now());
         indexStore.put(indexArn, deleted);
-
-        boolean hasOtherIndexes = indexStore.scan(_ -> true).stream()
-                .anyMatch(i -> !indexArn.equals(i.arn()) && i.state() != IndexState.DELETED);
-        if (!hasOtherIndexes) {
-            viewStore.scan(_ -> true).forEach(v -> viewStore.delete(v.viewArn()));
-            // Not clear(), which would take those of every account.
-            Set.copyOf(defaultViewStore.keys()).forEach(defaultViewStore::delete);
-        }
+        deleteViewsOf(index.region());
         return deleted;
+    }
+
+    private void deleteViewsOf(String region) {
+        for (View view : viewStore.scan(_ -> true)) {
+            if (region.equals(regionOf(view))) {
+                deleteView(view.viewArn());
+            }
+        }
     }
 
     public Index updateIndexType(String indexArn, IndexType type) {
@@ -283,15 +316,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Index not found: " + indexArn, 404));
         if (type == IndexType.AGGREGATOR) {
-            boolean aggregatorExistsElsewhere = indexStore.scan(_ -> true).stream()
-                    .anyMatch(i -> !indexArn.equals(i.arn())
-                            && i.type() == IndexType.AGGREGATOR
-                            && i.state() != IndexState.DELETED);
-            if (aggregatorExistsElsewhere) {
-                throw new AwsException("ConflictException",
-                        "You already have an AGGREGATOR index in a different AWS Region. "
-                                + "Only one aggregator index is allowed per account.", 409);
-            }
+            requireNoOtherAggregator(indexArn);
         }
         Index updated = index.withType(type).withLastUpdatedAt(Instant.now());
         indexStore.put(indexArn, updated);
@@ -355,8 +380,8 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         }
         String accountId = regionResolver.getAccountId();
         String viewArn = regionResolver.buildArn("resource-explorer-2", region,
-                "view/" + viewName + "/" + UUID.randomUUID());
-        String effectiveScope = (scope != null) ? scope : regionResolver.buildGlobalArn("iam", accountId, "root");
+                ResourceExplorer2ResourceType.VIEW.prefix() + viewName + "/" + UUID.randomUUID());
+        String effectiveScope = (scope != null) ? scope : regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix());
         View view = new View(viewArn, viewName, accountId,
                 effectiveScope,
                 filters, includedProperties,
@@ -542,13 +567,13 @@ public class ResourceExplorer2Service implements StoredResourceArns {
      */
     @Override
     public Optional<String> findDefault(String type, String region) {
-        if (!"view".equals(type)) {
+        if (!ResourceExplorer2ResourceType.VIEW.stem().equals(type)) {
             return Optional.empty();
         }
         Optional<String> stored = defaultViewStore.get(region);
         Optional<String> found = stored.isPresent() || !region.equals(regionResolver.getDefaultRegion())
                 || defaultRegionIndexed() ? stored
-                : Optional.of(regionResolver.buildArn("resource-explorer-2", region, "view/" + DEFAULT_VIEW_NAME + "/*"));
+                : Optional.of(regionResolver.buildArn("resource-explorer-2", region, ResourceExplorer2ResourceType.VIEW.prefix() + DEFAULT_VIEW_NAME + "/*"));
         requestContext.pinCheckedDefaultView(region, found.orElse(""));
         return found;
     }
@@ -772,9 +797,9 @@ public class ResourceExplorer2Service implements StoredResourceArns {
             createIndex(region, Map.of());
         }
         String arn = regionResolver.buildArn("resource-explorer-2", region,
-                "managed-view/" + name + "/" + UUID.randomUUID());
+                ResourceExplorer2ResourceType.MANAGED_VIEW.resource(name) + "/" + UUID.randomUUID());
         ManagedView view = new ManagedView(arn, name, trustedService, accountId,
-                regionResolver.buildGlobalArn("iam", accountId, "root"),
+                regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()),
                 List.of(new IncludedProperty("tags")), Instant.now());
         managedViewStore.put(arn, view);
         return view;
@@ -1022,11 +1047,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
 
     private SetupTask.RegionOutcome tearDownRegion(String region) {
         SetupOutcome viewOutcome = SetupOutcome.succeeded(null);
-        for (View view : viewStore.scan(_ -> true)) {
-            if (region.equals(regionOf(view))) {
-                deleteView(view.viewArn());
-            }
-        }
+        deleteViewsOf(region);
         Optional<Index> index = activeIndex(region);
         if (index.isEmpty()) {
             return new SetupTask.RegionOutcome(region,

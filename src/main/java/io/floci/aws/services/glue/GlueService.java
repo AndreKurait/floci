@@ -11,6 +11,8 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
@@ -38,6 +40,7 @@ import io.floci.aws.services.glue.model.SchemaReference;
 import io.floci.aws.services.glue.model.SecurityConfiguration;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.glue.model.TableOptimizer;
 import io.floci.aws.services.glue.model.Trigger;
 import io.floci.aws.services.glue.model.TriggerAction;
 import io.floci.aws.services.glue.model.TriggerCondition;
@@ -47,7 +50,7 @@ import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.glue.schemaregistry.SchemaToColumnsConverter;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
-import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -81,6 +84,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class GlueService {
@@ -94,6 +98,9 @@ public class GlueService {
     private static final int MAX_DATA_QUALITY_DESCRIPTION_LENGTH = 2048;
     private static final int MAX_DATA_QUALITY_RULESET_LENGTH = 65536;
     private static final int MAX_TAGS = 50;
+    /** The types whose names Glue stores in lower case ({@link #normalizeName}). */
+    private static final List<GlueResourceType> LOWERCASE_NAMES = List.of(GlueResourceType.DATABASE,
+            GlueResourceType.TABLE, GlueResourceType.USER_DEFINED_FUNCTION);
     private static final Set<String> CSV_HEADER_VALUES = Set.of("UNKNOWN", "PRESENT", "ABSENT");
     private static final Set<String> CSV_SERDE_VALUES = Set.of("OpenCSVSerDe", "LazySimpleSerDe", "None");
     private static final Set<String> CSV_CUSTOM_DATATYPES = Set.of(
@@ -167,7 +174,9 @@ public class GlueService {
     private static final String CATALOG_KEY = "catalog";
     /** The ARN resources below the catalog that AWS counts as Data Catalog resources. */
     private static final List<String> DATA_CATALOG_PREFIXES =
-            List.of("catalog/", "database/", "table/", "userDefinedFunction/", "connection/");
+            List.of(GlueResourceType.CATALOG.prefix(), GlueResourceType.DATABASE.prefix(),
+                    GlueResourceType.TABLE.prefix(), GlueResourceType.USER_DEFINED_FUNCTION.prefix(),
+                    GlueResourceType.CONNECTION.prefix());
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> POLICY_EXISTS_CONDITIONS = Set.of("MUST_EXIST", "NOT_EXIST", "NONE");
     private static final Set<String> ENABLE_HYBRID_VALUES = Set.of("TRUE", "FALSE");
@@ -202,6 +211,9 @@ public class GlueService {
     // BatchGetCrawlers takes a CrawlerNameList, which the API model caps at 100 names.
     private static final int MAX_BATCH_GET_CRAWLERS = 100;
 
+    private static final List<String> TABLE_OPTIMIZER_TYPES =
+            List.of("compaction", "retention", "orphan_file_deletion");
+
     private final StorageBackend<String, Database> databaseStore;
     private final StorageBackend<String, Table> tableStore;
     private final StorageBackend<String, Table> tableVersionStore;
@@ -209,6 +221,7 @@ public class GlueService {
     private final StorageBackend<String, Partition> partitionStore;
     private final StorageBackend<String, PartitionIndexDescriptor> partitionIndexStore;
     private final StorageBackend<String, Map<String, Object>> partitionColumnStatisticsStore;
+    private final StorageBackend<String, TableOptimizer> tableOptimizerStore;
     private final StorageBackend<String, UserDefinedFunction> functionStore;
     private final StorageBackend<String, Job> jobStore;
     private final StorageBackend<String, Crawler> crawlerStore;
@@ -224,14 +237,23 @@ public class GlueService {
     private final GlueCustomEntityService customEntities;
     private final RegionResolver regionResolver;
     private final ResourceGroupsTaggingService resourceGroupsTaggingService;
-    private final KmsService kmsService;
+    private final ConnectionPasswordKey passwordKey;
+
+    public GlueService(StorageFactory storageFactory,
+                       GlueSchemaRegistryService schemaRegistryService,
+                       RegionResolver regionResolver,
+                       ResourceGroupsTaggingService resourceGroupsTaggingService,
+                       ConnectionPasswordKey passwordKey) {
+        this(storageFactory, schemaRegistryService, regionResolver, resourceGroupsTaggingService, passwordKey,
+                new GlueCustomEntityService(storageFactory, regionResolver, JSON, resourceGroupsTaggingService));
+    }
 
     @Inject
     public GlueService(StorageFactory storageFactory,
                        GlueSchemaRegistryService schemaRegistryService,
                        RegionResolver regionResolver,
                        ResourceGroupsTaggingService resourceGroupsTaggingService,
-                       KmsService kmsService) {
+                       ConnectionPasswordKey passwordKey, GlueCustomEntityService customEntities) {
         this.databaseStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "databases.json", new TypeReference<>() {});
         this.tableStore = new RegionScopedStorage<>(storageFactory, regionResolver,
@@ -246,6 +268,8 @@ public class GlueService {
                 "glue", "partition_indexes.json", new TypeReference<>() {});
         this.partitionColumnStatisticsStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "partition_column_statistics.json", new TypeReference<>() {});
+        this.tableOptimizerStore = new RegionScopedStorage<>(storageFactory, regionResolver,
+                "glue", "table_optimizers.json", new TypeReference<>() {});
         this.functionStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "functions.json", new TypeReference<>() {});
         this.jobStore = new RegionScopedStorage<>(storageFactory, regionResolver,
@@ -269,10 +293,10 @@ public class GlueService {
         this.workflowStore = new RegionScopedStorage<>(storageFactory, regionResolver,
                 "glue", "workflows.json", new TypeReference<>() {});
         this.schemaRegistryService = schemaRegistryService;
-        this.customEntities = new GlueCustomEntityService(storageFactory, regionResolver, JSON, resourceGroupsTaggingService);
+        this.customEntities = customEntities;
         this.regionResolver = regionResolver;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
-        this.kmsService = kmsService;
+        this.passwordKey = passwordKey;
     }
 
     GlueService(StorageBackend<String, Database> databaseStore,
@@ -297,7 +321,7 @@ public class GlueService {
                 GlueCustomEntityService customEntities,
                 RegionResolver regionResolver,
                 ResourceGroupsTaggingService resourceGroupsTaggingService,
-                KmsService kmsService) {
+                ConnectionPasswordKey passwordKey) {
         this.databaseStore = databaseStore;
         this.tableStore = tableStore;
         this.tableVersionStore = tableVersionStore;
@@ -305,6 +329,7 @@ public class GlueService {
         this.partitionStore = partitionStore;
         this.partitionIndexStore = partitionIndexStore;
         this.partitionColumnStatisticsStore = partitionColumnStatisticsStore;
+        this.tableOptimizerStore = AccountAwareStorageBackend.inMemory("000000000000");
         this.functionStore = functionStore;
         this.jobStore = jobStore;
         this.crawlerStore = crawlerStore;
@@ -320,7 +345,7 @@ public class GlueService {
         this.customEntities = customEntities;
         this.regionResolver = regionResolver;
         this.resourceGroupsTaggingService = resourceGroupsTaggingService;
-        this.kmsService = kmsService;
+        this.passwordKey = passwordKey;
     }
 
     GlueCustomEntityService customEntities() {
@@ -388,11 +413,19 @@ public class GlueService {
         }
     }
 
+    /** Refuses a create without a name: the name of a database, a table or a function has at least one character. */
+    private static void requireName(String resource, String name) {
+        if (name == null || name.isBlank()) {
+            throw GlueErrors.nameRequired(resource);
+        }
+    }
+
     public void createDatabase(Database database) {
         createDatabase(database, null, regionResolver.getRegion());
     }
 
     public synchronized void createDatabase(Database database, Map<String, String> tags, String region) {
+        requireName("Database", database.getName());
         String databaseName = normalizeName(database.getName());
         if (databaseStore.get(databaseName).isPresent()) {
             throw GlueErrors.databaseAlreadyExists();
@@ -400,14 +433,13 @@ public class GlueService {
         database.setName(databaseName);
         database.setCatalogId(regionResolver.getAccountId());
         databaseStore.put(databaseName, database);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(databaseArn(region, databaseName)), tags, region);
-        }
+        tagNewResource(databaseArn(region, databaseName), tags, region, this, database,
+                () -> databaseStore.get(databaseName), () -> databaseStore.delete(databaseName));
         LOG.infov("Created Glue Database: {0}", database.getName());
     }
 
     public Database getDatabase(String name) {
-        Database database = databaseStore.get(normalizeName(name))
+        Database database = databaseStore.get(requiredName("Database", name))
                 .orElseThrow(() -> GlueErrors.databaseNotFound(name));
         backfillCatalogId(database);
         return database;
@@ -438,7 +470,7 @@ public class GlueService {
 
     public synchronized void updateDatabase(String name, Database database) {
         Database existing = getDatabase(name);
-        String databaseName = normalizeName(database.getName());
+        String databaseName = requiredName("Database", database.getName());
         if (!existing.getName().equals(databaseName)) {
             throw new AwsException("InvalidInputException", "Database cannot be renamed", 400);
         }
@@ -459,15 +491,8 @@ public class GlueService {
 
     public synchronized void deleteDatabase(String name, String region) {
         String databaseName = getDatabase(name).getName();
-        List<String> tableNames = tableStore.scan(k -> true).stream()
-                .filter(table -> databaseName.equals(table.getDatabaseName()))
-                .map(Table::getName)
-                .toList();
-        tableNames.forEach(tableName -> deleteTable(name, tableName));
-        List<String> functionArns = functionStore.scan(k -> true).stream()
-                .filter(function -> databaseName.equals(function.getDatabaseName()))
-                .map(function -> userDefinedFunctionArn(region, databaseName, function.getFunctionName()))
-                .toList();
+        tableNames(databaseName).forEach(tableName -> deleteTable(name, tableName));
+        List<String> functionArns = functionArns(databaseName, region);
         StorageOperations.deleteMatchingAtomically(functionStore,
                 function -> databaseName.equals(function.getDatabaseName()));
         resourceGroupsTaggingService.deleteResources(functionArns, region);
@@ -476,7 +501,34 @@ public class GlueService {
         LOG.infov("Deleted Glue Database: {0}", name);
     }
 
-    public synchronized void createTable(String databaseName, Table table) {
+    /** The ARNs of the tables and the functions in a database, which deleting it deletes too. */
+    List<String> heldArns(String name, String region) {
+        String databaseName = normalizeName(name);
+        return Stream.concat(tableNames(databaseName).stream().map(table -> tableArn(region, databaseName, table)),
+                functionArns(databaseName, region).stream()).toList();
+    }
+
+    private List<String> tableNames(String databaseName) {
+        return tableStore.scan(k -> true).stream()
+                .filter(table -> databaseName.equals(table.getDatabaseName()))
+                .map(Table::getName)
+                .toList();
+    }
+
+    private List<String> functionArns(String databaseName, String region) {
+        return functionStore.scan(k -> true).stream()
+                .filter(function -> databaseName.equals(function.getDatabaseName()))
+                .map(function -> userDefinedFunctionArn(region, databaseName, function.getFunctionName()))
+                .toList();
+    }
+
+    public void createTable(String databaseName, Table table) {
+        createTable(databaseName, table, List.of());
+    }
+
+    /** Creates {@code table} with {@code indexes}, or nothing where one of them cannot be. */
+    public synchronized void createTable(String databaseName, Table table, List<PartitionIndex> indexes) {
+        requireName("Table", table.getName());
         requireValidSortColumns(sortColumnViolations("tableInput", table.getStorageDescriptor()));
         Database database = getDatabase(databaseName);
         String key = tableKey(databaseName, table.getName());
@@ -484,6 +536,12 @@ public class GlueService {
             throw GlueErrors.tableAlreadyExists();
         }
         validateSchemaReference(table);
+        List<PartitionIndexDescriptor> described = new ArrayList<>();
+        for (PartitionIndex index : indexes) {
+            PartitionIndexDescriptor descriptor = describe(table, index);
+            requireIndexFits(described, descriptor);
+            described.add(descriptor);
+        }
         table.setName(normalizeName(table.getName()));
         table.setDatabaseName(database.getName());
         if (table.getCreateTime() == null) {
@@ -491,6 +549,10 @@ public class GlueService {
         }
         table.setVersionId("0");
         tableStore.put(key, table);
+        for (PartitionIndexDescriptor descriptor : described) {
+            partitionIndexStore.put(partitionIndexKey(databaseName, table.getName(), descriptor.getIndexName()),
+                    descriptor);
+        }
         LOG.infov("Created Glue Table: {0}.{1}", databaseName, table.getName());
     }
 
@@ -508,8 +570,18 @@ public class GlueService {
     }
 
     private Table getTableOrElse(String databaseName, String tableName, Supplier<AwsException> miss) {
-        Table table = tableStore.get(tableKey(databaseName, tableName)).orElseThrow(miss);
+        Table table = storedTable(databaseName, tableName).orElseThrow(miss);
         return withResolvedSchemaReference(table);
+    }
+
+    /** The table of that database. Names may hold a colon, so the key alone can be another database's table's. */
+    private Optional<Table> storedTable(String databaseName, String tableName) {
+        return tableStore.get(tableKey(databaseName, tableName))
+                .filter(table -> isIn(databaseName, table.getDatabaseName()));
+    }
+
+    private static boolean isIn(String databaseName, String storedDatabaseName) {
+        return storedDatabaseName == null || normalizeName(databaseName).equals(normalizeName(storedDatabaseName));
     }
 
     /** Refuses a GetTables AttributesToGet without {@code NAME}, for Glue and for Athena, which relays the refusal. */
@@ -525,7 +597,7 @@ public class GlueService {
 
     /** Every table of the database whose name the GetTables {@code expression} finds, all of them without one. */
     public List<Table> getTables(String databaseName, String expression) {
-        List<Table> tables = scanTables(tablePrefix(databaseName), GlueTableExpression.compile(expression));
+        List<Table> tables = scanTables(databaseName, GlueTableExpression.compile(expression));
         List<Table> resolved = new ArrayList<>(tables.size());
         for (Table table : tables) {
             resolved.add(withResolvedSchemaReference(table));
@@ -537,8 +609,11 @@ public class GlueService {
         return normalizeName(databaseName) + ":";
     }
 
-    private List<Table> scanTables(String prefix, GlueTableExpression filter) {
-        List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
+    /** The tables of that database and of no other, whose name may begin with this one's and a colon. */
+    private List<Table> scanTables(String databaseName, GlueTableExpression filter) {
+        String prefix = tablePrefix(databaseName);
+        List<Table> tables = tableStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(table -> isIn(databaseName, table.getDatabaseName())).toList();
         if (filter == null) {
             return tables;
         }
@@ -556,8 +631,8 @@ public class GlueService {
         String namespace = filter == null
                 ? "glue-tables:" + prefix
                 : "glue-tables-expr:" + prefix + filter.tokenScope();
-        Page<Table> page = paginate(() -> scanTables(prefix, filter), maxResults, nextToken, 100, Table::getName,
-                namespace);
+        Page<Table> page = paginate(() -> scanTables(databaseName, filter), maxResults, nextToken, 100,
+                Table::getName, namespace);
         return new Page<>(page.items().stream().map(this::withResolvedSchemaReference).toList(), page.nextToken());
     }
 
@@ -767,7 +842,7 @@ public class GlueService {
         requireValidSortColumns(sortColumnViolations("tableInput", table.getStorageDescriptor()));
         Database database = getDatabase(databaseName);
         String key = tableKey(databaseName, table.getName());
-        Table existing = tableStore.get(key)
+        Table existing = storedTable(databaseName, table.getName())
                 .orElseThrow(() -> GlueErrors.tableNotFound(table.getName()));
         if (versionId != null && !versionId.equals(existing.getVersionId())) {
             throw new AwsException("ConcurrentModificationException",
@@ -894,6 +969,8 @@ public class GlueService {
         partitionIndexStore.keys().stream()
                 .filter(indexKey -> indexKey.startsWith(key + ":"))
                 .forEach(partitionIndexStore::delete);
+        TABLE_OPTIMIZER_TYPES.forEach(type ->
+                tableOptimizerStore.delete(tableOptimizerKey(databaseName, tableName, type)));
         LOG.infov("Deleted Glue Table: {0}.{1}", databaseName, tableName);
     }
 
@@ -902,9 +979,49 @@ public class GlueService {
      * table of the same name created after it stays.
      */
     public synchronized void deleteCreatedTable(String databaseName, Table created) {
-        tableStore.get(tableKey(databaseName, created.getName()))
+        storedTable(databaseName, created.getName())
                 .filter(held -> Objects.equals(held.getCreateTime(), created.getCreateTime()))
                 .ifPresent(held -> deleteTable(databaseName, held.getName()));
+    }
+
+    /** Gives an Iceberg table an optimizer of a type it has none of. */
+    synchronized void createTableOptimizer(String databaseName, String tableName, String type,
+                                           Map<String, Object> configuration) {
+        Table table = icebergTable(databaseName, tableName);
+        String key = tableOptimizerKey(databaseName, tableName, type);
+        if (tableOptimizerStore.get(key).isPresent()) {
+            throw GlueErrors.tableOptimizerAlreadyExists();
+        }
+        tableOptimizerStore.put(key, new TableOptimizer(table.getDatabaseName(), table.getName(), type, configuration));
+    }
+
+    public synchronized TableOptimizer getTableOptimizer(String databaseName, String tableName, String type) {
+        getDatabase(databaseName);
+        getTable(databaseName, tableName);
+        return tableOptimizerStore.get(tableOptimizerKey(databaseName, tableName, type))
+                .orElseThrow(() -> GlueErrors.tableOptimizerNotFound(type, tableName));
+    }
+
+    synchronized void updateTableOptimizer(String databaseName, String tableName, String type,
+                                           Map<String, Object> configuration) {
+        TableOptimizer held = getTableOptimizer(databaseName, tableName, type);
+        tableOptimizerStore.put(tableOptimizerKey(databaseName, tableName, type),
+                new TableOptimizer(held.databaseName(), held.tableName(), type, configuration));
+    }
+
+    synchronized void deleteTableOptimizer(String databaseName, String tableName, String type) {
+        getTableOptimizer(databaseName, tableName, type);
+        tableOptimizerStore.delete(tableOptimizerKey(databaseName, tableName, type));
+    }
+
+    /** The table, which must be an Iceberg one: the optimizers are for those alone. */
+    Table icebergTable(String databaseName, String tableName) {
+        getDatabase(databaseName);
+        Table table = getTable(databaseName, tableName);
+        if (!GlueTableResolver.isIcebergTable(table)) {
+            throw GlueErrors.invalidInput("Table " + tableName + " is not an Iceberg table.");
+        }
+        return table;
     }
 
     public List<BatchDeleteTableError> batchDeleteTables(String databaseName, List<String> tableNames) {
@@ -917,9 +1034,7 @@ public class GlueService {
             getDatabase(databaseName);
             List<BatchDeleteTableError> errors = new ArrayList<>();
             for (String tableName : tableNames) {
-                String key = tableKey(databaseName, tableName);
-                Optional<Table> table = tableStore.get(key);
-                if (table.isEmpty()) {
+                if (storedTable(databaseName, tableName).isEmpty()) {
                     errors.add(new BatchDeleteTableError(
                             tableName,
                             new ErrorDetail("EntityNotFoundException", "Table " + tableName + " not found")));
@@ -1150,8 +1265,16 @@ public class GlueService {
      * otherwise both pass a check that only one of them should.
      */
     public synchronized void createPartitionIndex(String databaseName, String tableName, PartitionIndex index) {
-        Table table = getTable(databaseName, tableName);
+        PartitionIndexDescriptor descriptor = describe(getTable(databaseName, tableName), index);
+        List<PartitionIndexDescriptor> existing = readPartitionIndexes(databaseName, tableName);
+        requireNoIndexInProgress(existing);
+        requireIndexFits(existing, descriptor);
+        partitionIndexStore.put(partitionIndexKey(databaseName, tableName, index.getIndexName()), descriptor);
+        LOG.infov("Created Glue partition index: {0}.{1} {2}", databaseName, tableName, index.getIndexName());
+    }
 
+    /** The index as it is stored at first, its keys resolved to those of {@code table}. */
+    private static PartitionIndexDescriptor describe(Table table, PartitionIndex index) {
         if (index == null || index.getIndexName() == null || index.getIndexName().isBlank()) {
             throw new AwsException("InvalidInputException", "IndexName is required", 400);
         }
@@ -1172,25 +1295,30 @@ public class GlueService {
             Column partitionKey = table.getPartitionKeys().get(position);
             resolvedKeys.add(new KeySchemaElement(partitionKey.getName(), partitionKey.getType()));
         }
+        PartitionIndexDescriptor descriptor = new PartitionIndexDescriptor();
+        descriptor.setIndexName(index.getIndexName());
+        descriptor.setIndexStatus(INDEX_STATUS_CREATING);
+        descriptor.setKeys(resolvedKeys);
+        return descriptor;
+    }
 
+    private static void requireIndexFits(List<PartitionIndexDescriptor> existing, PartitionIndexDescriptor index) {
         // Measured against real Glue (us-west-2): the cap is evaluated before the duplicate
         // checks, so a create that is both over the limit and a duplicate reports the limit.
-        List<PartitionIndexDescriptor> existing = readPartitionIndexes(databaseName, tableName);
-        requireNoIndexInProgress(existing);
         if (existing.size() >= MAX_PARTITION_INDEXES_PER_TABLE) {
             throw new AwsException("ResourceNumberLimitExceededException",
                     "Partition index limit exceeded. Maximum: " + MAX_PARTITION_INDEXES_PER_TABLE, 400);
         }
 
-        String key = partitionIndexKey(databaseName, tableName, index.getIndexName());
-        if (partitionIndexStore.get(key).isPresent()) {
+        if (existing.stream().anyMatch(other ->
+                normalizeName(index.getIndexName()).equals(normalizeName(other.getIndexName())))) {
             throw new AwsException("AlreadyExistsException",
                     "Partition Index " + index.getIndexName() + " already exists with the same name.", 400);
         }
 
         // Glue also refuses a second index over the same keys under a different name. The
         // comparison is order sensitive: [year, month] and [month, year] are distinct indexes.
-        List<String> resolvedKeyNames = resolvedKeys.stream().map(KeySchemaElement::getName).toList();
+        List<String> resolvedKeyNames = index.getKeys().stream().map(KeySchemaElement::getName).toList();
         for (PartitionIndexDescriptor other : existing) {
             List<String> otherKeyNames = other.getKeys() == null
                     ? List.of()
@@ -1200,13 +1328,6 @@ public class GlueService {
                         "Partition Index " + other.getIndexName() + " already exists with the same keys.", 400);
             }
         }
-
-        PartitionIndexDescriptor descriptor = new PartitionIndexDescriptor();
-        descriptor.setIndexName(index.getIndexName());
-        descriptor.setIndexStatus(INDEX_STATUS_CREATING);
-        descriptor.setKeys(resolvedKeys);
-        partitionIndexStore.put(key, descriptor);
-        LOG.infov("Created Glue partition index: {0}.{1} {2}", databaseName, tableName, index.getIndexName());
     }
 
     public synchronized void deletePartitionIndex(String databaseName, String tableName, String indexName) {
@@ -1386,6 +1507,10 @@ public class GlueService {
     }
 
     public synchronized void createUserDefinedFunction(String databaseName, UserDefinedFunction function) {
+        if (function.getFunctionName() == null) {
+            throw GlueErrors.invalidInput("Name for function can not be null");
+        }
+        requireName("Function", function.getFunctionName());
         Database database = getDatabase(databaseName);
         String key = functionKey(databaseName, function.getFunctionName());
         if (functionStore.get(key).isPresent()) {
@@ -1401,6 +1526,7 @@ public class GlueService {
     public synchronized UserDefinedFunction getUserDefinedFunction(String databaseName, String functionName) {
         getDatabase(databaseName);
         return functionStore.get(functionKey(databaseName, functionName))
+                .filter(function -> isIn(databaseName, function.getDatabaseName()))
                 .orElseThrow(() -> new AwsException("EntityNotFoundException",
                         "Function not found: " + databaseName + "." + functionName, 400));
     }
@@ -1487,6 +1613,25 @@ public class GlueService {
         return table;
     }
 
+    /**
+     * The ARNs of the registry and the schema {@code table} takes its columns from, for a caller that reads the table
+     * as a role; empty for a table with no schema reference, or one whose schema version is not found.
+     */
+    public List<String> schemaReferenceArns(Table table) {
+        SchemaReference ref = schemaReferenceOf(table);
+        if (ref == null) {
+            return List.of();
+        }
+        try {
+            AwsArnUtils.Arn schema = AwsArnUtils.parse(resolveSchemaVersion(ref).getSchemaArn());
+            String registry = schema.resource().substring(GlueResourceType.SCHEMA.prefix().length()).split("/", 2)[0];
+            return List.of(AwsArnUtils.Arn.of("glue", schema.region(), schema.accountId(),
+                    GlueResourceType.REGISTRY.prefix() + registry).toString(), schema.toString());
+        } catch (AwsException e) {
+            return List.of();
+        }
+    }
+
     private SchemaVersion resolveSchemaVersion(SchemaReference ref) {
         boolean latest = ref.getSchemaVersionId() == null && ref.getSchemaVersionNumber() == null;
         return schemaRegistryService.getSchemaVersion(
@@ -1500,11 +1645,18 @@ public class GlueService {
     }
 
     private static String functionKey(String databaseName, String functionName) {
-        return normalizeName(databaseName) + ":" + normalizeName(functionName);
+        return requiredName("Database", databaseName) + ":" + requiredName("Function", functionName);
     }
 
     private static String tableKey(String databaseName, String tableName) {
-        return normalizeName(databaseName) + ":" + normalizeName(tableName);
+        return requiredName("Database", databaseName) + ":" + requiredName("Table", tableName);
+    }
+
+    private static String requiredName(String resource, String name) {
+        if (name == null || name.isEmpty()) {
+            throw GlueErrors.nameRequired(resource);
+        }
+        return normalizeName(name);
     }
 
     private static String tableVersionKey(String databaseName, String tableName, String versionId) {
@@ -1513,6 +1665,10 @@ public class GlueService {
 
     private static String columnStatisticsKey(String databaseName, String tableName, String columnName) {
         return tableKey(databaseName, tableName) + ":" + normalizeName(columnName);
+    }
+
+    private static String tableOptimizerKey(String databaseName, String tableName, String type) {
+        return tableKey(databaseName, tableName) + ":" + type;
     }
 
     private static String partitionIndexKey(String databaseName, String tableName, String indexName) {
@@ -1595,6 +1751,24 @@ public class GlueService {
     /** A database, table or function name as Glue stores it and names it in an ARN: lowercase. */
     public static String normalizeName(String name) {
         return name.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * The ARN of a database, a table or a function with its names as Glue stores them ({@link #normalizeName}), which
+     * is where its tags are kept; any other ARN as given, a job's, a crawler's or a registry's name keeping its case.
+     */
+    static String storedArn(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "glue")) {
+            return arn;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        for (GlueResourceType type : LOWERCASE_NAMES) {
+            if (parsed.resource().startsWith(type.prefix())) {
+                return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), parsed.region(), parsed.accountId(),
+                        type.resource(normalizeName(parsed.resource().substring(type.prefix().length())))).toString();
+            }
+        }
+        return arn;
     }
 
     private static boolean matchesPartitionExpression(Table table, Partition partition, String expression) {
@@ -1790,35 +1964,73 @@ public class GlueService {
     }
 
     private String databaseArn(String region, String databaseName) {
-        return regionResolver.buildArn("glue", region, "database/" + databaseName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.DATABASE.prefix() + databaseName);
     }
 
     private String tableArn(String region, String databaseName, String tableName) {
-        return regionResolver.buildArn("glue", region, "table/" + databaseName + "/" + tableName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.TABLE.prefix() + databaseName + "/" + tableName);
     }
 
     private String userDefinedFunctionArn(String region, String databaseName, String functionName) {
-        return regionResolver.buildArn("glue", region, "userDefinedFunction/" + databaseName + "/" + functionName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.USER_DEFINED_FUNCTION.prefix() + databaseName + "/" + functionName);
     }
 
     private String jobArn(String region, String jobName) {
-        return regionResolver.buildArn("glue", region, "job/" + jobName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.JOB.prefix() + jobName);
     }
 
     private String connectionArn(String region, String connectionName) {
-        return regionResolver.buildArn("glue", region, "connection/" + connectionName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.CONNECTION.prefix() + connectionName);
     }
 
     private String crawlerArn(String region, String crawlerName) {
-        return regionResolver.buildArn("glue", region, "crawler/" + crawlerName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.CRAWLER.prefix() + crawlerName);
     }
 
     private String triggerArn(String region, String triggerName) {
-        return regionResolver.buildArn("glue", region, "trigger/" + triggerName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.TRIGGER.prefix() + triggerName);
     }
 
     private String workflowArn(String region, String workflowName) {
-        return regionResolver.buildArn("glue", region, "workflow/" + workflowName);
+        return regionResolver.buildArn("glue", region, GlueResourceType.WORKFLOW.prefix() + workflowName);
+    }
+
+    /** The ARN of the {@code type} named {@code name}, which for one of a database is {@code database/name}. */
+    public String arn(GlueResourceType type, String name, String region) {
+        return regionResolver.buildArn("glue", region, type.prefix() + name);
+    }
+
+    /**
+     * Puts {@code definition}, one this service gave earlier, back as it was then, for a caller that takes its own
+     * change back. An update of a table archived the version that is put back, so that copy goes.
+     */
+    public synchronized void restore(Object definition, String region) {
+        switch (definition) {
+            case Database database -> databaseStore.put(getDatabase(database.getName()).getName(), database);
+            case Table table -> {
+                String database = getDatabase(table.getDatabaseName()).getName();
+                tableStore.put(tableKey(database, table.getName()), table);
+                tableVersionStore.delete(tableVersionKey(database, table.getName(), table.getVersionId()));
+            }
+            case TableOptimizer optimizer -> updateTableOptimizer(optimizer.databaseName(), optimizer.tableName(),
+                    optimizer.type(), optimizer.configuration());
+            case Partition partition -> partitionStore.put(partitionKey(
+                    getTable(partition.getDatabaseName(), partition.getTableName()).getDatabaseName(),
+                    partition.getTableName(), partition.getValues()), partition);
+            case UserDefinedFunction function -> functionStore.put(functionKey(
+                    getDatabase(function.getDatabaseName()).getName(), function.getFunctionName()), function);
+            case Job job -> jobStore.put(job.getName(), job);
+            case Crawler crawler -> crawlerStore.put(crawler.getName(), crawler);
+            case Trigger trigger -> triggerStore.put(trigger.getName(), trigger);
+            case Workflow workflow -> workflowStore.put(workflow.getName(), workflow);
+            case Classifier classifier -> classifierStore.put(classifier.name(), classifier);
+            case Connection connection -> connectionStore.put(connection.getName(), connection);
+            case SecurityConfiguration configuration -> securityConfigurationStore.put(
+                    securityConfigurationKey(region, configuration.getName()), configuration);
+            case DataQualityRuleset ruleset -> dataQualityRulesetStore.put(
+                    dataQualityRulesetKey(region, ruleset.getName()), ruleset);
+            default -> throw new IllegalArgumentException("Not a Glue definition: " + definition.getClass());
+        }
     }
 
     private static Pattern compileFunctionPattern(String pattern) {
@@ -2162,9 +2374,8 @@ public class GlueService {
         job.setCreatedOn(now);
         job.setLastModifiedOn(now);
         jobStore.put(name, job);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(jobArn(region, name)), tags, region);
-        }
+        tagNewResource(jobArn(region, name), tags, region, this, job,
+                () -> jobStore.get(name), () -> jobStore.delete(name));
         LOG.infov("Created Glue Job: {0}", name);
     }
 
@@ -2471,9 +2682,8 @@ public class GlueService {
         crawler.setState("READY");
         crawler.setVersion(1L);
         crawlerStore.put(name, crawler);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(crawlerArn(region, name)), tags, region);
-        }
+        tagNewResource(crawlerArn(region, name), tags, region, this, crawler,
+                () -> crawlerStore.get(name), () -> crawlerStore.delete(name));
         LOG.infov("Created Glue Crawler: {0}", name);
     }
 
@@ -2615,9 +2825,8 @@ public class GlueService {
         workflow.setCreatedOn(now);
         workflow.setLastModifiedOn(now);
         workflowStore.put(name, workflow);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(workflowArn(region, name)), tags, region);
-        }
+        tagNewResource(workflowArn(region, name), tags, region, this, workflow,
+                () -> workflowStore.get(name), () -> workflowStore.delete(name));
         LOG.infov("Created Glue workflow {0}", name);
     }
 
@@ -2721,9 +2930,8 @@ public class GlueService {
             throw new AwsException("AlreadyExistsException", "Trigger " + name + " already exists.", 400);
         }
         triggerStore.put(name, trigger);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(triggerArn(region, name)), tags, region);
-        }
+        tagNewResource(triggerArn(region, name), tags, region, this, trigger,
+                () -> triggerStore.get(name), () -> triggerStore.delete(name));
         LOG.infov("Created Glue trigger {0}", name);
     }
 
@@ -2956,7 +3164,8 @@ public class GlueService {
 
     // ---- Connections -----------------------------------------------------------------------
 
-    public String createConnection(ConnectionInput input, Map<String, String> tags, String region) {
+    /** Creates the connection {@code input} defines, its passwords encrypted as {@code caller} where they are to be. */
+    public String createConnection(ConnectionInput input, Map<String, String> tags, Caller caller, String region) {
         validateConnectionInput(input);
         // Connections keep their case, as jobs and crawlers do: AWS matches the name exactly.
         String name = input.getName();
@@ -2965,13 +3174,12 @@ public class GlueService {
         }
         Instant now = Instant.now();
         Connection connection = toConnection(input);
-        encryptConnectionPasswords(connection.getConnectionProperties(), region);
+        encryptConnectionPasswords(connection.getConnectionProperties(), "CreateConnection", name, caller, region);
         connection.setCreationTime(now);
         connection.setLastUpdatedTime(now);
         connectionStore.put(name, connection);
-        if (tags != null && !tags.isEmpty()) {
-            resourceGroupsTaggingService.tagResources(List.of(connectionArn(region, name)), tags, region);
-        }
+        tagNewResource(connectionArn(region, name), tags, region, this, connection,
+                () -> connectionStore.get(name), () -> connectionStore.delete(name));
         LOG.infov("Created Glue Connection: {0}", name);
         // Nothing is validated against the data store, so there is no IN_PROGRESS phase to report.
         return CONNECTION_STATUS_READY;
@@ -3015,16 +3223,17 @@ public class GlueService {
     /**
      * UpdateConnection takes a ConnectionInput that "redefines the connection in question"
      * (API reference), so the stored definition is replaced rather than merged: a member left
-     * out of the input is gone afterwards. The connection keeps its name and creation time.
+     * out of the input is gone afterwards. The connection keeps its name and creation time, and
+     * its passwords are encrypted as {@code caller} where they are to be.
      */
-    public void updateConnection(String name, ConnectionInput input, String region) {
+    public void updateConnection(String name, ConnectionInput input, Caller caller, String region) {
         validateRequired(name, "Name");
         validateRequired(input, "ConnectionInput");
         Connection existing = connectionStore.get(name)
                 .orElseThrow(() -> GlueErrors.connectionNotFoundNamed(name));
         validateConnectionInput(input);
         Connection updated = toConnection(input);
-        encryptConnectionPasswords(updated.getConnectionProperties(), region);
+        encryptConnectionPasswords(updated.getConnectionProperties(), "UpdateConnection", name, caller, region);
         updated.setName(existing.getName());
         updated.setCreationTime(existing.getCreationTime());
         updated.setLastUpdatedTime(Instant.now());
@@ -3286,12 +3495,13 @@ public class GlueService {
 
     /**
      * Applies the catalog's ConnectionPasswordEncryption to a connection being created or
-     * updated: each plaintext password property is encrypted with the configured KMS key and
-     * stored under its ENCRYPTED_ name (the Connection structure documents each pair), so every
-     * later read returns it encrypted. A KMS failure is the GlueEncryptionException both
-     * operations list.
+     * updated: each plaintext password property is encrypted with the configured KMS key, as
+     * {@code caller}, and stored under its ENCRYPTED_ name (the Connection structure documents
+     * each pair), so every later read returns it encrypted. A KMS failure, a refusal of the
+     * caller included, is the GlueEncryptionException both operations list.
      */
-    private void encryptConnectionPasswords(Map<String, String> properties, String region) {
+    private void encryptConnectionPasswords(Map<String, String> properties, String operation, String name,
+                                            Caller caller, String region) {
         ConnectionPasswordEncryption setting = getDataCatalogEncryptionSettings().getConnectionPasswordEncryption();
         if (setting == null || !Boolean.TRUE.equals(setting.getReturnConnectionPasswordEncrypted())) {
             return;
@@ -3306,16 +3516,21 @@ public class GlueService {
                 throw new AwsException("GlueEncryptionException",
                         "Connection password encryption is enabled but the catalog settings name no AwsKmsKeyId.", 400);
             }
-            byte[] ciphertext;
+            String ciphertext;
             try {
-                ciphertext = kmsService.encrypt(keyId, plaintext.getBytes(StandardCharsets.UTF_8), region);
+                ciphertext = passwordKey.encrypt(operation, keyId, plaintext, connectionArn(region, name), caller);
             } catch (AwsException e) {
                 throw new AwsException("GlueEncryptionException",
                         "An encryption operation failed: " + e.getMessage(), 400);
             }
             properties.remove(pair.getKey());
-            properties.put(pair.getValue(), Base64.getEncoder().encodeToString(ciphertext));
+            properties.put(pair.getValue(), ciphertext);
         }
+    }
+
+    /** The connection properties that hold a password in plain text, which password encryption replaces. */
+    public static Set<String> connectionPasswordProperties() {
+        return ENCRYPTED_CONNECTION_PROPERTY_KEYS.keySet();
     }
 
     private static void validatePolicyDocument(String policyInJson) {
@@ -3351,15 +3566,44 @@ public class GlueService {
         return Base64.getEncoder().encodeToString(Digests.md5(policyInJson.getBytes(StandardCharsets.UTF_8)));
     }
 
+    /**
+     * Applies the tags a resource was created with, which are the tags IAM reads for it; if the tagging store refuses
+     * them the resource, just stored, is removed before the failure is rethrown, so a create that failed leaves no
+     * resource without the tags it asked for. Only that resource is removed: under {@code monitor}, the lock the
+     * resource's writers take, it goes only while the name still holds the object this create stored, so a resource
+     * another request created under the name since is left alone.
+     */
+    private <T> void tagNewResource(String arn, Map<String, String> tags, String region, Object monitor, T created,
+                                    Supplier<Optional<T>> stored, Runnable remove) {
+        if (tags == null || tags.isEmpty()) {
+            return;
+        }
+        try {
+            resourceGroupsTaggingService.tagResources(List.of(arn), tags, region);
+        } catch (RuntimeException failure) {
+            try {
+                synchronized (monitor) {
+                    if (stored.get().filter(current -> current == created).isPresent()) {
+                        remove.run();
+                    }
+                }
+            } catch (RuntimeException removeFailure) {
+                failure.addSuppressed(removeFailure);
+            }
+            throw failure;
+        }
+    }
+
     public void tagResource(String arn, Map<String, String> tags, String region) {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             customEntities.tagResource(arn, tags, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.tagResource(arn, tags, region);
         } else {
-            validateResourceExists(arn);
-            resourceGroupsTaggingService.tagResources(List.of(arn), tags, region);
+            requireArnInRegion(arn, region);
+            validateResourceExists(arn, region);
+            resourceGroupsTaggingService.tagResources(List.of(storedArn(arn)), tags, region);
         }
     }
 
@@ -3367,11 +3611,12 @@ public class GlueService {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             customEntities.untagResource(arn, tagKeys, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             schemaRegistryService.untagResource(arn, tagKeys, region);
         } else {
-            validateResourceExists(arn);
-            resourceGroupsTaggingService.untagResources(List.of(arn), tagKeys, region);
+            requireArnInRegion(arn, region);
+            validateResourceExists(arn, region);
+            resourceGroupsTaggingService.untagResources(List.of(storedArn(arn)), tagKeys, region);
         }
     }
 
@@ -3379,12 +3624,17 @@ public class GlueService {
         validateArn(arn);
         if (GlueCustomEntityService.ownsArn(arn)) {
             return customEntities.getTags(arn, region);
-        } else if (arn.contains(":registry/") || arn.contains(":schema/")) {
+        } else if (arn.contains(":" + GlueResourceType.REGISTRY.prefix()) || arn.contains(":" + GlueResourceType.SCHEMA.prefix())) {
             return schemaRegistryService.getTags(arn, region);
         } else {
-            validateResourceExists(arn);
-            return resourceGroupsTaggingService.getTagsForResource(region, arn);
+            validateResourceExists(arn, region);
+            return resourceGroupsTaggingService.getTagsForResource(region, storedArn(arn));
         }
+    }
+
+    /** The ARN of the registry a schema is made in when its request names none. */
+    String defaultRegistryArn(String region) {
+        return schemaRegistryService.defaultRegistryArn(region);
     }
 
     /**
@@ -3399,7 +3649,7 @@ public class GlueService {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String resource = parsed.resource();
-        Map<String, ?> applied = resource.startsWith("registry/") || resource.startsWith("schema/")
+        Map<String, ?> applied = resource.startsWith(GlueResourceType.REGISTRY.prefix()) || resource.startsWith(GlueResourceType.SCHEMA.prefix())
                 ? schemaRegistryService.storedTags(arn)
                 : resourceGroupsTaggingService.storedTags(parsed.accountId(), parsed.region(), arn);
         Map<String, String> tags = new LinkedHashMap<>();
@@ -3417,39 +3667,46 @@ public class GlueService {
         }
     }
 
-    private void validateResourceExists(String arn) {
+    private static void requireArnInRegion(String arn, String region) {
+        if (AwsArnUtils.isArnFor(arn, "glue") && !region.equals(AwsArnUtils.parse(arn).region())) {
+            throw GlueErrors.arnOfAnotherRegion();
+        }
+    }
+
+    /** Refuses an ARN that is not of a resource the caller's account holds in the Region: it names none of them. */
+    private void validateResourceExists(String arn, String region) {
         // At most six parts: a job, table or other name may itself contain ':'.
-        if (AwsArnUtils.isArn(arn)) {
+        if (isOwnArn(arn, region)) {
             String resource = AwsArnUtils.parse(arn).resource();
-            if (resource.startsWith("job/")) {
+            if (resource.startsWith(GlueResourceType.JOB.prefix())) {
                 getJob(resource.substring(4));
                 return;
-            } else if (resource.startsWith("crawler/")) {
+            } else if (resource.startsWith(GlueResourceType.CRAWLER.prefix())) {
                 getCrawler(resource.substring(8));
                 return;
-            } else if (resource.startsWith("trigger/")) {
+            } else if (resource.startsWith(GlueResourceType.TRIGGER.prefix())) {
                 getTrigger(resource.substring(8));
                 return;
-            } else if (resource.startsWith("workflow/")) {
+            } else if (resource.startsWith(GlueResourceType.WORKFLOW.prefix())) {
                 getWorkflow(resource.substring(9));
                 return;
-            } else if (resource.startsWith("connection/")) {
+            } else if (resource.startsWith(GlueResourceType.CONNECTION.prefix())) {
                 getConnection(resource.substring(11), false);
                 return;
-            } else if (resource.startsWith("dataQualityRuleset/")) {
-                getDataQualityRuleset(resource.substring("dataQualityRuleset/".length()),
+            } else if (resource.startsWith(GlueResourceType.DATA_QUALITY_RULESET.prefix())) {
+                getDataQualityRuleset(resource.substring(GlueResourceType.DATA_QUALITY_RULESET.prefix().length()),
                         AwsArnUtils.parse(arn).region());
                 return;
-            } else if (resource.startsWith("database/")) {
+            } else if (resource.startsWith(GlueResourceType.DATABASE.prefix())) {
                 getDatabase(resource.substring(9));
                 return;
-            } else if (resource.startsWith("table/")) {
+            } else if (resource.startsWith(GlueResourceType.TABLE.prefix())) {
                 String[] tableParts = resource.substring(6).split("/");
                 if (tableParts.length >= 2) {
                     getTable(tableParts[0], tableParts[1]);
                     return;
                 }
-            } else if (resource.startsWith("userDefinedFunction/")) {
+            } else if (resource.startsWith(GlueResourceType.USER_DEFINED_FUNCTION.prefix())) {
                 String[] funcParts = resource.substring(20).split("/");
                 if (funcParts.length >= 2) {
                     getUserDefinedFunction(funcParts[0], funcParts[1]);
@@ -3457,7 +3714,19 @@ public class GlueService {
                 }
             }
         }
+        if (AwsArnUtils.isArnFor(arn, "glue", "job")) {
+            throw GlueErrors.jobNotFound();
+        }
         throw new AwsException("EntityNotFoundException", "Resource " + arn + " not found or not supported.", 400);
+    }
+
+    private boolean isOwnArn(String arn, String region) {
+        if (!AwsArnUtils.isArnFor(arn, "glue")) {
+            return false;
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return parsed.region().equals(region) && parsed.accountId().equals(regionResolver.getAccountId())
+                && regionResolver.inRegionPartition(parsed);
     }
 
     // ── Data quality rulesets ─────────────────────────────────────────────────
@@ -3481,7 +3750,7 @@ public class GlueService {
         if (securityConfiguration != null) {
             validateDataQualityName(securityConfiguration, "DataQualitySecurityConfiguration");
         }
-        if (tags != null && tags.size() > MAX_TAGS) {
+        if (tags != null && SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("InvalidInputException", "Tags must have at most " + MAX_TAGS + " entries.", 400);
         }
         String key = dataQualityRulesetKey(region, name);
@@ -3499,9 +3768,8 @@ public class GlueService {
             created.setCreatedOn(now);
             created.setLastModifiedOn(now);
             dataQualityRulesetStore.put(key, created);
-            if (tags != null && !tags.isEmpty()) {
-                resourceGroupsTaggingService.tagResources(List.of(dataQualityRulesetArn(region, name)), tags, region);
-            }
+            tagNewResource(dataQualityRulesetArn(region, name), tags, region, dataQualityRulesetStore, created,
+                    () -> dataQualityRulesetStore.get(key), () -> dataQualityRulesetStore.delete(key));
             LOG.infov("Created Glue data quality ruleset: {0}", name);
             return created;
         }
@@ -3636,7 +3904,7 @@ public class GlueService {
     }
 
     private String dataQualityRulesetArn(String region, String name) {
-        return regionResolver.buildArn("glue", region, "dataQualityRuleset/" + name);
+        return regionResolver.buildArn("glue", region, GlueResourceType.DATA_QUALITY_RULESET.prefix() + name);
     }
 
     private static String dataQualityRulesetKey(String region, String name) {

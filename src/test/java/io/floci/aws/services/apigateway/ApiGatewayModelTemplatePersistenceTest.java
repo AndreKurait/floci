@@ -92,7 +92,7 @@ class ApiGatewayModelTemplatePersistenceTest {
         assertEquals(Map.of("team", "data"), read.tags());
         DocumentationVersion restored = restarted.rest().getDocumentationVersion(REGION, api, "1.0");
         assertEquals(version.createdDate(), restored.createdDate());
-        assertEquals("API", restored.parts().getFirst().getLocation().get("type"));
+        assertEquals("API", restored.parts().getFirst().location().get("type"));
     }
 
     private static String schema(String type) {

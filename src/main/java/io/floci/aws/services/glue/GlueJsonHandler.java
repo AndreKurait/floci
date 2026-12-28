@@ -6,6 +6,9 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequiredMembers;
+import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.glue.iceberg.GlueIcebergInputs;
 import io.floci.aws.services.glue.model.Classifier;
 import io.floci.aws.services.glue.model.Connection;
 import io.floci.aws.services.glue.model.ConnectionInput;
@@ -52,6 +55,7 @@ import io.floci.aws.services.glue.schemaregistry.model.RegistryId;
 import io.floci.aws.services.glue.schemaregistry.model.Schema;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -70,6 +74,10 @@ import java.util.Set;
 @ApplicationScoped
 public class GlueJsonHandler {
 
+    private static final RequiredMembers REQUIRED = new RequiredMembers("glue", "ValidationException",
+            SmithyValidationErrors.Violations.QUOTED, false);
+    /** The names of a catalog request, which the service refuses in words of its own when they are left out. */
+    private static final Set<String> CATALOG_NAMES = Set.of("DatabaseName", "TableName", "FunctionName", "Name");
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
     private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {};
     private static final TypeReference<List<Map<String, Object>>> MAP_LIST = new TypeReference<>() {};
@@ -96,7 +104,9 @@ public class GlueJsonHandler {
             "GetColumnStatisticsForPartition", "GetUserDefinedFunction", "GetUserDefinedFunctions",
             "CreateConnection", "GetConnection", "GetConnections", "UpdateConnection",
             "DeleteConnection", "TestConnection", "GetDataCatalogEncryptionSettings",
-            "PutDataCatalogEncryptionSettings", "CreateCrawler", "UpdateCrawler");
+            "PutDataCatalogEncryptionSettings", "CreateCrawler", "UpdateCrawler",
+            "CreateTableOptimizer", "GetTableOptimizer", "UpdateTableOptimizer", "DeleteTableOptimizer",
+            "ListTableOptimizerRuns");
     private static final Set<String> INVALID_INPUT_ON_MISSING_CATALOG_ACTIONS = Set.of(
             "CreateDatabase", "CreateConnection",
             "GetDataCatalogEncryptionSettings", "PutDataCatalogEncryptionSettings",
@@ -110,6 +120,42 @@ public class GlueJsonHandler {
     private final GlueCatalogService catalogService;
     private final GlueJobConnectionResolver connectionResolver;
     private final ObjectMapper mapper;
+    private final GlueCustomEntityService customEntities;
+    private final GlueTableOptimizers tableOptimizers;
+    private final GlueIcebergInputs icebergInputs;
+
+    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
+                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
+                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
+                           ObjectMapper mapper) {
+        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
+                null, mapper, glueService.customEntities());
+    }
+
+    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
+                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
+                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
+                           ObjectMapper mapper, GlueCustomEntityService customEntities) {
+        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
+                null, mapper, customEntities);
+    }
+
+    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
+                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
+                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
+                           GlueJobConnectionResolver connectionResolver, ObjectMapper mapper) {
+        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
+                connectionResolver, mapper, glueService.customEntities());
+    }
+
+    public GlueJsonHandler(GlueService glueService, GlueJobRunService jobRunService,
+                           GlueCrawlerRunService crawlerRunService, GlueTriggerService triggerService,
+                           GlueSchemaRegistryService schemaRegistryService, GlueCatalogService catalogService,
+                           GlueJobConnectionResolver connectionResolver, ObjectMapper mapper,
+                           GlueCustomEntityService customEntities) {
+        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
+                connectionResolver, mapper, customEntities, null, null);
+    }
 
     @Inject
     public GlueJsonHandler(GlueService glueService,
@@ -119,7 +165,10 @@ public class GlueJsonHandler {
                            GlueSchemaRegistryService schemaRegistryService,
                            GlueCatalogService catalogService,
                            GlueJobConnectionResolver connectionResolver,
-                           ObjectMapper mapper) {
+                           ObjectMapper mapper,
+                           GlueCustomEntityService customEntities,
+                           GlueTableOptimizers tableOptimizers,
+                           GlueIcebergInputs icebergInputs) {
         this.glueService = glueService;
         this.jobRunService = jobRunService;
         this.crawlerRunService = crawlerRunService;
@@ -128,25 +177,27 @@ public class GlueJsonHandler {
         this.catalogService = catalogService;
         this.connectionResolver = connectionResolver;
         this.mapper = mapper;
-    }
-
-    public GlueJsonHandler(GlueService glueService,
-                           GlueJobRunService jobRunService,
-                           GlueCrawlerRunService crawlerRunService,
-                           GlueTriggerService triggerService,
-                           GlueSchemaRegistryService schemaRegistryService,
-                           GlueCatalogService catalogService,
-                           ObjectMapper mapper) {
-        this(glueService, jobRunService, crawlerRunService, triggerService, schemaRegistryService, catalogService,
-                null, mapper);
+        this.customEntities = customEntities;
+        this.tableOptimizers = tableOptimizers;
+        this.icebergInputs = icebergInputs;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
-        return handle(action, request, region, null);
+        return handle(action, request, region, null, null);
     }
 
     public Response handle(String action, JsonNode request, String region, String authorization) throws Exception {
-        Response response = dispatch(action, request, region, authorization);
+        return handle(action, request, region, authorization, Caller.signer(authorization));
+    }
+
+    /** {@code action} as {@code caller}, for a request nobody signed here: one a CloudFormation stack makes. */
+    public Response handleAs(Caller caller, String action, JsonNode request, String region) throws Exception {
+        return handle(action, request, region, null, caller);
+    }
+
+    private Response handle(String action, JsonNode request, String region, String authorization, Caller caller)
+            throws Exception {
+        Response response = dispatch(action, request, region, authorization, caller);
         // Runs and crawls finish when they are started, stopped or read (they settle on read), so
         // after those requests an activated CONDITIONAL trigger watching them gets to fire. Catalog
         // and definition requests cannot finish a run and skip the evaluation.
@@ -156,9 +207,31 @@ public class GlueJsonHandler {
         return response;
     }
 
-    private Response dispatch(String action, JsonNode request, String region, String authorization) throws Exception {
+    private Response dispatch(String action, JsonNode request, String region, String authorization, Caller caller)
+            throws Exception {
         requireDefaultCatalogForUnsupportedActions(action, request, region);
         return switch (action) {
+            case "CreateCustomEntityType" -> Response.ok(customEntities.create(request, region)).build();
+            case "GetCustomEntityType" -> Response.ok(customEntities.get(request, region)).build();
+            case "DeleteCustomEntityType" -> Response.ok(customEntities.delete(request, region)).build();
+            case "BatchGetCustomEntityTypes" -> Response.ok(customEntities.batchGet(request, region)).build();
+            case "ListCustomEntityTypes" -> Response.ok(customEntities.list(request, region)).build();
+            case "CreateTableOptimizer" -> {
+                tableOptimizers.create(request, region);
+                yield Response.ok().build();
+            }
+            case "GetTableOptimizer" -> Response.ok(tableOptimizers.get(request)).build();
+            case "BatchGetTableOptimizer" -> Response.ok(tableOptimizers.batchGet(request,
+                    catalogId -> nonDefaultCatalogRefusal(action, catalogId, region))).build();
+            case "UpdateTableOptimizer" -> {
+                tableOptimizers.update(request, region);
+                yield Response.ok().build();
+            }
+            case "DeleteTableOptimizer" -> {
+                tableOptimizers.delete(request);
+                yield Response.ok().build();
+            }
+            case "ListTableOptimizerRuns" -> Response.ok(tableOptimizers.runs(request)).build();
             case "CreateDatabase" -> {
                 Database db = mapper.treeToValue(request.get("DatabaseInput"), Database.class);
                 @SuppressWarnings("unchecked")
@@ -193,7 +266,7 @@ public class GlueJsonHandler {
                 yield Response.ok(Map.of()).build();
             }
             case "GetDatabase" -> {
-                String name = JsonNodes.asText(request.get("Name"));
+                String name = JsonNodes.asText(request.path("Name"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 Database db = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getDatabase(name)
@@ -202,25 +275,37 @@ public class GlueJsonHandler {
             }
             case "GetDatabases" -> handleGetDatabases(request, region);
             case "DeleteDatabase" -> {
-                String name = JsonNodes.asText(request.get("Name"));
+                String name = JsonNodes.asText(request.path("Name"));
                 glueService.deleteDatabase(name, region);
                 yield Response.ok().build();
             }
             case "UpdateDatabase" -> {
-                String name = JsonNodes.asText(request.get("Name"));
+                checked(action, request);
+                String name = JsonNodes.asText(request.path("Name"));
                 Database db = mapper.treeToValue(request.get("DatabaseInput"), Database.class);
                 glueService.updateDatabase(name, db);
                 yield Response.ok().build();
             }
             case "CreateTable" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                Table table = mapper.treeToValue(request.get("TableInput"), Table.class);
-                glueService.createTable(dbName, table);
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                if (request.path("OpenTableFormatInput").hasNonNull("IcebergInput")) {
+                    icebergInputs.create(dbName, tableInput(request), request, caller);
+                    yield Response.ok().build();
+                }
+                // Without a TableInput AWS takes the request for an Iceberg table's.
+                if (!request.hasNonNull("TableInput")) {
+                    throw GlueErrors.invalidInput("CreateIcebergTableInput cannot be equal to null");
+                }
+                List<PartitionIndex> indexes = new ArrayList<>();
+                for (JsonNode index : request.path("PartitionIndexes")) {
+                    indexes.add(mapper.treeToValue(index, PartitionIndex.class));
+                }
+                glueService.createTable(dbName, tableInput(request), indexes);
                 yield Response.ok().build();
             }
             case "GetTable" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("Name"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("Name"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 Table table = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTableEntity(dbName, tableName)
@@ -228,23 +313,24 @@ public class GlueJsonHandler {
                 yield Response.ok(Map.of("Table", GlueService.withReadDefaults(table))).build();
             }
             case "CreatePartitionIndex" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                checked(action, request);
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 PartitionIndex index = mapper.treeToValue(request.get("PartitionIndex"), PartitionIndex.class);
                 glueService.createPartitionIndex(dbName, tableName, index);
                 // AWS answers with an empty body, as it does for CreateTable above.
                 yield Response.ok().build();
             }
             case "DeletePartitionIndex" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 String indexName = JsonNodes.asText(request.get("IndexName"));
                 glueService.deletePartitionIndex(dbName, tableName, indexName);
                 yield Response.ok().build();
             }
             case "GetPartitionIndexes" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 // The service resolves the table first, so a missing one is reported as such
                 // rather than as an empty index list.
                 yield Response.ok(Map.of(
@@ -254,7 +340,7 @@ public class GlueJsonHandler {
             case "GetTables" -> {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
                 String expression = Pagination.parseNextToken(request, "Expression", "InvalidInputException");
                 GlueTableProjection projection = GlueTableProjection.of(request.get("AttributesToGet"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
@@ -265,71 +351,78 @@ public class GlueJsonHandler {
                 yield Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
             }
             case "UpdateTable" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                Table table = mapper.treeToValue(request.get("TableInput"), Table.class);
-                glueService.updateTable(dbName, table, JsonNodes.asText(request.path("VersionId"), null),
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                if (request.path("UpdateOpenTableFormatInput").hasNonNull("UpdateIcebergInput")) {
+                    icebergInputs.update(dbName, tableInput(request), request, caller);
+                    yield Response.ok().build();
+                }
+                if (!request.hasNonNull("TableInput")) {
+                    throw GlueErrors.invalidInput("TableInput is required");
+                }
+                glueService.updateTable(dbName, tableInput(request), JsonNodes.asText(request.path("VersionId"), null),
                         JsonNodes.asBoolean(request.path("SkipArchive"), false));
                 yield Response.ok().build();
             }
             case "GetTableVersions" -> {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 GlueService.Page<Map<String, Object>> page = glueService.getTableVersions(
                         dbName, tableName, maxResults, nextToken);
                 yield Response.ok(pageResponse("TableVersions", page.items(), page.nextToken())).build();
             }
             case "GetTableVersion" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 yield Response.ok(Map.of("TableVersion", glueService.getTableVersion(
                         dbName, tableName, JsonNodes.asText(request.path("VersionId"), null)))).build();
             }
             case "DeleteTableVersion" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 glueService.deleteTableVersion(dbName, tableName, JsonNodes.asText(request.path("VersionId"), null));
                 yield Response.ok().build();
             }
             case "BatchDeleteTableVersion" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 List<String> versionIds = mapper.convertValue(request.get("VersionIds"), STRING_LIST);
                 yield Response.ok(Map.of("Errors", glueService.batchDeleteTableVersions(
                         dbName, tableName, versionIds == null ? List.of() : versionIds))).build();
             }
             case "SearchTables" -> handleSearchTables(request, region);
             case "DeleteTable" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("Name"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("Name"));
                 glueService.deleteTable(dbName, tableName);
                 yield Response.ok().build();
             }
             case "BatchDeleteTable" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
                 List<String> tableNames = mapper.convertValue(request.get("TablesToDelete"), STRING_LIST);
                 yield Response.ok(Map.of("Errors", glueService.batchDeleteTables(dbName, tableNames))).build();
             }
-            case "UpdateColumnStatisticsForTable" -> handleUpdateColumnStatisticsForTable(request);
+            case "UpdateColumnStatisticsForTable" -> handleUpdateColumnStatisticsForTable(checked(action, request));
             case "GetColumnStatisticsForTable" -> handleGetColumnStatisticsForTable(request);
             case "DeleteColumnStatisticsForTable" -> handleDeleteColumnStatisticsForTable(request);
             case "CreatePartition" -> {
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                checked(action, request);
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 Partition partition = mapper.treeToValue(request.get("PartitionInput"), Partition.class);
                 glueService.createPartition(dbName, tableName, partition);
                 yield Response.ok().build();
             }
-            case "BatchCreatePartition" -> handleBatchCreatePartition(request);
-            case "BatchUpdatePartition" -> handleBatchUpdatePartition(request);
+            case "BatchCreatePartition" -> handleBatchCreatePartition(checked(action, request));
+            case "BatchUpdatePartition" -> handleBatchUpdatePartition(checked(action, request));
             case "GetPartition" -> handleGetPartition(request);
             case "BatchGetPartition" -> handleBatchGetPartition(request);
             case "GetPartitions" -> {
                 Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
-                String dbName = JsonNodes.asText(request.get("DatabaseName"));
-                String tableName = JsonNodes.asText(request.get("TableName"));
+                String dbName = JsonNodes.asText(request.path("DatabaseName"));
+                String tableName = JsonNodes.asText(request.path("TableName"));
                 String expression = JsonNodes.asText(request.path("Expression"), null);
                 GlueService.Segment segment = request.hasNonNull("Segment") ? segment(request.get("Segment")) : null;
                 GlueService.Page<Partition> page = glueService.getPartitions(dbName, tableName, expression, segment,
@@ -339,19 +432,19 @@ public class GlueJsonHandler {
             }
             case "DeletePartition" -> handleDeletePartition(request);
             case "BatchDeletePartition" -> handleBatchDeletePartition(request);
-            case "UpdatePartition" -> handleUpdatePartition(request);
-            case "UpdateColumnStatisticsForPartition" -> handleUpdateColumnStatisticsForPartition(request);
+            case "UpdatePartition" -> handleUpdatePartition(checked(action, request));
+            case "UpdateColumnStatisticsForPartition" -> handleUpdateColumnStatisticsForPartition(checked(action, request));
             case "GetColumnStatisticsForPartition" -> handleGetColumnStatisticsForPartition(request);
             case "DeleteColumnStatisticsForPartition" -> handleDeleteColumnStatisticsForPartition(request);
-            case "CreateUserDefinedFunction" -> handleCreateUserDefinedFunction(request);
+            case "CreateUserDefinedFunction" -> handleCreateUserDefinedFunction(checked(action, request));
             case "GetUserDefinedFunction" -> handleGetUserDefinedFunction(request);
             case "GetUserDefinedFunctions" -> handleGetUserDefinedFunctions(request);
-            case "UpdateUserDefinedFunction" -> handleUpdateUserDefinedFunction(request);
+            case "UpdateUserDefinedFunction" -> handleUpdateUserDefinedFunction(checked(action, request));
             case "DeleteUserDefinedFunction" -> handleDeleteUserDefinedFunction(request);
             case "CreateRegistry" -> handleCreateRegistry(request, region);
             case "GetRegistry" -> handleGetRegistry(request, region);
             case "ListRegistries" -> handleListRegistries(request, region);
-            case "UpdateRegistry" -> handleUpdateRegistry(request, region);
+            case "UpdateRegistry" -> handleUpdateRegistry(REQUIRED.checked(action, request), region);
             case "DeleteRegistry" -> handleDeleteRegistry(request, region);
             case "CreateSchema" -> handleCreateSchema(request, region);
             case "RegisterSchemaVersion" -> handleRegisterSchemaVersion(request, region);
@@ -431,12 +524,6 @@ public class GlueJsonHandler {
                 yield Response.ok(pageResponse("JobRuns", page.items(), page.nextToken())).build();
             }
             case "BatchStopJobRun" -> handleBatchStopJobRun(request);
-            case "CreateCustomEntityType" -> Response.ok(glueService.customEntities().create(request, region)).build();
-            case "BatchGetCustomEntityTypes" ->
-                    Response.ok(glueService.customEntities().batchGet(request, region)).build();
-            case "GetCustomEntityType" -> Response.ok(glueService.customEntities().get(request, region)).build();
-            case "DeleteCustomEntityType" -> Response.ok(glueService.customEntities().delete(request, region)).build();
-            case "ListCustomEntityTypes" -> Response.ok(glueService.customEntities().list(request, region)).build();
             case "CreateClassifier" -> {
                 Classifier classifier = mapper.treeToValue(request, Classifier.class);
                 glueService.createClassifier(classifier);
@@ -535,10 +622,10 @@ public class GlueJsonHandler {
                 crawlerRunService.stopCrawlerSchedule(JsonNodes.asText(request.path("CrawlerName"), null));
                 yield Response.ok(Map.of()).build();
             }
-            case "CreateConnection" -> handleCreateConnection(request, region);
+            case "CreateConnection" -> handleCreateConnection(request, caller, region);
             case "GetConnection" -> handleGetConnection(request, authorization, region);
             case "GetConnections" -> handleGetConnections(request);
-            case "UpdateConnection" -> handleUpdateConnection(request, region);
+            case "UpdateConnection" -> handleUpdateConnection(request, caller, region);
             case "DeleteConnection" -> {
                 glueService.deleteConnection(JsonNodes.asText(request.path("ConnectionName"), null), region);
                 yield Response.ok(Map.of()).build();
@@ -854,8 +941,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleUpdateColumnStatisticsForTable(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<Map<String, Object>> columnStatistics =
                 mapper.convertValue(request.get("ColumnStatisticsList"), MAP_LIST);
         glueService.updateColumnStatisticsForTable(dbName, tableName, columnStatistics);
@@ -863,8 +950,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleGetColumnStatisticsForTable(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<String> columnNames = mapper.convertValue(request.get("ColumnNames"), STRING_LIST);
         GlueService.ColumnStatisticsResult result =
                 glueService.getColumnStatisticsForTable(dbName, tableName, columnNames);
@@ -875,23 +962,29 @@ public class GlueJsonHandler {
     }
 
     private Response handleDeleteColumnStatisticsForTable(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         String columnName = JsonNodes.asText(request.get("ColumnName"));
         glueService.deleteColumnStatisticsForTable(dbName, tableName, columnName);
         return Response.ok().build();
     }
 
+    /** A catalog {@code request}, once it has every member {@code action} requires but a name. */
+    private static JsonNode checked(String action, JsonNode request) {
+        REQUIRED.check(action, member -> CATALOG_NAMES.contains(member) || request.hasNonNull(member));
+        return request;
+    }
+
     private Response handleBatchCreatePartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<Partition> partitions = mapper.convertValue(request.get("PartitionInputList"), PARTITION_LIST);
         return Response.ok(Map.of("Errors", glueService.batchCreatePartitions(dbName, tableName, partitions))).build();
     }
 
     private Response handleBatchUpdatePartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<GlueService.BatchUpdatePartitionEntry> entries =
                 mapper.convertValue(request.get("Entries"), new TypeReference<>() {});
         return Response.ok(Map.of("Errors", glueService.batchUpdatePartitions(dbName, tableName, entries))).build();
@@ -922,8 +1015,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleGetPartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         return Response.ok(Map.of(
                 "Partition",
@@ -932,8 +1025,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleBatchGetPartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<Map<String, Object>> partitionsToGet = mapper.convertValue(request.get("PartitionsToGet"), MAP_LIST);
         List<List<String>> partitionValues = partitionsToGet.stream()
                 .map(partition -> mapper.convertValue(partition.get("Values"), STRING_LIST))
@@ -947,8 +1040,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleBatchDeletePartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<Map<String, Object>> partitionsToDelete = mapper.convertValue(request.get("PartitionsToDelete"), MAP_LIST);
         List<List<String>> partitionValues = (partitionsToDelete == null ? List.<Map<String, Object>>of() : partitionsToDelete)
                 .stream()
@@ -978,16 +1071,16 @@ public class GlueJsonHandler {
     }
 
     private Response handleDeletePartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         glueService.deletePartition(dbName, tableName, partitionValues);
         return Response.ok().build();
     }
 
     private Response handleUpdatePartition(JsonNode request) throws Exception {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValueList"), STRING_LIST);
         Partition partition = mapper.treeToValue(request.get("PartitionInput"), Partition.class);
         glueService.updatePartition(dbName, tableName, partitionValues, partition);
@@ -995,8 +1088,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleUpdateColumnStatisticsForPartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         List<Map<String, Object>> columnStatistics = mapper.convertValue(request.get("ColumnStatisticsList"), MAP_LIST);
         glueService.updateColumnStatisticsForPartition(dbName, tableName, partitionValues, columnStatistics);
@@ -1004,8 +1097,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleGetColumnStatisticsForPartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         List<String> columnNames = mapper.convertValue(request.get("ColumnNames"), STRING_LIST);
         GlueService.ColumnStatisticsResult result = glueService.getColumnStatisticsForPartition(
@@ -1017,8 +1110,8 @@ public class GlueJsonHandler {
     }
 
     private Response handleDeleteColumnStatisticsForPartition(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String tableName = JsonNodes.asText(request.get("TableName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String tableName = JsonNodes.asText(request.path("TableName"));
         List<String> partitionValues = mapper.convertValue(request.get("PartitionValues"), STRING_LIST);
         String columnName = JsonNodes.asText(request.get("ColumnName"));
         glueService.deleteColumnStatisticsForPartition(dbName, tableName, partitionValues, columnName);
@@ -1026,15 +1119,15 @@ public class GlueJsonHandler {
     }
 
     private Response handleCreateUserDefinedFunction(JsonNode request) throws Exception {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
         UserDefinedFunction function = mapper.treeToValue(request.get("FunctionInput"), UserDefinedFunction.class);
         glueService.createUserDefinedFunction(dbName, function);
         return Response.ok().build();
     }
 
     private Response handleGetUserDefinedFunction(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String functionName = JsonNodes.asText(request.get("FunctionName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String functionName = JsonNodes.asText(request.path("FunctionName"));
         return Response.ok(Map.of(
                 "UserDefinedFunction",
                 glueService.getUserDefinedFunction(dbName, functionName)))
@@ -1051,16 +1144,16 @@ public class GlueJsonHandler {
     }
 
     private Response handleUpdateUserDefinedFunction(JsonNode request) throws Exception {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String functionName = JsonNodes.asText(request.get("FunctionName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String functionName = JsonNodes.asText(request.path("FunctionName"));
         UserDefinedFunction function = mapper.treeToValue(request.get("FunctionInput"), UserDefinedFunction.class);
         glueService.updateUserDefinedFunction(dbName, functionName, function);
         return Response.ok().build();
     }
 
     private Response handleDeleteUserDefinedFunction(JsonNode request) {
-        String dbName = JsonNodes.asText(request.get("DatabaseName"));
-        String functionName = JsonNodes.asText(request.get("FunctionName"));
+        String dbName = JsonNodes.asText(request.path("DatabaseName"));
+        String functionName = JsonNodes.asText(request.path("FunctionName"));
         glueService.deleteUserDefinedFunction(dbName, functionName);
         return Response.ok().build();
     }
@@ -1501,14 +1594,24 @@ public class GlueJsonHandler {
         return Response.ok().build();
     }
 
-    private Response handleCreateConnection(JsonNode request, String region) throws Exception {
+    /** The table a request describes. Its own {@code Name}, where it has one, is the one IAM decided the request on. */
+    private Table tableInput(JsonNode request) {
+        Table table = request.hasNonNull("TableInput") ? mapper.treeToValue(request.get("TableInput"), Table.class)
+                : new Table();
+        if (request.hasNonNull("Name")) {
+            table.setName(JsonNodes.asText(request.get("Name")));
+        }
+        return table;
+    }
+
+    private Response handleCreateConnection(JsonNode request, Caller caller, String region) throws Exception {
         ConnectionInput input = request.hasNonNull("ConnectionInput")
                 ? mapper.treeToValue(request.get("ConnectionInput"), ConnectionInput.class)
                 : null;
         Map<String, String> tags = request.hasNonNull("Tags")
                 ? mapper.convertValue(request.get("Tags"), STRING_MAP)
                 : null;
-        String status = glueService.createConnection(input, tags, region);
+        String status = glueService.createConnection(input, tags, caller, region);
         return Response.ok(Map.of("CreateConnectionStatus", status)).build();
     }
 
@@ -1537,11 +1640,11 @@ public class GlueJsonHandler {
         return Response.ok(pageResponse("ConnectionList", page.items(), page.nextToken())).build();
     }
 
-    private Response handleUpdateConnection(JsonNode request, String region) throws Exception {
+    private Response handleUpdateConnection(JsonNode request, Caller caller, String region) throws Exception {
         ConnectionInput input = request.hasNonNull("ConnectionInput")
                 ? mapper.treeToValue(request.get("ConnectionInput"), ConnectionInput.class)
                 : null;
-        glueService.updateConnection(JsonNodes.asText(request.path("Name"), null), input, region);
+        glueService.updateConnection(JsonNodes.asText(request.path("Name"), null), input, caller, region);
         return Response.ok(Map.of()).build();
     }
 

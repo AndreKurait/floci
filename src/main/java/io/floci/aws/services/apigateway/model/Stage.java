@@ -11,6 +11,7 @@ import java.util.Map;
 @RegisterForReflection
 public class Stage {
 
+    private String documentationVersion;
     private String stageName;
     private String deploymentId;
     private String description;
@@ -22,23 +23,24 @@ public class Stage {
     private String cacheClusterStatus = "NOT_AVAILABLE";
     private AccessLogSettings accessLogSettings;
     private boolean tracingEnabled;
-    /** The id of a certificate API Gateway generated, or the ARN of one in ACM. */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private String clientCertificateId;
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private String documentationVersion;
     private Map<String, String> tags = new HashMap<>();
 
     @RegisterForReflection
     public record AccessLogSettings(String destinationArn, String format) {}
 
-    public AccessLogSettings getAccessLogSettings() {
-        return accessLogSettings;
-    }
+    /**
+     * A stage's canary: the share of traffic meant for another deployment, the stage variables it
+     * overrides and whether it uses the stage's cache. Stored and returned, not used to route requests.
+     */
+    @RegisterForReflection
+    public record CanarySettings(Double percentTraffic, String deploymentId,
+                                 Map<String, String> stageVariableOverrides, Boolean useStageCache) {}
 
-    public void setAccessLogSettings(AccessLogSettings accessLogSettings) {
-        this.accessLogSettings = accessLogSettings;
-    }
+    /** The id of a certificate API Gateway generated, or the ARN of one in ACM. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String clientCertificateId;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private CanarySettings canarySettings;
 
     public String getClientCertificateId() {
         return clientCertificateId;
@@ -48,12 +50,20 @@ public class Stage {
         this.clientCertificateId = clientCertificateId;
     }
 
-    public String getDocumentationVersion() {
-        return documentationVersion;
+    public CanarySettings getCanarySettings() {
+        return canarySettings;
     }
 
-    public void setDocumentationVersion(String documentationVersion) {
-        this.documentationVersion = documentationVersion;
+    public void setCanarySettings(CanarySettings canarySettings) {
+        this.canarySettings = canarySettings;
+    }
+
+    public AccessLogSettings getAccessLogSettings() {
+        return accessLogSettings;
+    }
+
+    public void setAccessLogSettings(AccessLogSettings accessLogSettings) {
+        this.accessLogSettings = accessLogSettings;
     }
 
     public boolean isTracingEnabled() {
@@ -153,5 +163,13 @@ public class Stage {
 
     public void setLastUpdatedDate(long lastUpdatedDate) {
         this.lastUpdatedDate = lastUpdatedDate;
+    }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getDocumentationVersion() {
+        return documentationVersion;
+    }
+
+    public void setDocumentationVersion(String documentationVersion) {
+        this.documentationVersion = documentationVersion;
     }
 }

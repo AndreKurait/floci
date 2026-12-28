@@ -35,6 +35,11 @@ final class GlueErrors {
         return new AwsException(INVALID_INPUT, message, 400);
     }
 
+    /** A catalog operation's database, table or function name left out or empty; Glue answers no validation error. */
+    static AwsException nameRequired(String resource) {
+        return invalidInput(resource + " name cannot be equal to null or empty");
+    }
+
     static AwsException databaseNotFound(String name) {
         return notFound("Database " + name + " not found.");
     }
@@ -75,6 +80,14 @@ final class GlueErrors {
         return invalidInput("VersionId cannot be equal to the latest.");
     }
 
+    static AwsException tableOptimizerNotFound(String type, String tableName) {
+        return notFound("Table optimizer " + type + " of table " + tableName + " not found.");
+    }
+
+    static AwsException tableOptimizerAlreadyExists() {
+        return exists("Table optimizer already exists.");
+    }
+
     static AwsException partitionNotFound() {
         return notFound("Cannot find partition.");
     }
@@ -86,6 +99,11 @@ final class GlueErrors {
     /** UpdatePartition's miss. */
     static AwsException partitionNotFound(List<String> values) {
         return notFound(partitionNotFoundMessage(values));
+    }
+
+    /** TagResource with an ARN of another Region, which it refuses before looking for the resource. */
+    static AwsException arnOfAnotherRegion() {
+        return invalidInput("Arn passed doesn't belong to this region.");
     }
 
     static AwsException jobNotFound() {

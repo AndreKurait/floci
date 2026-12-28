@@ -20,6 +20,9 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentials;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
@@ -28,17 +31,23 @@ import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.Tag;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.security.KeyFactory;
+import java.security.MessageDigest;
 import java.security.PrivateKey;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -143,6 +152,18 @@ class TrustPolicyRequestKeysIntegrationTest {
         }
     }
 
+    // Catches: a role session assuming another role past a Deny that role's trust policy makes on the request.
+    @ParameterizedTest
+    @EnumSource(RequestKey.class)
+    void aRoleSessionsAssumeRole(RequestKey key) {
+        String caller = role("caller", "{\"Version\":\"2012-10-17\",\"Statement\":"
+                + trustStatement("Allow", ACCOUNT_ROOT, "sts:AssumeRole", null) + "}");
+        permits("caller", "sts:AssumeRole", null);
+        Credentials session = registered(assumingRole(sts("test", "test")).apply(caller));
+
+        assertTrustReads(key, ACCOUNT_ROOT, "sts:AssumeRole", assumingRole(sts(credentials(session))));
+    }
+
     // Catches: a SAML assertion's holder assuming a role past a Deny its trust policy makes on the request.
     @ParameterizedTest
     @EnumSource(RequestKey.class)
@@ -163,6 +184,70 @@ class TrustPolicyRequestKeysIntegrationTest {
 
         assertTrustReads(key, "{\"Federated\":\"" + oidcProvider(issuer) + "\"}", "sts:AssumeRoleWithWebIdentity",
                 assumeRoleWithWebIdentity(sts, token(issuer)));
+    }
+
+    // Catches: a token's holder assuming a role past a Deny its trust policy makes on the provider or on the issuer.
+    @Test
+    void aWebIdentitysProviderAndIssuer() {
+        String issuer = oidc.newIssuerUrl("us-east-1");
+        String provider = oidcProvider(issuer);
+        String principal = "{\"Federated\":\"" + provider + "\"}";
+        Function<String, Credentials> assume = assumeRoleWithWebIdentity(unsignedSts(), token(issuer));
+
+        assertTrustReads("provider", isFrom("aws:FederatedProvider", provider),
+                isFrom("aws:FederatedProvider", oidcProvider("https://other.example.test")), principal,
+                "sts:AssumeRoleWithWebIdentity", assume);
+        assertTrustReads("issuer", isFrom("aws:OriginIdentity/Issuer", issuer.substring("https://".length())),
+                isFrom("aws:OriginIdentity/Issuer", issuer), principal, "sts:AssumeRoleWithWebIdentity", assume);
+    }
+
+    // Catches: an assertion's holder assuming a role past a Deny its trust policy makes on the key that signed it, or
+    // a SAML provider described as an OpenID Connect one.
+    @Test
+    void aSamlIdentitysIssuer() throws Exception {
+        String provider = samlProvider();
+        String principal = "{\"Federated\":\"" + provider + "\"}";
+        Function<String, Credentials> assume = assumeRoleWithSaml(unsignedSts(), provider, false);
+        Certificate signing = CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(
+                Base64.getDecoder().decode(AssumeRoleWithSamlValidationIntegrationTest.certificateBase64)));
+        String keyHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-384")
+                .digest(signing.getPublicKey().getEncoded()));
+
+        assertTrustReads("issuer", isFrom("aws:OriginIdentity/Issuer", keyHash),
+                isFrom("aws:OriginIdentity/Issuer", ISSUER), principal, "sts:AssumeRoleWithSAML", assume);
+        assertTrustReads("provider", "{\"Null\":{\"aws:FederatedProvider\":\"true\"}}",
+                "{\"Null\":{\"aws:FederatedProvider\":\"false\"}}", principal, "sts:AssumeRoleWithSAML", assume);
+    }
+
+    // Catches: a web identity session whose requests do not say which provider it came from, one that loses its source
+    // identity to it, or a session assumed from it that says so too.
+    @Test
+    void aWebIdentitySessionsOwnRequestsCarryItsProvider() throws Exception {
+        String issuer = oidc.newIssuerUrl("us-east-1");
+        String provider = oidcProvider(issuer);
+        StsClient unsigned = unsignedSts();
+        String web = role("web", "{\"Version\":\"2012-10-17\",\"Statement\":{\"Effect\":\"Allow\",\"Principal\":"
+                + "{\"Federated\":\"" + provider + "\"},\"Action\":[\"sts:AssumeRoleWithWebIdentity\","
+                + "\"sts:TagSession\",\"sts:SetSourceIdentity\"]}}");
+        Credentials identified = registered(assumeRoleWithWebIdentity(unsigned, tokenWithSessionClaims(issuer))
+                .apply(web));
+        permits("web", "iam:GetRole", "{\"StringEquals\":{\"aws:FederatedProvider\":\"" + provider
+                + "\",\"aws:SourceIdentity\":\"" + SOURCE_IDENTITY + "\"}}");
+        assertEquals(web, getRole(identified, "web"));
+
+        permits("web", "iam:GetRole", isFrom("aws:FederatedProvider", oidcProvider("https://other.example.test")));
+        AwsSdkErrors.assertAwsError("AccessDenied", 403, () -> getRole(identified, "web"));
+        permits("web", "iam:GetRole", "{\"Null\":{\"aws:OriginIdentity/Issuer\":\"true\"}}");
+        assertEquals(web, getRole(identified, "web"));
+
+        permits("web", "sts:AssumeRole", null);
+        String next = role("next", "{\"Version\":\"2012-10-17\",\"Statement\":"
+                + trustStatement("Allow", ACCOUNT_ROOT, "sts:AssumeRole", isFrom("aws:FederatedProvider", provider))
+                + "}");
+        permits("next", "iam:GetRole", "{\"Null\":{\"aws:FederatedProvider\":\"true\"}}");
+        Credentials plain = registered(assumeRoleWithWebIdentity(unsigned, token(issuer)).apply(web));
+        Credentials chained = registered(assumingRole(sts(credentials(plain))).apply(next));
+        assertEquals(next, getRole(chained, "next"));
     }
 
     // Catches: tags or a source identity set on a session past a Deny the trust policy makes on the request alone for
@@ -230,15 +315,20 @@ class TrustPolicyRequestKeysIntegrationTest {
      */
     private void assertTrustReads(RequestKey key, String principal, String action,
                                   Function<String, Credentials> assume) {
-        String role = role("role", trust(principal, action, key.met));
+        assertTrustReads("role", key.met, key.notMet, principal, action, assume);
+    }
+
+    private void assertTrustReads(String suffix, String met, String notMet, String principal, String action,
+                                  Function<String, Credentials> assume) {
+        String role = role(suffix, trust(principal, action, met));
 
         AwsSdkErrors.assertAwsError("AccessDenied", 403, () -> registered(assume.apply(role)));
 
-        trusts("role", trust(principal, action, key.notMet));
+        trusts(suffix, trust(principal, action, notMet));
         assertNotNull(registered(assume.apply(role)));
 
-        trusts("role", "{\"Version\":\"2012-10-17\",\"Statement\":"
-                + trustStatement("Allow", principal, action, key.met) + "}");
+        trusts(suffix, "{\"Version\":\"2012-10-17\",\"Statement\":"
+                + trustStatement("Allow", principal, action, met) + "}");
         assertNotNull(registered(assume.apply(role)));
     }
 
@@ -253,15 +343,43 @@ class TrustPolicyRequestKeysIntegrationTest {
                 + (condition == null ? "" : ",\"Condition\":" + condition) + "}";
     }
 
+    private static String isFrom(String key, String value) {
+        return "{\"StringEquals\":{\"" + key + "\":\"" + value + "\"}}";
+    }
+
     private String role(String suffix, String trust) {
         String roleName = name + "-" + suffix;
         String arn = admin.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trust)).role().arn();
-        cleanup.register(() -> admin.deleteRole(r -> r.roleName(roleName)));
+        cleanup.register(() -> {
+            admin.listRolePolicies(r -> r.roleName(roleName)).policyNames()
+                    .forEach(policy -> admin.deleteRolePolicy(r -> r.roleName(roleName).policyName(policy)));
+            admin.deleteRole(r -> r.roleName(roleName));
+        });
         return arn;
     }
 
     private void trusts(String suffix, String trust) {
         admin.updateAssumeRolePolicy(r -> r.roleName(name + "-" + suffix).policyDocument(trust));
+    }
+
+    /** Permits the role the {@code action} on every resource, where {@code condition} holds. */
+    private void permits(String suffix, String action, String condition) {
+        String roleName = name + "-" + suffix;
+        admin.putRolePolicy(r -> r.roleName(roleName).policyName("permits").policyDocument(
+                "{\"Version\":\"2012-10-17\",\"Statement\":{\"Effect\":\"Allow\",\"Action\":\"" + action
+                        + "\",\"Resource\":\"*\"" + (condition == null ? "" : ",\"Condition\":" + condition) + "}}"));
+    }
+
+    private String getRole(Credentials session, String suffix) {
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), credentials(session), Region.US_EAST_1,
+                endpoint)) {
+            return iam.getRole(r -> r.roleName(name + "-" + suffix)).role().arn();
+        }
+    }
+
+    private static AwsCredentials credentials(Credentials session) {
+        return AwsSessionCredentials.create(session.accessKeyId(), session.secretAccessKey(),
+                session.sessionToken());
     }
 
     private Credentials registered(Credentials session) {
@@ -270,8 +388,11 @@ class TrustPolicyRequestKeysIntegrationTest {
     }
 
     private StsClient sts(String accessKeyId, String secretAccessKey) {
-        StsClient sts = AwsTestClients.create(StsClient.builder(), accessKeyId, secretAccessKey, Region.US_EAST_1,
-                endpoint);
+        return sts(AwsBasicCredentials.create(accessKeyId, secretAccessKey));
+    }
+
+    private StsClient sts(AwsCredentials credentials) {
+        StsClient sts = AwsTestClients.create(StsClient.builder(), credentials, Region.US_EAST_1, endpoint);
         cleanup.register(sts::close);
         return sts;
     }
