@@ -2799,7 +2799,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns, AccountP
             String value = valueNode != null && valueNode.isString() ? valueNode.stringValue(null) : null;
             if (key.length() > 128 || !TAG_VALUE.matcher(key).matches()
                     || value == null || value.length() > 256 || !TAG_VALUE.matcher(value).matches()
-                    || key.regionMatches(true, 0, "aws:", 0, 4)) {
+                    || key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)) {
                 throw validation("Tag key or value is invalid.");
             }
             if (tags.putIfAbsent(key, value) != null) {

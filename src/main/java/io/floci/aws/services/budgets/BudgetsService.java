@@ -684,7 +684,8 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         for (JsonNode tag : tags) {
             String key = text(tag, "Key");
             String value = text(tag, "Value");
-            if (key == null || key.isBlank() || key.length() > 128 || key.startsWith("aws:")
+            if (key == null || key.isBlank() || key.length() > 128
+                    || key.startsWith("aws:") && !SystemTags.given(key)
                     || value == null || value.length() > 256) {
                 throw invalid("ResourceTags contains an invalid tag.");
             }

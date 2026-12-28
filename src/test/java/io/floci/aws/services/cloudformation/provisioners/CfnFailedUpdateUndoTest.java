@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationService;
@@ -72,6 +73,7 @@ class CfnFailedUpdateUndoTest {
     /** Whether the provisioner leaves the undo to the rollback of the stack. */
     private boolean leaves;
     private int failingUndos;
+    private boolean writesSystemTags;
     /** Whether the provisioner notes what its update changes. */
     private boolean records;
     /** Whether the update makes another entity instead of changing the one there is. */
@@ -95,6 +97,7 @@ class CfnFailedUpdateUndoTest {
         afterTheWrite = null;
         leaves = false;
         failingUndos = 0;
+        writesSystemTags = false;
         records = true;
         replaces = false;
         looksForItsRecord = false;
@@ -152,6 +155,8 @@ class CfnFailedUpdateUndoTest {
         run(stack, "UPDATE", type, after);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", stack(stack).getStatus());
         assertEquals(List.of("write", "undo"), done);
+        // CloudFormation gives a queue no tags of its own.
+        assertEquals(!"AWS::SQS::Queue".equals(type), writesSystemTags, "Whether it may put back CloudFormation's tags");
 
         done.clear();
         policy = allow("*");
@@ -487,6 +492,7 @@ class CfnFailedUpdateUndoTest {
                 throw new AwsException("InternalFailure", "Not now", 500);
             }
             done.add("undo");
+            writesSystemTags = SystemTags.given("aws:cloudformation:stack-name");
         }
 
         private void writeAndFail() {

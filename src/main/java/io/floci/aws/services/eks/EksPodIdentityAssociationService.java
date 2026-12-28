@@ -504,7 +504,8 @@ public class EksPodIdentityAssociationService {
     private static void validateTags(Map<String, String> tags) {
         if (SystemTags.counted(tags) > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
                 || tag.getKey().isEmpty() || tag.getKey().length() > 128
-                || tag.getKey().startsWith("aws:") || tag.getKey().startsWith("AWS:")
+                || (tag.getKey().startsWith("aws:") || tag.getKey().startsWith("AWS:"))
+                        && !SystemTags.given(tag.getKey())
                 || tag.getValue() == null || tag.getValue().length() > 256)) {
             throw invalid("Invalid tags");
         }

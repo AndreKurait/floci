@@ -160,7 +160,7 @@ final class PrivateCaRequests {
                     || !TAG_TEXT.matcher(value).matches())) {
                 throw tagError("Each tag needs a Key of 1 to 128 and a Value of at most 256 supported characters");
             }
-            if (key.toLowerCase(Locale.ROOT).startsWith("aws:") || key.startsWith(ReservedTags.RESERVED_PREFIX)
+            if (key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key) || key.startsWith(ReservedTags.RESERVED_PREFIX)
                     && !(create && ReservedTags.OVERRIDE_ID_KEY.equals(key))) {
                 throw tagError("Tag keys starting with aws: or " + ReservedTags.RESERVED_PREFIX + " are reserved");
             }

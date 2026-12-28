@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.cloudformation.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.KeyPairInfo;
 import software.amazon.awssdk.services.sns.SnsClient;
+import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ResourceTypeForTagging;
 
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,6 +49,45 @@ class CloudFormationStackLevelTagsTest {
         assertEquals(Map.of("team", "topics", "own", "1", "cost", "7"), topicTags(),
                 "The template's tag is the one a resource gets where the stack has another with its key");
         assertEquals(Map.of("team", "platform", "kind", "setting", "cost", "7"), parameterTags());
+    }
+
+    /** "aws:cloudformation:logical-id", "stack-id" and "stack-name", on the types whose schema does not say otherwise. */
+    @Test
+    void theResourcesHaveTheTagsCloudFormationGivesOfItsOwn() {
+        String resources = """
+                "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"TopicName": "%s"}},
+                "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "%s"}}""";
+        stack.create(template(resources), Map.of());
+        Map<String, String> expected = Map.of("aws:cloudformation:stack-name", stack.name(),
+                "aws:cloudformation:logical-id", "Topic", "aws:cloudformation:stack-id", cloudFormation()
+                        .describeStacks(request -> request.stackName(stack.name())).stacks().getFirst().stackId());
+
+        assertEquals(expected, allTopicTags());
+        assertEquals(Map.of(), stack.client(SqsClient.builder()).listQueueTags(request -> request
+                .queueUrl(physicalId("Queue"))).tags());
+
+        stack.update(template(resources + CfnStackWaits.failingResourceAfter("Topic")), Map.of("team", "a"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(expected, allTopicTags());
+        stack.update(template(resources), Map.of("team", "b"), "UPDATE_COMPLETE");
+        stack.update(template(resources), Map.of(), "UPDATE_COMPLETE");
+        assertEquals(expected, allTopicTags());
+    }
+
+    /** "Tags with this prefix don't count toward the number of tags per resource." */
+    @Test
+    void theTagsOfItsOwnTakeNoneOfTheFiftyAResourceCanHave() {
+        String group = """
+                "Group": {"Type": "AWS::ResourceGroups::Group", "Properties": {"Name": "%%s", "Tags": [%s],
+                  "ResourceQuery": {"Type": "TAG_FILTERS_1_0", "Query": {"TagFilters": [{"Key": "team"}]}}}}""";
+
+        stack.create(template(group.formatted(tags(50))), Map.of());
+        stack.update(template(group.formatted(tags(51))), "UPDATE_ROLLBACK_COMPLETE");
+    }
+
+    private static String tags(int count) {
+        return IntStream.range(0, count).mapToObj("{\"Key\": \"k%1$d\", \"Value\": \"v\"}"::formatted)
+                .collect(Collectors.joining(", "));
     }
 
     @Test
@@ -191,9 +232,13 @@ class CloudFormationStackLevelTagsTest {
     }
 
     private Map<String, String> topicTags() {
-        return own(stack.client(SnsClient.builder()).listTagsForResource(request -> request
+        return own(allTopicTags());
+    }
+
+    private Map<String, String> allTopicTags() {
+        return stack.client(SnsClient.builder()).listTagsForResource(request -> request
                 .resourceArn(physicalId("Topic"))).tags().stream().collect(Collectors.toMap(tag -> tag.key(),
-                tag -> tag.value())));
+                tag -> tag.value()));
     }
 
     private Map<String, String> parameterTags() {

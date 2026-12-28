@@ -1306,7 +1306,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 throw new AwsException("ValidationException",
                     "Tag key must be 1-" + MAX_TAG_KEY_LENGTH + " characters", 400);
             }
-            if (key.toLowerCase().startsWith("aws:")) {
+            if (key.toLowerCase().startsWith("aws:") && !SystemTags.given(key)) {
                 throw new AwsException("ValidationException",
                     "Tag key cannot start with 'aws:'", 400);
             }

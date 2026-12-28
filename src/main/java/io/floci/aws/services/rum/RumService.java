@@ -418,7 +418,8 @@ public class RumService implements ResourceProvider {
         tagsNode.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode valueNode = entry.getValue();
-            if (key.length() < 1 || key.length() > 128 || !TAG_KEY_PATTERN.matcher(key).matches()
+            if (key.length() < 1 || key.length() > 128
+                    || !TAG_KEY_PATTERN.matcher(key).matches() && !SystemTags.given(key)
                     || !valueNode.isString() || valueNode.stringValue(null).length() > 256) {
                 throw validation("Tags contains an invalid key or value.");
             }

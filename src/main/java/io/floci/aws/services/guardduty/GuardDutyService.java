@@ -806,7 +806,7 @@ public class GuardDutyService implements StoredResourceArns {
 
     /** The tag rules of a Malware Protection plan, shared by creation and the tag routes. */
     private static void requireValidPlanTag(String key, String value) {
-        if (key.length() > 128 || !PLAN_TAG_KEY_PATTERN.matcher(key).matches()) {
+        if (key.length() > 128 || !PLAN_TAG_KEY_PATTERN.matcher(key).matches() && !SystemTags.given(key)) {
             throw badRequest("tags contains an invalid key: " + key);
         }
         if (value.length() > 256) {

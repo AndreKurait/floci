@@ -52,8 +52,9 @@ public final class CfnHandlerPermissions {
      *
      * @param property the JSON pointer of the property holding them, such as {@code /properties/Tags}
      * @param update   whether a resource that exists can be given other ones
+     * @param system   whether CloudFormation gives it tags of its own, such as {@code aws:cloudformation:stack-name}
      */
-    record Tags(String property, TagForm form, boolean update) {
+    record Tags(String property, TagForm form, boolean update, boolean system) {
     }
 
     private record ResourceType(Map<Handler, List<String>> handlers, Tagging tagging, Tags tags) {
@@ -132,7 +133,7 @@ public final class CfnHandlerPermissions {
         String property = tagProperty(resourceType, declared.path("property"));
         for (TagForm known : TagForm.values()) {
             if (property != null && known.name().toLowerCase(Locale.ROOT).replace('_', '-').equals(form)) {
-                return new Tags(property, known, !declared.has("update"));
+                return new Tags(property, known, !declared.has("update"), !declared.has("system"));
             }
         }
         throw new IllegalStateException(RESOURCE_NAME + " gives " + resourceType + " tags without a property or a known"

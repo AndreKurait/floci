@@ -1852,7 +1852,10 @@ public class AppConfigService implements Resettable {
         TagTarget target = tagTarget(type, applicationId, id);
         Map<String, String> merged = new HashMap<>(target.tags());
         merged.putAll(validatedTags(tags));
-        target.write().accept(validatedTags(merged));
+        if (SystemTags.counted(merged) > 50) {
+            throw invalidTags();
+        }
+        target.write().accept(merged);
     }
 
     synchronized void untagResource(String type, String applicationId, String id, List<String> keys) {
@@ -1927,7 +1930,8 @@ public class AppConfigService implements Resettable {
     }
 
     private static void validateTagKey(String key) {
-        if (key == null || key.isEmpty() || key.startsWith("aws:") || key.codePointCount(0, key.length()) > 128) {
+        if (key == null || key.isEmpty() || key.startsWith("aws:") && !SystemTags.given(key)
+                || key.codePointCount(0, key.length()) > 128) {
             throw invalidTags();
         }
     }

@@ -755,7 +755,7 @@ public class EmrServerlessService {
         }
         tags.forEach((key, value) -> {
             validateTagKey(key);
-            if (hasReservedPrefix(key)) {
+            if (hasReservedPrefix(key) && !SystemTags.given(key)) {
                 throw new AwsException("ValidationException",
                         "Tag keys may not begin with the reserved prefix aws: (" + key + ")", 400);
             }

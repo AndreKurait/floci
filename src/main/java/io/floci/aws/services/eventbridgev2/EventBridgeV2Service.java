@@ -831,7 +831,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
     }
 
     static void refuseReservedTagKeys(Collection<String> keys) {
-        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:"))) {
+        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key))) {
             throw new AwsException("AccessDeniedException",
                     "Not authorized to set or remove tag keys with the reserved 'aws:' prefix", 403);
         }

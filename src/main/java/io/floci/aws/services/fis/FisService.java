@@ -1842,7 +1842,7 @@ public class FisService implements TagHandler, StoredResourceArns {
         if (key == null || key.isEmpty() || key.length() > 128) {
             throw validation("Tag keys must contain between 1 and 128 characters.");
         }
-        if (key.regionMatches(true, 0, "aws:", 0, 4)) {
+        if (key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)) {
             throw validation("Tag keys must not use the reserved aws: prefix.");
         }
         if (!TAG_VALUE.matcher(key).matches()) {

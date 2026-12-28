@@ -1836,6 +1836,14 @@ tag propagation [will be updated accordingly](https://docs.aws.amazon.com/AWSClo
 - A resource of a stack that was made before Floci did this gets the tags with the next update that changes the resource
   or the tags of the stack.
 - With IAM enforcement on they need the [right to tag](#permissions-for-a-stacks-resources), as the template's do.
+- A resource also has the three tags AWS gives it, `aws:cloudformation:stack-name`, `aws:cloudformation:stack-id` and
+  `aws:cloudformation:logical-id`, unless the schema of its type says that it gets none (`cloudFormationSystemTags`), as
+  those of `AWS::SQS::Queue` and `AWS::DynamoDB::Table` do. Nobody needs a right for them, and they
+  [don't count](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
+  towards the 50 tags of a resource, except on a Kinesis stream and in CloudWatch, where AWS was seen to count them. A
+  resource made before Floci did this gets them when its tags are next written.
+- Tasks of Amazon ECS that take the tags of their task definition or service get those
+  [users added](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-using-tags.html), without these three.
 - `AWS::AppConfig::Deployment`, `AWS::SSM::Association` and `AWS::SSM::Document` do not get them, and a tag whose key or
   value holds a [dynamic reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references.html),
   or whose key is the name of an intrinsic function or asks for a [fixed ID](api-gateway.md#custom-api-ids), stays on the stack alone.

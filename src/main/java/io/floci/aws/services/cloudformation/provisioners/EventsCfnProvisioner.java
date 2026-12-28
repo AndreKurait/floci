@@ -833,7 +833,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 throw new AwsException("ValidationError",
                         "Event bus tag Key must contain 1 to 128 characters.", 400);
             }
-            if (key.regionMatches(true, 0, "aws:", 0, 4)) {
+            if (key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)) {
                 throw new AwsException("ValidationError",
                         "Event bus tag Key must not use the reserved aws: prefix.", 400);
             }

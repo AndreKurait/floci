@@ -111,6 +111,13 @@ def test_tags_that_only_a_new_resource_can_be_given_say_so(changes, updatable):
     assert r.tags({**TAGGED, **changes}).get("update", True) is updatable
 
 
+@pytest.mark.parametrize("tagging, system", [({}, True), ({"cloudFormationSystemTags": True}, True),
+                                             ({"cloudFormationSystemTags": False}, False)])
+def test_a_type_that_cloudformation_gives_no_tags_of_its_own_says_so(tagging, system):
+    given = r.tags({**TAGGED, "tagging": {**TAGGED.get("tagging", {}), **tagging}})
+    assert given.get("system", True) is system
+
+
 @pytest.mark.parametrize("named", [None, [], "/properties/Id", ["Id"], [1]])
 def test_a_schema_whose_identifier_names_no_property_is_refused(named):
     with pytest.raises(ValueError, match="AWS::Test::Thing's primary identifier"):

@@ -440,7 +440,7 @@
         "list": ["amplify:ListWebhooks"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["amplify:TagResource", "amplify:UntagResource", "amplify:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AmplifyGen3::App": {
       "identifier": ["AppArn"],
@@ -1077,7 +1077,7 @@
         "list": ["appfabric:ListAppBundles"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["appfabric:TagResource", "appfabric:UntagResource", "appfabric:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AppFabric::Ingestion": {
       "identifier": ["Arn"],
@@ -1089,7 +1089,7 @@
         "list": ["appfabric:ListIngestions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["appfabric:TagResource", "appfabric:UntagResource", "appfabric:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AppFabric::IngestionDestination": {
       "identifier": ["Arn"],
@@ -1101,7 +1101,7 @@
         "list": ["appfabric:ListIngestionDestinations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["appfabric:TagResource", "appfabric:UntagResource", "appfabric:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AppFlow::Connector": {
       "identifier": ["ConnectorLabel"],
@@ -1133,7 +1133,7 @@
         "list": ["appflow:ListFlows"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["appflow:TagResource", "appflow:UntagResource", "appflow:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::AppIntegrations::Application": {
       "identifier": ["ApplicationArn"],
@@ -1208,7 +1208,7 @@
         "list": ["apprunner:ListAutoScalingConfigurations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["apprunner:TagResource", "apprunner:UntagResource", "apprunner:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::AppRunner::ObservabilityConfiguration": {
       "identifier": ["ObservabilityConfigurationArn"],
@@ -1219,7 +1219,7 @@
         "list": ["apprunner:ListObservabilityConfigurations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["apprunner:TagResource", "apprunner:UntagResource", "apprunner:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::AppRunner::Service": {
       "identifier": ["ServiceArn"],
@@ -1231,7 +1231,7 @@
         "list": ["apprunner:ListServices", "iam:PassRole"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["apprunner:TagResource", "apprunner:UntagResource", "apprunner:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::AppRunner::VpcConnector": {
       "identifier": ["VpcConnectorArn"],
@@ -1242,7 +1242,7 @@
         "list": ["apprunner:ListVpcConnectors"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["apprunner:TagResource", "apprunner:UntagResource", "apprunner:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::AppRunner::VpcIngressConnection": {
       "identifier": ["VpcIngressConnectionArn"],
@@ -1254,7 +1254,7 @@
         "list": ["apprunner:ListVpcIngressConnections"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["apprunner:TagResource", "apprunner:UntagResource", "apprunner:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::AppStream::AppBlock": {
       "identifier": ["Arn"],
@@ -1265,7 +1265,7 @@
         "delete": ["appstream:DeleteAppBlock", "appstream:DescribeAppBlocks"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["appstream:TagResource", "appstream:ListTagsForResource", "appstream:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AppStream::AppBlockBuilder": {
       "identifier": ["Name"],
@@ -1277,7 +1277,7 @@
         "list": ["appstream:DescribeAppBlockBuilders"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["appstream:ListTagsForResource", "appstream:TagResource", "appstream:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AppStream::Application": {
       "identifier": ["Arn"],
@@ -1288,7 +1288,7 @@
         "delete": ["appstream:DeleteApplication", "appstream:DescribeApplications"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["appstream:TagResource", "appstream:ListTagsForResource", "appstream:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AppStream::ApplicationEntitlementAssociation": {
       "identifier": ["StackName", "EntitlementName", "ApplicationIdentifier"],
@@ -1335,7 +1335,7 @@
         "list": ["appstream:DescribeFleets"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["appstream:TagResource", "appstream:ListTagsForResource", "appstream:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AppStream::ImageBuilder": {
       "identifier": ["Name"],
@@ -1534,7 +1534,7 @@
         "list": ["apptest:ListTestCases"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["apptest:TagResource", "apptest:UntagResource", "apptest:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ApplicationAutoScaling::ScalableTarget": {
       "identifier": ["ResourceId", "ScalableDimension", "ServiceNamespace"],
@@ -1624,7 +1624,7 @@
         "list": ["assurance:ListEnvironments"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["assurance:TagResource", "assurance:UntagResource", "assurance:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Athena::CapacityReservation": {
       "identifier": ["Arn"],
@@ -1703,7 +1703,7 @@
         "list": ["auditmanager:ListAssessments", "auditmanager:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["auditmanager:TagResource", "auditmanager:ListTagsForResource", "auditmanager:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AuditManager::AssessmentFramework": {
       "identifier": ["Arn"],
@@ -1715,7 +1715,7 @@
         "list": ["auditmanager:ListAssessmentFrameworks"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["auditmanager:TagResource", "auditmanager:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::AutoScaling::AutoScalingGroup": {
       "identifier": ["AutoScalingGroupName"],
@@ -1858,7 +1858,7 @@
         "list": ["bcm-dashboards:ListScheduledReports"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bcm-dashboards:TagResource", "bcm-dashboards:UntagResource", "bcm-dashboards:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::BCMDataExports::Export": {
       "identifier": ["ExportArn"],
@@ -2069,7 +2069,7 @@
         "list": ["Batch:DescribeComputeEnvironments"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["Batch:TagResource", "Batch:UnTagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "map", "update": false, "system": false}
     },
     "AWS::Batch::ConsumableResource": {
       "identifier": ["ConsumableResourceArn"],
@@ -2189,7 +2189,7 @@
         "list": ["bedrock:ListAgents", "bedrock:ListGuardrails"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bedrock:TagResource", "bedrock:UntagResource", "bedrock:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::Bedrock::AgentAlias": {
       "identifier": ["AgentId", "AgentAliasId"],
@@ -2402,7 +2402,7 @@
         "list": ["bedrock:ListPrompts"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bedrock:TagResource", "bedrock:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "map", "update": false, "system": false}
     },
     "AWS::Bedrock::ResourcePolicy": {
       "identifier": ["ResourceArn"],
@@ -2483,7 +2483,7 @@
         "list": ["bedrock-agentcore:ListCapacityProviders"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bedrock-agentcore:TagResource", "bedrock-agentcore:UntagResource", "bedrock-agentcore:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::BedrockAgentCore::CodeInterpreterCustom": {
       "identifier": ["CodeInterpreterId"],
@@ -2507,7 +2507,7 @@
         "list": ["bedrock-agentcore:ListConfigurationBundles"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bedrock-agentcore:TagResource", "bedrock-agentcore:UntagResource", "bedrock-agentcore:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::BedrockAgentCore::ConsentPortal": {
       "identifier": ["ConsentPortalArn"],
@@ -2531,7 +2531,7 @@
         "list": ["bedrock-agentcore:ListDatasets"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bedrock-agentcore:TagResource", "bedrock-agentcore:UntagResource", "bedrock-agentcore:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::BedrockAgentCore::Evaluator": {
       "identifier": ["EvaluatorArn"],
@@ -2543,7 +2543,7 @@
         "list": ["bedrock-agentcore:ListEvaluators"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bedrock-agentcore:TagResource", "bedrock-agentcore:UntagResource", "bedrock-agentcore:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::BedrockAgentCore::Gateway": {
       "identifier": ["GatewayIdentifier"],
@@ -2645,7 +2645,7 @@
         "list": ["bedrock-agentcore:ListOnlineEvaluationConfigs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bedrock-agentcore:TagResource", "bedrock-agentcore:UntagResource", "bedrock-agentcore:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::BedrockAgentCore::PaymentConnector": {
       "identifier": ["PaymentConnectorArn"],
@@ -2701,7 +2701,7 @@
         "list": ["bedrock-agentcore:ListPolicyEngines", "kms:Decrypt"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["bedrock-agentcore:TagResource", "bedrock-agentcore:UntagResource", "bedrock-agentcore:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::BedrockAgentCore::ResourcePolicy": {
       "identifier": ["ResourceArn"],
@@ -2915,7 +2915,7 @@
         "list": ["cases:SearchCases"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cases:TagResource", "cases:UntagResource", "cases:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Cases::CaseRule": {
       "identifier": ["CaseRuleArn"],
@@ -3125,7 +3125,7 @@
         "list": ["chime:ListAppInstances"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["chime:TagResource", "chime:UntagResource", "chime:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Chime::AppInstanceBot": {
       "identifier": ["AppInstanceBotArn"],
@@ -3137,7 +3137,7 @@
         "list": ["chime:ListAppInstanceBots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["chime:TagResource", "chime:UntagResource", "chime:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Chime::AppInstanceUser": {
       "identifier": ["AppInstanceUserArn"],
@@ -3149,7 +3149,7 @@
         "list": ["chime:ListAppInstanceUsers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["chime:TagResource", "chime:UntagResource", "chime:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Chime::Channel": {
       "identifier": ["Arn", "ChimeBearer"],
@@ -3161,7 +3161,7 @@
         "list": ["chime:ListChannels"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["chime:TagResource", "chime:UntagResource", "chime:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Chime::ChannelFlow": {
       "identifier": ["Arn"],
@@ -3173,7 +3173,7 @@
         "list": ["chime:ListChannelFlows"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["chime:TagResource", "chime:UntagResource", "chime:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Chime::MediaInsightsPipelineConfiguration": {
       "identifier": ["MediaInsightsPipelineConfigurationArn"],
@@ -3209,7 +3209,7 @@
         "list": ["chime:ListSipMediaApplications"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["chime:TagResource", "chime:UntagResource", "chime:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Chime::VoiceConnector": {
       "identifier": ["VoiceConnectorArn"],
@@ -3221,7 +3221,7 @@
         "list": ["chime:ListVoiceConnectors"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["chime:TagResource", "chime:UntagResource", "chime:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CleanRooms::AnalysisTemplate": {
       "identifier": ["AnalysisTemplateIdentifier", "MembershipIdentifier"],
@@ -3556,7 +3556,7 @@
         "list": ["cloudformation:ListStackSets"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudformation:TagResource", "cloudformation:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudFormation::TypeActivation": {
       "identifier": ["Arn"],
@@ -3596,7 +3596,7 @@
         "list": ["cloudfront:ListAnycastIpLists"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:UntagResource", "cloudfront:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "other", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "other", "update": false, "system": false}
     },
     "AWS::CloudFront::CachePolicy": {
       "identifier": ["Id"],
@@ -3628,7 +3628,7 @@
         "list": ["cloudfront:ListConnectionFunctions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:UntagResource", "cloudfront:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudFront::ConnectionGroup": {
       "identifier": ["Id"],
@@ -3640,7 +3640,7 @@
         "list": ["cloudfront:ListConnectionGroups", "cloudfront:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:ListTagsForResource", "cloudfront:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudFront::ContinuousDeploymentPolicy": {
       "identifier": ["Id"],
@@ -3662,7 +3662,7 @@
         "list": ["cloudfront:ListTagsForResource", "cloudfront:ListDistributions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:ListTagsForResource", "cloudfront:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudFront::DistributionTenant": {
       "identifier": ["Id"],
@@ -3674,7 +3674,7 @@
         "list": ["cloudfront:ListDistributionTenants", "cloudfront:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:ListTagsForResource", "cloudfront:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudFront::FieldLevelEncryptionConfig": {
       "identifier": ["Arn"],
@@ -3706,7 +3706,7 @@
         "list": ["cloudfront:ListFunctions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:UntagResource", "cloudfront:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudFront::KeyGroup": {
       "identifier": ["Id"],
@@ -3728,7 +3728,7 @@
         "list": ["cloudfront:ListKeyValueStores"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:UntagResource", "cloudfront:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudFront::MonitoringSubscription": {
       "identifier": ["DistributionId"],
@@ -3802,7 +3802,7 @@
         "list": ["cloudfront:ListTrustStores", "cloudfront:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:UntagResource", "cloudfront:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudFront::VpcOrigin": {
       "identifier": ["Id"],
@@ -3814,7 +3814,7 @@
         "list": ["cloudfront:ListVpcOrigins"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudfront:TagResource", "cloudfront:UntagResource", "cloudfront:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudHSM::Cluster": {
       "identifier": ["Arn"],
@@ -3826,7 +3826,7 @@
         "list": ["cloudhsm:DescribeClusters"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudhsm:TagResource", "cloudhsm:UntagResource", "cloudhsm:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudTrail::Channel": {
       "identifier": ["ChannelArn"],
@@ -4047,7 +4047,7 @@
         "list": ["cloudwatch:ListIntegrations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["cloudwatch:TagResource", "cloudwatch:UntagResource", "cloudwatch:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CloudWatch::LogAlarm": {
       "identifier": ["AlarmName"],
@@ -4269,7 +4269,7 @@
         "list": ["codedeploy:ListApplications"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["codedeploy:TagResource", "codedeploy:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CodeDeploy::DeploymentConfig": {
       "identifier": ["DeploymentConfigName"],
@@ -4313,7 +4313,7 @@
         "list": ["codeguru-reviewer:ListRepositoryAssociations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["codeguru-reviewer:TagResource", "codeguru-reviewer:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::CodePipeline::CustomActionType": {
       "identifier": ["Category", "Provider", "Version"],
@@ -4632,7 +4632,7 @@
         "list": ["comprehend:ListEndpoints"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["comprehend:TagResource", "comprehend:UntagResource", "comprehend:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Comprehend::EntityRecognizer": {
       "identifier": ["Arn"],
@@ -4656,7 +4656,7 @@
         "list": ["comprehend:ListEndpoints"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["comprehend:TagResource", "comprehend:UntagResource", "comprehend:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Comprehend::Flywheel": {
       "identifier": ["Arn"],
@@ -5119,7 +5119,7 @@
         "list": ["connect:ListSecurityProfiles"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["connect:TagResource", "connect:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Connect::TaskTemplate": {
       "identifier": ["Arn"],
@@ -5167,7 +5167,7 @@
         "list": ["connect:ListUseCases"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["connect:TagResource", "connect:UntagResource", "connect:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Connect::User": {
       "identifier": ["UserArn"],
@@ -5234,7 +5234,7 @@
         "list": ["connect:SearchVocabularies"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["connect:TagResource", "connect:UntagResource", "connect:DescribeVocabulary"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Connect::Workspace": {
       "identifier": ["Arn"],
@@ -5457,7 +5457,7 @@
         "list": ["profile:ListRecommenderFilters", "kms:GenerateDataKey", "kms:Decrypt"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["profile:TagResource", "profile:UntagResource", "profile:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CustomerProfiles::RecommenderSchema": {
       "identifier": ["Arn"],
@@ -5469,7 +5469,7 @@
         "list": ["profile:ListRecommenderSchemas"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["profile:TagResource", "profile:UntagResource", "profile:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::CustomerProfiles::SegmentDefinition": {
       "identifier": ["DomainName", "SegmentDefinitionName"],
@@ -5493,7 +5493,7 @@
         "list": ["dax:DescribeClusters"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["dax:TagResource", "dax:UntagResource", "dax:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::DAX::ParameterGroup": {
       "identifier": ["ParameterGroupName"],
@@ -5666,7 +5666,7 @@
         "list": ["drs:DescribeLaunchConfigurationTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["drs:CreateLaunchConfigurationTemplate", "drs:DescribeLaunchConfigurationTemplates"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::DRS::RecoveryPlan": {
       "identifier": ["Arn"],
@@ -5690,7 +5690,7 @@
         "list": ["drs:DescribeReplicationConfigurationTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["drs:TagResource", "drs:UntagResource", "drs:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::DRS::SourceNetwork": {
       "identifier": ["Arn"],
@@ -5702,7 +5702,7 @@
         "list": ["drs:DescribeSourceNetworks"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["drs:TagResource", "drs:UntagResource", "drs:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::DSQL::Cluster": {
       "identifier": ["Identifier"],
@@ -5834,7 +5834,7 @@
         "list": ["datapipeline:ListPipelines"]
       },
       "tagging": {"property": "/properties/PipelineTags", "permissions": ["datapipeline:AddTags", "datapipeline:RemoveTags"]},
-      "tags": {"property": "/properties/PipelineTags", "form": "list"}
+      "tags": {"property": "/properties/PipelineTags", "form": "list", "system": false}
     },
     "AWS::DataSync::Agent": {
       "identifier": ["AgentArn"],
@@ -6543,7 +6543,7 @@
         "list": ["ds:DescribeDirectories"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ds:AddTagsToResource", "ds:RemoveTagsFromResource", "ds:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::DocDB::DBCluster": {
       "identifier": ["DBClusterIdentifier"],
@@ -6637,7 +6637,7 @@
         "list": ["docdb-elastic:ListClusterSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["docdb-elastic:TagResource", "docdb-elastic:UntagResource", "docdb-elastic:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::DynamoDB::GlobalTable": {
       "identifier": ["TableName"],
@@ -6659,7 +6659,7 @@
         "list": ["dynamodb:ListTables"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["dynamodb:TagResource", "dynamodb:UntagResource", "dynamodb:ListTagsOfResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EC2::ApplicationStatusCheck": {
       "identifier": ["Arn"],
@@ -6879,7 +6879,7 @@
         "list": ["ec2:DescribeFpgaImages"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags", "ec2:DeleteTags", "ec2:DescribeTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EC2::GatewayRouteTableAssociation": {
       "identifier": ["GatewayId"],
@@ -7014,7 +7014,7 @@
         "list": ["ec2:DescribePublicIpv4Pools"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags", "ec2:DeleteTags", "ec2:DescribePublicIpv4Pools"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EC2::Instance": {
       "identifier": ["InstanceId"],
@@ -7050,7 +7050,7 @@
         "list": ["ec2:DescribeInstanceEventWindows"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags", "ec2:DeleteTags", "ec2:DescribeInstanceEventWindows"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EC2::InternetGateway": {
       "identifier": ["InternetGatewayId"],
@@ -7083,7 +7083,7 @@
         "list": ["ec2:DescribeIpamExternalResourceVerificationTokens"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags", "ec2:DeleteTags", "ec2:DescribeIpamExternalResourceVerificationTokens"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EC2::IpamInternetRegistryAssociation": {
       "identifier": ["IpamInternetRegistryAssociationArn"],
@@ -7106,7 +7106,7 @@
         "list": ["ec2:DescribeKeyPairs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::EC2::LaunchTemplate": {
       "identifier": ["LaunchTemplateId"],
@@ -7312,7 +7312,7 @@
         "list": ["ec2:DescribePlacementGroups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::EC2::PrefixList": {
       "identifier": ["PrefixListId"],
@@ -7465,7 +7465,7 @@
         "list": ["ec2:DescribeSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags", "ec2:DeleteTags", "ec2:DescribeSnapshots"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EC2::SnapshotBlockPublicAccess": {
       "identifier": ["AccountId"],
@@ -7528,7 +7528,7 @@
         "list": ["ec2:GetSubnetCidrReservations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags", "ec2:DeleteTags", "ec2:DescribeTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EC2::SubnetNetworkAclAssociation": {
       "identifier": ["AssociationId"],
@@ -8221,7 +8221,7 @@
         "list": ["ecs:DescribeDaemon", "ecs:ListDaemons"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ecs:TagResource", "ecs:UntagResource", "ecs:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ECS::DaemonTaskDefinition": {
       "identifier": ["DaemonTaskDefinitionArn"],
@@ -8233,7 +8233,7 @@
         "list": ["ecs:ListDaemonTaskDefinitions", "ecs:DescribeDaemonTaskDefinition"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ecs:TagResource", "ecs:UntagResource", "ecs:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ECS::ExpressGatewayService": {
       "identifier": ["ServiceArn"],
@@ -8244,7 +8244,7 @@
         "delete": ["ecs:DeleteExpressGatewayService", "ecs:DescribeExpressGatewayService", "ecs:DescribeServices"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ecs:TagResource", "ecs:UntagResource", "ecs:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::ECS::Gateway": {
       "identifier": ["Arn"],
@@ -8286,7 +8286,7 @@
         "list": ["ecs:DescribeServices", "ecs:ListClusters", "ecs:ListServices"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ecs:TagResource", "ecs:UntagResource", "ecs:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ECS::TaskDefinition": {
       "identifier": ["TaskDefinitionArn"],
@@ -8309,7 +8309,7 @@
         "delete": ["ecs:DeleteTaskSet", "ecs:DescribeTaskSets"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ecs:TagResource", "ecs:UntagResource", "ecs:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EFS::AccessPoint": {
       "identifier": ["AccessPointId"],
@@ -8460,7 +8460,7 @@
         "list": ["elasticmapreduce:ListClusters", "iam:PassRole"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticmapreduce:RemoveTags", "elasticmapreduce:AddTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EMR::InstanceFleetConfig": {
       "identifier": ["ClusterId", "InstanceFleetId"],
@@ -8510,7 +8510,7 @@
         "list": ["elasticmapreduce:ListStudios"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticmapreduce:AddTags", "elasticmapreduce:RemoveTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::EMR::StudioSessionMapping": {
       "identifier": ["StudioId", "IdentityType", "IdentityName"],
@@ -8555,7 +8555,7 @@
         "list": ["emr-containers:ListJobTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["emr-containers:TagResource", "emr-containers:UntagResource", "emr-containers:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::EMRContainers::SecurityConfiguration": {
       "identifier": ["Arn"],
@@ -8615,7 +8615,7 @@
         "list": ["elasticache:DescribeCacheClusters"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource", "elasticache:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::GlobalReplicationGroup": {
       "identifier": ["GlobalReplicationGroupId"],
@@ -8627,7 +8627,7 @@
         "list": ["elasticache:DescribeGlobalReplicationGroups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource", "elasticache:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::ParameterGroup": {
       "identifier": ["CacheParameterGroupName"],
@@ -8639,7 +8639,7 @@
         "list": ["elasticache:DescribeCacheParameterGroups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource", "elasticache:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::ReplicationGroup": {
       "identifier": ["ReplicationGroupId"],
@@ -8651,7 +8651,7 @@
         "list": ["elasticache:DescribeReplicationGroups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:ListTagsForResource", "elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::SecurityGroup": {
       "identifier": ["Id"],
@@ -8671,7 +8671,7 @@
         "list": ["elasticache:DescribeServerlessCaches", "elasticache:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::ServerlessCacheSnapshot": {
       "identifier": ["ARN"],
@@ -8683,7 +8683,7 @@
         "list": ["elasticache:DescribeServerlessCacheSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource", "elasticache:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::Snapshot": {
       "identifier": ["Arn"],
@@ -8695,7 +8695,7 @@
         "list": ["elasticache:DescribeSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource", "elasticache:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::SubnetGroup": {
       "identifier": ["CacheSubnetGroupName"],
@@ -8707,7 +8707,7 @@
         "list": ["elasticache:DescribeCacheSubnetGroups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource", "elasticache:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::User": {
       "identifier": ["UserId"],
@@ -8719,7 +8719,7 @@
         "list": ["elasticache:DescribeUsers", "elasticache:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElastiCache::UserGroup": {
       "identifier": ["UserGroupId"],
@@ -8731,7 +8731,7 @@
         "list": ["elasticache:DescribeUserGroups", "elasticache:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["elasticache:AddTagsToResource", "elasticache:RemoveTagsFromResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ElasticBeanstalk::Application": {
       "identifier": ["ApplicationName"],
@@ -9188,7 +9188,7 @@
         "delete": ["evidently:DeleteSegment", "evidently:GetSegment", "evidently:UntagResource"],
         "list": ["evidently:ListSegment", "evidently:ListTagsForResource"]
       },
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::FIS::ExperimentTemplate": {
       "identifier": ["Id"],
@@ -9280,7 +9280,7 @@
         "list": ["fsx:DescribeBackups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["fsx:TagResource", "fsx:UntagResource", "fsx:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::FSx::ClusterPeer": {
       "identifier": ["ResourceARN"],
@@ -9316,7 +9316,7 @@
         "list": ["fsx:DescribeFileCaches"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["fsx:TagResource", "fsx:UntagResource", "fsx:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::FSx::FileSystem": {
       "identifier": ["Id"],
@@ -9424,7 +9424,7 @@
         "delete": ["finspace:DeleteEnvironment", "finspace:GetEnvironment"],
         "list": ["finspace:ListEnvironments"]
       },
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::Forecast::Dataset": {
       "identifier": ["Arn"],
@@ -9584,7 +9584,7 @@
         "list": ["gamelift:ListFleets"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["gamelift:ListTagsForResource", "gamelift:TagResource", "gamelift:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::GameLift::GameServerGroup": {
       "identifier": ["GameServerGroupArn"],
@@ -9712,7 +9712,7 @@
         "list": ["glue:ListBlueprints"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:TagResource", "glue:UntagResource", "glue:GetTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Glue::Catalog": {
       "identifier": ["ResourceArn"],
@@ -9724,7 +9724,7 @@
         "list": ["glue:GetCatalogs", "kms:Decrypt"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:TagResource", "glue:UntagResource", "glue:GetTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Glue::Classifier": {
       "identifier": ["Name"],
@@ -9746,7 +9746,7 @@
         "list": ["glue:GetConnections"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:GetTags", "glue:TagResource", "glue:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::Glue::ConnectionType": {
       "identifier": ["ConnectionTypeArn"],
@@ -9758,7 +9758,7 @@
         "list": ["glue:ListConnectionTypes"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:TagResource", "glue:UntagResource", "glue:GetTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Glue::Crawler": {
       "identifier": ["Name"],
@@ -9770,7 +9770,7 @@
         "list": ["glue:ListCrawlers", "iam:PassRole"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:TagResource", "glue:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::Glue::CustomEntityType": {
       "identifier": ["Name"],
@@ -9860,7 +9860,7 @@
         "list": ["glue:ListJobs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:TagResource", "glue:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::Glue::MLTransform": {
       "identifier": ["TransformId"],
@@ -9945,7 +9945,7 @@
         "list": ["glue:ListSessions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:TagResource", "glue:UntagResource", "glue:GetTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Glue::Table": {
       "identifier": ["CatalogId", "DatabaseName", "Name"],
@@ -9977,7 +9977,7 @@
         "list": ["glue:ListTriggers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:TagResource", "glue:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::Glue::UsageProfile": {
       "identifier": ["Name"],
@@ -10011,7 +10011,7 @@
         "list": ["glue:ListWorkflows"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["glue:GetTags", "glue:TagResource", "glue:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::Grafana::Workspace": {
       "identifier": ["Id"],
@@ -10308,7 +10308,7 @@
         "list": ["medical-imaging:ListDatastores"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["medical-imaging:TagResource", "medical-imaging:UntagResource", "medical-imaging:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "map", "update": false, "system": false}
     },
     "AWS::HealthLake::DataTransformationProfile": {
       "identifier": ["Arn"],
@@ -10387,7 +10387,7 @@
         "list": ["iam:ListOpenIDConnectProviders", "iam:GetOpenIDConnectProvider"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iam:TagOpenIDConnectProvider", "iam:UntagOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IAM::Policy": {
       "identifier": ["Id"],
@@ -10407,7 +10407,7 @@
         "list": ["iam:ListRoles"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iam:TagRole", "iam:UntagRole", "iam:ListRoleTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IAM::RolePolicy": {
       "identifier": ["PolicyName", "RoleName"],
@@ -10428,7 +10428,7 @@
         "list": ["iam:ListSAMLProviders", "iam:GetSAMLProvider"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iam:TagSAMLProvider", "iam:ListSAMLProviderTags", "iam:UntagSAMLProvider"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IAM::ServerCertificate": {
       "identifier": ["ServerCertificateName"],
@@ -10440,7 +10440,7 @@
         "list": ["iam:ListServerCertificates", "iam:GetServerCertificate"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iam:TagServerCertificate", "iam:UntagServerCertificate", "iam:ListServerCertificateTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IAM::ServiceLinkedRole": {
       "identifier": ["RoleName"],
@@ -10461,7 +10461,7 @@
         "list": ["iam:listUsers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iam:TagUser", "iam:UntagUser", "iam:ListUserTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IAM::UserPolicy": {
       "identifier": ["PolicyName", "UserName"],
@@ -10496,7 +10496,7 @@
         "list": ["iam:ListWorkloadIdentityProviders"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iam:TagWorkloadIdentityProvider", "iam:UntagWorkloadIdentityProvider"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IAM::WorkloadIdentityTemplate": {
       "identifier": ["Arn"],
@@ -10508,7 +10508,7 @@
         "list": ["iam:ListWorkloadIdentityTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iam:TagWorkloadIdentityTemplate", "iam:UntagWorkloadIdentityTemplate"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IVS::AdConfiguration": {
       "identifier": ["Arn"],
@@ -10705,7 +10705,7 @@
         "list": ["imagebuilder:ListComponents", "imagebuilder:ListComponentBuildVersions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ImageBuilder::ContainerRecipe": {
       "identifier": ["Arn"],
@@ -10717,7 +10717,7 @@
         "list": ["imagebuilder:ListContainerRecipes"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ImageBuilder::DistributionConfiguration": {
       "identifier": ["Arn"],
@@ -10729,7 +10729,7 @@
         "list": ["imagebuilder:ListDistributionConfigurations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ImageBuilder::Image": {
       "identifier": ["Arn"],
@@ -10741,7 +10741,7 @@
         "list": ["imagebuilder:ListImages", "imagebuilder:ListImageBuildVersions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ImageBuilder::ImagePipeline": {
       "identifier": ["Arn"],
@@ -10753,7 +10753,7 @@
         "list": ["imagebuilder:ListImagePipelines"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ImageBuilder::ImageRecipe": {
       "identifier": ["Arn"],
@@ -10765,7 +10765,7 @@
         "list": ["imagebuilder:ListImageRecipes"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ImageBuilder::InfrastructureConfiguration": {
       "identifier": ["Arn"],
@@ -10777,7 +10777,7 @@
         "list": ["imagebuilder:ListInfrastructureConfigurations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ImageBuilder::LifecyclePolicy": {
       "identifier": ["Arn"],
@@ -10789,7 +10789,7 @@
         "list": ["imagebuilder:ListLifecyclePolicies"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::ImageBuilder::Workflow": {
       "identifier": ["Arn"],
@@ -10801,7 +10801,7 @@
         "list": ["imagebuilder:ListWorkflows", "imagebuilder:ListWorkflowBuildVersions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["imagebuilder:TagResource", "imagebuilder:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::Inspector::AssessmentTarget": {
       "identifier": ["Arn"],
@@ -10936,7 +10936,7 @@
         "list": ["invoicing:ListProcurementPortalPreferences"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["invoicing:TagResource", "invoicing:UntagResource", "invoicing:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::AccountAuditConfiguration": {
       "identifier": ["AccountId"],
@@ -10958,7 +10958,7 @@
         "list": ["iot:ListAuthorizers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:ListTagsForResource", "iot:TagResource", "iot:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::BillingGroup": {
       "identifier": ["BillingGroupName"],
@@ -10982,7 +10982,7 @@
         "list": ["iot:ListCACertificates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:ListTagsForResource", "iot:TagResource", "iot:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::Certificate": {
       "identifier": ["Id"],
@@ -11004,7 +11004,7 @@
         "list": ["iot:ListCertificateProviders"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:ListTagsForResource", "iot:TagResource", "iot:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::Command": {
       "identifier": ["CommandId"],
@@ -11016,7 +11016,7 @@
         "list": ["iot:ListCommands"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:TagResource", "iot:UntagResource", "iot:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::CustomMetric": {
       "identifier": ["MetricName"],
@@ -11052,7 +11052,7 @@
         "list": ["iot:ListDomainConfigurations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:ListTagsForResource", "iot:TagResource", "iot:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::EncryptionConfiguration": {
       "identifier": ["AccountId"],
@@ -11086,7 +11086,7 @@
         "list": ["iot:ListJobs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:TagResource", "iot:UntagResource", "iot:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::JobTemplate": {
       "identifier": ["JobTemplateId"],
@@ -11097,7 +11097,7 @@
         "list": ["iot:ListJobTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:TagResource", "iot:UntagResource", "iot:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::IoT::Logging": {
       "identifier": ["AccountId"],
@@ -11131,7 +11131,7 @@
         "list": ["iot:ListOTAUpdates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:TagResource", "iot:UntagResource", "iot:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::Policy": {
       "identifier": ["Id"],
@@ -11143,7 +11143,7 @@
         "list": ["iot:ListPolicies"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:ListTagsForResource", "iot:TagResource", "iot:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::PolicyPrincipalAttachment": {
       "identifier": ["PolicyName", "Principal"],
@@ -11164,7 +11164,7 @@
         "list": ["iot:ListProvisioningTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:ListTagsForResource", "iot:TagResource", "iot:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::ResourceSpecificLogging": {
       "identifier": ["TargetId"],
@@ -11186,7 +11186,7 @@
         "list": ["iot:ListRoleAliases"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:ListTagsForResource", "iot:TagResource", "iot:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::ScheduledAudit": {
       "identifier": ["ScheduledAuditName"],
@@ -11222,7 +11222,7 @@
         "list": ["iot:ListPackages"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:TagResource", "iot:UntagResource", "iot:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::SoftwarePackageVersion": {
       "identifier": ["PackageName", "VersionName"],
@@ -11234,7 +11234,7 @@
         "list": ["iot:ListPackageVersions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:TagResource", "iot:UntagResource", "iot:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::Stream": {
       "identifier": ["Arn"],
@@ -11246,7 +11246,7 @@
         "list": ["iot:ListStreams"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["iot:TagResource", "iot:UntagResource", "iot:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::IoT::Thing": {
       "identifier": ["ThingName"],
@@ -11834,7 +11834,7 @@
         "list": ["kms:ListKeys", "kms:DescribeKey"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["kms:TagResource", "kms:UntagResource", "kms:ListResourceTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::KMS::ReplicaKey": {
       "identifier": ["KeyId"],
@@ -11846,7 +11846,7 @@
         "list": ["kms:ListKeys", "kms:DescribeKey"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["kms:TagResource", "kms:UntagResource", "kms:ListResourceTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::KafkaConnect::Connector": {
       "identifier": ["ConnectorArn"],
@@ -12021,7 +12021,7 @@
         "list": ["kinesis:ListStreamConsumers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["kinesis:TagResource", "kinesis:UntagResource", "kinesis:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::KinesisAnalytics::Application": {
       "identifier": ["Id"],
@@ -12069,7 +12069,7 @@
         "list": ["kinesisanalytics:ListSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["kinesisanalytics:TagResource", "kinesisanalytics:UntagResource", "kinesisanalytics:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::KinesisFirehose::DeliveryStream": {
       "identifier": ["DeliveryStreamName"],
@@ -12566,7 +12566,7 @@
         "list": ["lightsail:GetBuckets"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::Certificate": {
       "identifier": ["CertificateName"],
@@ -12578,7 +12578,7 @@
         "list": ["lightsail:GetCertificates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::ContactMethod": {
       "identifier": ["Arn"],
@@ -12599,7 +12599,7 @@
         "list": ["lightsail:GetContainerServices"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::Database": {
       "identifier": ["RelationalDatabaseName"],
@@ -12611,7 +12611,7 @@
         "list": ["lightsail:GetRelationalDatabases"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::DatabaseSnapshot": {
       "identifier": ["RelationalDatabaseSnapshotName"],
@@ -12623,7 +12623,7 @@
         "list": ["lightsail:GetRelationalDatabaseSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::Disk": {
       "identifier": ["DiskName"],
@@ -12635,7 +12635,7 @@
         "list": ["lightsail:GetDisks"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::DiskSnapshot": {
       "identifier": ["DiskSnapshotName"],
@@ -12647,7 +12647,7 @@
         "list": ["lightsail:GetDiskSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::Distribution": {
       "identifier": ["DistributionName"],
@@ -12659,7 +12659,7 @@
         "list": ["lightsail:GetDistributions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::Domain": {
       "identifier": ["DomainName"],
@@ -12671,7 +12671,7 @@
         "list": ["lightsail:GetDomains"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::Instance": {
       "identifier": ["InstanceName"],
@@ -12683,7 +12683,7 @@
         "list": ["lightsail:GetInstances"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::InstanceSnapshot": {
       "identifier": ["InstanceSnapshotName"],
@@ -12695,7 +12695,7 @@
         "list": ["lightsail:GetInstanceSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::KeyPair": {
       "identifier": ["KeyPairName"],
@@ -12707,7 +12707,7 @@
         "list": ["lightsail:GetKeyPairs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource", "lightsail:GetKeyPair"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::LoadBalancer": {
       "identifier": ["LoadBalancerName"],
@@ -12719,7 +12719,7 @@
         "list": ["lightsail:GetLoadBalancers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["lightsail:TagResource", "lightsail:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Lightsail::LoadBalancerTlsCertificate": {
       "identifier": ["CertificateName", "LoadBalancerName"],
@@ -12751,7 +12751,7 @@
         "list": ["geo:ListKeys"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["geo:TagResource", "geo:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Location::GeofenceCollection": {
       "identifier": ["CollectionName"],
@@ -12763,7 +12763,7 @@
         "list": ["geo:ListGeofenceCollections"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["geo:TagResource", "geo:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Location::Map": {
       "identifier": ["MapName"],
@@ -12775,7 +12775,7 @@
         "list": ["geo:ListMaps"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["geo:TagResource", "geo:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Location::PlaceIndex": {
       "identifier": ["IndexName"],
@@ -12787,7 +12787,7 @@
         "list": ["geo:ListPlaceIndexes"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["geo:TagResource", "geo:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Location::RouteCalculator": {
       "identifier": ["CalculatorName"],
@@ -12799,7 +12799,7 @@
         "list": ["geo:ListRouteCalculators"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["geo:TagResource", "geo:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Location::Tracker": {
       "identifier": ["TrackerName"],
@@ -12811,7 +12811,7 @@
         "list": ["geo:ListTrackers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["geo:TagResource", "geo:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Location::TrackerConsumer": {
       "identifier": ["TrackerName", "ConsumerArn"],
@@ -13013,7 +13013,7 @@
         "list": ["m2:ListApplications"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["m2:TagResource", "m2:UntagResource", "m2:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::M2::Deployment": {
       "identifier": ["ApplicationId"],
@@ -13035,7 +13035,7 @@
         "list": ["m2:ListEnvironments"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["m2:TagResource", "m2:UntagResource", "m2:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map"}
+      "tags": {"property": "/properties/Tags", "form": "map", "system": false}
     },
     "AWS::MGN::Application": {
       "identifier": ["Arn"],
@@ -13047,7 +13047,7 @@
         "list": ["mgn:ListApplications"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mgn:TagResource", "mgn:UntagResource", "mgn:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::MGN::Connector": {
       "identifier": ["Arn"],
@@ -13059,7 +13059,7 @@
         "list": ["mgn:ListConnectors"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mgn:TagResource", "mgn:UntagResource", "mgn:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::MGN::LaunchConfigurationTemplate": {
       "identifier": ["Arn"],
@@ -13071,7 +13071,7 @@
         "list": ["mgn:DescribeLaunchConfigurationTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mgn:CreateLaunchConfigurationTemplate", "mgn:DescribeLaunchConfigurationTemplates"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::MGN::NetworkMigrationDefinition": {
       "identifier": ["Arn"],
@@ -13083,7 +13083,7 @@
         "list": ["mgn:ListNetworkMigrationDefinitions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mgn:TagResource", "mgn:UntagResource", "mgn:GetNetworkMigrationDefinition"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::MGN::ReplicationConfigurationTemplate": {
       "identifier": ["Arn"],
@@ -13095,7 +13095,7 @@
         "list": ["mgn:DescribeReplicationConfigurationTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mgn:TagResource", "mgn:UntagResource", "mgn:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::MGN::Wave": {
       "identifier": ["Arn"],
@@ -13107,7 +13107,7 @@
         "list": ["mgn:ListWaves"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mgn:TagResource", "mgn:UntagResource", "mgn:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::MPA::ApprovalTeam": {
       "identifier": ["Arn"],
@@ -13407,7 +13407,7 @@
         "list": ["mediaconnect:DescribeFlow", "mediaconnect:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mediaconnect:TagResource", "mediaconnect:UntagResource", "mediaconnect:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::MediaConnect::FlowOutput": {
       "identifier": ["OutputArn"],
@@ -13691,7 +13691,7 @@
         "list": ["medialive:ListNodes"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["medialive:CreateTags", "medialive:DeleteTags", "medialive:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::MediaLive::SdiSource": {
       "identifier": ["Id"],
@@ -13726,7 +13726,7 @@
         "list": ["mediapackage-vod:ListAssets", "mediapackage-vod:DescribePackagingGroup"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mediapackage-vod:TagResource", "mediapackage-vod:UntagResource", "mediapackage-vod:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::MediaPackage::Channel": {
       "identifier": ["Id"],
@@ -13738,7 +13738,7 @@
         "list": ["mediapackage:ListChannels"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mediapackage:TagResource", "mediapackage:UntagResource", "mediapackage:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::MediaPackage::OriginEndpoint": {
       "identifier": ["Id"],
@@ -13761,7 +13761,7 @@
         "list": ["mediapackage-vod:ListPackagingConfigurations", "mediapackage-vod:DescribePackagingGroup"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mediapackage-vod:TagResource", "mediapackage-vod:UntagResource", "mediapackage-vod:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::MediaPackage::PackagingGroup": {
       "identifier": ["Id"],
@@ -13773,7 +13773,7 @@
         "list": ["mediapackage-vod:ListPackagingGroups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["mediapackage-vod:TagResource", "mediapackage-vod:UntagResource", "mediapackage-vod:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::MediaPackageV2::Channel": {
       "identifier": ["Arn"],
@@ -13994,7 +13994,7 @@
         "list": ["memorydb:DescribeSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["memorydb:TagResource", "memorydb:UntagResource", "memorydb:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::MemoryDB::SubnetGroup": {
       "identifier": ["SubnetGroupName"],
@@ -14126,7 +14126,7 @@
         "list": ["neptune-graph:ListGraphSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["neptune-graph:TagResource", "neptune-graph:UntagResource", "neptune-graph:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::NeptuneGraph::PrivateGraphEndpoint": {
       "identifier": ["PrivateGraphEndpointIdentifier"],
@@ -14148,7 +14148,7 @@
         "list": ["network-firewall:ListContainerAssociations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["network-firewall:TagResource", "network-firewall:UntagResource", "network-firewall:DescribeContainerAssociation"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::NetworkFirewall::Firewall": {
       "identifier": ["FirewallArn"],
@@ -15209,7 +15209,7 @@
         "list": ["outposts:ListOutposts"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["outposts:TagResource", "outposts:UntagResource", "outposts:GetOutpost"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Outposts::Site": {
       "identifier": ["SiteArn"],
@@ -15221,7 +15221,7 @@
         "list": ["outposts:ListSites"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["outposts:TagResource", "outposts:UntagResource", "outposts:GetSite"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::PCAConnectorAD::Connector": {
       "identifier": ["ConnectorArn"],
@@ -15347,7 +15347,7 @@
         "list": ["pi:ListPerformanceAnalysisReports"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["pi:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::Panorama::ApplicationInstance": {
       "identifier": ["ApplicationInstanceId"],
@@ -15414,7 +15414,7 @@
         "list": ["personalize:ListCampaigns"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["personalize:TagResource", "personalize:UntagResource", "personalize:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Personalize::Dataset": {
       "identifier": ["DatasetArn"],
@@ -15449,7 +15449,7 @@
         "list": ["personalize:ListEventTrackers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["personalize:TagResource", "personalize:UntagResource", "personalize:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Personalize::Filter": {
       "identifier": ["FilterArn"],
@@ -15461,7 +15461,7 @@
         "list": ["personalize:ListFilters"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["personalize:TagResource", "personalize:UntagResource", "personalize:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Personalize::MetricAttribution": {
       "identifier": ["MetricAttributionArn"],
@@ -15483,7 +15483,7 @@
         "list": ["personalize:ListRecommenders"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["personalize:TagResource", "personalize:UntagResource", "personalize:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Personalize::Schema": {
       "identifier": ["SchemaArn"],
@@ -15782,7 +15782,7 @@
         "list": ["qldb:listJournalKinesisStreamsForLedger"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["qldb:TagResource", "qldb:UntagResource", "qldb:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::ActionConnector": {
       "identifier": ["ActionConnectorId", "AwsAccountId"],
@@ -15794,7 +15794,7 @@
         "list": ["quicksight:ListActionConnectors"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Agent": {
       "identifier": ["AwsAccountId", "AgentId"],
@@ -15806,7 +15806,7 @@
         "list": ["quicksight:ListAgents"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Analysis": {
       "identifier": ["AnalysisId", "AwsAccountId"],
@@ -15818,7 +15818,7 @@
         "list": ["quicksight:DescribeAccountSubscription", "quicksight:ListAnalyses"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::ApprovalPolicy": {
       "identifier": ["PolicyId"],
@@ -15850,7 +15850,7 @@
         "list": ["quicksight:ListBrands"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::CustomPermissions": {
       "identifier": ["AwsAccountId", "CustomPermissionsName"],
@@ -15862,7 +15862,7 @@
         "list": ["quicksight:ListCustomPermissions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Customization": {
       "identifier": ["Arn"],
@@ -15874,7 +15874,7 @@
         "list": ["quicksight:DescribeAccountCustomization"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::DLPSetting": {
       "identifier": ["AwsAccountId", "DlpSettingId"],
@@ -15886,7 +15886,7 @@
         "list": ["quicksight:ListDlpSettings"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Dashboard": {
       "identifier": ["AwsAccountId", "DashboardId"],
@@ -15898,7 +15898,7 @@
         "list": ["quicksight:ListDashboards"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::DataSet": {
       "identifier": ["AwsAccountId", "DataSetId"],
@@ -15934,7 +15934,7 @@
         "list": ["quicksight:ListFlows"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Folder": {
       "identifier": ["AwsAccountId", "FolderId"],
@@ -15946,7 +15946,7 @@
         "list": ["quicksight:ListFolders"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Group": {
       "identifier": ["Arn"],
@@ -15968,7 +15968,7 @@
         "list": ["quicksight:ListKnowledgeBases"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::LimitsProfile": {
       "identifier": ["AccountId", "ProfileId"],
@@ -15990,7 +15990,7 @@
         "list": ["quicksight:ListOAuthClientApplications"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::RefreshSchedule": {
       "identifier": ["AwsAccountId", "DataSetId", "Schedule/ScheduleId"],
@@ -16012,7 +16012,7 @@
         "list": ["quicksight:ListSpaces"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Template": {
       "identifier": ["AwsAccountId", "TemplateId"],
@@ -16024,7 +16024,7 @@
         "list": ["quicksight:ListTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Theme": {
       "identifier": ["ThemeId", "AwsAccountId"],
@@ -16036,7 +16036,7 @@
         "list": ["quicksight:ListThemes"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:UntagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::QuickSight::Topic": {
       "identifier": ["AwsAccountId", "TopicId"],
@@ -16048,7 +16048,7 @@
         "list": ["quicksight:ListTopics"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["quicksight:TagResource", "quicksight:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::QuickSight::TopicV2": {
       "identifier": ["AwsAccountId", "TopicId"],
@@ -16060,7 +16060,7 @@
         "list": ["quicksight:ListTopics"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": []},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::QuickSight::VPCConnection": {
       "identifier": ["AwsAccountId", "VPCConnectionId"],
@@ -16124,7 +16124,7 @@
         "list": ["ram:GetResourceShares"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ram:TagResource", "ram:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::RAM::SourceAssociation": {
       "identifier": ["ResourceShareArn", "SourceId"],
@@ -16145,7 +16145,7 @@
         "list": ["rds:DescribeDBClusterSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["rds:AddTagsToResource", "rds:RemoveTagsFromResource", "rds:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::RDS::CustomDBEngineVersion": {
       "identifier": ["Engine", "EngineVersion"],
@@ -16285,7 +16285,7 @@
         "list": ["rds:DescribeDBSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["rds:AddTagsToResource", "rds:RemoveTagsFromResource", "rds:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::RDS::DBSubnetGroup": {
       "identifier": ["DBSubnetGroupName"],
@@ -16309,7 +16309,7 @@
         "list": ["rds:DescribeBlueGreenDeployments"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["rds:AddTagsToResource", "rds:RemoveTagsFromResource", "rds:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::RDS::EventSubscription": {
       "identifier": ["SubscriptionName"],
@@ -16553,7 +16553,7 @@
         "list": ["redshift:DescribeQev2IdcApplications"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["redshift:CreateTags", "redshift:DeleteTags", "redshift:DescribeQev2IdcApplications"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Redshift::RedshiftIdcApplication": {
       "identifier": ["RedshiftIdcApplicationArn"],
@@ -16565,7 +16565,7 @@
         "list": ["redshift:DescribeRedshiftIdcApplications", "sso:GetApplicationGrant", "sso:ListApplicationAccessScopes", "sso:GetApplicationAuthenticationMethod", "sso:ListApplicationAuthenticationMethods"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["redshift:CreateTags", "redshift:DeleteTags", "redshift:DescribeRedshiftIdcApplications"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Redshift::ScheduledAction": {
       "identifier": ["ScheduledActionName"],
@@ -16587,7 +16587,7 @@
         "list": ["redshift:DescribeClusterSnapshots"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["redshift:CreateTags", "redshift:DeleteTags", "redshift:DescribeClusterSnapshots"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Redshift::SnapshotCopyGrant": {
       "identifier": ["Arn"],
@@ -16599,7 +16599,7 @@
         "list": ["redshift:DescribeSnapshotCopyGrants"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["redshift:CreateTags", "redshift:DeleteTags", "redshift:DescribeSnapshotCopyGrants"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Redshift::SnapshotSchedule": {
       "identifier": ["Arn"],
@@ -16611,7 +16611,7 @@
         "list": ["redshift:DescribeSnapshotSchedules"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["redshift:CreateTags", "redshift:DeleteTags", "redshift:DescribeSnapshotSchedules"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Redshift::UsageLimit": {
       "identifier": ["Arn"],
@@ -16623,7 +16623,7 @@
         "list": ["redshift:DescribeUsageLimits"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["redshift:CreateTags", "redshift:DeleteTags", "redshift:DescribeUsageLimits"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::RedshiftServerless::ExpressConfiguration": {
       "identifier": ["WorkgroupName"],
@@ -16657,7 +16657,7 @@
         "list": ["redshift-serverless:ListSnapshots", "redshift-serverless:GetSnapshot", "redshift-serverless:ListTagsForResource", "redshift-serverless:GetNamespace"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["redshift-serverless:ListTagsForResource", "redshift-serverless:TagResource", "redshift-serverless:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::RedshiftServerless::Workgroup": {
       "identifier": ["WorkgroupName"],
@@ -16691,7 +16691,7 @@
         "list": ["refactor-spaces:ListEnvironments", "refactor-spaces:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["refactor-spaces:TagResource", "refactor-spaces:ListTagsForResource", "refactor-spaces:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::RefactorSpaces::Route": {
       "identifier": ["EnvironmentIdentifier", "ApplicationIdentifier", "RouteIdentifier"],
@@ -16736,7 +16736,7 @@
         "list": ["rekognition:DescribeProjects"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["rekognition:TagResource", "rekognition:UntagResource", "rekognition:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Rekognition::Project": {
       "identifier": ["ProjectName"],
@@ -16760,7 +16760,7 @@
         "list": ["rekognition:ListStreamProcessors"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["rekognition:TagResource", "rekognition:UntagResource", "rekognition:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ResilienceHub::App": {
       "identifier": ["AppArn"],
@@ -17048,7 +17048,7 @@
         "list": ["route53:ListHealthChecks", "route53:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/HealthCheckTags", "permissions": ["route53:ChangeTagsForResource", "route53:ListTagsForResource"]},
-      "tags": {"property": "/properties/HealthCheckTags", "form": "list"}
+      "tags": {"property": "/properties/HealthCheckTags", "form": "list", "system": false}
     },
     "AWS::Route53::HealthCheckSource": {
       "identifier": ["Arn"],
@@ -17072,7 +17072,7 @@
         "list": ["route53:GetHostedZone", "route53:ListHostedZones", "route53:ListQueryLoggingConfigs", "route53:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/HostedZoneTags", "permissions": ["route53:ChangeTagsForResource", "route53:ListTagsForResource"]},
-      "tags": {"property": "/properties/HostedZoneTags", "form": "list"}
+      "tags": {"property": "/properties/HostedZoneTags", "form": "list", "system": false}
     },
     "AWS::Route53::KeySigningKey": {
       "identifier": ["HostedZoneId", "Name"],
@@ -17272,7 +17272,7 @@
         "list": ["route53-recovery-control-config:ListClusters"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["route53-recovery-control-config:TagResource", "route53-recovery-control-config:UntagResource", "route53-recovery-control-config:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::Route53RecoveryControl::ControlPanel": {
       "identifier": ["ControlPanelArn"],
@@ -17284,7 +17284,7 @@
         "list": ["route53-recovery-control-config:ListControlPanels"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["route53-recovery-control-config:TagResource", "route53-recovery-control-config:UntagResource", "route53-recovery-control-config:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::Route53RecoveryControl::RoutingControl": {
       "identifier": ["RoutingControlArn"],
@@ -17442,7 +17442,7 @@
         "list": ["route53resolver:ListResolverEndpoints"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["route53resolver:TagResource", "route53resolver:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Route53Resolver::ResolverQueryLoggingConfig": {
       "identifier": ["Id"],
@@ -17474,7 +17474,7 @@
         "list": ["route53resolver:ListResolverRules"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["route53resolver:TagResource", "route53resolver:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Route53Resolver::ResolverRuleAssociation": {
       "identifier": ["ResolverRuleAssociationId"],
@@ -17495,7 +17495,7 @@
         "list": ["s3:ListAccessGrants"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["s3:UntagResource", "s3:TagResource", "s3:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::S3::AccessGrantsInstance": {
       "identifier": ["AccessGrantsInstanceArn"],
@@ -17507,7 +17507,7 @@
         "list": ["s3:ListAccessGrantsInstances"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["s3:UntagResource", "s3:TagResource", "s3:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::S3::AccessGrantsLocation": {
       "identifier": ["AccessGrantsLocationId"],
@@ -17519,7 +17519,7 @@
         "list": ["s3:ListAccessGrantsLocations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["s3:UntagResource", "s3:TagResource", "s3:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::S3::AccessPoint": {
       "identifier": ["Name"],
@@ -17584,7 +17584,7 @@
         "list": ["s3:ListStorageLensConfigurations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["s3:PutStorageLensConfigurationTagging", "s3:GetStorageLensConfigurationTagging", "s3:DeleteStorageLensConfigurationTagging"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::S3::StorageLensGroup": {
       "identifier": ["Name"],
@@ -17596,7 +17596,7 @@
         "list": ["s3:ListStorageLensGroups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["s3:TagResource", "s3:UntagResource", "s3:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::S3Express::AccessPoint": {
       "identifier": ["Name"],
@@ -17868,7 +17868,7 @@
         "list": ["scn:ListInstances"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["scn:TagResource", "scn:UntagResource", "scn:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SCN::Namespace": {
       "identifier": ["Arn"],
@@ -17880,7 +17880,7 @@
         "list": ["scn:ListDataLakeNamespaces"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["scn:TagResource", "scn:UntagResource", "scn:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SDB::Domain": {
       "identifier": ["Id"],
@@ -18281,7 +18281,7 @@
         "list": ["sms-voice:DescribeVerifiedDestinationNumbers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sms-voice:TagResource", "sms-voice:UntagResource", "sms-voice:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SNS::Subscription": {
       "identifier": ["Arn"],
@@ -18332,7 +18332,7 @@
         "list": ["sqs:ListQueues"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sqs:TagQueue", "sqs:UntagQueue", "sqs:ListQueueTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SQS::QueueInlinePolicy": {
       "identifier": ["Queue"],
@@ -18439,7 +18439,7 @@
         "list": ["ssm:DescribeOpsItems"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SSM::Parameter": {
       "identifier": ["Name"],
@@ -18505,7 +18505,7 @@
         "list": ["ssm-contacts:ListContacts", "ssm-contacts:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ssm-contacts:TagResource", "ssm-contacts:UntagResource", "ssm-contacts:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SSMContacts::ContactChannel": {
       "identifier": ["Arn"],
@@ -18537,7 +18537,7 @@
         "list": ["ssm-contacts:ListRotations", "ssm-contacts:GetRotation", "ssm-contacts:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ssm-contacts:TagResource", "ssm-contacts:UntagResource", "ssm-contacts:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SSMGuiConnect::Preferences": {
       "identifier": ["AccountId"],
@@ -18559,7 +18559,7 @@
         "list": ["ssm-incidents:ListReplicationSets"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ssm-incidents:TagResource", "ssm-incidents:UntagResource", "ssm-incidents:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SSMIncidents::ResponsePlan": {
       "identifier": ["Arn"],
@@ -18571,7 +18571,7 @@
         "list": ["ssm-incidents:ListResponsePlans"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ssm-incidents:TagResource", "ssm-incidents:UntagResource", "ssm-incidents:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SSMQuickSetup::ConfigurationManager": {
       "identifier": ["ManagerArn"],
@@ -18671,7 +18671,7 @@
         "list": ["sagemaker:ListAIWorkloadConfigs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Action": {
       "identifier": ["Arn"],
@@ -18683,7 +18683,7 @@
         "list": ["sagemaker:ListActions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Algorithm": {
       "identifier": ["AlgorithmArn"],
@@ -18695,7 +18695,7 @@
         "list": ["sagemaker:ListAlgorithms"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::App": {
       "identifier": ["AppName", "AppType", "DomainId", "UserProfileName"],
@@ -18707,7 +18707,7 @@
         "list": ["sagemaker:ListApps", "sagemaker:ListTags"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:ListTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::AppImageConfig": {
       "identifier": ["AppImageConfigName"],
@@ -18731,7 +18731,7 @@
         "list": ["sagemaker:ListArtifacts"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Cluster": {
       "identifier": ["ClusterArn"],
@@ -18755,7 +18755,7 @@
         "list": ["sagemaker:ListClusterSchedulerConfigs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::CodeRepository": {
       "identifier": ["CodeRepositoryArn"],
@@ -18767,7 +18767,7 @@
         "list": ["sagemaker:ListCodeRepositories"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:ListTags", "sagemaker:AddTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::ComputeQuota": {
       "identifier": ["ComputeQuotaArn"],
@@ -18779,7 +18779,7 @@
         "list": ["sagemaker:ListComputeQuotas"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Context": {
       "identifier": ["Arn"],
@@ -18791,7 +18791,7 @@
         "list": ["sagemaker:ListContexts"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::DataQualityJobDefinition": {
       "identifier": ["JobDefinitionArn"],
@@ -18832,7 +18832,7 @@
         "list": ["sagemaker:ListDomains", "sagemaker:ListTags"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:ListTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Endpoint": {
       "identifier": ["EndpointArn"],
@@ -18844,7 +18844,7 @@
         "list": ["sagemaker:ListEndpoints"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::EndpointConfig": {
       "identifier": ["EndpointConfigArn"],
@@ -18856,7 +18856,7 @@
         "list": ["sagemaker:ListEndpointConfigs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::EndpointPolicy": {
       "identifier": ["EndpointArn"],
@@ -18878,7 +18878,7 @@
         "list": ["sagemaker:ListExperiments"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::ExperimentTrialComponent": {
       "identifier": ["Id"],
@@ -18894,7 +18894,7 @@
         "list": ["sagemaker:ListClusterExtensions"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::FeatureGroup": {
       "identifier": ["FeatureGroupName"],
@@ -18918,7 +18918,7 @@
         "list": ["sagemaker:ListHubs"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::HumanTaskUi": {
       "identifier": ["HumanTaskUiArn"],
@@ -18930,7 +18930,7 @@
         "list": ["sagemaker:ListHumanTaskUis"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Image": {
       "identifier": ["ImageArn"],
@@ -18976,7 +18976,7 @@
         "list": ["sagemaker:ListInferenceExperiments"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::InferenceRouter": {
       "identifier": ["InferenceRouterArn"],
@@ -19000,7 +19000,7 @@
         "list": ["sagemaker:ListMlflowApps"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::MlflowTrackingServer": {
       "identifier": ["TrackingServerName"],
@@ -19012,7 +19012,7 @@
         "list": ["sagemaker:ListMlflowTrackingServers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:ListTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Model": {
       "identifier": ["ModelArn"],
@@ -19162,7 +19162,7 @@
         "list": ["sagemaker:ListProcessingJobs", "sagemaker:DescribeProcessingJob", "sagemaker:ListTags"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:ListTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::SageMaker::Project": {
       "identifier": ["ProjectArn"],
@@ -19174,7 +19174,7 @@
         "list": ["sagemaker:ListProjects"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:ListTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::SageMaker::Space": {
       "identifier": ["DomainId", "SpaceName"],
@@ -19186,7 +19186,7 @@
         "list": ["sagemaker:ListSpaces", "sagemaker:ListTags"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::StudioLifecycleConfig": {
       "identifier": ["StudioLifecycleConfigName"],
@@ -19197,7 +19197,7 @@
         "list": ["sagemaker:ListStudioLifecycleConfigs", "sagemaker:ListTags"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:ListTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::SageMaker::TrialComponent": {
       "identifier": ["TrialComponentArn"],
@@ -19209,7 +19209,7 @@
         "list": ["sagemaker:ListTrialComponents"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::UserProfile": {
       "identifier": ["UserProfileName", "DomainId"],
@@ -19221,7 +19221,7 @@
         "list": ["sagemaker:ListUserProfiles", "sagemaker:ListTags", "sso:DescribeInstance", "sso:ListInstances", "identitystore:DescribeUser", "identitystore:ListUsers"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:ListTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Workforce": {
       "identifier": ["WorkforceArn"],
@@ -19233,7 +19233,7 @@
         "list": ["sagemaker:ListWorkforces"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:AddTags", "sagemaker:DeleteTags", "sagemaker:ListTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SageMaker::Workteam": {
       "identifier": ["WorkteamArn"],
@@ -19245,7 +19245,7 @@
         "list": ["sagemaker:ListWorkteams"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["sagemaker:ListTags", "sagemaker:AddTags", "sagemaker:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Scheduler::Schedule": {
       "identifier": ["Name"],
@@ -19658,7 +19658,7 @@
         "delete": ["servicecatalog:DeleteProduct", "s3:GetObject"],
         "list": ["servicecatalog:SearchProductsAsAdmin", "s3:GetObject"]
       },
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::ServiceCatalog::CloudFormationProvisionedProduct": {
       "identifier": ["ProvisionedProductId"],
@@ -20027,7 +20027,7 @@
         "list": ["storagegateway:ListFileShares"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["storagegateway:AddTagsToResource", "storagegateway:RemoveTagsFromResource", "storagegateway:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::StorageGateway::SMBFileShare": {
       "identifier": ["FileShareARN"],
@@ -20039,7 +20039,7 @@
         "list": ["storagegateway:ListFileShares"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["storagegateway:AddTagsToResource", "storagegateway:RemoveTagsFromResource", "storagegateway:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::StorageGateway::Tape": {
       "identifier": ["TapeARN"],
@@ -20051,7 +20051,7 @@
         "list": ["storagegateway:ListTapes"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["storagegateway:AddTagsToResource", "storagegateway:RemoveTagsFromResource", "storagegateway:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::StorageGateway::TapePool": {
       "identifier": ["PoolARN"],
@@ -20063,7 +20063,7 @@
         "list": ["storagegateway:ListTapePools"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["storagegateway:AddTagsToResource", "storagegateway:RemoveTagsFromResource", "storagegateway:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::StorageGateway::Volume": {
       "identifier": ["VolumeARN"],
@@ -20075,7 +20075,7 @@
         "list": ["storagegateway:ListVolumes"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["storagegateway:AddTagsToResource", "storagegateway:RemoveTagsFromResource", "storagegateway:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::SupportApp::AccountAlias": {
       "identifier": ["AccountAliasResourceId"],
@@ -20165,7 +20165,7 @@
         "list": ["textract:ListAdapters"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["textract:TagResource", "textract:UntagResource", "textract:GetAdapter"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Timestream::Database": {
       "identifier": ["DatabaseName"],
@@ -20249,7 +20249,7 @@
         "list": ["transcribe:ListCallAnalyticsCategories"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["transcribe:TagResource", "transcribe:UntagResource", "transcribe:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Transcribe::MedicalVocabulary": {
       "identifier": ["Arn"],
@@ -20273,7 +20273,7 @@
         "list": ["transcribe:ListVocabularies"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["transcribe:TagResource", "transcribe:UntagResource", "transcribe:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Transcribe::VocabularyFilter": {
       "identifier": ["Arn"],
@@ -20285,7 +20285,7 @@
         "list": ["transcribe:ListVocabularyFilters"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["transcribe:TagResource", "transcribe:UntagResource", "transcribe:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Transfer::Agreement": {
       "identifier": ["AgreementId", "ServerId"],
@@ -20856,7 +20856,7 @@
         "list": ["wellarchitected:ListLenses"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wellarchitected:TagResource", "wellarchitected:UntagResource", "wellarchitected:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::WellArchitected::Profile": {
       "identifier": ["ProfileArn"],
@@ -20868,7 +20868,7 @@
         "list": ["wellarchitected:ListProfiles"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wellarchitected:TagResource", "wellarchitected:UntagResource", "wellarchitected:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::WellArchitected::ReviewTemplate": {
       "identifier": ["TemplateArn"],
@@ -20880,7 +20880,7 @@
         "list": ["wellarchitected:ListReviewTemplates"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wellarchitected:TagResource", "wellarchitected:UntagResource", "wellarchitected:GetReviewTemplate"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::WellArchitected::Workload": {
       "identifier": ["WorkloadArn"],
@@ -20892,7 +20892,7 @@
         "list": ["wellarchitected:ListWorkloads"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wellarchitected:TagResource", "wellarchitected:UntagResource", "wellarchitected:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Wickr::Network": {
       "identifier": ["NetworkArn"],
@@ -20914,7 +20914,7 @@
         "list": ["wisdom:ListAIAgents"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wisdom:TagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "map", "update": false, "system": false}
     },
     "AWS::Wisdom::AIAgentVersion": {
       "identifier": ["AssistantId", "AIAgentId", "VersionNumber"],
@@ -20936,7 +20936,7 @@
         "list": ["wisdom:ListAIGuardrails"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wisdom:TagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "map", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "map", "update": false, "system": false}
     },
     "AWS::Wisdom::AIGuardrailVersion": {
       "identifier": ["AssistantId", "AIGuardrailId", "VersionNumber"],
@@ -20980,7 +20980,7 @@
         "list": ["wisdom:ListAssistants"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wisdom:TagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::Wisdom::AssistantAssociation": {
       "identifier": ["AssistantAssociationId", "AssistantId"],
@@ -20992,7 +20992,7 @@
         "list": ["wisdom:ListAssistantAssociations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wisdom:TagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::Wisdom::Content": {
       "identifier": ["ContentArn"],
@@ -21004,7 +21004,7 @@
         "list": ["wisdom:ListContents"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wisdom:TagResource", "wisdom:UntagResource", "wisdom:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::Wisdom::ContentAssociation": {
       "identifier": ["ContentAssociationArn"],
@@ -21015,7 +21015,7 @@
         "list": ["wisdom:ListContentAssociations"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["wisdom:ListTagsForResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::Wisdom::KnowledgeBase": {
       "identifier": ["KnowledgeBaseId"],
@@ -21072,7 +21072,7 @@
         "list": ["workspaces:DescribeConnectionAliases"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["workspaces:CreateTags", "workspaces:DescribeTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "update": false}
+      "tags": {"property": "/properties/Tags", "form": "list", "update": false, "system": false}
     },
     "AWS::WorkSpaces::Directory": {
       "identifier": ["Arn"],
@@ -21084,7 +21084,7 @@
         "list": ["workspaces:DescribeWorkspaceDirectories"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["workspaces:CreateTags", "workspaces:DeleteTags", "workspaces:DescribeTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::WorkSpaces::Workspace": {
       "identifier": ["WorkspaceId"],
@@ -21108,7 +21108,7 @@
         "list": ["workspaces:DescribeIpGroups"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["workspaces:CreateTags", "workspaces:DeleteTags", "workspaces:DescribeTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::WorkSpaces::WorkspacesPool": {
       "identifier": ["PoolId"],
@@ -21120,7 +21120,7 @@
         "list": ["workspaces:DescribeWorkspacesPools", "workspaces:DescribeTags"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["workspaces:CreateTags", "workspaces:DescribeTags", "workspaces:DeleteTags"]},
-      "tags": {"property": "/properties/Tags", "form": "list"}
+      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
     },
     "AWS::WorkSpacesThinClient::Environment": {
       "identifier": ["Id"],

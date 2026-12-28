@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.Sleeper;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -399,9 +400,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // give them. A replacement that keeps its PrivateIpAddress fails with InvalidIPAddress.InUse
         // while the prior instance still holds it, as on AWS, which creates the replacement first.
         List<LaunchTemplateData.BlockDeviceMapping> mappings = blockDeviceMappings(props, engine, ltData);
+        List<Tag> asked = tags.stream().filter(tag -> !SystemTags.given(tag.getKey())).toList();
         MultivaluedMap<String, String> request = Ec2CfnLaunchRequest.of(
                 property -> props == null ? null : engine.resolveNodeOmittingNoValue(props.get(property)), template,
-                launchZone, tags, Boolean.TRUE.equals(propagateTags));
+                launchZone, asked, Boolean.TRUE.equals(propagateTags));
         ctx.requireCreateRequest("ec2:RunInstances", SentRequest.form(request));
         String existingInterface = request.getFirst("NetworkInterface.1.NetworkInterfaceId");
         Boolean deleteInterface = ctx.resolveOptionalBoolean(primaryInterface, "DeleteOnTermination");
@@ -485,8 +487,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         reconcileInstanceSettings(region, instance, monitoring, sourceDestCheck, ebsOptimized, null, Set.of());
         ec2Service.awaitContainerLaunch(instance);
-        if (Boolean.TRUE.equals(propagateTags) && !tags.isEmpty()) {
-            tagVolumesAttachedAtLaunch(region, instance.getInstanceId(), tags);
+        if (Boolean.TRUE.equals(propagateTags) && !asked.isEmpty()) {
+            tagVolumesAttachedAtLaunch(region, instance.getInstanceId(), asked);
         }
         List<Ec2InstanceJoins.Step> joining = Ec2InstanceJoins.steps(Ec2InstanceJoins.read(null), declaredJoins);
         requireJoins(r, instance.getInstanceId(), joining, false, ctx);

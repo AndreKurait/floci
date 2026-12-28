@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
@@ -59,7 +60,7 @@ public class Ec2PlacementGroupService {
         List<Tag> suppliedTags = copiedTags.entrySet().stream()
                 .map(tag -> new Tag(tag.getKey(), tag.getValue())).toList();
         Ec2Service.validateNewResourceTags(suppliedTags);
-        if (copiedTags.keySet().stream().anyMatch(Ec2Service::isAwsTagKey)) {
+        if (copiedTags.keySet().stream().anyMatch(key -> Ec2Service.isAwsTagKey(key) && !SystemTags.given(key))) {
             throw new AwsException("InvalidParameterValue", "Tag keys starting with 'aws:' are reserved.", 400);
         }
         synchronized (registry) {

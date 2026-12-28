@@ -207,7 +207,8 @@ public class MemoryDbParameterGroupService implements Resettable, StoredResource
         MemoryDbParameterGroup current = required(scope, arnName(arn, scope));
         Map<String, String> next = new TreeMap<>(current.tags());
         next.putAll(tags(added));
-        MemoryDbParameterGroup replacement = current.replace(current.overrides(), tags(next));
+        requireTagCount(next);
+        MemoryDbParameterGroup replacement = current.replace(current.overrides(), next);
         publish(scope, replacement);
         return replacement.tags();
     }
@@ -422,15 +423,19 @@ public class MemoryDbParameterGroupService implements Resettable, StoredResource
                 result.put(key, normalized);
             });
         }
-        if (SystemTags.counted(result) > 50) {
+        requireTagCount(result);
+        return Map.copyOf(result);
+    }
+
+    private static void requireTagCount(Map<String, String> tags) {
+        if (SystemTags.counted(tags) > 50) {
             throw new AwsException("TagQuotaPerResourceExceeded", "A parameter group supports at most 50 customer tags.", 400);
         }
-        return Map.copyOf(result);
     }
 
     private static void tagKey(String key) {
         if (key == null || key.isEmpty() || key.codePointCount(0, key.length()) > 128
-                || key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
+                || key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key)) {
             throw invalid("Tag keys must contain 1-128 characters and cannot start with aws:.");
         }
     }

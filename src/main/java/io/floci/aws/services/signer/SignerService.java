@@ -982,7 +982,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private static void validateTags(Map<String, String> tags) {
         for (Map.Entry<String, String> tag : tags.entrySet()) {
             String key = tag.getKey() == null ? "" : tag.getKey();
-            if (!TAG_KEY.matcher(key).matches()) {
+            if (!TAG_KEY.matcher(key).matches() && !SystemTags.given(key)) {
                 throw validation("Tag key " + key
                         + " must be 1 to 128 characters and must not use the aws: prefix.");
             }

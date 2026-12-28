@@ -25,6 +25,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -22009,7 +22010,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public static void validateUserTagKeys(List<Tag> tagList) {
         for (Tag tag : tagList) {
-            if (isAwsTagKey(tag.getKey())) {
+            if (isAwsTagKey(tag.getKey()) && !SystemTags.given(tag.getKey())) {
                 throw userTagKeyRefusal(tag.getKey());
             }
         }

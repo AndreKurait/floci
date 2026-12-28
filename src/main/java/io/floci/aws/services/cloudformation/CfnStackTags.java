@@ -58,6 +58,14 @@ public final class CfnStackTags {
             "AWS::SSM::Association", "Floci creates none with tags",
             "AWS::SSM::Document", "Floci creates none with tags");
 
+    /** The types whose provisioner gives them CloudFormation's own tags, and gives one back that a resource lost. */
+    private static final Set<String> GIVEN_BY_PROVISIONER = Set.of("AWS::AutoScaling::AutoScalingGroup",
+            "AWS::SSM::Parameter");
+
+    /** The keys of {@code ProvisionContext.stackOwnTags}. */
+    static final Set<String> OWN_KEYS = Set.of("aws:cloudformation:stack-name", "aws:cloudformation:stack-id",
+            "aws:cloudformation:logical-id");
+
     private static final Logger LOG = Logger.getLogger(CfnStackTags.class);
     /** "A maximum number of 50 tags can be specified", says the page of CreateStack, and that of a nested stack. */
     private static final int MOST = 50;
@@ -74,6 +82,25 @@ public final class CfnStackTags {
         if (tags.size() > MOST) {
             throw new AwsException("ValidationError", "Tags must have length less than or equal to " + MOST, 400);
         }
+    }
+
+    /**
+     * Which of the tags CloudFormation makes itself, {@code own}, a resource of {@code type} is given with its others.
+     * "The propagation of stack-level tags to resources, including tags with the aws: prefix, varies by resource type"
+     * (<a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html">CloudFormation
+     * resource tagging</a>), and the schema AWS publishes for a type says whether it gets these.
+     */
+    public static Map<String, String> own(String type, Map<String, String> own) {
+        return hasOwn(type) && !GIVEN_BY_PROVISIONER.contains(type) ? own : Map.of();
+    }
+
+    /** The keys of those an undo may write to a resource of {@code type}, or take from it. */
+    public static Set<String> ownKeys(String type) {
+        return hasOwn(type) ? OWN_KEYS : Set.of();
+    }
+
+    static boolean hasOwn(String type) {
+        return property(type).filter(Tags::system).isPresent();
     }
 
     /**
@@ -199,8 +226,8 @@ public final class CfnStackTags {
      * @param properties the properties of a resource of {@code type}, or null for none
      * @param engine     tells what the template's tags are, or null where nothing can
      */
-    static JsonNode merged(String type, JsonNode properties, Map<String, String> given,
-                           CloudFormationTemplateEngine engine) {
+    public static JsonNode merged(String type, JsonNode properties, Map<String, String> given,
+                                  CloudFormationTemplateEngine engine) {
         Tags property = given.isEmpty() ? null : property(type).orElse(null);
         if (property == null || properties != null && !properties.isObject()) {
             return properties;

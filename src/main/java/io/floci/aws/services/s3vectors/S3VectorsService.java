@@ -630,7 +630,7 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     private static Optional<String> reservedTagKeyViolation(String key, String path) {
-        if (!ReservedTagKeys.isReserved(key)) {
+        if (!ReservedTagKeys.isReserved(key) || SystemTags.given(key)) {
             return Optional.empty();
         }
         return Optional.of(SmithyValidationErrors.Violations.QUOTED

@@ -180,7 +180,7 @@ public class BatchSchedulingPolicyReader {
 
     private static void tagKey(String key) {
         if (key == null || key.isEmpty() || key.codePointCount(0, key.length()) > 128
-                || key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
+                || key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key)) {
             throw invalid("Tag keys must contain 1-128 characters and cannot start with aws:.");
         }
     }

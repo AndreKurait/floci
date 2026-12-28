@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.ReservedTagKeys;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
@@ -480,13 +481,17 @@ public class CfnResourceDispatcher {
         if (ctx.isUpdate()) {
             leaveToCleanup(resource);
         }
+        // After every check of what the stack's role or the caller may do: CloudFormation gives these, not they.
+        Map<String, String> ownTags = CfnStackTags.own(resource.getResourceType(), ctx.stackOwnTags(resource));
+        JsonNode given = CfnStackTags.merged(resource.getResourceType(), properties, ownTags, ctx.engine());
         try {
-            owner.provision(resource, properties, ctx);
+            SystemTags.during(ownTags.keySet(), () -> owner.provision(resource, given, ctx));
         } catch (RuntimeException e) {
             if (!Objects.equals(resource.getPhysicalId(), ctx.priorPhysicalId())) {
                 CfnHandlerAccess.keep(resource, told);
             }
-            owner.undoFailedCreate(resource, ctx, e);
+            SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
+                    () -> owner.undoFailedCreate(resource, ctx, e));
             if (!restores && keptItsPlace(resource, properties, ctx)) {
                 if (resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
                         || owner.leavesUndoToTheStack(resource)) {
@@ -804,7 +809,8 @@ public class CfnResourceDispatcher {
     /** Whether the create being rolled back took over what was there, which is as it was again now. */
     public boolean undoTakeover(StackResource resource, String region) {
         return registry.forType(resource.getResourceType())
-                .filter(owner -> owner.undoTakeover(resource, region)).isPresent();
+                .filter(owner -> SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
+                        () -> owner.undoTakeover(resource, region))).isPresent();
     }
 
     /** Whether another resource of {@code stack} still declares what {@code resource} made, so its delete keeps it. */
@@ -1101,7 +1107,7 @@ public class CfnResourceDispatcher {
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
         boolean rolledBack = CfnRollback.keepingRecords(resource, () -> {
-            boolean done = undo.test(owner);
+            boolean done = SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()), () -> undo.test(owner));
             // A provisioner with a record of its own does not look for one that its failed update could not delete.
             return ReplacementCleanup.retriesDelete(resource)
                     ? ReplacementCleanup.rollback(resource, owner::delete) : done;

@@ -402,7 +402,7 @@ public class DlmService implements Resettable, TagHandler {
     }
 
     private static void validateTagKey(String key) {
-        if (key == null || !TAG_KEY.matcher(key).matches()) {
+        if (key == null || !TAG_KEY.matcher(key).matches() && !SystemTags.given(key)) {
             throw invalidRequest("Tag keys must be 1-128 valid characters and must not start with aws:.");
         }
     }

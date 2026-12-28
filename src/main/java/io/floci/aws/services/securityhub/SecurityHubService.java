@@ -969,25 +969,26 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
             if (!state.isEnabled()) {
                 throw notFound("The specified Security Hub resource was not found.");
             }
-            Map<String, String> merged = new LinkedHashMap<>(state.getHubTags());
-            merged.putAll(tags);
-            validateTags(merged);
-            state.setHubTags(merged);
+            state.setHubTags(withTags(state.getHubTags(), tags));
             save(region, state);
             return;
         }
-        if (resources.change(region, SecurityHubResourceType.AUTOMATION_RULE, arn, rule -> {
-            ObjectNode merged = rule.withObject(TAGS);
-            tags.forEach(merged::put);
-            validateTags(merged);
-        })) {
+        if (resources.change(region, SecurityHubResourceType.AUTOMATION_RULE, arn,
+                rule -> withTags(tagsOf(rule), tags).forEach(rule.withObject(TAGS)::put))) {
             return;
         }
-        ObjectNode resource = policyResource(state, region, arn);
-        ObjectNode current = resource.withObject(TAGS);
-        tags.forEach(current::put);
-        validateTags(current);
+        ObjectNode policy = policyResource(state, region, arn);
+        withTags(tagsOf(policy), tags).forEach(policy.withObject(TAGS)::put);
         save(region, state);
+    }
+
+    /** {@code held} with those a request adds, which are checked. The held ones may be of AWS. */
+    private static Map<String, String> withTags(Map<String, String> held, Map<String, String> added) {
+        validateTags(added);
+        Map<String, String> tags = new LinkedHashMap<>(held);
+        tags.putAll(added);
+        requireTagCount(tags);
+        return tags;
     }
 
     public synchronized void untagResource(String region, String arn, List<String> tagKeys) {
@@ -1104,16 +1105,21 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         tags.properties().iterator().forEachRemaining(entry -> validateTag(entry.getKey(), entry.getValue()));
     }
 
-    private static void validateTags(Map<String, String> tags) {
+    private static void requireTagCount(Map<String, String> tags) {
         if (SystemTags.counted(tags) > 50) {
             throw invalid("Tags must contain at most 50 entries.");
         }
+    }
+
+    private static void validateTags(Map<String, String> tags) {
+        requireTagCount(tags);
         tags.forEach((key, value) -> validateTag(
                 key, value == null ? null : new StringNode(value)));
     }
 
     private static void validateTag(String key, JsonNode value) {
-        if (key == null || key.isBlank() || key.length() > 128 || key.regionMatches(true, 0, "aws:", 0, 4)
+        if (key == null || key.isBlank() || key.length() > 128
+                || key.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(key)
                 || !key.matches("[a-zA-Z+\\-=._:/]+")
                 || value == null || !value.isString() || value.stringValue(null).length() > 256) {
             throw invalid("Tags contain an invalid key or value.");

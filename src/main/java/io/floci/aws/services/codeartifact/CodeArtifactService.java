@@ -6803,7 +6803,8 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
             return merged;
         }
         newTags.forEach((k, v) -> {
-            if (k == null || k.isBlank() || k.length() > 128 || k.startsWith("aws:")) {
+            if (k == null || k.isBlank() || k.length() > 128
+                    || k.startsWith("aws:") && !SystemTags.given(k)) {
                 throw validation("Tag key '" + k + "' is invalid.");
             }
             if (v == null || v.length() > 256) {

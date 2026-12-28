@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -191,7 +192,8 @@ public class AccessAnalyzerService implements Resettable, StoredResourceArns {
         node.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode value = entry.getValue();
-            if (key.length() < 1 || key.length() > 128 || key.startsWith("aws:") || !value.isString()
+            if (key.length() < 1 || key.length() > 128
+                    || key.startsWith("aws:") && !SystemTags.given(key) || !value.isString()
                     || value.stringValue(null).length() > 256) {
                 throw validation("tags contain an invalid key or value.");
             }

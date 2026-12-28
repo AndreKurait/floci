@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Tags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -102,6 +103,29 @@ class CfnStackTagsTest {
 
         assertEquals(MAPPER.readTree(merged), CfnStackTags.merged(type, properties, TEAM, engine));
         assertEquals(MAPPER.readTree(template), properties, "The node of the template is another one now");
+    }
+
+    @ParameterizedTest
+    @CsvSource({TOPIC + ", true", "AWS::SQS::Queue, false", "AWS::SSM::Parameter, false",
+            "AWS::AppConfig::Deployment, false", "AWS::SNS::Subscription, false"})
+    void theSchemaOfATypeSaysWhetherItGetsTheTagsOfCloudFormationItself(String type, boolean given) {
+        Map<String, String> own = Map.of("aws:cloudformation:stack-name", "stack");
+
+        assertEquals(given ? own : Map.of(), CfnStackTags.own(type, own));
+    }
+
+    @Test
+    void anUndoMayWriteEveryTagThatCloudFormationGives() {
+        CloudFormationTemplateEngine ofAStack = new CloudFormationTemplateEngine("000000000000", "us-east-1", "stack",
+                "arn:aws:cloudformation:us-east-1:000000000000:stack/stack/1", Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), MAPPER, name -> null, value -> value);
+        StackResource topic = new StackResource();
+        topic.setLogicalId("Topic");
+        ProvisionContext context = new ProvisionContext(ofAStack, "us-east-1", "000000000000", "stack", null);
+
+        assertEquals(context.stackOwnTags(topic).keySet(), CfnStackTags.ownKeys(TOPIC));
+        assertEquals(CfnStackTags.ownKeys(TOPIC), CfnStackTags.ownKeys("AWS::SSM::Parameter"));
+        assertEquals(Set.of(), CfnStackTags.ownKeys("AWS::SQS::Queue"));
     }
 
     @Test

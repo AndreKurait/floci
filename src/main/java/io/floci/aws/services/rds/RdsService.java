@@ -4283,7 +4283,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 throw new AwsException("InvalidParameterValue",
                         "Tag keys must be between 1 and 128 characters in length.", 400);
             }
-            if (key.startsWith("aws:")) {
+            if (key.startsWith("aws:") && !SystemTags.given(key)) {
                 throw new AwsException("InvalidParameterValue",
                         "Tag keys cannot start with the reserved prefix \"aws:\".", 400);
             }

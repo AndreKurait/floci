@@ -67,7 +67,7 @@ final class CostResourceTags {
     private static String text(String value, boolean key) {
         String trimmed = value.strip();
         if (!TEXT.matcher(trimmed).matches()
-                || (key && (trimmed.isEmpty() || trimmed.regionMatches(true, 0, "aws:", 0, 4)))) {
+                || (key && (trimmed.isEmpty() || trimmed.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(trimmed)))) {
             throw invalid("Resource tags must use valid characters and must not use reserved AWS keys.");
         }
         return trimmed;

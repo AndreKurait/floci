@@ -63,7 +63,7 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().put("DhcpOptionsId", id);
         CfnRollback.guarded(resource, ctx, !reused, () -> ec2.deleteDhcpOptions(ctx.region(), id),
                 () -> undoInPlace(resource), () -> {
-                    if (!applyTags) {
+                    if (!applyTags || reused && ctx.leavesTags(resource)) {
                         return;
                     }
                     if (reused) {

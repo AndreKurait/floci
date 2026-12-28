@@ -41,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * An update that changes only the tags of a resource leaves it the tags of the template: it gives the ones that are
  * new or changed and takes away the ones that are gone, all of them where the template has no tags left. The rollback
  * of such an update gives them back. The tag of the stack stays throughout, and an update that changes it alone, or the
- * rollback of one, does the same to it.
+ * rollback of one, does the same to it. The tags CloudFormation gives of its own stay too, on the types that get them.
  *
  * <p>Every resource type whose schema has tags goes through it. The first case with tags that
  * {@code update-audit/cases.json} has for a type makes the resource, and {@code update-tags/cases.json} has a case for
@@ -104,8 +104,11 @@ class CloudFormationTagUpdateTest {
         }
     }
 
-    /** What the storage holds of one case: which of its tag values and where, and how often a stack's own tag. */
-    private record Held(Map<String, Set<String>> values, int systemTags) { }
+    /**
+     * What the storage holds of one case: which of its tag values and where, how often a stack's own tag, and whether
+     * the resource of the case has those of its stack.
+     */
+    private record Held(Map<String, Set<String>> values, int systemTags, boolean own) { }
 
     static IntStream parts() {
         return IntStream.range(0, PARTS);
@@ -329,6 +332,9 @@ class CloudFormationTagUpdateTest {
                 found.add(new Gap(type, step, "left: " + name + " in " + places, ""));
             }
         });
+        if (held.own() != CfnStackTags.hasOwn(type)) {
+            found.add(new Gap(type, step, held.own() ? "own tags of the stack" : "no own tags of the stack", ""));
+        }
         if (held.systemTags() - created.systemTags() != 0) {
             found.add(new Gap(type, step, "system tags: " + systemTags + " after the create, "
                     + (systemTags + held.systemTags() - created.systemTags()) + " now", ""));
@@ -392,10 +398,12 @@ class CloudFormationTagUpdateTest {
         return list;
     }
 
+    /** What the storage holds of the case whose tag values begin with {@code value}, "v" and its number. */
     private Held held(String value) throws IOException {
         Pattern values = Pattern.compile("\\b" + value + "(kept|old|dropped|new|added|stack|next|failed)\\b");
         Map<String, Set<String>> held = new TreeMap<>();
         int systemTags = 0;
+        boolean own = false;
         Path folder = Path.of(storage);
         for (Path path : CloudFormationUpdateAuditTest.storedFiles(folder)) {
             String store = CloudFormationUpdateAuditTest.storeName(folder.relativize(path));
@@ -408,12 +416,26 @@ class CloudFormationTagUpdateTest {
             } catch (NoSuchFileException gone) {
                 continue;
             }
-            systemTags += text.split(Pattern.quote(SYSTEM_TAG), -1).length - 1;
+            int inStore = text.split(Pattern.quote(SYSTEM_TAG), -1).length - 1;
+            systemTags += inStore;
+            own = own || inStore > 0 && hasOwn(MAPPER.readTree(text), "tags" + value.substring(1));
             if (values.matcher(text).find()) {
                 collect(MAPPER.readTree(text), store, values, held);
             }
         }
-        return new Held(held, systemTags);
+        return new Held(held, systemTags, own);
+    }
+
+    /** Whether the tags of the resource R of {@code stack} are in {@code node}, as a map or as a list of pairs. */
+    private static boolean hasOwn(JsonNode node, String stack) {
+        return has(node, SYSTEM_TAG, stack) && has(node, "aws:cloudformation:logical-id", "R")
+                || node.valueStream().anyMatch(value -> value.isContainer() && hasOwn(value, stack));
+    }
+
+    private static boolean has(JsonNode tags, String key, String value) {
+        return tags.isObject() ? value.equals(tags.path(key).asString(""))
+                : tags.valueStream().anyMatch(tag -> tag.isObject() && tag.valueStream()
+                        .map(member -> member.asString("")).collect(Collectors.toSet()).containsAll(Set.of(key, value)));
     }
 
     /** Adds to {@code held} where the texts in {@code node} have one of {@code values}. */

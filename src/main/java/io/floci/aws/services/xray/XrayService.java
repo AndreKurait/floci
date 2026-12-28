@@ -661,7 +661,9 @@ public class XrayService implements Resettable {
         for (JsonNode tag : list) {
             JsonNode key = tag.path("Key");
             JsonNode value = tag.path("Value");
-            if (!isString(key, 1, 128) || key.stringValue().startsWith("aws:") || !isString(value, 0, 256)) {
+            if (!isString(key, 1, 128)
+                    || key.stringValue().startsWith("aws:") && !SystemTags.given(key.stringValue())
+                    || !isString(value, 0, 256)) {
                 throw validation("Each tag needs a Key of 1 to 128 characters that does not begin with aws:"
                         + " and a Value of at most 256.");
             }

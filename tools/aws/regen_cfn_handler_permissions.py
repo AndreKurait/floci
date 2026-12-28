@@ -14,7 +14,7 @@ The file holds, for every resource type AWS publishes a schema of, whether Floci
       "identifier": ["<property>", ...],
       "handlers": {"<create, read, update, delete or list>": ["<action>", ...], ...},
       "tagging": {"property": "<JSON pointer>", "permissions": ["<action>", ...]},
-      "tags": {"property": "<JSON pointer>", "form": "<form>", "update": false}
+      "tags": {"property": "<JSON pointer>", "form": "<form>", "update": false, "system": false}
     }
 
 `identifier` are the properties of the schema's primary identifier in its order, which a handler is given
@@ -29,7 +29,8 @@ schema does not say which.
 `tags` is there when a resource of the type can have tags, in a property its schema declares. `form` is
 `list` for entries of a `Key` and a `Value`, `launch-list` for entries that say `PropagateAtLaunch` too,
 `map` for an object with a member for each tag, and `other` for anything else. `update` is there when a
-resource that exists cannot be given other tags.
+resource that exists cannot be given other tags, and `system` when CloudFormation gives none of the
+type its own three tags, `aws:cloudformation:stack-name` and so on.
 
 The schemas are the ones AWS publishes for us-east-1, the same `describe-type` returns:
 
@@ -122,7 +123,8 @@ def tags(schema: dict) -> dict | None:
         form = OTHER_FORM if "properties" in declared else MAP_FORM
     updatable = tagging.get("tagUpdatable", True) and "update" in schema.get("handlers", {}) \
         and pointer not in schema.get("createOnlyProperties", [])
-    return {"property": pointer, "form": form, **({} if updatable else {"update": False})}
+    return {"property": pointer, "form": form, **({} if updatable else {"update": False}),
+            **({} if tagging.get("cloudFormationSystemTags", True) else {"system": False})}
 
 
 def _resolved(schema: dict, node: dict) -> dict:
@@ -234,9 +236,10 @@ def validate(document: object, provisioned: list[str]) -> list[str]:
 
 
 def _is_tags(given: object) -> bool:
-    return isinstance(given, dict) and {"property", "form"} <= set(given) <= {"property", "form", "update"} \
+    return isinstance(given, dict) and {"property", "form"} <= set(given) <= {"property", "form", "update", "system"} \
         and isinstance(given["property"], str) and given["property"].startswith(PROPERTY_PREFIX) \
-        and given["form"] in {*TAG_FORMS.values(), MAP_FORM, OTHER_FORM} and given.get("update", False) is False
+        and given["form"] in {*TAG_FORMS.values(), MAP_FORM, OTHER_FORM} \
+        and given.get("update", False) is False and given.get("system", False) is False
 
 
 def _is_tagging(tagging: object) -> bool:

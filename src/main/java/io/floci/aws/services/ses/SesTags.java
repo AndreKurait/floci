@@ -103,7 +103,8 @@ final class SesTags {
             return;
         }
         for (Tag tag : tags) {
-            if (tag != null && tag.key() != null && tag.key().regionMatches(true, 0, "aws:", 0, 4)) {
+            if (tag != null && tag.key() != null && tag.key().regionMatches(true, 0, "aws:", 0, 4)
+                    && !SystemTags.given(tag.key())) {
                 throw new AwsException("BadRequestException", message, 400);
             }
         }
