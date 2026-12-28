@@ -219,7 +219,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("previousDefault", previousDefault).put("desiredDefault", desiredDefault);
         ObjectNode attributes = snapshot.putObject("attributes");
         before.forEach((key, value) -> {
-            if (restorable(key) && value != null) {
+            if (ReplacementCleanup.restoredOnRevert(key) && value != null) {
                 attributes.put(key, value);
             }
         });
@@ -231,10 +231,6 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode savedTags = snapshot.putObject("tags");
         managed.stream().filter(currentTags::containsKey).forEach(key -> savedTags.put(key, currentTags.get(key)));
         resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot.toString());
-    }
-
-    private static boolean restorable(String key) {
-        return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX);
     }
 
     @Override
@@ -291,7 +287,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot.path("previousDefault").asBoolean() && !snapshot.path("desiredDefault").asBoolean()) {
             baselines.registerDefault(address(id), region);
         }
-        resource.getAttributes().keySet().removeIf(SsmPatchBaselineCfnProvisioner::restorable);
+        resource.getAttributes().keySet().removeIf(ReplacementCleanup::restoredOnRevert);
         snapshot.path("attributes").properties().forEach(
                 entry -> resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
         resource.getAttributes().remove(UPDATE_SNAPSHOT);

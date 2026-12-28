@@ -250,15 +250,11 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         config.set("Parameters", MAPPER.valueToTree(current.getParameters()));
         ObjectNode prior = snapshot.putObject("attributes");
         attributes.forEach((key, value) -> {
-            if (restorable(key) && value != null) {
+            if (ReplacementCleanup.restoredOnRevert(key) && value != null) {
                 prior.put(key, value);
             }
         });
         resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot.toString());
-    }
-
-    private static boolean restorable(String key) {
-        return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX);
     }
 
     private static AwsException validation(String message) {
@@ -294,7 +290,7 @@ public class SsmAssociationCfnProvisioner implements CfnResourceProvisioner {
         String region = snapshot.path("region").asString();
         stateManager.onAssociationUpdated(
                 write(snapshot.path("id").asString(), snapshot.path("configuration"), null, region), region);
-        resource.getAttributes().keySet().removeIf(SsmAssociationCfnProvisioner::restorable);
+        resource.getAttributes().keySet().removeIf(ReplacementCleanup::restoredOnRevert);
         snapshot.path("attributes").properties().forEach(
                 entry -> resource.getAttributes().put(entry.getKey(), entry.getValue().asString()));
         resource.getAttributes().remove(UPDATE_SNAPSHOT);
