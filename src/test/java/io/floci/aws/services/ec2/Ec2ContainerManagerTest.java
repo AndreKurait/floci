@@ -4414,7 +4414,8 @@ class Ec2ContainerManagerTest {
         AtomicReference<String> execId = new AtomicReference<>();
         ExecCreateCmd create = mock(ExecCreateCmd.class, withSettings().defaultAnswer(RETURNS_SELF));
         when(create.withCmd(any(String[].class))).thenAnswer(invocation -> {
-            String[] command = invocation.getArgument(0);
+            Object[] words = invocation.getArguments();
+            String[] command = Arrays.copyOf(words, words.length, String[].class);
             harness.executedCommands().add(command);
             execId.set(isOwnName(command) ? "own-name-exec" : "helper-exec");
             return create;
