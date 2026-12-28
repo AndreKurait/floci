@@ -1020,7 +1020,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   Its rollback needs `sns:Unsubscribe` for these, and `sns:Subscribe` for each one that the update removed.
   The first webhook of a project needs `codebuild:CreateWebhook` in an update too, as
   [`UpdateWebhook`](https://docs.aws.amazon.com/codebuild/latest/APIReference/API_UpdateWebhook.html) changes one the
-  project has. So does a rollback that makes a removed webhook again.
+  project has. So does a rollback that makes a removed webhook again. A change of the webhook that the project has needs
+  `codebuild:UpdateWebhook`, and so does the rollback that changes it back. To turn it off takes `codebuild:DeleteWebhook`
+  alone.
 - A hosted zone is created with the first of its `VPCs`, and each other one is asked for as the
   [`AssociateVPCWithHostedZone`](https://docs.aws.amazon.com/Route53/latest/APIReference/API_AssociateVPCWithHostedZone.html)
   it takes, so `route53:VPCs` holds for each. So is one that an update adds, and one it takes away as
