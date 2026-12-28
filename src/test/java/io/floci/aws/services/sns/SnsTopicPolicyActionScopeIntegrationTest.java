@@ -56,7 +56,8 @@ class SnsTopicPolicyActionScopeIntegrationTest {
                             .attributes(Map.of("Policy", policy(topicArn, "\"sns:PublishBatch\"")))));
 
             assertEquals(OUT_OF_SCOPE, refused.awsErrorDetails().errorMessage());
-            assertFalse(sns.listTopics().topics().stream().anyMatch(topic -> topic.topicArn().equals(topicArn)));
+            assertFalse(sns.listTopicsPaginator().topics().stream()
+                    .anyMatch(topic -> topic.topicArn().equals(topicArn)));
         }
     }
 

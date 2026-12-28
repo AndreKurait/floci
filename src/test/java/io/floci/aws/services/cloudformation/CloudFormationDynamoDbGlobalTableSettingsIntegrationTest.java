@@ -235,7 +235,8 @@ class CloudFormationDynamoDbGlobalTableSettingsIntegrationTest {
 
     /** The names of the stack's tables. */
     private List<String> tables() {
-        return dynamoDb().listTables().tableNames().stream().filter(name -> name.startsWith(stack.name())).toList();
+        return dynamoDb().listTablesPaginator().tableNames().stream()
+                .filter(name -> name.startsWith(stack.name())).toList();
     }
 
     private List<String> scaling() {

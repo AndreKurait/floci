@@ -121,7 +121,7 @@ class ApiGatewayDomainNameIntegrationTest {
     private static void assertAbsentEverywhere(String domain, ValidatableResponse created, String... keys) {
         ValidatableResponse fetched = given().when().get("/domainnames/" + domain).then().statusCode(200);
         String listedItem = "item.find { it.domainName == '" + domain + "' }";
-        ValidatableResponse listed = given().when().get("/domainnames").then().statusCode(200)
+        ValidatableResponse listed = given().when().get("/domainnames?limit=500").then().statusCode(200)
             .body(listedItem, notNullValue());
         for (String key : keys) {
             created.body("$", not(hasKey(key)));

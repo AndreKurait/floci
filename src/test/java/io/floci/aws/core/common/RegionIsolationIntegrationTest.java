@@ -19,6 +19,8 @@ class RegionIsolationIntegrationTest {
 
     private static final String SSM_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String DYNAMODB_CONTENT_TYPE = "application/x-amz-json-1.0";
+    /** ListTables gives 100 names, in their order, after this one: other tests leave more tables than that. */
+    private static final String FROM_THE_TABLE = "{\"ExclusiveStartTableName\":\"RegionTestTabl\"}";
 
     private static final String AUTH_US_EAST_1 =
             "AWS4-HMAC-SHA256 Credential=AKID/20260215/us-east-1/ssm/aws4_request, SignedHeaders=host, Signature=abc";
@@ -128,7 +130,7 @@ class RegionIsolationIntegrationTest {
             .header("X-Amz-Target", "DynamoDB_20120810.ListTables")
             .header("Authorization", AUTH_US_EAST_1)
             .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("{}")
+            .body(FROM_THE_TABLE)
         .when().post("/")
         .then()
             .statusCode(200)
@@ -139,7 +141,7 @@ class RegionIsolationIntegrationTest {
             .header("X-Amz-Target", "DynamoDB_20120810.ListTables")
             .header("Authorization", AUTH_US_WEST_2)
             .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("{}")
+            .body(FROM_THE_TABLE)
         .when().post("/")
         .then()
             .statusCode(200)

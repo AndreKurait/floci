@@ -1032,6 +1032,7 @@ class IamIntegrationTest {
     void listRoles() {
         given()
             .formParam("Action", "ListRoles")
+            .formParam("MaxItems", "1000")
             .header("Authorization",
                     "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
         .when()
@@ -1499,6 +1500,7 @@ class IamIntegrationTest {
         // with a future policy name/path containing that substring.
         given()
             .formParam("Action", "ListPolicies")
+            .formParam("MaxItems", "1000")
             .formParam("Scope", "Local")
             .header("Authorization",
                     "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
@@ -1760,6 +1762,7 @@ class IamIntegrationTest {
 
             given()
                 .formParam("Action", "ListRoles")
+                .formParam("MaxItems", "1000")
                 .header("Authorization", IAM_AUTH)
             .when().post("/").then()
                 .statusCode(200)

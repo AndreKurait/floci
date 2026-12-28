@@ -915,7 +915,8 @@ class DynamoDbIntegrationTest {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.ListTables")
             .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("{}")
+            // From this name on: other tests may leave more tables than the 100 of a page.
+            .body("{\"ExclusiveStartTableName\":\"TestTabl\"}")
         .when()
             .post("/")
         .then()

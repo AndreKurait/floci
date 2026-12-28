@@ -22,7 +22,6 @@ import java.util.stream.Collectors;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.assertDenied;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -44,7 +43,7 @@ class DynamoDbCreateTableResourcePolicyEnforcementIntegrationTest {
              DynamoDbClient admin = admin(baseUri)) {
             assertDenied(user, "dynamodb:PutResourcePolicy", tableArn(table),
                     () -> create(creating, table, policyFor(table)));
-            assertFalse(admin.listTables().tableNames().contains(table));
+            assertTrue(admin.listTablesPaginator().tableNames().stream().noneMatch(table::equals));
             create(creating, other, null);
             deleteLater(other);
         }

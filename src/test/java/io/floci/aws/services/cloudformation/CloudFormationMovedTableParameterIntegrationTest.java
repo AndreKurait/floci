@@ -141,7 +141,8 @@ class CloudFormationMovedTableParameterIntegrationTest extends CloudFormationMov
     }
 
     private List<String> tables() {
-        return dynamoDb().listTables().tableNames().stream().filter(table -> table.startsWith(stack.name())).toList();
+        return dynamoDb().listTablesPaginator().tableNames().stream()
+                .filter(table -> table.startsWith(stack.name())).toList();
     }
 
     private String table(String more) {

@@ -21,6 +21,7 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A table's class, on-demand maximums and Contributor Insights come from the template, on its indexes too. */
 @QuarkusTest
@@ -154,7 +155,7 @@ class CloudFormationDynamoDbTableSettingsIntegrationTest {
             CfnStackWaits.createStack(stack.client(CloudFormationClient.builder()), refused,
                     template("'TableName':'" + refused + "','TableClass':'COLD',", "", ""), "ROLLBACK_COMPLETE");
 
-            assertFalse(dynamoDb().listTables().tableNames().contains(refused));
+            assertTrue(dynamoDb().listTablesPaginator().tableNames().stream().noneMatch(refused::equals));
         } finally {
             CfnStackWaits.deleteStack(refused);
         }

@@ -104,7 +104,8 @@ class CloudFormationDynamoDbTableShapeIntegrationTest {
 
         assertNotEquals(name, id("Table"));
         assertEquals("key", table().keySchema().getFirst().attributeName());
-        assertTrue(!stack.client(DynamoDbClient.builder()).listTables().tableNames().contains(name), name);
+        assertTrue(stack.client(DynamoDbClient.builder()).listTablesPaginator().tableNames().stream()
+                .noneMatch(name::equals), name);
     }
 
     /** A deployment that must keep its data reads the change set first, and what else reads the table is in it too. */

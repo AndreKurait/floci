@@ -162,7 +162,8 @@ class CloudFormationNestedStackWithoutRollbackIntegrationTest {
     }
 
     private List<String> tables() {
-        return dynamoDb.listTables().tableNames().stream().filter(name -> name.startsWith(stack.name())).toList();
+        return dynamoDb.listTablesPaginator().tableNames().stream()
+                .filter(name -> name.startsWith(stack.name())).toList();
     }
 
     private Map<String, AttributeValue> item(String table) {

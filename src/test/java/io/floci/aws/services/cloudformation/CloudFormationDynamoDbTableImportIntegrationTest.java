@@ -15,7 +15,6 @@ import software.amazon.awssdk.services.s3.S3Client;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A table with an ImportSourceSpecification is created with the items of the S3 objects it names. */
@@ -60,7 +59,7 @@ class CloudFormationDynamoDbTableImportIntegrationTest {
         assertTrue(cloudFormation.describeStackEvents(request -> request.stackName(stack.name())).stackEvents().stream()
                 .anyMatch(event -> event.resourceStatusReason() != null
                         && event.resourceStatusReason().contains("S3NoSuchKey")));
-        assertFalse(dynamoDb().listTables().tableNames().contains(stack.name()));
+        assertTrue(dynamoDb().listTablesPaginator().tableNames().stream().noneMatch(stack.name()::equals));
         CfnStackWaits.deleteStack(cloudFormation, stack.name());
     }
 
