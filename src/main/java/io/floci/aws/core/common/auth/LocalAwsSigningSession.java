@@ -57,26 +57,26 @@ public final class LocalAwsSigningSession implements AutoCloseable {
         LocalAwsSigningSession session = assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
                 assumedRoleId(iam, roleArn, sessionName));
         iam.registerServiceRequestSession(session.accessKey);
-        return post(http, session, uri, payload, region, service, headers);
+        return send(http, session, "POST", uri, payload, region, service, headers);
     }
 
     /**
-     * As {@link #postAsRole}, for a call a service makes itself to the API of another, which AWS sends over TLS: it is
+     * As {@link #postAsRole}, with any method, for a call a service makes itself to the API of another, which AWS sends over TLS: it is
      * checked as sent so, and runs in {@code sourceAccount}, the account of the resource it is made for
      * ({@link IamService#registerServiceCallSession}). Only for a request Floci answers itself:
      * whatever is passed its headers, as an API's integration is, holds the token that tells the call.
      */
-    public static HttpResponse<byte[]> postServiceCallAsRole(HttpClient http, IamService iam, String roleArn,
-                                                             String sessionName, String sourceAccount, URI uri,
-                                                             byte[] payload, String region, String service,
+    public static HttpResponse<byte[]> sendServiceCallAsRole(HttpClient http, IamService iam, String roleArn,
+                                                             String sessionName, String sourceAccount, String method,
+                                                             URI uri, byte[] payload, String region, String service,
                                                              Map<String, List<String>> headers) throws Exception {
-        return post(http, assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
+        return send(http, assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
                 assumedRoleId(iam, roleArn, sessionName)).forServiceCall(sourceAccount),
-                uri, payload, region, service, headers);
+                method, uri, payload, region, service, headers);
     }
 
     /**
-     * This session, to sign a call with that a service makes itself, as {@link #postServiceCallAsRole} does: with the
+     * This session, to sign a call with that a service makes itself, as {@link #sendServiceCallAsRole} does: with the
      * same limit to a request Floci answers itself.
      */
     public LocalAwsSigningSession forServiceCall(String sourceAccount) {
@@ -90,14 +90,15 @@ public final class LocalAwsSigningSession implements AutoCloseable {
         return iam.findRole(role.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName) + ":" + sessionName;
     }
 
-    /** Posts signed by {@code opened}, which ends with the call. */
-    private static HttpResponse<byte[]> post(HttpClient http, LocalAwsSigningSession opened, URI uri, byte[] payload,
-                                             String region, String service, Map<String, List<String>> headers)
-            throws Exception {
+    /** Sends a request signed by {@code opened}, which ends with the call. */
+    private static HttpResponse<byte[]> send(HttpClient http, LocalAwsSigningSession opened, String method, URI uri,
+                                             byte[] payload, String region, String service,
+                                             Map<String, List<String>> headers) throws Exception {
         try (LocalAwsSigningSession session = opened) {
             HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
-            session.sign("POST", uri, payload, region, service, headers).forEach((name, values) -> {
+                    .method(method, payload.length == 0 ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofByteArray(payload));
+            session.sign(method, uri, payload, region, service, headers).forEach((name, values) -> {
                 if (!"host".equals(name)) {
                     values.forEach(value -> request.header(name, value));
                 }
