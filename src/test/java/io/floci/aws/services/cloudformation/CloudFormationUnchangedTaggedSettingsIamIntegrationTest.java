@@ -62,13 +62,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     @ParameterizedTest
     @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "gateways", "others"})
     void aSettingStaysAsTheUpdateFindsIt(Kept kept) {
-        String role = EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
-                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
-                  "bedrock-agentcore.amazonaws.com","codedeploy.amazonaws.com","firehose.amazonaws.com",
-                  "lambda.amazonaws.com","logs.amazonaws.com","malware-protection-plan.guardduty.amazonaws.com",
-                  "pipes.amazonaws.com",
-                  "states.amazonaws.com","streams.metrics.cloudwatch.amazonaws.com","transfer.amazonaws.com"]},
-                  "Action":"sts:AssumeRole"}]}""", EnforcementFixtures.policyOf(allow("*")));
+        String role = role();
         Names names = new Names("kept-" + suffix.toLowerCase(), account, role, "");
         kept.before.forEach(call -> send(call, names));
         String template = names.template(kept);
@@ -120,12 +114,13 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     @ParameterizedTest
     @MethodSource("madeAgain")
     void aResourceThatIsMadeAgainIsRolledBackOnlyByWhoMayDeleteIt(Kept gone) {
-        Names names = new Names("again-" + suffix.toLowerCase(), account, "", "");
+        String role = role();
+        Names names = new Names("again-" + suffix.toLowerCase(), account, role, "");
         String template = names.template(gone);
         String changed = template.replace(names.in(gone.given), names.in(gone.changed));
         assertTrue(!changed.equals(template));
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
-        Names made = new Names(names.name, account, "", physicalId());
+        Names made = new Names(names.name, account, role, physicalId());
         send(gone.change, made);
         String there = made.fill(gone.outside);
         assertThat(send(gone.read, made), not(containsString(there)));
@@ -308,7 +303,45 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .read(query("autoscaling", "DescribeLifecycleHooks", "Version", "2011-01-01",
                                 "AutoScalingGroupName", "{ref}"), "{name}")
                         .then("'HeartbeatTimeout':60", "'HeartbeatTimeout':90", "autoscaling:PutLifecycleHook")
-                        .takes("autoscaling:DeleteLifecycleHook")));
+                        .takes("autoscaling:DeleteLifecycleHook"),
+                kept("AWS::Logs::MetricFilter", """
+                        'LogGroupName':{'Ref':'Group'},'FilterName':'{name}','FilterPattern':'first',
+                        'MetricTransformations':[{'MetricName':'lines','MetricNamespace':'app','MetricValue':'1'}]""")
+                        .with("'Group':{'Type':'AWS::Logs::LogGroup'}", "${Group}")
+                        .change(json("logs", "Logs_20140328.DeleteMetricFilter",
+                                "{'logGroupName':'{ref}','filterName':'{name}'}"))
+                        .read(json("logs", "Logs_20140328.DescribeMetricFilters", "{'logGroupName':'{ref}'}"),
+                                "{name}")
+                        .then("'first'", "'second'", "logs:PutMetricFilter")
+                        .takes("logs:DeleteMetricFilter"),
+                kept("AWS::Logs::SubscriptionFilter", """
+                        'LogGroupName':{'Ref':'Group'},'FilterName':'{name}','FilterPattern':'first',
+                        'DestinationArn':{'Fn::GetAtt':['Reader','Arn']}""")
+                        .with("""
+                                'Group':{'Type':'AWS::Logs::LogGroup','DependsOn':'Invoke'},
+                                'Reader':{'Type':'AWS::Lambda::Function','Properties':{'Role':'{role}',
+                                'Runtime':'python3.13','Handler':'index.handler',
+                                'Code':{'ZipFile':'def handler(event, context): pass'}}},
+                                'Invoke':{'Type':'AWS::Lambda::Permission','Properties':{
+                                'Action':'lambda:InvokeFunction','FunctionName':{'Ref':'Reader'},
+                                'Principal':'logs.amazonaws.com'}}""", "${Group}")
+                        .change(json("logs", "Logs_20140328.DeleteSubscriptionFilter",
+                                "{'logGroupName':'{ref}','filterName':'{name}'}"))
+                        .read(json("logs", "Logs_20140328.DescribeSubscriptionFilters", "{'logGroupName':'{ref}'}"),
+                                "{name}")
+                        .then("'first'", "'second'", "logs:PutSubscriptionFilter")
+                        .takes("logs:DeleteSubscriptionFilter")));
+    }
+
+    /** A role that the services of the cases may assume. */
+    private String role() {
+        return EnforcementFixtures.createRole(cleanup, port(), account, "/", "given-" + suffix, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*","Service":[
+                  "bedrock-agentcore.amazonaws.com","codedeploy.amazonaws.com","firehose.amazonaws.com",
+                  "lambda.amazonaws.com","logs.amazonaws.com","malware-protection-plan.guardduty.amazonaws.com",
+                  "pipes.amazonaws.com",
+                  "states.amazonaws.com","streams.metrics.cloudwatch.amazonaws.com","transfer.amazonaws.com"]},
+                  "Action":"sts:AssumeRole"}]}""", EnforcementFixtures.policyOf(allow("*")));
     }
 
     private String physicalId() {
