@@ -76,8 +76,13 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         boolean inPlace = ctx.isUpdate() && !change.replaces();
         CompositeAlarm held = !inPlace ? null : service.describeCompositeAlarms(List.of(name), null, ctx.region())
                 .stream().findFirst().orElse(null);
+        boolean tagsAlone = held != null && ctx.changesTagsAlone(resource);
         if (held == null) {
             ctx.requireCreate(resource, props);
+        }
+        if (!tagsAlone) {
+            new CloudWatchAlarmPut(CloudWatchAlarmPut.COMPOSITE, name, alarm.getAlarmActions(),
+                    alarm.getActionConfiguration(), held == null ? desiredTags : Map.of()).require(resource, ctx);
         }
         if (inPlace) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("name", name);
@@ -90,7 +95,7 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
             snapshot.set("changedTagKeys", MAPPER.valueToTree(changedKeys));
             resource.getAttributes().put(SNAPSHOT, snapshot.toString());
         }
-        if (held != null && ctx.changesTagsAlone(resource)) {
+        if (tagsAlone) {
             alarm = held;
         } else {
             try {
@@ -99,6 +104,10 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
                 // An alarm is refused before it is written, so there is nothing of this update to undo.
                 resource.getAttributes().computeIfPresent(SNAPSHOT, (key, own) -> earlier);
                 throw refused;
+            }
+            if (held != null) {
+                new CloudWatchAlarmPut(CloudWatchAlarmPut.COMPOSITE, name, held.getAlarmActions(),
+                        held.getActionConfiguration(), Map.of()).undoes(resource, ctx);
             }
         }
         if (inPlace) {

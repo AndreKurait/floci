@@ -3658,7 +3658,8 @@ member says that its caller needs a permission, the request that gives the membe
 sentence names, needs it: CodeDeploy's `CreateDeployment` needs `codedeploy:UpdateDeploymentGroup`
 on its deployment group for an `overrideAlarmConfiguration` and `codedeploy:StopDeployment` for a `priority` of
 `EXPEDITED`, CloudWatch's `PutMetricAlarm` and `PutCompositeAlarm` need `cloudwatch:ListTagsForResource` on the alarm
-where `ActionConfiguration.AlarmTagsPropagation.Enabled` is true, AWS Private CA's `IssueCertificate` needs
+where `ActionConfiguration.AlarmTagsPropagation.Enabled` is true, and so does a stack that puts such an
+`AWS::CloudWatch::Alarm` or `AWS::CloudWatch::CompositeAlarm`, AWS Private CA's `IssueCertificate` needs
 `acm-pca:GetCertificate` for `ReturnValues` of `CERTIFICATE`, and STS's `GetWebIdentityToken` needs
 `sts:SetWebIdentityTokenScope` for a `Scope`. A sentence saying the operation requires
 a list of actions gives each on every request, where the operation is, or on `*` where the Service Reference gives the
