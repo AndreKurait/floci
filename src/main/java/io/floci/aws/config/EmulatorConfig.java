@@ -4244,6 +4244,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
         }
 
         /**
+         * Ids for the hosts of single domains, as {@code ACCOUNT/REGION/DOMAIN_NAME=ID} entries, for clients whose
+         * configuration names the addresses AWS gave two accounts' domains of one name. A domain gets its id when it is
+         * created.
+         *
+         * Env var: FLOCI_SERVICES_OPENSEARCH_DOMAIN_IDS
+         */
+        Optional<List<String>> domainIds();
+
+        /**
          * Optional fixed image used for every domain regardless of the
          * requested {@code EngineVersion}. Useful for operators running a
          * private registry mirror or pinning a specific patch tag. When unset
