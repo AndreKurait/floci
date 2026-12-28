@@ -97,7 +97,7 @@ class LambdaExecutionRoleCredentialsTest {
                 .orElseThrow();
         SessionCreds plain = credentials.forRole(ROLE_ARN, ACCOUNT_ID, "job-2").orElseThrow();
 
-        assertEquals(List.of(POLICY, "{\"Statement\":[]}"),
+        assertEquals(List.of(POLICY, "{\"Version\":\"2012-10-17\",\"Statement\":[]}"),
                 iamService.resolveCallerContext(job.accessKeyId()).managedSessionPolicyDocuments());
         assertTrue(iamService.issuedSessionCandidates(job.accessKeyId()).getFirst().isManagedSessionPolicyPresent());
         assertEquals(List.of(), iamService.resolveCallerContext(plain.accessKeyId()).managedSessionPolicyDocuments());
