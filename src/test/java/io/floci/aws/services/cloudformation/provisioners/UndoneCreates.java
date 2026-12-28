@@ -15,7 +15,7 @@ final class UndoneCreates {
      * deletes the resource unless that settled it. {@code peers} are the other resources of the stack.
      */
     static void undo(CfnResourceProvisioner provisioner, StackResource created, StackResource... peers) {
-        if (!provisioner.undoTakeover(created, "us-east-1")) {
+        if (!provisioner.undoTakeover(created, "us-east-1", List.of(peers))) {
             provisioner.delete(created, "us-east-1", List.of(peers));
         }
     }

@@ -33,11 +33,8 @@ import software.amazon.awssdk.services.sts.model.StsException;
 import software.amazon.awssdk.services.sts.model.Tag;
 import tools.jackson.databind.ObjectMapper;
 
-import javax.xml.crypto.dsig.Transform;
-import javax.xml.crypto.dsig.spec.TransformParameterSpec;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
-import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PrivateKey;
@@ -420,13 +417,8 @@ class TrustPolicyRequestKeysIntegrationTest {
                                                                     Consumer<Document> customize) {
         return role -> {
             String assertion = AssumeRoleWithSamlValidationIntegrationTest.assertion(role, provider,
-                    Instant.now().plusSeconds(1800), "urn:amazon:webservices", ISSUER, true, false, factory -> {
-                        try {
-                            return List.of(factory.newTransform(Transform.ENVELOPED, (TransformParameterSpec) null));
-                        } catch (GeneralSecurityException e) {
-                            throw new IllegalStateException(e);
-                        }
-                    }, customize);
+                    Instant.now().plusSeconds(1800), "urn:amazon:webservices", ISSUER, true, false,
+                    factory -> List.of(AssumeRoleWithSamlValidationIntegrationTest.enveloped(factory)), customize);
             return sts.assumeRoleWithSAML(r -> r.roleArn(role).principalArn(provider).samlAssertion(assertion)
                     .overrideConfiguration(TrustPolicyRequestKeysIntegrationTest::fromPage)).credentials();
         };

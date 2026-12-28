@@ -696,10 +696,37 @@ class IamAuthorizedActionsTest {
         assertFalse(flag.readsPath());
         assertTrue(flag.setTo(List.of("true")));
         assertTrue(flag.setTo(List.of("TRUE")));
-        // A handler parsing the flag with Boolean.parseBoolean reads one padded with blanks as false.
-        assertFalse(flag.setTo(List.of(" true ")));
+        assertTrue(flag.setTo(List.of("1")));
+        // A handler parsing the flag with Boolean.parseBoolean reads one padded with blanks as false, one having
+        // Jackson convert it as true: the permission is needed for it.
+        assertTrue(flag.setTo(List.of(" true ")));
         assertFalse(flag.setTo(List.of("false")));
+        assertFalse(flag.setTo(List.of("FALSE", "0")));
         assertFalse(flag.setTo(List.of()));
+    }
+
+    @Test
+    void aFlagAtAPathIsReadAsOneNamedOnItsOwnIs() {
+        IamAuthorizedActions.Companion tags = IamAuthorizedActions.companions("cloudwatch:PutMetricAlarm").stream()
+                .filter(companion -> "ActionConfiguration.AlarmTagsPropagation.Enabled".equals(companion.member()))
+                .findFirst().orElseThrow();
+        assertTrue(tags.readsPath());
+        for (String set : List.of("true", "TRUE", "True", "1", " true ")) {
+            assertTrue(tags.givenIn(List.of(set)), set);
+        }
+        for (String unset : List.of("false", "FALSE", "0")) {
+            assertFalse(tags.givenIn(List.of(unset)), unset);
+        }
+        assertFalse(tags.givenIn(List.of()));
+    }
+
+    @Test
+    void aValueThatIsNoFlagIsReadAsItStands() {
+        IamAuthorizedActions.Companion expedited = IamAuthorizedActions.companions("codedeploy:CreateDeployment")
+                .stream().filter(companion -> "priority".equals(companion.member())).findFirst().orElseThrow();
+        assertTrue(expedited.setTo(List.of("EXPEDITED")));
+        assertFalse(expedited.setTo(List.of("NORMAL")));
+        assertFalse(expedited.setTo(List.of("true")));
     }
 
     @Test

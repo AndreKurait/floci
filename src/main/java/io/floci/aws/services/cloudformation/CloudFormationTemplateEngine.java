@@ -1356,6 +1356,15 @@ public class CloudFormationTemplateEngine {
                 .toList();
     }
 
+    /**
+     * As {@link #attributesOfOtherResources}, of those of {@code type} that the template declares: without the ones
+     * that the operation deletes at its end.
+     */
+    public List<Map<String, String>> attributesOfOthersDeclared(String type, String logicalId) {
+        return declared(type).keySet().stream().filter(id -> !id.equals(logicalId))
+                .map(resourceAttributes::get).filter(Objects::nonNull).toList();
+    }
+
     private Map<String, String> findAttributeSource(String logicalId, String attrName) {
         Map<String, String> attributes = resourceAttributes.get(logicalId);
         // Provisioners keep private state under __Floci keys; AWS resolves no such attribute.

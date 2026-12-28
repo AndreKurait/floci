@@ -399,6 +399,16 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         undoneBy(resource, undo, body);
     }
 
+    /**
+     * As {@link #requireMove}, for actions that the service asks its caller for beside its own and that are no requests
+     * ({@link CfnHandlerWork#requireAllowedMove}).
+     */
+    void requireAllowedMove(StackResource resource, String action, String undo) {
+        if (handlerWork != null) {
+            handlerWork.requireAllowedMove(resource, action, undo, this);
+        }
+    }
+
     /** Requires what bringing the entries of a list from {@code held} to {@code wanted} takes, each way as above. */
     void requireMoves(StackResource resource, Collection<?> held, Collection<?> wanted, String gives, String takes,
                       JsonNode body) {

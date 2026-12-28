@@ -130,12 +130,16 @@ final class BatchJobDefinitionSettings {
 
     /** The {@code schedulingPriority} of a request, or null when it has none. */
     static Integer schedulingPriority(JsonNode node) {
+        return schedulingPriority(node, "schedulingPriority");
+    }
+
+    static Integer schedulingPriority(JsonNode node, String member) {
         if (absent(node)) {
             return null;
         }
         int priority = node.isNumber() || node.isString() ? JsonNodes.asInt(node, -1) : -1;
         if (priority < 0 || priority > MAX_SCHEDULING_PRIORITY) {
-            throw client("schedulingPriority must be an integer between 0 and " + MAX_SCHEDULING_PRIORITY + ".");
+            throw client(member + " must be an integer between 0 and " + MAX_SCHEDULING_PRIORITY + ".");
         }
         return priority;
     }

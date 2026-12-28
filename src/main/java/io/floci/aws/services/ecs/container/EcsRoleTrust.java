@@ -34,7 +34,7 @@ public class EcsRoleTrust {
      * Whether {@code roleArn} can be assumed for the task, asked when the task is requested and before a renewal of its
      * credentials mints a session: true when the role's trust still allows it, and always with IAM enforcement off.
      */
-    boolean stillAssumable(String taskArn, String roleArn, String accountId) {
+    public boolean stillAssumable(String taskArn, String roleArn, String accountId) {
         return roles.refusal(roleArn, accountId, ECS_TASKS, taskArn, List.of()).isEmpty();
     }
 
@@ -45,10 +45,19 @@ public class EcsRoleTrust {
      * @throws AwsException {@code ClientException} with the text of Amazon ECS when the role cannot be assumed
      */
     void requireAssumable(EcsTask task, String roleArn) {
-        if (stillAssumable(task.getTaskArn(), roleArn, AwsArnUtils.parse(task.getTaskArn()).accountId())) {
-            return;
+        requireAssumable(task.getTaskArn(), roleArn, AwsArnUtils.parse(task.getTaskArn()).accountId());
+    }
+
+    /** The same for the task {@code taskArn} that another service of {@code accountId} runs, as AWS Batch a job. */
+    public void requireAssumable(String taskArn, String roleArn, String accountId) {
+        if (!stillAssumable(taskArn, roleArn, accountId)) {
+            throw notAssumable(roleArn);
         }
-        throw new AwsException("ClientException", "ECS was unable to assume the role '" + roleArn
+    }
+
+    /** What Amazon ECS answers when it cannot assume the role a task names. */
+    public static AwsException notAssumable(String roleArn) {
+        return new AwsException("ClientException", "ECS was unable to assume the role '" + roleArn
                 + "' that was provided for this task. Please verify that the role being passed has the proper trust"
                 + " relationship and permissions and that your IAM user has permissions to pass this role.", 400);
     }

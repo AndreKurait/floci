@@ -110,6 +110,8 @@ class SqsDlqInsertFailureTest {
             assertEquals(fixture.first.getMessageId(), moved.getFirst().getMessageId());
             assertEquals(ARN_PREFIX + fixture.source.getQueueName(), moved.getFirst().getDeadLetterQueueSourceArn());
             assertEquals(3, moved.getFirst().getReceiveCountOnArrival());
+            assertEquals(fifo ? fixture.first.getMessageId() : fixture.deduplicationId,
+                    moved.getFirst().getMessageDeduplicationId());
             assertNull(moved.getFirst().getReceiptHandle());
             assertNull(moved.getFirst().getVisibleAt());
             if (fifo) {
@@ -177,6 +179,7 @@ class SqsDlqInsertFailureTest {
         private final Message first;
         private final String receipt;
         private final Instant visible;
+        private final String deduplicationId;
         private final Instant retention = Instant.now().minusSeconds(100);
 
         Fixture(boolean fifo) {
@@ -199,6 +202,7 @@ class SqsDlqInsertFailureTest {
             assertEquals(2, received.size());
             receipt = first.getReceiptHandle();
             visible = first.getVisibleAt();
+            deduplicationId = first.getMessageDeduplicationId();
         }
 
         void redrive() {
@@ -221,6 +225,7 @@ class SqsDlqInsertFailureTest {
             assertEquals(retention, disk.getFirst().getRetentionStartTimestamp());
             assertEquals(ARN_PREFIX + "previous-source", disk.getFirst().getDeadLetterQueueSourceArn());
             assertEquals(2, disk.getFirst().getReceiveCountOnArrival());
+            assertEquals(deduplicationId, disk.getFirst().getMessageDeduplicationId());
             assertEquals(expectedBodies, service.peekMessages(source.getQueueUrl(), REGION)
                     .stream().map(Message::getBody).toList());
         }

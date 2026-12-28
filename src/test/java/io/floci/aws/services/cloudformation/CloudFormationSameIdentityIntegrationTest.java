@@ -37,9 +37,6 @@ class CloudFormationSameIdentityIntegrationTest {
             AWS::DynamoDB::Table | "TableName":{"Ref":"AWS::StackName"},"BillingMode":"PAY_PER_REQUEST",\
             "AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],\
             "KeySchema":[{"AttributeName":"id","KeyType":"HASH"}] | NONE | NONE
-            AWS::S3::BucketPolicy | "Bucket":{"Ref":"Backing"},"PolicyDocument":{"Version":"2012-10-17",\
-            "Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:GetObject",\
-            "Resource":{"Fn::Sub":"${Backing.Arn}/*"}}]} | AWS::S3::Bucket | BucketName
             AWS::Events::EventBusPolicy | "EventBusName":{"Ref":"Backing"},"StatementId":"AllowAccount",\
             "Statement":{"Effect":"Allow","Principal":{"AWS":"111122223333"},"Action":"events:PutEvents",\
             "Resource":"*"} | AWS::Events::EventBus | Name
@@ -74,8 +71,6 @@ class CloudFormationSameIdentityIntegrationTest {
                 dynamo.putItem(r -> r.tableName(name).item(Map.of("id", key.get("id"), "data", AttributeValue.fromS("original"))));
                 yield () -> dynamo.getItem(r -> r.tableName(name).key(key).consistentRead(true)).item().get("data");
             }
-            case "AWS::S3::BucketPolicy" -> () -> stack.client(S3Client.builder().forcePathStyle(true))
-                    .getBucketPolicy(r -> r.bucket(name)).policy();
             case "AWS::Events::EventBusPolicy" -> () -> {
                 String policy = stack.client(EventBridgeClient.builder())
                         .describeEventBus(r -> r.name(usesDefaultBus ? "default" : name)).policy();

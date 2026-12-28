@@ -616,6 +616,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             AWS::ElastiCache::User | "UserId": "NAME", "UserName": "NAME", "Engine": "redis", "NoPasswordRequired": true | "Tags": [{"Key": "team", "Value": "red"}] | elasticache:RemoveTagsFromResource | "AuthenticationMode": {"Type": "x"} | sns:Publish | elasticache Action=ListTagsForResource&ResourceName=arn:aws:elasticache:us-east-1:ACCOUNT:user:NAME&Version=2015-02-02
             AWS::StepFunctions::StateMachine | "StateMachineName": "NAME", "RoleArn": "arn:aws:iam::ACCOUNT:role/none", "DefinitionString": "{\\"StartAt\\":\\"A\\",\\"States\\":{\\"A\\":{\\"Type\\":\\"Succeed\\"}}}" | "Tags": [{"Key": "team", "Value": "red"}] | states:UntagResource | "StateMachineType": "EXPRESS" | sns:Publish | states AWSStepFunctions.ListTagsForResource {"resourceArn": "PHYSICAL"}
             AWS::ApiGatewayV2::DomainName | "DomainName": "NAME.example.com", "DomainNameConfigurations": [{"EndpointType": "REGIONAL"}] | "Tags": {"team": "red"} | apigateway:DELETE | "RoutingMode": "x" | sns:Publish | apigateway /v2/domainnames/NAME.example.com
+            AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" | sns:Publish | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
             """)
     void theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(
             String type, String properties, String left, String undo, String more, String refused, String read) {
@@ -1134,6 +1135,47 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         assertThat(read(request), containsString(kept));
         deleteStack(root);
+    }
+
+    /**
+     * An update that is done, and one that is refused the queue and kept: the first one stays. One that changes the
+     * queue is kept, too, and its rollback is skipped. It stays, too, until an update changes the same setting.
+     */
+    @Test
+    void aQueueKeepsTheUpdateThatIsDoneAndTheOneWhoseRollbackIsSkipped() {
+        String type = "AWS::SQS::Queue";
+        String name = "\"QueueName\": \"" + stack + "\", \"VisibilityTimeout\": ";
+        String read = "sqs AmazonSQS.GetQueueAttributes {\"QueueUrl\": \"PHYSICAL\", \"AttributeNames\": [\"All\"]}";
+        Map<String, String> mayNotWrite = caller(ALL, statement("Deny", "sqs:SetQueueAttributes", "*"));
+        deploy("CreateStack", root, resource(type, name + 30), "CREATE_COMPLETE");
+        String request = read.replace("PHYSICAL", CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+        deploy("UpdateStack", root, resource(type, name + 47), "UPDATE_COMPLETE");
+        updateWithoutRollback(mayNotWrite, resource(type, name + 60), "UPDATE_FAILED");
+        rollbackStack(mayNotWrite, "UPDATE_ROLLBACK_COMPLETE");
+        deploy("UpdateStack", mayNotWrite, resource(type, name + 60), "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(read(request), containsString("\"VisibilityTimeout\":\"47\""));
+
+        updateWithoutRollback(caller(ALL, NO_TOPIC), failingAfter("Resource", resource(type, name + 60)),
+                "UPDATE_FAILED");
+        rollbackStack(mayNotWrite, "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        deploy("UpdateStack", mayNotWrite, resource(type, name + 70), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(request), containsString("\"VisibilityTimeout\":\"60\""));
+        assertEquals("The following resource(s) are still as an earlier update left them: [Resource]. "
+                + "Only an update of Resource can undo it.",
+                CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
+
+        deploy("UpdateStack", root, resource(type, name + 48), "UPDATE_COMPLETE");
+
+        assertThat(read(request), containsString("\"VisibilityTimeout\":\"48\""));
+        deleteStack(root);
+    }
+
+    private void rollbackStack(Map<String, String> caller, String expectedStatus) {
+        cfn("RollbackStack", caller).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
     }
 
     /** AWS's handler takes every tag of a log group that the template does not have, once an update changes them. */

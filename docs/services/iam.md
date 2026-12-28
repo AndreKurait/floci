@@ -3653,10 +3653,23 @@ for its `witnessRegion` ("Permission to set a witness Region"). An `UpdateCluste
 ("you need this permission for each current peer cluster that your list omits"). A sentence saying
 what the action is required to do names the member by its words: ElastiCache's `DeleteReplicationGroup` and
 `DeleteServerlessCache` and MemoryDB's `DeleteCluster` need their snapshot action where the request names a final
-snapshot ("CreateSnapshot permission is required to create a final snapshot"). A sentence saying the operation requires
+snapshot ("CreateSnapshot permission is required to create a final snapshot"). Where the documentation of a request
+member says that its caller needs a permission, the request that gives the member, or sets it to the value the
+sentence names, needs it: CodeDeploy's `CreateDeployment` needs `codedeploy:UpdateDeploymentGroup`
+on its deployment group for an `overrideAlarmConfiguration` and `codedeploy:StopDeployment` for a `priority` of
+`EXPEDITED`, CloudWatch's `PutMetricAlarm` and `PutCompositeAlarm` need `cloudwatch:ListTagsForResource` on the alarm
+where `ActionConfiguration.AlarmTagsPropagation.Enabled` is true, and so does a stack that puts such an
+`AWS::CloudWatch::Alarm` or `AWS::CloudWatch::CompositeAlarm`, AWS Private CA's `IssueCertificate` needs
+`acm-pca:GetCertificate` for `ReturnValues` of `CERTIFICATE`, and STS's `GetWebIdentityToken` needs
+`sts:SetWebIdentityTokenScope` for a `Scope`. A sentence saying the operation requires
 a list of actions gives each on every request, where the operation is, or on `*` where the Service Reference gives the
 action no resource type: CloudFront's `CopyDistribution` needs `cloudfront:GetDistribution` on the distribution it
-copies and `cloudfront:CreateDistribution` on `*` ("This API operation requires the following IAM permissions"). An
+copies and `cloudfront:CreateDistribution` on `*` ("This API operation requires the following IAM permissions"). So
+does one naming a single action of another name: Glue's `GetColumnStatisticsForTable`,
+`UpdateColumnStatisticsForTable`, `GetColumnStatisticsForPartition` and `UpdateColumnStatisticsForPartition` need
+`glue:GetTable`, `glue:UpdateTable`, `glue:GetPartition` and `glue:UpdatePartition` ("The Identity and Access Management
+(IAM) permission required for this operation is GetTable"), and SageMaker's `InvokeEndpointWithResponseStream` needs
+`sagemaker:InvokeEndpoint` ("your IAM permissions must allow the sagemaker:InvokeEndpoint action"). An
 entry saying none of these is not read ("Permission to retrieve cluster information", `dsql:GetCluster`): the Aurora
 DSQL guide's policy allowing a user to create clusters grants `dsql:CreateCluster` without the actions such entries
 list beside it. A guide's
@@ -5296,14 +5309,20 @@ session policies, permissions boundaries, SCPs, and the `Condition` of a role tr
 variable can only resolve to a key floci populates, which is the list under
 [Condition keys floci populates](#condition-keys-floci-populates).
 
-A role trust policy is the narrower case, because `sts:AssumeRole` is authorized before there is a
-session to describe: its context carries `aws:PrincipalArn`, `aws:PrincipalAccount`,
-`aws:ResourceAccount`, `aws:RequestedRegion`, `aws:PrincipalIsAWSService`, `aws:CurrentTime`,
-`aws:EpochTime`, `sts:RoleSessionName`, `aws:TokenIssueTime` when the caller is itself a session,
-`sts:ExternalId` when the request passes one, and `aws:RequestTag/<key>` and `aws:TagKeys` for the
-tags an `AssumeRole` passes. `aws:username`, `aws:userid` and
-`aws:PrincipalType` are not among them, so a variable naming one of those resolves to nothing in a
-trust policy and the value it sits in matches nothing.
+A role trust policy is read before there is a session of the role to describe, so its context describes
+the caller, the request and the role. For `sts:AssumeRole` it holds, among others:
+
+- who is calling, as every other policy sees it: `aws:PrincipalArn`, `aws:PrincipalAccount`,
+  `aws:PrincipalType`, `aws:userid`, `aws:PrincipalTag/<key>`, `aws:username` for an IAM user,
+  `aws:TokenIssueTime` and `aws:SourceIdentity` for a session, and the [MFA keys](sts.md#mfa)
+- the request: `aws:RequestedRegion`, `aws:CurrentTime`, `aws:EpochTime`, `aws:PrincipalIsAWSService`,
+  `aws:SourceIp`, `aws:SecureTransport`, and `aws:UserAgent` and `aws:referer` when it sends the header
+- what the request passes: `sts:RoleSessionName`, `sts:ExternalId`, `sts:SourceIdentity`,
+  `sts:TransitiveTagKeys`, and its session tags as `aws:RequestTag/<key>` and `aws:TagKeys`
+- the role: `aws:ResourceAccount`, and its tags as `aws:ResourceTag/<key>`
+
+What the trust policy of an `AssumeRoleWithSAML` or an `AssumeRoleWithWebIdentity` reads is under
+[STS](sts.md#session-tags).
 
 #### Supported Condition Operators:
 - `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`
@@ -6231,11 +6250,12 @@ floci populates:
   `iam-global-condition-keys.json` gives the address to each key whose entry says "Use this key to compare the
   requester's IP address", and whether the request came over TLS to each whose entry says "Use this key to check
   whether the request was sent using TLS". It is on every request
-  the enforcement filter checks and in the context S3 builds when it evaluates a bucket policy
-  itself. A check whose `aws:ViaAWSService` is true, a call a service makes with forward access sessions,
-  takes none from its own connection. It carries the address the caller's request was decided on, as the IAM User
-  Guide's forward access sessions page says: "A FAS request can occur after an initial request reaches a public AWS
-  service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value". One after a
+  the enforcement filter checks, in the context S3 builds when it evaluates a bucket policy
+  itself, and in a role trust policy's context. A check whose `aws:ViaAWSService` is true, a call a service makes with
+  forward access sessions, takes none from its own connection. It carries the address the caller's request was
+  decided on, as the IAM User Guide's forward access sessions page says: "A FAS request can occur after an initial
+  request reaches a public AWS service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP
+  condition key value". One after a
   request made through a VPC endpoint carries none, and is decided through no endpoint, as the page says the values
   of `aws:SourceVpce`, `aws:SourceVpc` and `aws:VpcSourceIp` "from the initial request are not used in FAS requests":
   neither the endpoint's keys nor its policy apply to it. The generated `iam-global-condition-keys.json` marks each
@@ -6808,6 +6828,36 @@ floci populates:
   [page](https://docs.aws.amazon.com/service-authorization/latest/reference/list_servicediscovery.html) gives the
   resource type `namespace` its ARN. The resource is in the `arnKeyResources` section of
   `request-condition-keys.json` as that service's type, with nothing filled from the member.
+- `ecs:enable-ecs-managed-tags`, `ecs:fargate-ephemeral-storage-kms-key` and `ecs:enable-execute-command`: ECS spells
+  its keys as the AWS CLI spells a parameter, and the same vendored source gives the member each of these is read from,
+  which AWS's documentation names. Its other keys are read from the member spelled as the key is without its hyphens,
+  where a request has one. The Service Authorization Reference's row of
+  `ecs:enable-ecs-managed-tags` is "the enableECSManagedTags configuration of your Amazon ECS task or Amazon ECS
+  service", read from the `enableECSManagedTags` of each request the Service Reference lists the key on that has one
+  (`CreateService`, `UpdateService`, `CreateDaemon`, `UpdateDaemon`). The developer guide's [page on Fargate ephemeral
+  storage keys](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-create-storage-key.html) says "When
+  creating or updating a cluster, you have the option to use the condition key fargateEphemeralStorageKmsKeyId", beside
+  policies of `ecs:fargate-ephemeral-storage-kms-key` on `ecs:CreateCluster` and `ecs:UpdateCluster`, so the key is the
+  `configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId` of those requests. The [ECS Exec
+  page](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-exec.html) turns ECS Exec on "by specifying the
+  --enable-execute-command flag when using one of the following AWS CLI commands: create-service, update-service,
+  start-task, or run-task", beside a policy of `ecs:enable-execute-command` on those four actions letting users "only
+  launch tasks when ECS Exec is turned off", so the key is the member of those requests the AWS CLI spells as the flag
+  (botocore's `xform_name`), `enableExecuteCommand`, as the string `true` or `false`. A `RunTask`, `StartTask` or
+  `CreateService` leaving the flag out has ECS Exec off, so the key is `false` there, as botocore models its member as a
+  boolean that is not boxed, which the service holds a value of when the request gives none; an `UpdateService` leaving
+  it out keeps the service's value ("you can set this to null"), and the key holds none. On the daemon actions, which
+  that page does not name, the key is the `enableExecuteCommand` the request gives. These keys the Service Reference
+  lists on a request stay unread, for want of a source naming their member: `ecs:task-cpu` and
+  `ecs:task-memory` ("the task cpu, as an integer with 1024 = 1 vCPU, provided in the request", which a `RunTask` gives
+  only as an override and a task definition as a string such as `1 vCPU`), `ecs:daemon-task-definition`,
+  `ecs:auto-assign-public-ip` (a `Bool` where `assignPublicIp` holds `ENABLED` or `DISABLED`),
+  `ecs:propagate-tags` on a service (whose values `CreateService` gives both its own `propagateTags` and each EBS
+  volume's), `ecs:enable-ebs-volumes`, `ecs:enable-vpc-lattice` and `ecs:enable-service-connect` ("capability" and "the
+  enable field value" rows naming no member), `ecs:compute-compatibility` ("the required compatibilities field"),
+  `ecs:container-name` and `ecs:account-setting`; and `ecs:enable-ecs-managed-tags` on the gateway actions, whose
+  requests hold no `enableECSManagedTags`. Neither AWS's
+  emulator nor its evaluation suite reads them: the emulator publishes `ecs:cluster` alone.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on operations acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
@@ -6995,6 +7045,18 @@ floci populates:
   table by its ARN gives neither key from the other members it sends: a `GetTable` with a `tableArn` is checked on
   that table, as the table of request resources reads it, whatever `namespace` and `name` it adds, so it carries
   neither.
+- `sts:IdentityTokenAudience`, `sts:IdentityTokenScope` and `sts:SubjectMode`: a `GetWebIdentityToken` request's
+  audiences, each of the values its `Scope` separates by a space, and its `SubjectMode`, for `ForAnyValue` and
+  `ForAllValues` where there can be several, and for `sts:SetWebIdentityTokenScope`, which a `Scope` needs as well, as
+  for `sts:GetWebIdentityToken`. A request without a `SubjectMode` carries `AWSIdentity`, and one without a `Scope` no
+  `sts:IdentityTokenScope`. One of the `TokenType` `JWT_SVID` that gives no `SubjectMode` carries no
+  `sts:SubjectMode`. `sts:TaskPolicyArn` is the ARN of the task policy an `AssumeRoot` names. A vendored source,
+  `tools/aws/sources/sts-condition-keys.json`, written by `tools/aws/fetch_sts_conditions.py` from the IAM User
+  Guide's pages on the [condition keys of
+  STS](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) and on [outbound
+  federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound_policies.html) and the STS
+  API reference, gives them. `sts:DurationSeconds`, `sts:SigningAlgorithm` and `sts:TokenType` are read by name; a
+  request leaving a member out carries no key for it, as no AWS page gives its value then.
 - `sts:RoleSessionName` and `sts:ExternalId`: the `RoleSessionName` and `ExternalId` an `AssumeRole` request
   passes, as given, for the caller's identity-based policies, permissions boundary, session policy and SCPs, as
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.

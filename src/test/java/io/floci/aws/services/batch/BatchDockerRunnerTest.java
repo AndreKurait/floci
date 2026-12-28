@@ -717,7 +717,8 @@ class BatchDockerRunnerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, logStreamer, config,
-                mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, roles, null);
+                mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, roles, null,
+                null);
     }
 
     private ContainerLifecycleManager pullingLifecycleManager() {
@@ -739,7 +740,7 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(spec);
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM,
-                imagePulls, null);
+                imagePulls, null, null);
     }
 
     private BatchJob job() {
@@ -930,7 +931,108 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, null,
-                secrets);
+                secrets, null);
+    }
+
+    @Test
+    void aJobWithAJobRoleGetsItsSessionInPlaceOfThePlaceholderKeysUntilItsContainerIsGone() {
+        BatchJobRoleCredentials roles = mock(BatchJobRoleCredentials.class);
+        ContainerLifecycleManager lifecycleManager = removedAfterItsRun();
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+
+        BatchRunResult result = roleRunner(lifecycleManager, builder, roles).run(jobWithRole(), 1, JobSubnet.NONE);
+
+        assertEquals(0, result.exitCode());
+        List<String> env = environmentOf(builder);
+        assertEquals("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/v2/credentials/1",
+                only(env, "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"));
+        assertTrue(env.stream().noneMatch(entry -> entry.startsWith("AWS_ACCESS_KEY_ID=")), env.toString());
+        verify(builder).withLinkLocalIp("169.254.170.3");
+        InOrder end = inOrder(lifecycleManager, roles);
+        end.verify(lifecycleManager).stopAndRemove(eq("container-id"), any());
+        end.verify(roles).revoke(anyString());
+        end.verify(roles).releaseAddress(anyString());
+    }
+
+    @Test
+    void aContainerThatDockerStillHasKeepsItsAddress() {
+        BatchJobRoleCredentials roles = mock(BatchJobRoleCredentials.class);
+
+        roleRunner(pulledContainer(), mock(ContainerBuilder.Builder.class, RETURNS_SELF), roles)
+                .run(jobWithRole(), 1, JobSubnet.NONE);
+
+        verify(roles).revoke(anyString());
+        verify(roles, never()).releaseAddress(anyString());
+    }
+
+    /** The session token of one identity isn't put beside another's keys. */
+    @Test
+    void keysOfAJobsOwnAreNotMixedWithItsRoles() {
+        BatchJobRoleCredentials roles = mock(BatchJobRoleCredentials.class);
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        BatchJob job = jobWithRole();
+        job.setResolvedEnvironment(List.of(new BatchKeyValue("AWS_ACCESS_KEY_ID", "own"),
+                new BatchKeyValue("AWS_SECRET_ACCESS_KEY", "own")));
+        BatchDockerRunner runner = roleRunner(pulledContainer(), builder, roles);
+        Map<String, String> keys = Map.of("AWS_ACCESS_KEY_ID", "role", "AWS_SECRET_ACCESS_KEY", "role",
+                "AWS_SESSION_TOKEN", "role");
+        when(roles.provision(any(), anyString(), any(), any()))
+                .thenReturn(new BatchJobRoleCredentials.JobCredentials(keys, null));
+
+        runner.run(job, 1, JobSubnet.NONE);
+
+        List<String> env = environmentOf(builder);
+        assertEquals("AWS_ACCESS_KEY_ID=own", only(env, "AWS_ACCESS_KEY_ID"));
+        assertTrue(env.stream().noneMatch(entry -> entry.startsWith("AWS_SESSION_TOKEN=")), env.toString());
+    }
+
+    @Test
+    void aJobWhoseRoleCannotBeAssumedFailsWithTheReasonAndGetsNoContainer() {
+        BatchJobRoleCredentials roles = mock(BatchJobRoleCredentials.class);
+        ContainerLifecycleManager lifecycleManager = pulledContainer();
+        BatchDockerRunner runner = roleRunner(lifecycleManager,
+                mock(ContainerBuilder.Builder.class, RETURNS_SELF), roles);
+        when(roles.provision(any(), anyString(), any(), any()))
+                .thenThrow(new AwsException("ClientException", "ECS was unable to assume the role 'r'", 400));
+
+        BatchRunResult result = runner.run(jobWithRole(), 1, JobSubnet.NONE);
+
+        assertEquals(1, result.exitCode());
+        assertEquals("ECS was unable to assume the role 'r'", result.statusReason());
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    private BatchJob jobWithRole() {
+        BatchContainerProperties container = new BatchContainerProperties();
+        container.setJobRoleArn("arn:aws:iam::000000000000:role/job");
+        BatchJob job = job();
+        job.setContainerProperties(container);
+        return job;
+    }
+
+    /** A container that Docker has until it is removed. */
+    private ContainerLifecycleManager removedAfterItsRun() {
+        ContainerLifecycleManager lifecycleManager = pulledContainer();
+        DockerClient docker = lifecycleManager.getDockerClient();
+        doAnswer(invocation -> {
+            when(docker.inspectContainerCmd("container-id").exec()).thenThrow(new NotFoundException("gone"));
+            return null;
+        }).when(lifecycleManager).stopAndRemove(eq("container-id"), any());
+        return lifecycleManager;
+    }
+
+    private BatchDockerRunner roleRunner(ContainerLifecycleManager lifecycleManager,
+                                         ContainerBuilder.Builder builder, BatchJobRoleCredentials roles) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(containerBuilder.resolveDockerNetwork(any())).thenReturn(Optional.of("jobs"));
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        when(roles.provision(any(), anyString(), eq("arn:aws:iam::000000000000:role/job"), eq(Optional.of("jobs"))))
+                .thenReturn(new BatchJobRoleCredentials.JobCredentials(Map.of("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+                        "/v2/credentials/1"), "169.254.170.3"));
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, null,
+                null, roles);
     }
 
     private static List<String> environmentOf(ContainerBuilder.Builder builder) {

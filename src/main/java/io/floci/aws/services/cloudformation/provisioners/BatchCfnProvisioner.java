@@ -197,8 +197,13 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public void clearUpdate(StackResource resource) {
+    public void forgetUndo(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        forgetUndo(resource);
         ReplacementCleanup.clear(resource);
     }
 

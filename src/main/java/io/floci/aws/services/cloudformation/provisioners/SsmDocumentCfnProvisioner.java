@@ -167,15 +167,11 @@ public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("defaultVersion", Long.toString(current.getDefaultVersion()));
         ObjectNode prior = snapshot.putObject("attributes");
         attributes.forEach((key, value) -> {
-            if (restorable(key) && value != null) {
+            if (ReplacementCleanup.restoredOnRevert(key) && value != null) {
                 prior.put(key, value);
             }
         });
         resource.getAttributes().put(UPDATE_SNAPSHOT, snapshot.toString());
-    }
-
-    private static boolean restorable(String key) {
-        return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX);
     }
 
     private static AwsException validation(String message) {
@@ -210,7 +206,7 @@ public class SsmDocumentCfnProvisioner implements CfnResourceProvisioner {
         }
         ssm.updateDocumentDefaultVersion(snapshot.path("name").asText(),
                 snapshot.path("defaultVersion").asText(), snapshot.path("region").asText());
-        resource.getAttributes().keySet().removeIf(SsmDocumentCfnProvisioner::restorable);
+        resource.getAttributes().keySet().removeIf(ReplacementCleanup::restoredOnRevert);
         snapshot.path("attributes").properties().forEach(
                 entry -> resource.getAttributes().put(entry.getKey(), entry.getValue().asText()));
         resource.getAttributes().remove(UPDATE_SNAPSHOT);

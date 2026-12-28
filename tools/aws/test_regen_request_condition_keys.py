@@ -1658,6 +1658,9 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/sts-source-identity.json",
     "tools/aws/fetch_sts_source_identity.py",
     "tools/aws/test_fetch_sts_source_identity.py",
+    "tools/aws/sources/sts-condition-keys.json",
+    "tools/aws/fetch_sts_conditions.py",
+    "tools/aws/test_fetch_sts_conditions.py",
     "tools/aws/sources/lambda-condition-keys.json",
     "tools/aws/fetch_lambda_conditions.py",
     "tools/aws/test_fetch_lambda_conditions.py",
@@ -1767,6 +1770,34 @@ def test_assume_role_reads_its_session_name_external_id_source_identity_and_tran
     assert "sts:AssumeRoleWithSAML" not in document["members"]
     assert "sts:AssumeRoleWithWebIdentity" not in document["members"]
     assert "sts:GetCallerIdentity" not in document["actions"]
+
+
+def test_a_web_identity_token_reads_its_audiences_each_scope_and_the_subject_mode_it_gets():
+    document = json.loads(OUTPUT.read_text())
+    token = "sts:GetWebIdentityToken"
+    assert document["members"][token] == {
+        "sts:DurationSeconds": ["DurationSeconds"], "sts:IdentityTokenAudience": ["Audience.*"],
+        "sts:IdentityTokenScope": ["Scope"], "sts:SigningAlgorithm": ["SigningAlgorithm"],
+        "sts:SubjectMode": ["SubjectMode"], "sts:TokenType": ["TokenType"]}
+    assert document["memberSeparators"][token] == {"Scope": " "}
+    # "If you omit the SubjectMode parameter, AWS STS sets the sts:SubjectMode condition key to AWSIdentity", on "every
+    # GetWebIdentityToken request except a request that sets the TokenType parameter to JWT_SVID".
+    assert document["memberDefaults"][token] == {"sts:SubjectMode": "AWSIdentity"}
+    assert document["defaultExceptions"] == {token: {"sts:SubjectMode": {"TokenType": "JWT_SVID"}}}
+    assert document["members"]["sts:AssumeRoot"] == {"sts:TaskPolicyArn": ["TaskPolicyArn.arn"]}
+
+
+def test_an_exception_to_a_default_that_the_request_cannot_give_is_refused():
+    model = {"operations": {"GetWebIdentityToken": {"input": {"shape": "Request"}}}, "shapes": {
+        "Request": {"type": "structure", "members": {"TokenType": {"shape": "Kind"}, "Scope": {"shape": "Text"}}},
+        "Kind": {"type": "string", "enum": ["JWT", "JWT_SVID"]}, "Text": {"type": "string"}}}
+    read = ("sts:GetWebIdentityToken", "sts:SubjectMode", model)
+    assert m.default_exception(*read, {"member": "TokenType", "value": "JWT_SVID"}) == {"TokenType": "JWT_SVID"}
+    for unless in ({"member": "TokenType", "value": "SVID"}, {"member": "Scope", "value": "JWT_SVID"},
+                   {"member": "Kind", "value": "JWT_SVID"}):
+        with pytest.raises(ValueError, match="which a request for sts:GetWebIdentityToken cannot give"):
+            m.default_exception(*read, unless)
+
 
 def test_account_region_conditions_match_all_three_named_operations_only():
     document = json.loads(OUTPUT.read_text())
@@ -2444,6 +2475,54 @@ def test_the_names_a_request_holds_itself_are_read_from_its_own_members():
     assert r.names_member("payment-cryptography:ExportKey", model, ["ExportDukptInitialKey"]) == "ExportAttributes"
     with pytest.raises(ValueError, match="has 0 members holding kubeSchedulerConfig, not one"):
         r.names_member("eks:CreateCluster", model, ["kubeSchedulerConfig"])
+
+
+def test_a_key_a_page_gives_as_an_aws_cli_flag_is_read_from_the_member_the_cli_spells_as_it(monkeypatch):
+    import regen_request_condition_keys as r
+    model = {"operations": {"RunTask": {"input": {"shape": "Run"}}, "StopTask": {"input": {"shape": "Stop"}}},
+             "metadata": {"protocol": "json"},
+             "shapes": {"Run": {"type": "structure", "members": {"enableExecuteCommand": {"shape": "Boolean"},
+                                                                 "overrides": {"shape": "Overrides"}}},
+                        "Overrides": {"type": "structure", "members": {"enableExecuteCommand": {"shape": "Boolean"}}},
+                        "Stop": {"type": "structure", "members": {"task": {"shape": "String"}}},
+                        "Boolean": {"type": "boolean"}, "String": {"type": "string"}}}
+    # The AWS CLI takes the request's top level as flags, spelled with hyphens: a member deeper down is none.
+    assert r._flagged(model, "Run", "enable-execute-command") == ["enableExecuteCommand"]
+    assert r._flagged(model, "Stop", "enable-execute-command") == []
+    service = {**r.NO_SERVICE, "request": {"ecs:enable-execute-command": {"RunTask": "--enable-execute-command"}},
+               "operations": {"ecs:enable-execute-command": frozenset({"RunTask"})}}
+    monkeypatch.setitem(r.SERVICES, "ecs", service)
+    assert r.request_members("ecs", model, {"ecs:RunTask": ["ecs:enable-execute-command"]}) == {
+        "ecs:RunTask": {"ecs:enable-execute-command": ["enableExecuteCommand"]}}
+    # A request the page names the flag on but botocore gives no member of that spelling is refused.
+    service["request"]["ecs:enable-execute-command"]["StopTask"] = "--enable-execute-command"
+    service["operations"]["ecs:enable-execute-command"] = frozenset({"RunTask", "StopTask"})
+    with pytest.raises(ValueError, match="StopTask takes ecs:enable-execute-command but its request has no "
+                                         "--enable-execute-command member"):
+        r.request_members("ecs", model, {"ecs:StopTask": ["ecs:enable-execute-command"]})
+
+
+def test_the_vendored_table_reads_the_ecs_keys_whose_members_its_sources_name():
+    import regen_request_condition_keys as r
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    members, defaults = table["members"], table["memberDefaults"]
+    for action in ("RunTask", "StartTask", "CreateService", "UpdateService"):
+        assert members[f"ecs:{action}"]["ecs:enable-execute-command"] == ["enableExecuteCommand"]
+    # A request leaving the flag out has ECS Exec off where botocore's member is not boxed, and keeps the service's
+    # value on an UpdateService, whose member is.
+    for action in ("RunTask", "StartTask", "CreateService"):
+        assert defaults[f"ecs:{action}"] == {"ecs:enable-execute-command": "false"}
+    assert "ecs:UpdateService" not in defaults
+    for action in ("CreateService", "UpdateService", "CreateDaemon", "UpdateDaemon"):
+        assert members[f"ecs:{action}"]["ecs:enable-ecs-managed-tags"] == ["enableECSManagedTags"]
+    for action in ("CreateCluster", "UpdateCluster"):
+        assert members[f"ecs:{action}"]["ecs:fargate-ephemeral-storage-kms-key"] == [
+            "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"]
+    # The ECS Exec page names no daemon command, whose member the key's own spelling gives, with no value for a request
+    # leaving it out, and a gateway's request has no enableECSManagedTags.
+    assert members["ecs:CreateDaemon"]["ecs:enable-execute-command"] == ["enableExecuteCommand"]
+    assert "ecs:CreateDaemon" not in defaults
+    assert "ecs:enable-ecs-managed-tags" not in members.get("ecs:CreateGateway", {})
 
 
 FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},

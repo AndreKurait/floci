@@ -247,7 +247,8 @@ class Ec2LaunchVolumesIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"small", "duplicate", "ambiguous", "missing-snapshot", "missing-root", "type", "throughput", "iops", "ratio", "later-snapshot", "zero-iops", "zero-throughput"})
+    @ValueSource(strings = {"small", "duplicate", "ambiguous", "missing-snapshot", "missing-root", "type", "throughput",
+        "iops", "iops-without-type", "ratio", "later-snapshot", "zero-iops", "zero-throughput"})
     void mappingValidationPreservesResourcesAndAcceptedSuppression(String failure) {
         RequestSpecification request = launch(owner);
         switch (failure) {
@@ -274,7 +275,11 @@ class Ec2LaunchVolumesIntegrationTest {
             case "type" -> request.formParam("BlockDeviceMapping.1.DeviceName", "/dev/sda1")
                     .formParam("BlockDeviceMapping.1.Ebs.VolumeType", "unknown");
             case "ratio" -> request.formParam("BlockDeviceMapping.1.DeviceName", "/dev/sda1")
+                    .formParam("BlockDeviceMapping.1.Ebs.VolumeType", "gp3")
                     .formParam("BlockDeviceMapping.1.Ebs.Iops", 9000);
+            // The image's type does not count for it, as on AWS (measured with a dry-run launch for #12658).
+            case "iops-without-type" -> request.formParam("BlockDeviceMapping.1.DeviceName", "/dev/sda1")
+                    .formParam("BlockDeviceMapping.1.Ebs.Iops", 4000);
             case "iops" -> request.formParam("BlockDeviceMapping.1.DeviceName", "/dev/sda1")
                     .formParam("BlockDeviceMapping.1.Ebs.VolumeType", "gp2")
                     .formParam("BlockDeviceMapping.1.Ebs.Iops", 6000);
@@ -294,7 +299,7 @@ class Ec2LaunchVolumesIntegrationTest {
             return;
         }
         ValidatableResponse rejected = request.post("/").then().statusCode(400);
-        if ("iops".equals(failure)) {
+        if ("iops".equals(failure) || "iops-without-type".equals(failure)) {
             rejected.body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"));
         } else if ("ratio".equals(failure)) {
             rejected.body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"));

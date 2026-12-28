@@ -42,6 +42,7 @@ import static org.mockito.Mockito.when;
 class BatchImagePullServiceTest {
     private static final String ACCOUNT = "111111111111";
     private static final String JOB = "arn:aws:batch:us-east-1:111111111111:job/job-1";
+    private static final String TASK = "arn:aws:ecs:us-east-1:111111111111:task/job-1";
     private static final String EXECUTION_ROLE = "arn:aws:iam::111111111111:role/execution";
     private static final String NODE_ROLE = "arn:aws:iam::111111111111:role/node";
     private static final String INSTANCE_ROLE = "arn:aws:iam::111111111111:role/ecsInstanceRole";
@@ -76,11 +77,11 @@ class BatchImagePullServiceTest {
     }
 
     @Test
-    void aFargateJobPullsWithItsExecutionRoleAsTheEcsTasksPrincipalNamingTheJob() {
+    void aFargateJobPullsWithItsExecutionRoleAsTheEcsTasksPrincipalNamingTheJobsTask() {
         assertEquals("pulled", service.pull(fargateJob(), null, IMAGE, operation));
 
-        verify(roles).refusal(EXECUTION_ROLE, ACCOUNT, ServicePrincipals.of("ecs-tasks"), JOB, List.of());
-        verify(credentials).withAuthenticatedRolePull(IMAGE, EXECUTION_ROLE, JOB, operation);
+        verify(roles).refusal(EXECUTION_ROLE, ACCOUNT, ServicePrincipals.of("ecs-tasks"), TASK, List.of());
+        verify(credentials).withAuthenticatedRolePull(IMAGE, EXECUTION_ROLE, TASK, operation);
         verifyNoInteractions(iam, operation);
     }
 
@@ -88,8 +89,8 @@ class BatchImagePullServiceTest {
     void aMultiNodeNodePullsWithItsOwnExecutionRole() {
         assertEquals("pulled", service.pull(fargateJob(), NODE_ROLE, IMAGE, operation));
 
-        verify(roles).refusal(NODE_ROLE, ACCOUNT, ServicePrincipals.of("ecs-tasks"), JOB, List.of());
-        verify(credentials).withAuthenticatedRolePull(IMAGE, NODE_ROLE, JOB, operation);
+        verify(roles).refusal(NODE_ROLE, ACCOUNT, ServicePrincipals.of("ecs-tasks"), TASK, List.of());
+        verify(credentials).withAuthenticatedRolePull(IMAGE, NODE_ROLE, TASK, operation);
     }
 
     @Test
@@ -182,7 +183,7 @@ class BatchImagePullServiceTest {
         String served = "registry.floci.test:4566/111111111111/us-east-1/image:latest";
 
         assertEquals("pulled", service.pull(fargateJob(), null, served, operation));
-        verify(credentials).withAuthenticatedRolePull(served, EXECUTION_ROLE, JOB, operation);
+        verify(credentials).withAuthenticatedRolePull(served, EXECUTION_ROLE, TASK, operation);
         BatchJob unroled = fargateJob();
         unroled.setExecutionRoleArn(null);
         assertThrows(AwsException.class, () -> service.pull(unroled, null, served, operation));
@@ -210,7 +211,7 @@ class BatchImagePullServiceTest {
         ec2.setExecutionRoleArn(EXECUTION_ROLE);
 
         for (BatchJob job : List.of(fargateJob(), ec2)) {
-            assertEquals(new ContainerLogSink.Writer(ACCOUNT, EXECUTION_ROLE, "ecs-tasks.amazonaws.com", JOB),
+            assertEquals(new ContainerLogSink.Writer(ACCOUNT, EXECUTION_ROLE, "ecs-tasks.amazonaws.com", TASK),
                     service.logWriter(job, null));
             assertEquals(NODE_ROLE, service.logWriter(job, NODE_ROLE).roleArn());
         }
@@ -233,6 +234,7 @@ class BatchImagePullServiceTest {
 
     private static BatchJob fargateJob() {
         BatchJob job = new BatchJob();
+        job.setJobId("job-1");
         job.setJobArn(JOB);
         job.setAccountId(ACCOUNT);
         job.setPullPlatform("FARGATE");
@@ -242,6 +244,7 @@ class BatchImagePullServiceTest {
 
     private static BatchJob ec2Job(String instanceProfile) {
         BatchJob job = new BatchJob();
+        job.setJobId("job-1");
         job.setJobArn(JOB);
         job.setAccountId(ACCOUNT);
         job.setPullPlatform("EC2");

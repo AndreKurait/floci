@@ -2026,7 +2026,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                          Double maxCapacity, Integer secondsUntilAutoPause,
                                          List<String> vpcSecurityGroups, String backupWindow,
                                          String maintenanceWindow, boolean deletionProtection,
-                                         boolean httpEndpoint, String liveBackupWindow,
+                                         Boolean httpEndpoint, String liveBackupWindow,
                                          String liveMaintenanceWindow, Boolean managed, String secretKmsKeyId,
                                          String parameterGroup, DbClusterApiSettings settings, Set<String> unsent,
                                          ClusterNetwork movedFrom) {
@@ -2038,14 +2038,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
         /**
          * The state of {@code c} before an update that makes {@code changes} and leaves the {@code unsent} ones, and
-         * that {@code moves} it into a VPC or out of one.
+         * that {@code moves} it into a VPC or out of one. It has no security groups when the update leaves them, as
+         * they may be changed outside the stack before it is undone.
          */
         static DbClusterInPlaceState of(DbCluster c, Set<String> unsent, DbClusterApiSettings changes, boolean moves) {
             boolean scales = !unsent.contains("ServerlessV2ScalingConfiguration");
+            // a move back needs them, too
+            boolean setsGroups = moves || !unsent.contains("VpcSecurityGroupIds");
             return new DbClusterInPlaceState(unsent.contains("MasterUserPassword") ? null : c.getMasterPassword(),
                     c.isIamDatabaseAuthenticationEnabled(),
                     scales ? c.getServerlessV2MinCapacity() : null, scales ? c.getServerlessV2MaxCapacity() : null,
-                    scales ? c.getServerlessV2SecondsUntilAutoPause() : null, List.copyOf(c.getVpcSecurityGroupIds()),
+                    scales ? c.getServerlessV2SecondsUntilAutoPause() : null,
+                    setsGroups ? List.copyOf(c.getVpcSecurityGroupIds()) : null,
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
                     c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(),
                     c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId(), c.getParameterGroupName(),
@@ -2060,7 +2064,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
          * template declared, and the only ones put back besides {@link DbClusterApiSettings#undeclaredBefore}.
          */
         DbClusterInPlaceState declaring(String password, Boolean iam, String backup, String maintenance,
-                                        Boolean protection, boolean endpoint, Boolean manage, String secretKms,
+                                        Boolean protection, Boolean endpoint, Boolean manage, String secretKms,
                                         String group, DbClusterApiSettings declaredSettings) {
             return new DbClusterInPlaceState(password != null ? password : masterPassword,
                     iam != null ? iam : iamAuthentication, minCapacity, maxCapacity, secondsUntilAutoPause,
@@ -2090,8 +2094,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             n.put("min", minCapacity).put("max", maxCapacity).put("autoPause", secondsUntilAutoPause)
                     .put("backupWindow", backupWindow).put("maintenanceWindow", maintenanceWindow)
                     .put("liveBackupWindow", liveBackupWindow).put("liveMaintenanceWindow", liveMaintenanceWindow);
-            ArrayNode groups = n.putArray("vpcSecurityGroups");
-            vpcSecurityGroups.forEach(groups::add);
+            if (vpcSecurityGroups != null) {
+                ArrayNode groups = n.putArray("vpcSecurityGroups");
+                vpcSecurityGroups.forEach(groups::add);
+            }
             // What this update itself added or removed, not a before-snapshot: restore() undoes
             // exactly that, so a role a third party associates while a sibling resource's failure
             // is still unwinding the stack is left alone rather than read as "not in the snapshot".
@@ -2131,7 +2137,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     scaling ? min : null, scaling ? max : null, scaling ? autoPause : null,
                     restoredManage, restoredSecretKms, null, false, false, region, caller);
             RuntimeException failure = null;
-            List<String> groups = groups(p);
+            // the record has no groups, and null for the HTTP endpoint, when the update left them
+            List<String> groups = p.path("vpcSecurityGroups").isArray() ? groups(p) : null;
             if (p.path("movedFrom").isObject()) {
                 try {
                     ClusterNetwork.moveBack(rds, region, id, p.path("movedFrom"), groups);
@@ -2160,7 +2167,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (declared(p, "DeletionProtection")) {
                 rds.setDeletionProtection(region, id, JsonNodes.asBoolean(p.path("deletionProtection"), false));
             }
-            if (rds.getDbCluster(id, region).isHttpEndpointEnabled() != JsonNodes.asBoolean(p.path("httpEndpoint"), false)) {
+            if (!p.path("httpEndpoint").isNull() && rds.getDbCluster(id, region).isHttpEndpointEnabled()
+                    != JsonNodes.asBoolean(p.path("httpEndpoint"), false)) {
                 rds.setHttpEndpoint(region, id, JsonNodes.asBoolean(p.path("httpEndpoint"), false));
             }
             // the roles this update itself added come off and the ones it removed go back; a role
@@ -2838,9 +2846,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * {@code live} with the settings the previous template declared taken from that template, resolved
      * with the previous deployment's parameters, so a rollback puts back what CloudFormation sends and
      * not a value changed outside the stack. A setting it did not declare keeps the live value, and so do the ones
-     * the update leaves: all but the HTTP endpoint unless it {@code modifies} the cluster, and that endpoint unless it
-     * {@code setsHttpEndpoint}. A declared value that no longer resolves, as one of a deleted parameter, is not this
-     * update's to fail: the live value stands in for it, {@code held} for those of {@link DbClusterApiSettings}.
+     * the update leaves: all but the HTTP endpoint unless it {@code modifies} the cluster. That endpoint is null, and
+     * not put back, unless the update {@code setsHttpEndpoint}. A declared value that no longer resolves, as one of a
+     * deleted parameter, is not this update's to fail: the live value stands in for it, {@code held} for those of
+     * {@link DbClusterApiSettings}.
      */
     private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, DbClusterApiSettings held,
                                                              ProvisionContext ctx, String region, boolean modifies,
@@ -2853,7 +2862,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // provisioning reads an omitted EnableHttpEndpoint as off, so that is what rolls back
         Boolean declaredEndpoint = setsHttpEndpoint ? orNullWhenGone(() -> ctx.previouslyDeclared("EnableHttpEndpoint")
                 && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine)) : null;
-        boolean httpEndpoint = declaredEndpoint != null ? declaredEndpoint : live.httpEndpoint();
+        Boolean httpEndpoint = declaredEndpoint != null || !setsHttpEndpoint ? declaredEndpoint : live.httpEndpoint();
         if (!modifies) {
             return live.declaring(null, null, null, null, null, httpEndpoint, null, null, null,
                     DbClusterApiSettings.NONE);

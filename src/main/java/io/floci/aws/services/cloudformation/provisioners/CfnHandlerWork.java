@@ -67,6 +67,8 @@ public final class CfnHandlerWork {
     private static final String DEFINITION_ATTR = "__FlociHandlerDefinition";
     /** Has the properties of a resource that the rollback makes again, in the place of a request. */
     private static final String MADE_AGAIN = "create";
+    /** Of one of them, an action that is no request of its own ({@link #requireAllowedMove}). */
+    private static final String ALLOWED = "allowed";
     /** The attributes that the update added, comma separated, among them those it is undone from, until it is done. */
     static final String RECORDS_ATTR = "__FlociHandlerRecords";
     /** The resource as the update found it, a JSON object, where that left what undoes an earlier one. */
@@ -485,6 +487,22 @@ public final class CfnHandlerWork {
         }
     }
 
+    /**
+     * Requires {@code action}, and has the rollback of the update ask for {@code undo}: actions that a service asks its
+     * caller for beside a request, on every resource, and that are no requests the tables read.
+     */
+    void requireAllowedMove(StackResource resource, String action, String undo, ProvisionContext ctx) {
+        if (restores || !access.enforces()) {
+            return;
+        }
+        access.requireAllowed(action, "*", Map.of(), ctx.region());
+        if (ctx.isUpdate()) {
+            ArrayNode calls = calls(resource);
+            calls.addObject().put(ALLOWED, undo);
+            resource.getAttributes().put(CALLS_ATTR, calls.toString());
+        }
+    }
+
     /** Has the rollback of the update ask for the request {@code operation} with {@code body}. */
     void undoneBy(StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
         undoneByIn(null, resource, operation, body, ctx);
@@ -755,6 +773,10 @@ public final class CfnHandlerWork {
             if (call.has(MADE_AGAIN)) {
                 handlers.requireCreate(resource.getResourceType(), call.path(MADE_AGAIN), UnaryOperator.identity(),
                         null, region);
+                continue;
+            }
+            if (call.has(ALLOWED)) {
+                access.requireAllowed(JsonNodes.asText(call.path(ALLOWED)), "*", Map.of(), region);
                 continue;
             }
             String operation = JsonNodes.asText(call.path("operation"));

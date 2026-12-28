@@ -313,6 +313,20 @@ public interface CfnResourceProvisioner {
         return false;
     }
 
+    /** As above, with the peers of {@link #delete(StackResource, String, Collection)}. The default ignores them. */
+    default boolean undoTakeover(StackResource resource, String region, Collection<StackResource> peers) {
+        return undoTakeover(resource, region);
+    }
+
+    /**
+     * Puts back what the stack had in the place of {@code resource} when it was last stable, as RollbackStack undoes
+     * the updates since then, one of which added the resource: what its create found can be from another one of them.
+     * True when that is back, so there is nothing to delete. The default knows of nothing to put back.
+     */
+    default boolean putBackStableState(StackResource resource, Collection<StackResource> peers) {
+        return false;
+    }
+
     /** The attribute that has what a create found and changed, until its rollback puts that back. */
     default String takeoverRecord() {
         return CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR;
@@ -445,6 +459,13 @@ public interface CfnResourceProvisioner {
      */
     default void clearUpdate(StackResource resource) {
         ReplacementCleanup.clear(resource);
+    }
+
+    /**
+     * Drops what {@link #rollbackUpdate} undoes the last update of the resource from. That one is done, and what it set
+     * is not taken back by the rollback of a later one. What is still owed a delete stays.
+     */
+    default void forgetUndo(StackResource resource) {
     }
 
     /**

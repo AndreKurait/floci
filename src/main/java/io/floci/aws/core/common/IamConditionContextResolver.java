@@ -3264,7 +3264,10 @@ public class IamConditionContextResolver {
         RequestConditionKeys.presentMembers(action).forEach((key, member) ->
                 conditions.put(key, List.of(Boolean.toString(has.test(member)))));
         RequestConditionKeys.defaults(action).forEach((key, value) -> {
-            if (!conditions.containsKey(key) && RequestConditionKeys.members(action, key).stream().noneMatch(carried)) {
+            boolean excepted = RequestConditionKeys.defaultExceptions(action, key).entrySet().stream()
+                    .anyMatch(exception -> values.apply(exception.getKey()).contains(exception.getValue()));
+            if (!excepted && !conditions.containsKey(key)
+                    && RequestConditionKeys.members(action, key).stream().noneMatch(carried)) {
                 conditions.put(key, List.of(value));
             }
         });

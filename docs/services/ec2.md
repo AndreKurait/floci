@@ -1298,7 +1298,7 @@ their metadata version or parsers.
 | `GET /latest/meta-data/identity-credentials/ec2/info` | Instance identity role info (`Code`, `LastUpdated`, `AccountId`) |
 | `GET /latest/meta-data/identity-credentials/ec2/security-credentials/ec2-instance` | Instance identity role credentials |
 | `GET /latest/user-data` | Original user-data bytes, including compressed content |
-| `GET /latest/dynamic/instance-identity/document` | Identity document JSON with all fields AWS gives it. Those Floci has no value for, such as `billingProducts` or `kernelId`, are `null` |
+| `GET /latest/dynamic/instance-identity/document` | [EC2 instance identity document](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-identity-documents.html) with the instance launch time in `pendingTime`. Floci uses the cluster creation time for synthetic EMR nodes, including nodes added later. Fields Floci has no value for, such as the billing and product codes, are `null` |
 | `GET /latest/dynamic/instance-identity/signature` | RSA signature of the document (SHA-256, base64). Floci signs with a key of its own that is new after a restart, not with the key of the certificates AWS publishes |
 
 Service metadata uses the instance's region, so stock agents can construct their partition-specific ARNs and AWS endpoints.
@@ -2878,11 +2878,17 @@ the template's values; devices only one side maps apply as given. A request entr
 volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
 template's choice for it, an `Ebs` block still merging member by member into the template's. An
 Auto Scaling group launching from a template or a launch configuration gets its mappings the same
-way, and so does an instance of a stack. A mapping naming a `VolumeType` outside the service model's
-enum fails with `InvalidParameterValue`, as `ModifyVolume` does; one with `NoDevice` set creates no
-device, so its `VolumeType` is not checked. Template versions are not checked when they are stored,
-so a template naming an unknown `VolumeType` is accepted by `CreateLaunchTemplate` and fails at
-launch.
+way, and so does an instance of a stack. A mapping naming a `VolumeType` AWS doesn't know, or one not in
+lower case (`GP3A`), fails with `UnknownVolumeType`, though `CreateVolume` takes a type in any case.
+`RunInstances` also refuses, with `InvalidParameterCombination`, an io1, io2 or io2a mapping without
+`Iops`, and a gp2, st1, sc1, standard or untyped mapping with it, as on AWS (measured with dry-run
+launches); gp3 and gp3a take `Iops` or not. IOPS outside a type's range are refused as `CreateVolume`
+refuses them, by a dry run too, though a dry run on AWS doesn't check the range (measured). The `Iops` check reads the
+request's entries and the template's each on their own: a request entry naming no type for a device the
+template maps takes the template's type unchecked. The launches of `CreateFleet`, Auto Scaling and stacks
+don't get the `Iops` check yet. A mapping with `NoDevice` set creates no device, so it is not checked.
+Template versions are not checked when they are stored, so a template with such a mapping is accepted by
+`CreateLaunchTemplate` and fails at launch, as on AWS.
 
 The launch's mappings then apply over the AMI's own block device mapping the same way, and the
 launch creates one EBS volume for each device left, attached at that device:

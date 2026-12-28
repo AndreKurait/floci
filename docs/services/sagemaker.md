@@ -28,7 +28,8 @@ endpoint their `EndpointName` names and the configuration their `EndpointConfigN
 checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`. A runtime invocation is
 checked as `sagemaker:InvokeEndpoint` on the endpoint its path names, by the route botocore's
 SageMaker Runtime model gives it, and on the inference component its
-`X-Amzn-SageMaker-Inference-Component` header names, and an asynchronous one as
+`X-Amzn-SageMaker-Inference-Component` header names, a streamed one as
+`sagemaker:InvokeEndpointWithResponseStream` and `sagemaker:InvokeEndpoint`, both, and an asynchronous one as
 `sagemaker:InvokeEndpointAsync` on the endpoint. The model of a multi-model endpoint its
 `X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
 policy can allow `company_a/*` alone, as the SageMaker guide's example does.

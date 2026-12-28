@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmActionConfiguration;
@@ -131,12 +132,13 @@ String name, StackResource r, JsonNode props, ProvisionContext ctx) {
         // The alarm is rebuilt from the template on every provision, so a setting the template no
         // longer declares is cleared by the put itself, as AWS says an update overwrites the alarm.
         alarm.setThresholdMetricId(ctx.resolveOptional(props, "ThresholdMetricId"));
-        alarm.setEvaluationWindow(structure(props, "EvaluationWindow", ctx, AlarmEvaluationWindow.class));
-        alarm.setWarmUpConfiguration(structure(props, "WarmUpConfiguration", ctx, AlarmWarmUpConfiguration.class));
-        alarm.setActionConfiguration(structure(props, "ActionConfiguration", ctx, AlarmActionConfiguration.class));
-        addAlarmActions(props, "AlarmActions", ctx, alarm.getAlarmActions());
-        addAlarmActions(props, "OKActions", ctx, alarm.getOkActions());
-        addAlarmActions(props, "InsufficientDataActions", ctx, alarm.getInsufficientDataActions());
+        alarm.setEvaluationWindow(structure(props, "EvaluationWindow", ctx.engine(), AlarmEvaluationWindow.class));
+        alarm.setWarmUpConfiguration(
+                structure(props, "WarmUpConfiguration", ctx.engine(), AlarmWarmUpConfiguration.class));
+        alarm.setActionConfiguration(actionConfiguration(props, ctx.engine()));
+        addAlarmActions(props, "AlarmActions", ctx.engine(), alarm.getAlarmActions());
+        addAlarmActions(props, "OKActions", ctx.engine(), alarm.getOkActions());
+        addAlarmActions(props, "InsufficientDataActions", ctx.engine(), alarm.getInsufficientDataActions());
 
         JsonNode criteria = props == null ? null : props.path("EvaluationCriteria").path("PromQLCriteria");
         CloudWatchMetricsService.PromQlCriteria promQl = criteria != null && criteria.isObject()
@@ -167,15 +169,35 @@ String name, StackResource r, JsonNode props, ProvisionContext ctx) {
         if (held.isEmpty()) {
             ctx.requireCreate(r, props);
         }
+        // The rollback puts the alarm of the previous template.
+        CloudWatchAlarmPut former = held.isEmpty() ? null
+                : request(name, ctx.priorProperties(), ctx.priorEngine(), Map.of());
+        request(name, props, ctx.engine(), held.isEmpty() ? tags : Map.of()).require(r, ctx);
         cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), evaluation);
+        if (former != null) {
+            former.undoes(r, ctx);
+        }
         return new PutAlarm(alarm.getAlarmArn(), held.isEmpty(), tags);
     }
 
-    private <T> T structure(JsonNode props, String property, ProvisionContext ctx, Class<T> type) {
+    private static CloudWatchAlarmPut request(String name, JsonNode props, CloudFormationTemplateEngine engine,
+                                              Map<String, String> tags) {
+        List<String> alarmActions = new ArrayList<>();
+        addAlarmActions(props, "AlarmActions", engine, alarmActions);
+        return new CloudWatchAlarmPut(CloudWatchAlarmPut.METRIC, name, alarmActions,
+                actionConfiguration(props, engine), tags);
+    }
+
+    private static AlarmActionConfiguration actionConfiguration(JsonNode props, CloudFormationTemplateEngine engine) {
+        return structure(props, "ActionConfiguration", engine, AlarmActionConfiguration.class);
+    }
+
+    private static <T> T structure(JsonNode props, String property, CloudFormationTemplateEngine engine,
+                                   Class<T> type) {
         if (props == null || !props.hasNonNull(property)) {
             return null;
         }
-        JsonNode node = ctx.engine().resolveNode(props.get(property));
+        JsonNode node = engine.resolveNode(props.get(property));
         CfnPropertyTypes.requireType(property, node, JsonNodeType.OBJECT);
         return MAPPER.convertValue(node, type);
     }
@@ -193,10 +215,11 @@ String name, StackResource r, JsonNode props, ProvisionContext ctx) {
         return owned;
     }
 
-    private void addAlarmActions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {
+    private static void addAlarmActions(JsonNode props, String field, CloudFormationTemplateEngine engine,
+                                        List<String> target) {
         if (props != null && props.has(field) && props.get(field).isArray()) {
             for (JsonNode action : props.get(field)) {
-                String resolved = ctx.engine().resolve(action);
+                String resolved = engine.resolve(action);
                 if (resolved != null && !resolved.isBlank()) {
                     target.add(resolved);
                 }

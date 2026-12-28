@@ -61,27 +61,21 @@ class CloudFormationS3BucketPolicyMoveIntegrationTest {
         assertPolicies("First", "First");
     }
 
-    // Catches: an update that gives a bucket to another policy while the first still has it. AWS makes a replacement
-    // before it deletes what it replaces, and refuses a policy for a bucket that has one.
+    // Catches: the cleanup of the first policy clearing the one the second has written to its old bucket,
+    // whichever of the two the update reaches first, and a second policy that is refused for that bucket.
     @ParameterizedTest
     @ValueSource(strings = {"First", "Second"})
-    void aBucketIsNotTakenOverInTheUpdateThatMovesItsPolicy(String updatedLast) {
-        String stackId = stack.create(template(policy("First", "", "One"))).stackId();
+    void aBucketThatAnotherPolicyTakesOverKeepsThatPolicy(String updatedLast) {
+        stack.create(template(policy("First", "", "One")));
 
         stack.update(template(policy("First", after("Second", updatedLast.equals("First")), "Two")
-                + policy("Second", after("First", updatedLast.equals("Second")), "One")), "UPDATE_ROLLBACK_COMPLETE");
+                + policy("Second", after("First", updatedLast.equals("Second")), "One")), "UPDATE_COMPLETE");
 
-        assertEquals(stack.name() + "-one already exists in stack " + stackId,
-                CfnStackWaits.failedResourceReason(stack.name()));
-        assertPolicies("First", NONE);
-
-        stack.update(template(policy("First", "", "Two")), "UPDATE_COMPLETE");
-        stack.update(template(policy("First", "", "Two") + policy("Second", "", "One")), "UPDATE_COMPLETE");
         assertPolicies("Second", "First");
     }
 
-    // Catches: a rollback that clears the bucket of another policy. The bucket comes from a secret that has changed, so
-    // the stack does not see that the policy moves. It reports the policy, as what the secret had is not known.
+    // Catches: a rollback that clears the bucket of another policy. The bucket comes from a secret that has changed.
+    // The stack reports the policy, as what the secret had is not known.
     @Test
     void aBucketTakenOverThroughASecretHasItsOwnPolicyAfterTheRollback() {
         SecretsManagerClient secrets = stack.client(SecretsManagerClient.builder());
@@ -103,23 +97,21 @@ class CloudFormationS3BucketPolicyMoveIntegrationTest {
         }
     }
 
-    // Catches: a bucket taken over through a parameter that has changed. The stack keeps what a parameter had.
+    // Catches: a policy refused for the bucket that a changed parameter names, as another one of the stack has it.
     @Test
-    void aBucketIsNotTakenOverThroughAParameter() {
+    void aBucketIsTakenOverThroughAParameter() {
         SsmClient ssm = stack.client(SsmClient.builder());
         String parameter = "/" + stack.name() + "/bucket";
         ssm.putParameter(request -> request.name(parameter).type(ParameterType.STRING).value(stack.name() + "-one"));
         try {
             String template = template(policyOfTheBucketIn("{{resolve:ssm:" + parameter + "}}")
                     + policy("Second", "", "Two"));
-            String stackId = stack.create(template).stackId();
+            stack.create(template);
             ssm.putParameter(request -> request.name(parameter).overwrite(true).value(stack.name() + "-two"));
 
-            stack.update(template, "UPDATE_ROLLBACK_COMPLETE");
+            stack.update(template, "UPDATE_COMPLETE");
 
-            assertEquals(stack.name() + "-two already exists in stack " + stackId,
-                    CfnStackWaits.failedResourceReason(stack.name()));
-            assertPolicies("First", "Second");
+            assertPolicies(NONE, "First");
         } finally {
             ssm.deleteParameter(request -> request.name(parameter));
         }
@@ -136,17 +128,17 @@ class CloudFormationS3BucketPolicyMoveIntegrationTest {
         assertPolicies("First", NONE);
     }
 
-    // Catches: two policies that change buckets, which each make a policy for a bucket that has one.
+    // Catches: a rollback that clears a bucket whose own policy the stack has already put back.
     @Test
-    void policiesDoNotChangePlacesInOneUpdate() {
-        String stackId = stack.create(template(policy("First", "", "One") + policy("Second", "", "Two"))).stackId();
+    void aFailedSwapPutsBothPoliciesBack() {
+        stack.create(template(policy("First", "", "One") + policy("Second", "", "Two")));
+        String swapped = policy("First", "", "Two") + policy("Second", after("First", true), "One");
 
-        stack.update(template(policy("First", "", "Two") + policy("Second", after("First", true), "One")),
-                "UPDATE_ROLLBACK_COMPLETE");
-
-        assertEquals(stack.name() + "-two already exists in stack " + stackId,
-                CfnStackWaits.failedResourceReason(stack.name()));
+        stack.update(template(swapped + CfnStackWaits.failingResourceAfter("Second")), "UPDATE_ROLLBACK_COMPLETE");
         assertPolicies("First", "Second");
+
+        stack.update(template(swapped), "UPDATE_COMPLETE");
+        assertPolicies("Second", "First");
     }
 
     private String template(String policies) {

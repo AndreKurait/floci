@@ -37,7 +37,7 @@ public class TargetGroup {
     private String region;
     private Map<String, String> attributes = new LinkedHashMap<>();
     /** Requests and health checks read it while other calls register and deregister targets. */
-    private List<TargetDescription> targets = new CopyOnWriteArrayList<>();
+    private volatile List<TargetDescription> targets = new CopyOnWriteArrayList<>();
 
     public TargetGroup() {}
 

@@ -61,14 +61,15 @@ public class BatchImagePullService {
         }
         AwsArnUtils.Arn source = AwsArnUtils.parse(jobArn);
         boolean fargate = "FARGATE".equals(job.getPullPlatform());
+        String sourceArn = fargate ? BatchJobRoleCredentials.taskArn(job) : jobArn;
         String roleArn = fargate ? executionRole(job, executionRoleArn) : instanceRole(job, source,
                 "an EC2 job pulling an image from a private ECR repository", BatchImagePullService::denied);
         Optional<String> refusal = roles.refusal(roleArn, source.accountId(),
-                ServicePrincipals.of(fargate ? "ecs-tasks" : "ec2"), jobArn, List.of());
+                ServicePrincipals.of(fargate ? "ecs-tasks" : "ec2"), sourceArn, List.of());
         if (refusal.isPresent()) {
             throw denied(refusal.get());
         }
-        return pulls.withAuthenticatedRolePull(imageUri, roleArn, jobArn, operation);
+        return pulls.withAuthenticatedRolePull(imageUri, roleArn, sourceArn, operation);
     }
 
     /**
@@ -83,7 +84,8 @@ public class BatchImagePullService {
         boolean instance = (role == null || role.isBlank()) && !"FARGATE".equals(job.getPullPlatform());
         return new ContainerLogSink.Writer(source.accountId(), instance ? instanceRole(job, source,
                 "an EC2 job without an executionRoleArn", BatchImagePullService::logsDenied) : role,
-                ServicePrincipals.of(instance ? "ec2" : "ecs-tasks"), job.getJobArn());
+                ServicePrincipals.of(instance ? "ec2" : "ecs-tasks"),
+                instance ? job.getJobArn() : BatchJobRoleCredentials.taskArn(job));
     }
 
     private static String executionRole(BatchJob job, String nodeRole) {
