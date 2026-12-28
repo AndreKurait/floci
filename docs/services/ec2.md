@@ -2878,11 +2878,16 @@ the template's values; devices only one side maps apply as given. A request entr
 volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
 template's choice for it, an `Ebs` block still merging member by member into the template's. An
 Auto Scaling group launching from a template or a launch configuration gets its mappings the same
-way, and so does an instance of a stack. A mapping naming a `VolumeType` outside the service model's
-enum fails with `InvalidParameterValue`, as `ModifyVolume` does; one with `NoDevice` set creates no
-device, so its `VolumeType` is not checked. Template versions are not checked when they are stored,
-so a template naming an unknown `VolumeType` is accepted by `CreateLaunchTemplate` and fails at
-launch.
+way, and so does an instance of a stack. A mapping naming a `VolumeType` AWS doesn't know, or one not in
+lower case (`GP3A`), fails with `UnknownVolumeType`, though `CreateVolume` takes a type in any case.
+`RunInstances` also refuses, with `InvalidParameterCombination`, an io1, io2 or io2a mapping without
+`Iops`, and a gp2, st1, sc1, standard or untyped mapping with it, as on AWS (measured with dry-run
+launches); gp3 and gp3a take `Iops` or not, and the launch checks no IOPS range. It checks the
+request's entries and the template's each on their own: a request entry naming no type for a device the
+template maps takes the template's type unchecked. The launches of `CreateFleet`, Auto Scaling and stacks
+don't get the `Iops` check yet. A mapping with `NoDevice` set creates no device, so it is not checked.
+Template versions are not checked when they are stored, so a template with such a mapping is accepted by
+`CreateLaunchTemplate` and fails at launch, as on AWS.
 
 The launch's mappings then apply over the AMI's own block device mapping the same way, and the
 launch creates one EBS volume for each device left, attached at that device:
