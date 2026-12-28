@@ -380,9 +380,6 @@ class SignerServiceTest {
         assertEquals(tags, tagged.storedTags(PROFILE_ARN));
         assertThrows(IllegalStateException.class, () -> tagged.untagResource(REGION, PROFILE_ARN, List.of("env")));
         assertEquals(tags, tagged.storedTags(PROFILE_ARN));
-        assertThrows(IllegalStateException.class,
-                () -> tagged.replaceTags("MyProfile", Map.of("other", "x"), REGION));
-        assertEquals(tags, tagged.storedTags(PROFILE_ARN));
         assertEquals(tags, tagged.listTags(REGION, PROFILE_ARN));
     }
 

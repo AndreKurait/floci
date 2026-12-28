@@ -10,16 +10,13 @@ import io.floci.aws.services.signer.SignerService;
 import io.floci.aws.services.signer.model.SigningProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
@@ -47,12 +44,6 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
     private static final String PROFILE_RESOURCE = SignerResourceType.PROFILE.prefix();
     /** The create-only properties the profile was minted from, so an update can tell whether it is replaced. */
     private static final String CREATE_ONLY_ATTR = "FlociSigningProfileCreateOnly";
-    /**
-     * The tags an in-place update is about to replace, with the region they live in, so a rollback
-     * can put them back. Present only while a tag change is pending: a provision that would write
-     * the set already stored removes it.
-     */
-    private static final String PRIOR_TAGS_ATTR = "FlociSigningProfilePriorTags";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SignerService signerService;
@@ -92,7 +83,7 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
             ctx.requireCreate(r, props, true);
             mint(r, ctx, platformId, explicitName, period, validityValue, createOnly, tags(ctx, props));
         } else {
-            replaceTags(r, ctx, tags(ctx, props));
+            moveTags(r, ctx, tags(ctx, props));
         }
     }
 
@@ -145,27 +136,24 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * A tags-only update. CloudFormation sets the resource's tags to exactly what the template
-     * declares, so this replaces the set rather than merging into it, and it does not mint a profile
-     * version: on AWS, tagging a signing profile is not a change to the profile.
+     * A tags-only update. It does not mint a profile version: on AWS, tagging a signing profile is not
+     * a change to the profile.
      */
-    private void replaceTags(StackResource r, ProvisionContext ctx, Map<String, String> tags) {
+    private void moveTags(StackResource r, ProvisionContext ctx, Map<String, String> tags) {
         String name = r.getAttributes().get("ProfileName");
         if (name == null) {
             return;
         }
-        Optional<SigningProfile> stored = signerService.findSigningProfile(name, ctx.region());
-        if (stored.isEmpty()) {
+        if (signerService.findSigningProfile(name, ctx.region()).isEmpty()) {
             adopt(r, ctx, name);
-            signerService.replaceTags(name, tags, ctx.region());
-            return;
         }
-        if (stored.get().getTags().equals(tags)) {
-            r.getAttributes().remove(PRIOR_TAGS_ATTR);
-            return;
-        }
-        snapshotTags(r, ctx, stored.get().getTags());
-        signerService.replaceTags(name, tags, ctx.region());
+        MovedTags.move(r, tags, ctx, r.getAttributes().get("Arn"), this::tagCalls);
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> signerService.listTags(region, arn),
+                keys -> signerService.untagResource(region, arn, keys),
+                tags -> signerService.tagResource(region, arn, tags));
     }
 
     /**
@@ -192,36 +180,6 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
         }
         signerService.adoptSigningProfile(name, platformId, r.getAttributes().get("ProfileVersion"),
                 validityType, validityValue, ctx.region());
-    }
-
-    private static void snapshotTags(StackResource r, ProvisionContext ctx, Map<String, String> tags) {
-        ObjectNode snapshot = MAPPER.createObjectNode();
-        snapshot.put("region", ctx.region());
-        ObjectNode stored = snapshot.putObject("tags");
-        tags.forEach(stored::put);
-        try {
-            r.getAttributes().put(PRIOR_TAGS_ATTR, MAPPER.writeValueAsString(snapshot));
-        } catch (JacksonException e) {
-            throw new AwsException("ValidationError", "Could not record the profile's prior tags: "
-                    + e.getMessage(), 400);
-        }
-    }
-
-    private void restorePriorTags(StackResource r, String snapshotJson) {
-        try {
-            JsonNode snapshot = MAPPER.readTree(snapshotJson);
-            String region = JsonNodes.asText(snapshot.path("region"), null);
-            String name = r.getAttributes().get("ProfileName");
-            if (region == null || name == null) {
-                return;
-            }
-            Map<String, String> tags = new LinkedHashMap<>();
-            snapshot.path("tags").properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
-            signerService.replaceTags(name, tags, region);
-        } catch (JacksonException e) {
-            throw new AwsException("ValidationError", "Could not restore the profile's prior tags: "
-                    + e.getMessage(), 400);
-        }
     }
 
     /**
@@ -282,7 +240,6 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        resource.getAttributes().remove(PRIOR_TAGS_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
@@ -294,13 +251,9 @@ public class SignerCfnProvisioner implements CfnResourceProvisioner {
     /** A replacement points back to the prior profile and cancels the one this update created. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        String pendingTags = resource.getAttributes().get(PRIOR_TAGS_ATTR);
-        if (!ReplacementCleanup.hasReplacement(resource) && pendingTags != null) {
-            restorePriorTags(resource, pendingTags);
-            resource.getAttributes().remove(PRIOR_TAGS_ATTR);
-            return true;
+        if (!ReplacementCleanup.rollback(resource, this::delete)) {
+            MovedTags.restore(resource, this::tagCalls);
         }
-        ReplacementCleanup.rollback(resource, this::delete);
         return true;
     }
 
