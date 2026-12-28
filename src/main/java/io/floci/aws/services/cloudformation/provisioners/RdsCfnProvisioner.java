@@ -218,8 +218,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
      */
     private static final List<String> DB_CLUSTER_COMPARED = List.of("EnableIAMDatabaseAuthentication",
-            "ManageMasterUserPassword", "MasterUserAuthenticationType", "MasterUserPassword", "PreferredBackupWindow",
-            "PreferredMaintenanceWindow", "ServerlessV2ScalingConfiguration", "VpcSecurityGroupIds");
+            "EnableLocalWriteForwarding", "ManageMasterUserPassword", "MasterUserAuthenticationType",
+            "MasterUserPassword", "PreferredBackupWindow", "PreferredMaintenanceWindow",
+            "ServerlessV2ScalingConfiguration", "VpcSecurityGroupIds");
 
     /** The instance properties that an update changes without ModifyDBInstance, each by actions of its own. */
     private static final String[] DB_INSTANCE_NOT_MODIFIED = {"AssociatedRoles", "AutomaticBackupReplicationKmsKeyId",
@@ -2246,14 +2247,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
         String masterAuthentication = apiSettings.masterUserAuthenticationType();
-        if (created && !restores || unsent.contains("MasterUserAuthenticationType")) {
+        if (created && !restores) {
             // A new cluster has it from the start, and one that gets the data of another as a change of it.
-            apiSettings = apiSettings.withoutMasterAuthentication();
+            apiSettings = apiSettings.without(Set.of("MasterUserAuthenticationType"));
         }
         if (!created) {
             apiSettings = apiSettings.orElse(
                     previousApiSettings(ctx.priorProperties(), ctx.priorEngine(), DbClusterApiSettings.NONE)
-                            .leftOut(cluster));
+                            .leftOut(cluster)).without(unsent);
         }
         if (created || modifies) {
             apiSettings.validate(rdsService, region, id, created,
@@ -2522,9 +2523,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         name -> parseOptionalStrictBoolProp(prior, name, priorEngine)),
                 declaredBefore(ctx, "MasterUserSecret",
                         name -> resolveOptional(prior.get(name), "KmsKeyId", priorEngine)),
-                (live.unsent().contains("MasterUserAuthenticationType")
-                        ? previousApiSettings(prior, priorEngine, held).withoutMasterAuthentication()
-                        : previousApiSettings(prior, priorEngine, held)).orElse(live.settings()));
+                previousApiSettings(prior, priorEngine, held).without(live.unsent()).orElse(live.settings()));
     }
 
     /**
@@ -2583,7 +2582,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         toLong(parseOptionalIntProp(props, "BacktrackWindow", engine)),
                         parseOptionalIntProp(props, "AllocatedStorage", engine),
                         parseOptionalIntProp(props, "Iops", engine),
-                        resolveOptional(props, "DBClusterInstanceClass", engine)),
+                        resolveOptional(props, "DBClusterInstanceClass", engine),
+                        parseOptionalStrictBoolProp(props, "EnableLocalWriteForwarding", engine),
+                        parseOptionalStrictBoolProp(props, "EnableGlobalWriteForwarding", engine)),
                 parseOptionalIntProp(props, "MonitoringInterval", engine),
                 blankToNull(resolveOptional(props, "MonitoringRoleArn", engine)),
                 blankToNull(resolveOptional(props, "PerformanceInsightsKmsKeyId", engine)),

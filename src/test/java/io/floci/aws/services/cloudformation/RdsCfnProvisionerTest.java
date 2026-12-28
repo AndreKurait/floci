@@ -4060,6 +4060,49 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).setClusterEngineSettings(any(), any(), any());
     }
 
+    /**
+     * AWS's handler turns the local forwarding of writes off with the property that turned it on, in an update and in a
+     * rollback, and sends nothing for the global one.
+     */
+    @Test
+    void theForwardingOfWritesFollowsTheTemplate() {
+        String forwarding = ",\"EnableLocalWriteForwarding\":true,\"EnableGlobalWriteForwarding\":true";
+        DbClusterEngineSettings on = new DbClusterEngineSettings(null, null, null, null, null, null, null, null,
+                true, true);
+        DbClusterEngineSettings off = DbClusterEngineSettings.NONE.withLocalWriteForwarding(false);
+        createDbClusterEchoesRequestedId();
+        provision("Cluster", "AWS::RDS::DBCluster", "{" + CLUSTER_BASE + forwarding + "}");
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", on);
+
+        assertEquals("CREATE_COMPLETE", tryUpdatingCluster("{" + CLUSTER_BASE + forwarding + "}",
+                "{" + CLUSTER_BASE + "}").getStatus());
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", off);
+
+        DbCluster member = mock(DbCluster.class);
+        when(member.getGlobalClusterIdentifier()).thenReturn("global");
+        when(member.getEngineIdentifier()).thenReturn("aurora-postgresql");
+        updateClusterInPlace(member, "{" + CLUSTER_BASE + forwarding + "}",
+                "{" + CLUSTER_BASE + forwarding + ",\"StorageType\":\"aurora\"}");
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", new DbClusterEngineSettings("aurora",
+                null, null, null, null, null, null, null, null, true));
+        StackResource turnedOn = updateClusterInPlace(member, "{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + forwarding + "}");
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(new DbCluster());
+        Mockito.clearInvocations(rdsService);
+        assertTrue(provisioner.rollbackUpdate(turnedOn));
+        verify(rdsService).setClusterEngineSettings("us-east-1", "mycluster", off);
+    }
+
+    @Test
+    void anUpdateThatForwardsWritesToAnotherRegionNeedsAMemberOfAGlobalCluster() {
+        StackResource r = tryUpdatingCluster("{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\",\"EnableGlobalWriteForwarding\":true}");
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals(0, calls("modifyDbCluster").count());
+        assertEquals(0, calls("setClusterEngineSettings").count());
+    }
+
     @Test
     void anUpdateWithAStorageTypeTheClustersEngineRefusesChangesNothing() {
         DbCluster aurora = mock(DbCluster.class);

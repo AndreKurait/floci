@@ -8,8 +8,12 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.DbClusterNotFoundException;
+import software.amazon.awssdk.services.rds.model.GlobalClusterMember;
 
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.RdsRequests.rdsClient;
@@ -34,6 +38,7 @@ class RdsClusterEngineSettingsIntegrationTest {
     private static final String BARE = "engine-settings-bare";
     private static final String BACKTRACK = "engine-settings-backtrack";
     private static final String REFUSED = "engine-settings-refused";
+    private static final String GLOBAL = "engine-settings-global";
     private static final String DISABLED = "open-source-rds-extended-support-disabled";
 
     /** Frees the proxy ports the clusters hold, which later tests in the same run count on. */
@@ -105,6 +110,79 @@ class RdsClusterEngineSettingsIntegrationTest {
                     .backtrackWindow(0L));
             assertEquals(0L, describe(rds, BACKTRACK).backtrackWindow());
         }
+    }
+
+    @Test
+    void theReadersOfAnAuroraClusterForwardWritesWhileThatIsOn() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            rds.createDBCluster(request -> request.dbClusterIdentifier(CLUSTER).engine("aurora-mysql")
+                    .masterUsername("dbadmin").masterUserPassword("password123").enableLocalWriteForwarding(true));
+            DBCluster created = describe(rds, CLUSTER);
+            assertEquals("enabled", created.localWriteForwardingStatusAsString());
+            assertNull(created.globalWriteForwardingStatus());
+            assertNull(created.globalWriteForwardingRequested());
+            rds.modifyDBCluster(request -> request.dbClusterIdentifier(CLUSTER).enableLocalWriteForwarding(false));
+            assertEquals("disabled", describe(rds, CLUSTER).localWriteForwardingStatusAsString());
+
+            assertAwsError("InvalidParameterCombination", 400, () -> rds.modifyDBCluster(request -> request
+                    .dbClusterIdentifier(CLUSTER).enableGlobalWriteForwarding(true).storageType("aurora-iopt1")));
+            assertNull(describe(rds, CLUSTER).storageType());
+            assertAwsError("InvalidParameterCombination", 400, () -> rds.createDBCluster(request -> request
+                    .dbClusterIdentifier(REFUSED).engine("aurora-mysql").masterUsername("dbadmin")
+                    .masterUserPassword("password123").enableGlobalWriteForwarding(true)));
+            assertThrows(DbClusterNotFoundException.class, () -> describe(rds, REFUSED));
+        }
+    }
+
+    /** A secondary cluster forwards to the primary, and the setting of the primary waits until it is a secondary. */
+    @Test
+    void aSecondaryClusterForwardsWritesToThePrimaryOne() {
+        try (RdsClient rds = rdsClient("us-east-1", ACCOUNT); RdsClient far = rdsClient("eu-west-1", ACCOUNT)) {
+            rds.createGlobalCluster(request -> request.globalClusterIdentifier(GLOBAL).engine("aurora-postgresql"));
+            String primary = rds.createDBCluster(request -> request.dbClusterIdentifier(CLUSTER)
+                    .globalClusterIdentifier(GLOBAL).engine("aurora-postgresql").masterUsername("dbadmin")
+                    .masterUserPassword("password123").enableGlobalWriteForwarding(true)).dbCluster().dbClusterArn();
+            String secondary = far.createDBCluster(request -> request.dbClusterIdentifier(CLUSTER)
+                    .globalClusterIdentifier(GLOBAL).engine("aurora-postgresql").enableLocalWriteForwarding(true))
+                    .dbCluster().dbClusterArn();
+            try {
+                assertNull(describe(rds, CLUSTER).globalWriteForwardingStatus());
+                assertEquals("disabled", describe(far, CLUSTER).globalWriteForwardingStatusAsString());
+                assertFalse(describe(far, CLUSTER).globalWriteForwardingRequested());
+                assertEquals("requested", describe(far, CLUSTER).localWriteForwardingStatusAsString());
+                far.modifyDBCluster(request -> request.dbClusterIdentifier(CLUSTER)
+                        .enableGlobalWriteForwarding(true));
+                assertEquals("enabled", describe(far, CLUSTER).globalWriteForwardingStatusAsString());
+                assertTrue(describe(far, CLUSTER).globalWriteForwardingRequested());
+                assertEquals(Map.of(secondary, "enabled"), forwarding(rds));
+
+                rds.switchoverGlobalCluster(request -> request.globalClusterIdentifier(GLOBAL)
+                        .targetDbClusterIdentifier(secondary));
+                assertEquals(Map.of(primary, "enabled"), forwarding(rds));
+                assertEquals("enabled", describe(far, CLUSTER).localWriteForwardingStatusAsString());
+
+                rds.removeFromGlobalCluster(request -> request.globalClusterIdentifier(GLOBAL)
+                        .dbClusterIdentifier(primary));
+                assertNull(describe(rds, CLUSTER).globalWriteForwardingStatus());
+            } finally {
+                rds.describeGlobalClusters(request -> request.globalClusterIdentifier(GLOBAL)).globalClusters()
+                        .getFirst().globalClusterMembers().stream()
+                        .sorted(Comparator.comparing(GlobalClusterMember::isWriter))
+                        .forEach(member -> rds.removeFromGlobalCluster(request -> request
+                                .globalClusterIdentifier(GLOBAL).dbClusterIdentifier(member.dbClusterArn())));
+                rds.deleteGlobalCluster(request -> request.globalClusterIdentifier(GLOBAL));
+                far.deleteDBCluster(request -> request.dbClusterIdentifier(CLUSTER).skipFinalSnapshot(true));
+            }
+        }
+    }
+
+    /** What the members of the global cluster that report it say on the forwarding of writes. */
+    private static Map<String, String> forwarding(RdsClient rds) {
+        return rds.describeGlobalClusters(request -> request.globalClusterIdentifier(GLOBAL)).globalClusters()
+                .getFirst().globalClusterMembers().stream()
+                .filter(member -> member.globalWriteForwardingStatus() != null)
+                .collect(Collectors.toMap(GlobalClusterMember::dbClusterArn,
+                        GlobalClusterMember::globalWriteForwardingStatusAsString));
     }
 
     @Test

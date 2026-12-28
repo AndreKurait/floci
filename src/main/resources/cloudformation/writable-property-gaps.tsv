@@ -21,7 +21,7 @@ AWS::BedrockAgentCore::Runtime	WorkloadIdentityTemplateArn	accepted and not stor
 AWS::CloudFormation::StackSet	CallAs	accepted and ignored; local StackSets do not model delegated administrator authorization
 AWS::CloudFront::DistributionTenant	DomainMappings	accepted and ignored: Floci serves every domain the same way
 AWS::CloudFront::DistributionTenant	OnDomainTakeover	accepted and ignored: Floci has no domain takeover to allow or reject
-AWS::CloudFront::Function	FunctionMetadata	accepted and ignored
+AWS::CloudFront::Function	FunctionMetadata	accepted and ignored: CloudFront reports the ARN in it; no request sets it
 AWS::CloudTrail::Trail	RecursiveLogging	accepted and ignored; recursive logging is not implemented
 AWS::CodeBuild::ReportGroup	DeleteReports	accepted and ignored: builds make no reports
 AWS::CodeBuild::SourceCredential	Username	accepted and not stored, as ImportSourceCredentials does
@@ -168,14 +168,12 @@ AWS::RAM::ResourceShare	PermissionTemplateParameters	accepted and ignored: Floci
 AWS::RAM::ResourceShare	ResourceShareConfiguration	accepted and ignored: Floci keeps no share of an account that leaves its organization
 AWS::RAM::ResourceShare	Sources	accepted and ignored: Floci shares nothing with service principals
 AWS::RDS::DBCluster	DBInstanceParameterGroupName	accepted and ignored
-AWS::RDS::DBCluster	Domain	accepted and ignored
-AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored
-AWS::RDS::DBCluster	EnableGlobalWriteForwarding	accepted and ignored
+AWS::RDS::DBCluster	Domain	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
+AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBCluster	EnableInternetAccessGateway	accepted and ignored
-AWS::RDS::DBCluster	EnableLocalWriteForwarding	accepted and ignored
 AWS::RDS::DBCluster	EnableVPCNetworking	accepted and ignored
 AWS::RDS::DBCluster	ReplicationSourceIdentifier	accepted and ignored
-AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored
+AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored: the capacity is for Aurora Serverless v1, whose clusters Floci runs at one size
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
 AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored: Floci has no maintenance window to wait for and makes every change at once
 AWS::RDS::DBInstance	BackupTarget	accepted and ignored: Floci has no Outposts or Dedicated Local Zones to keep backups in, only the Region

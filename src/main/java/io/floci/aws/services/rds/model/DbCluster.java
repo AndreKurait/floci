@@ -87,6 +87,12 @@ public class DbCluster {
     /** How the master user signs in, null where no request has said it. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String masterUserAuthenticationType;
+    /** Whether the cluster's readers forward writes to its writer, null where no request has said it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean localWriteForwarding;
+    /** Whether the cluster forwards writes to the primary cluster of its global cluster, while it is a secondary. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean globalWriteForwarding;
 
     private String dockerVolumeName;
     private String volumeId;
@@ -185,6 +191,16 @@ public class DbCluster {
             return clusterWriterIdentifier;
         }
         return dbClusterMembers.isEmpty() ? null : dbClusterMembers.get(0);
+    }
+
+    public Boolean getLocalWriteForwarding() { return localWriteForwarding; }
+    public void setLocalWriteForwarding(Boolean localWriteForwarding) {
+        this.localWriteForwarding = localWriteForwarding;
+    }
+
+    public Boolean getGlobalWriteForwarding() { return globalWriteForwarding; }
+    public void setGlobalWriteForwarding(Boolean globalWriteForwarding) {
+        this.globalWriteForwarding = globalWriteForwarding;
     }
 
     public String getGlobalClusterIdentifier() { return globalClusterIdentifier; }

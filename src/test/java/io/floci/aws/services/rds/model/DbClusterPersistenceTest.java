@@ -182,7 +182,7 @@ class DbClusterPersistenceTest {
         DbCluster cluster = new DbCluster();
         cluster.setDbClusterIdentifier("engine-settings-cluster");
         new DbClusterEngineSettings("aurora-iopt1", "DUAL", "open-source-rds-extended-support", true, 86400L,
-                100, 3000, "db.r6g.large").applyTo(cluster);
+                100, 3000, "db.r6g.large", true, false).applyTo(cluster);
         PersistentStorage<String, DbCluster> writer = new PersistentStorage<>(
                 file, new TypeReference<Map<String, DbCluster>>() {});
         writer.put(cluster.getDbClusterIdentifier(), cluster);
@@ -196,6 +196,8 @@ class DbClusterPersistenceTest {
         assertEquals("open-source-rds-extended-support", restored.getEngineLifecycleSupport());
         assertEquals(Boolean.TRUE, restored.getAutoMinorVersionUpgrade());
         assertEquals(86400L, restored.getBacktrackWindow());
+        assertEquals(Boolean.TRUE, restored.getLocalWriteForwarding());
+        assertEquals(Boolean.FALSE, restored.getGlobalWriteForwarding());
         assertEquals(100, restored.getAllocatedStorage());
         assertEquals(3000, restored.getIops());
         assertEquals("db.r6g.large", restored.getDbClusterInstanceClass());

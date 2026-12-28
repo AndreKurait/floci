@@ -11,12 +11,13 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The DB cluster settings a template sets that {@link RdsService} stores through a setter of its own,
  * once the cluster exists: the backup retention period, copying tags to snapshots, the log types
  * exported to CloudWatch Logs, the Performance Insights and Database Insights members, and the
- * storage, network, lifecycle and backtrack members of {@link DbClusterEngineSettings}, and the
+ * storage, network, lifecycle, backtrack and write forwarding members of {@link DbClusterEngineSettings}, and the
  * Enhanced Monitoring pair, the key that encrypts the Performance Insights data, and how the master
  * user signs in, which a cluster that is created without a source has from the start. A null member
  * is one the template does not declare, which is left as it is; a log type list is the whole set
@@ -42,19 +43,19 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
     /**
      * What the rollback of an update with these settings changes on {@code cluster} although the previous template does
      * not declare it. AWS's handler sends the default retention period whenever a template leaves it out, and turns off
-     * the log types that only the failed update declared. For every other setting it sends nothing, so the update's
-     * value stays:
+     * the log types and the local write forwarding that only the failed update declared. For every other setting it
+     * sends nothing, so the update's value stays:
      * https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
      */
     DbClusterApiSettings undeclaredBefore(DbCluster cluster) {
-        return retentionAndLogs(DEFAULT_BACKUP_RETENTION_PERIOD,
-                logExports == null ? null : List.copyOf(cluster.getEnabledCloudwatchLogsExports()));
+        return defaults(logExports == null ? null : List.copyOf(cluster.getEnabledCloudwatchLogsExports()));
     }
 
     /**
      * What an update sends for settings its template leaves out, these being the ones of the previous template, by the
-     * same source: the default retention period, and {@code cluster}'s log types without the ones that the previous
-     * template named. The other settings are not sent, so the cluster keeps them.
+     * same source: the default retention period, {@code cluster}'s log types without the ones that the previous
+     * template named, and no local write forwarding where that turned it on. The other settings are not sent, so the
+     * cluster keeps them.
      */
     DbClusterApiSettings leftOut(DbCluster cluster) {
         List<String> others = null;
@@ -62,7 +63,7 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
             others = new ArrayList<>(cluster.getEnabledCloudwatchLogsExports());
             others.removeAll(logExports);
         }
-        return retentionAndLogs(DEFAULT_BACKUP_RETENTION_PERIOD, others);
+        return defaults(others);
     }
 
     /**
@@ -89,7 +90,11 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                         heldIf(engine.backtrackWindow(), cluster.getBacktrackWindow()),
                         heldIf(engine.allocatedStorage(), cluster.getAllocatedStorage()),
                         heldIf(engine.iops(), cluster.getIops()),
-                        heldIf(engine.dbClusterInstanceClass(), cluster.getDbClusterInstanceClass())),
+                        heldIf(engine.dbClusterInstanceClass(), cluster.getDbClusterInstanceClass()),
+                        heldIf(engine.localWriteForwarding(),
+                                Boolean.TRUE.equals(cluster.getLocalWriteForwarding())),
+                        heldIf(engine.globalWriteForwarding(),
+                                Boolean.TRUE.equals(cluster.getGlobalWriteForwarding()))),
                 heldIf(monitoringInterval, cluster.getMonitoringInterval()),
                 heldIf(monitoringRoleArn, cluster.getMonitoringRoleArn()),
                 heldIf(performanceInsightsKmsKeyId, cluster.getPerformanceInsightsKmsKeyId()),
@@ -100,24 +105,35 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
         return change == null ? null : held;
     }
 
-    private static DbClusterApiSettings retentionAndLogs(int backupRetentionPeriod, List<String> logExports) {
-        return new DbClusterApiSettings(backupRetentionPeriod, null, logExports, null, null, null,
-                DbClusterEngineSettings.NONE, null, null, null, null);
+    private DbClusterApiSettings defaults(List<String> logTypes) {
+        return new DbClusterApiSettings(DEFAULT_BACKUP_RETENTION_PERIOD, null, logTypes, null, null, null,
+                DbClusterEngineSettings.NONE.withLocalWriteForwarding(
+                        Boolean.TRUE.equals(engineSettings.localWriteForwarding()) ? false : null),
+                null, null, null, null);
     }
 
-    /** These settings, with the retention period and log types of {@code other} where these declare none. */
+    /** These settings, with what {@link #leftOut} gives in {@code other} where these declare none. */
     DbClusterApiSettings orElse(DbClusterApiSettings other) {
+        DbClusterEngineSettings engine = engineSettings.localWriteForwarding() != null ? engineSettings
+                : engineSettings.withLocalWriteForwarding(other.engineSettings().localWriteForwarding());
         return new DbClusterApiSettings(
                 backupRetentionPeriod != null ? backupRetentionPeriod : other.backupRetentionPeriod(),
                 copyTagsToSnapshot, logExports != null ? logExports : other.logExports(), performanceInsightsEnabled,
-                performanceInsightsRetentionPeriod, databaseInsightsMode, engineSettings, monitoringInterval,
+                performanceInsightsRetentionPeriod, databaseInsightsMode, engine, monitoringInterval,
                 monitoringRoleArn, performanceInsightsKmsKeyId, masterUserAuthenticationType);
     }
 
-    DbClusterApiSettings withoutMasterAuthentication() {
+    /**
+     * These settings without the ones that {@code unsent} names, of the two that AWS's handler compares with the
+     * previous template: how the master user signs in and the local forwarding of writes.
+     */
+    DbClusterApiSettings without(Set<String> unsent) {
         return new DbClusterApiSettings(backupRetentionPeriod, copyTagsToSnapshot, logExports,
-                performanceInsightsEnabled, performanceInsightsRetentionPeriod, databaseInsightsMode, engineSettings,
-                monitoringInterval, monitoringRoleArn, performanceInsightsKmsKeyId, null);
+                performanceInsightsEnabled, performanceInsightsRetentionPeriod, databaseInsightsMode,
+                unsent.contains("EnableLocalWriteForwarding") ? engineSettings.withLocalWriteForwarding(null)
+                        : engineSettings,
+                monitoringInterval, monitoringRoleArn, performanceInsightsKmsKeyId,
+                unsent.contains("MasterUserAuthenticationType") ? null : masterUserAuthenticationType);
     }
 
     DbClusterMonitoringSettings monitoring() {
@@ -136,6 +152,9 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
             RdsService.validateBackupRetentionPeriod(backupRetentionPeriod);
         }
         engineSettings.validate(engine);
+        if (!create && Boolean.TRUE.equals(engineSettings.globalWriteForwarding())) {
+            RdsService.requireClusterEngineSettings(rds.getDbCluster(id, region), engineSettings);
+        }
         if (masterUserAuthenticationType != null) {
             if (create) {
                 RdsService.validateMasterAuthentication(masterUserAuthenticationType, engine);
@@ -213,6 +232,12 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
             node.put("iops", engineSettings.iops());
         }
         putText(node, "dbClusterInstanceClass", engineSettings.dbClusterInstanceClass());
+        if (engineSettings.localWriteForwarding() != null) {
+            node.put("localWriteForwarding", engineSettings.localWriteForwarding());
+        }
+        if (engineSettings.globalWriteForwarding() != null) {
+            node.put("globalWriteForwarding", engineSettings.globalWriteForwarding());
+        }
         if (monitoringInterval != null) {
             node.put("monitoringInterval", monitoringInterval);
         }
@@ -229,6 +254,10 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
 
     private static String text(JsonNode node, String name) {
         return node.has(name) ? JsonNodes.asText(node.get(name)) : null;
+    }
+
+    private static Boolean bool(JsonNode node, String name) {
+        return node.has(name) ? JsonNodes.asBoolean(node.get(name), false) : null;
     }
 
     /** The settings {@link #writeTo} added to {@code record}; none for a record from before they were kept. */
@@ -259,7 +288,9 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                         node.has("backtrackWindow") ? JsonNodes.longValue(node.get("backtrackWindow")) : null,
                         node.has("allocatedStorage") ? JsonNodes.intValue(node.get("allocatedStorage")) : null,
                         node.has("iops") ? JsonNodes.intValue(node.get("iops")) : null,
-                        text(node, "dbClusterInstanceClass")),
+                        text(node, "dbClusterInstanceClass"),
+                        bool(node, "localWriteForwarding"),
+                        bool(node, "globalWriteForwarding")),
                 node.has("monitoringInterval") ? JsonNodes.intValue(node.get("monitoringInterval")) : null,
                 text(node, "monitoringRoleArn"),
                 text(node, "performanceInsightsKmsKeyId"),

@@ -9568,6 +9568,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         global.getMembers().remove(member);
         putGlobalCluster(accountId, global);
         cluster.setGlobalClusterIdentifier(null);
+        cluster.setGlobalWriteForwarding(null);
         putClusterForScope(accountId, regionResolver.regionOf(cluster.getDbClusterArn()),
                 cluster.getDbClusterIdentifier(), cluster);
         return global;
@@ -15933,16 +15934,64 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /**
      * Stores the storage, network, lifecycle and backtrack members of a Create/ModifyDBCluster request
      * after the checks {@link DbClusterEngineSettings#validate} makes for the cluster's engine; a member
-     * left out keeps the cluster's value.
+     * left out keeps the cluster's value. "You can set" the forwarding of writes to another Region "only on Aurora DB
+     * clusters that are members of an Aurora global database"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html).
      */
     public synchronized DbCluster setClusterEngineSettings(String region, String clusterId,
                                                            DbClusterEngineSettings settings) {
         String effectiveRegion = effectiveRegion(region);
         DbCluster cluster = getDbCluster(clusterId, effectiveRegion);
-        settings.validate(engineName(cluster));
+        requireClusterEngineSettings(cluster, settings);
         settings.applyTo(cluster);
         putClusterForScope(currentAccountId(), effectiveRegion, cluster.getDbClusterIdentifier(), cluster);
         return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+    }
+
+    /** Refuses the settings that {@code cluster} does not take, before anything else of a request changes it. */
+    public static void requireClusterEngineSettings(DbCluster cluster, DbClusterEngineSettings settings) {
+        settings.validate(engineName(cluster));
+        if (Boolean.TRUE.equals(settings.globalWriteForwarding()) && cluster.getGlobalClusterIdentifier() == null) {
+            throw new AwsException("InvalidParameterCombination", "EnableGlobalWriteForwarding is only supported for "
+                    + "Aurora DB clusters that are members of a global cluster.", 400);
+        }
+    }
+
+    /**
+     * Whether a secondary cluster of a global cluster forwards writes to the primary one: {@code enabled} or
+     * {@code disabled}, and null for any other cluster, for which "write forwarding isn't available"
+     * (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-write-forwarding-ams.html).
+     */
+    public String globalWriteForwardingStatus(DbCluster cluster) {
+        if (cluster.getGlobalClusterIdentifier() == null) {
+            return null;
+        }
+        String accountId = accountIdFromArn(cluster.getDbClusterArn());
+        GlobalCluster global = findGlobalCluster(accountId, cluster.getGlobalClusterIdentifier());
+        boolean secondary = global != null && global.findMember(cluster.getDbClusterArn())
+                .filter(member -> !member.isWriter()).isPresent();
+        return !secondary ? null : Boolean.TRUE.equals(cluster.getGlobalWriteForwarding()) ? "enabled" : "disabled";
+    }
+
+    /** As {@link #globalWriteForwardingStatus(DbCluster)}, for the cluster that {@code member} stands for. */
+    public String globalWriteForwardingStatus(GlobalClusterMember member) {
+        DbCluster cluster = findClusterByArn(accountIdFromArn(member.getDbClusterArn()), member.getDbClusterArn());
+        return cluster == null ? null : globalWriteForwardingStatus(cluster);
+    }
+
+    /**
+     * Whether the readers of an Aurora cluster forward writes to its writer: {@code enabled} or {@code disabled},
+     * {@code requested} for a secondary cluster, which has no writer until it is the primary one, and null for a
+     * cluster that has no readers of its own to do it.
+     */
+    public String localWriteForwardingStatus(DbCluster cluster) {
+        if (!namesResolveToInstances(engineName(cluster), cluster.getEngineMode())) {
+            return null;
+        }
+        if (!Boolean.TRUE.equals(cluster.getLocalWriteForwarding())) {
+            return "disabled";
+        }
+        return globalWriteForwardingStatus(cluster) == null ? "enabled" : "requested";
     }
 
     /** Stores what a Create/ModifyDBCluster request carries; a null argument leaves that field as it is. */

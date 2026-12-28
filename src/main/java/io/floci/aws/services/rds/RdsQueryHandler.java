@@ -1727,7 +1727,7 @@ public class RdsQueryHandler {
                 params.getFirst("PerformanceInsightsKMSKeyId"));
     }
 
-    /** The storage, network, backtrack and lifecycle members of a Create/ModifyDBCluster. */
+    /** The storage, network, backtrack, lifecycle and write forwarding members of a Create/ModifyDBCluster. */
     private static DbClusterEngineSettings clusterEngineSettings(MultivaluedMap<String, String> params) {
         Integer backtrackWindow = parseIntegerParam(params, "BacktrackWindow");
         return new DbClusterEngineSettings(
@@ -1738,7 +1738,9 @@ public class RdsQueryHandler {
                 backtrackWindow == null ? null : Long.valueOf(backtrackWindow),
                 parseIntegerParam(params, "AllocatedStorage"),
                 parseIntegerParam(params, "Iops"),
-                params.getFirst("DBClusterInstanceClass"));
+                params.getFirst("DBClusterInstanceClass"),
+                parseOptionalBoolean(params, "EnableLocalWriteForwarding"),
+                parseOptionalBoolean(params, "EnableGlobalWriteForwarding"));
     }
 
     private static Double parseDoubleParam(MultivaluedMap<String, String> params, String name) {
@@ -1877,7 +1879,7 @@ public class RdsQueryHandler {
                 service.validateClusterMonitoringSettings(region, id, monitoring);
             }
             DbClusterEngineSettings engineSettings = clusterEngineSettings(params);
-            engineSettings.validate(current.getEngineIdentifier());
+            RdsService.requireClusterEngineSettings(current, engineSettings);
             String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
             if (masterAuthentication != null) {
                 service.requireClusterMasterAuthentication(region, id, masterAuthentication);
@@ -3298,7 +3300,7 @@ public class RdsQueryHandler {
      * The GlobalCluster shape. The list element of DescribeGlobalClusters is named
      * GlobalClusterMember by the service model, the same name as the entries of GlobalClusterMembers.
      */
-    private static String globalClusterXml(GlobalCluster g, String elementName) {
+    private String globalClusterXml(GlobalCluster g, String elementName) {
         XmlBuilder xml = new XmlBuilder().start(elementName)
                 .elem("GlobalClusterIdentifier", g.getGlobalClusterIdentifier())
                 .elem("GlobalClusterResourceId", g.getGlobalClusterResourceId())
@@ -3326,6 +3328,7 @@ public class RdsQueryHandler {
             }
             xml.end("Readers");
             xml.elem("IsWriter", member.isWriter())
+               .elem("GlobalWriteForwardingStatus", service.globalWriteForwardingStatus(member))
                .elem("SynchronizationStatus", "connected")
                .end("GlobalClusterMember");
         }
@@ -4281,6 +4284,12 @@ public class RdsQueryHandler {
         if (c.getGlobalClusterIdentifier() != null && !c.getGlobalClusterIdentifier().isBlank()) {
             xml.elem("GlobalClusterIdentifier", c.getGlobalClusterIdentifier());
         }
+        String forwarding = service.globalWriteForwardingStatus(c);
+        if (forwarding != null) {
+            xml.elem("GlobalWriteForwardingStatus", forwarding)
+               .elem("GlobalWriteForwardingRequested", Boolean.TRUE.equals(c.getGlobalWriteForwarding()));
+        }
+        xml.elem("LocalWriteForwardingStatus", service.localWriteForwardingStatus(c));
         if (c.getEnabledCloudwatchLogsExports() != null && !c.getEnabledCloudwatchLogsExports().isEmpty()) {
             xml.start("EnabledCloudwatchLogsExports");
             c.getEnabledCloudwatchLogsExports().forEach(type -> xml.elem("member", type));

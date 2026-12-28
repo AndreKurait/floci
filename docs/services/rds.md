@@ -272,16 +272,16 @@ A CloudFormation update that drops `VpcSecurityGroupIds` the previous template d
 cluster back on its VPC's default security group, as AWS does; groups the stack never declared are left
 alone. Of the other cluster settings, `BackupRetentionPeriod` goes to `1` with every change of a setting while the
 template leaves it out, one set outside the stack included. An update that drops `EnableCloudwatchLogsExports` turns
-off the log types the previous template named, and one that drops `ManageMasterUserPassword` ends the management of
-the password. A setting that the template leaves out otherwise keeps its stored value,
+off the log types the previous template named, one that drops an `EnableLocalWriteForwarding` of `true` turns that off,
+and one that drops `ManageMasterUserPassword` ends the management of the password. A setting that the template leaves out otherwise keeps its stored value,
 `EnableIAMDatabaseAuthentication`, `DeletionProtection` and the two windows among them. An update sends
-`EnableIAMDatabaseAuthentication`, `MasterUserPassword`, the two windows, `ServerlessV2ScalingConfiguration` and
-`VpcSecurityGroupIds` only when the template changes them, so one changed outside the stack stays until then, also when
+`EnableIAMDatabaseAuthentication`, `EnableLocalWriteForwarding`, `MasterUserAuthenticationType`,
+`MasterUserPassword`, the two windows, `ServerlessV2ScalingConfiguration` and `VpcSecurityGroupIds` only when the template changes them, so one changed outside the stack stays until then, also when
 the update fails and rolls back. The other settings that Floci changes in an update are sent every time when the
 template declares them, and go back to its value. `Port` and `EngineVersion` count for a create alone.
 When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
-left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had, and
-`ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
+left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had,
+`EnableLocalWriteForwarding` goes off again, and `ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
 Every other keeps the failed update's value, IAM database authentication and a master password among them.
 When a value in the previous template can't be read any more, such as a deleted Systems Manager parameter's, and the
 stack [has not kept it](cloudformation.md#kept-parameter-values), a setting it stands for goes back to what the cluster
@@ -392,6 +392,10 @@ enable and disable deltas; omitted fields preserve their values, including an ex
 false snapshot-copy flag. Create, modify and describe return the stored settings.
 `RestoreDBClusterFromSnapshot` and `RestoreDBClusterToPointInTime` also set `DeletionProtection`
 on the new cluster, defaulting to false.
+
+`EnableLocalWriteForwarding` is for Aurora clusters, which report `LocalWriteForwardingStatus` as `enabled` or
+`disabled`, and as `requested` while they are a secondary cluster of a global cluster. The readers of a Floci cluster
+take writes either way, since they share the writer's database.
 
 Aurora member instances retain `PromotionTier` from create and modify, defaulting
 to 1 and accepting 0 through 15. Both the instance response and the cluster member
@@ -1686,6 +1690,11 @@ the primary's), and its database is initialised from a `pg_dumpall` of the prima
 replica is, so only `aurora-postgresql` primaries accept secondaries; writes after that are not
 streamed. `DescribeGlobalClusters` reports every member with `IsWriter` and, on the primary, the
 secondaries under `Readers`; `DescribeDBClusters` reports `GlobalClusterIdentifier` on members.
+
+`EnableGlobalWriteForwarding` is for members of a global cluster and refused for any other with
+`InvalidParameterCombination`. A secondary reports `GlobalWriteForwardingStatus`, here and among the global cluster's
+members, as `enabled` or `disabled`, and a primary keeps the setting until it is a secondary. A write to a secondary
+stays in that secondary's database, since the members don't replicate.
 
 `SwitchoverGlobalCluster`, and `FailoverGlobalCluster` with or without `AllowDataLoss`, promote
 the named secondary and demote the current primary to a secondary, the topology AWS keeps for a
