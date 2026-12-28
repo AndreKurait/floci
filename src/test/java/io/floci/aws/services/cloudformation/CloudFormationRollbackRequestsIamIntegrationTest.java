@@ -243,6 +243,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     @CsvSource(delimiter = '|', textBlock = """
             s3:DeleteBucket | AWS::S3::Bucket | "BucketName": "%s" | "VersioningConfiguration": {"Status": "Enabled"} | "LoggingConfiguration": {"DestinationBucketName": "no-such-bucket-here"}
             logs:DeleteLogGroup | AWS::Logs::LogGroup | "LogGroupName": "%s" | "RetentionInDays": 7 | "LogGroupClass": "INFREQUENT_ACCESS", "FieldIndexPolicies": [{"Fields": ["a"]}]
+            backup:DeleteBackupVault | AWS::Backup::BackupVault | "BackupVaultName": "%s" | "BackupVaultTags": {"team": "red"} | "LockConfiguration": {"MinRetentionDays": 10, "MaxRetentionDays": 5}
             ec2:DeleteSecurityGroup | AWS::EC2::SecurityGroup | "GroupDescription": "%s" | "Tags": [{"Key": "team", "Value": "red"}] | "SecurityGroupIngress": [{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "SourceSecurityGroupId": "sg-0123456789abcdef0"}]
             """)
     void aReplacementThatFailedIsDeletedOnlyByWhoMay(String delete, String type, String name, String setting,
