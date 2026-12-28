@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RdsFamilyQuerySupport;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -48,6 +49,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
@@ -627,17 +630,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The tags the resource may have from its stack: those on record, and those of its previous properties. The record
-     * has none where it is from before tags were recorded, and does not have those of a failed update whose rollback
-     * was skipped.
-     */
-    private Map<String, String> tagsBefore(Map<String, String> attributesBefore, ProvisionContext ctx) {
-        Map<String, String> before = new HashMap<>(recordedTags(DB_TAGS.read(attributesBefore)));
-        before.putAll(declaredTags(ctx.priorProperties(), ctx.priorEngine()));
-        return before;
-    }
-
-    /**
      * Records the tags the template declared, for the next update to compare against and for a rollback
      * to put back. A resource that never declared tags carries no record, and one the template leaves as
      * it was keeps its record and drops a stale prior one.
@@ -681,20 +673,30 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Moves the stored tags of {@code arn} from what the template declared before, {@code from}, to what it
-     * declares now, {@code to}, in one commit: the keys it dropped are removed and the ones it gained or changed
-     * are set. A tag the template did not change is left as it is, and so is one added outside the stack. The
-     * answer says what each key it touched held in the store, taken in the same step, so the change can be undone
-     * exactly.
+     * Moves the stored tags of a kept resource to the {@code declared} ones, in one commit: the keys the template
+     * dropped are removed and the tags it gained or changed are set. A tag it did not change is left as it is, and so
+     * is one added outside the stack. The answer says what each key it touched held in the store, taken in the same
+     * step, so the change can be undone exactly, or is null when there is nothing to change.
+     *
+     * <p>What it declared before is on record. The previous properties have the keys of a failed update that was not
+     * undone, too, and those of a resource from before tags were recorded. Whether such an update wrote a tag is not
+     * known, so the next one writes them all.
      */
-    private TagUndo changeStoredTags(String arn, Map<String, String> from, Map<String, String> to) {
-        List<String> removed = from.keySet().stream().filter(key -> !to.containsKey(key)).sorted().toList();
-        Map<String, String> set = new LinkedHashMap<>();
-        to.keySet().stream().sorted().forEach(key -> {
-            if (!to.get(key).equals(from.get(key))) {
-                set.put(key, to.get(key));
-            }
-        });
+    private TagUndo retag(StackResource r, ProvisionContext ctx, Map<String, String> attributesBefore, String arn,
+                          Map<String, String> declared) {
+        Map<String, String> recorded = recordedTags(DB_TAGS.read(attributesBefore));
+        Set<String> removed = new TreeSet<>(
+                CfnStackTags.templateKeys(r.getResourceType(), ctx.priorProperties(), ctx.priorEngine()));
+        removed.addAll(recorded.keySet());
+        removed.removeAll(declared.keySet());
+        Map<String, String> set = new TreeMap<>(declared);
+        if (!ctx.writesAll()) {
+            set.entrySet().removeAll(recorded.entrySet());
+        }
+        return set.isEmpty() && removed.isEmpty() ? null : changeStoredTags(arn, set, List.copyOf(removed));
+    }
+
+    private TagUndo changeStoredTags(String arn, Map<String, String> set, List<String> removed) {
         Map<String, String> before = rdsService.replaceTags(arn, set, removed);
         Map<String, String> restore = new LinkedHashMap<>();
         List<String> absent = new ArrayList<>();
@@ -887,13 +889,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put("DBSubnetGroupArn", group.getDbSubnetGroupArn());
         }
         recordTags(r, ctx, attributesBefore, tags,
-                existing == null ? null : retag(group.getDbSubnetGroupArn(), tagsBefore(attributesBefore, ctx), tags));
+                existing == null ? null : retag(r, ctx, attributesBefore, group.getDbSubnetGroupArn(), tags));
         ReplacementCleanup.record(r, ctx, attributesBefore, renamed);
-    }
-
-    /** Moves a kept resource's tags to the declared ones, or answers null when the template did not change them. */
-    private TagUndo retag(String arn, Map<String, String> before, Map<String, String> declared) {
-        return declared.equals(before) ? null : changeStoredTags(arn, before, declared);
     }
 
     private static void recordTags(StackResource r, ProvisionContext ctx, Map<String, String> attributesBefore,
@@ -1034,7 +1031,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void updateGroup(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region,
                              String arn, Map<String, String> attributesBefore) {
         Map<String, String> declared = declaredTags(props, ctx.engine());
-        TagUndo undo = ctx.leavesTags(r) ? null : retag(arn, tagsBefore(attributesBefore, ctx), declared);
+        TagUndo undo = ctx.leavesTags(r) ? null : retag(r, ctx, attributesBefore, arn, declared);
         try {
             updateParameters(r, props, ctx, name, region);
         } catch (RuntimeException failure) {
@@ -1160,7 +1157,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode secret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
         String masterUserSecretKmsKeyId = resolveOptional(secret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
-        Map<String, String> tagsBefore = tagsBefore(attributesBefore, ctx);
         List<String> vpcSecurityGroups = resolveStringList(props, "VPCSecurityGroups", engine);
         DbInstance instance = sameNameExistingResource(priorPhysicalId, id,
                 name -> rdsService.getDbInstance(name, region));
@@ -1334,8 +1330,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         // A kept instance's tags change in place; a created one, a replacement included, had them at its
         // first write.
-        recordTagUndo(r, !created && !declaredTags.equals(tagsBefore)
-                ? changeStoredTags(instance.getDbInstanceArn(), tagsBefore, declaredTags) : null);
+        recordTagUndo(r, created ? null
+                : retag(r, ctx, attributesBefore, instance.getDbInstanceArn(), declaredTags));
         if (created) {
             r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         } else {
@@ -2062,7 +2058,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         JsonNode clusterSecret = props != null && props.has("MasterUserSecret") ? props.get("MasterUserSecret") : null;
         String secretKmsKeyId = resolveOptional(clusterSecret, "KmsKeyId", engine);
         Map<String, String> declaredTags = declaredTags(props, engine);
-        Map<String, String> tagsBefore = tagsBefore(attributesBefore, ctx);
         boolean created = cluster == null;
         if (created) {
             ctx.requireCreate(r, props);
@@ -2221,8 +2216,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // The last change of the update, after every other one has been accepted: a refused retag
             // changes no tag, and the catch below puts the other settings back. A kept cluster's tags
             // change in place; a created one, a replacement included, had them at its first write.
-            tagUndo = !created && !declaredTags.equals(tagsBefore)
-                    ? changeStoredTags(cluster.getDbClusterArn(), tagsBefore, declaredTags) : null;
+            tagUndo = created ? null
+                    : retag(r, ctx, attributesBefore, cluster.getDbClusterArn(), declaredTags);
         } catch (RuntimeException e) {
             if (!created) {
                 restoreFailedClusterUpdate(r, stateBefore, passwordReference, ctx, region, id, roleChanges);

@@ -5216,6 +5216,29 @@ class RdsCfnProvisionerTest {
         assertEquals(Map.of("env", "prod", "team", "hand"), stored);
     }
 
+    /** The previous properties are then those of the refused update, which never got to its tags. */
+    @Test
+    void theTagsOfARefusedUpdateAreSetByTheNextOne() {
+        Created created = createInstanceHolding(DEV_TAGS, DEV);
+
+        updateInstance(created.updatedBy(created.resource(), PROD_TAGS), PROD_TAGS);
+
+        assertEquals(PROD, stored);
+    }
+
+    /** What a failed update added stands beside the previous properties, and a value it changed does not. */
+    @Test
+    void theNextUpdatePutsBackTheTagsThatAFailedOneLeft() {
+        Created created = createInstanceHolding(DEV_TAGS, PROD);
+        StackResource left = created.resource();
+        left.getAttributes().put("__FlociHandlerUndoOwed", "true");
+
+        updateInstance(created.updatedBy(left, DEV_TAGS.replace("[", "[{\"Key\":\"owner\",\"Value\":\"b\"},")),
+                DEV_TAGS);
+
+        assertEquals(DEV, stored);
+    }
+
     @Test
     void aRollbackPutsTheTagsBackAndIsCompleteWhenTheyWereAllTheUpdateChanged() {
         Created created = createInstanceHolding(DEV_TAGS, DEV);

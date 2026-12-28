@@ -132,8 +132,16 @@ public final class CfnStackTags {
      * parameter and an AppConfig application, and AppConfig's own answer to such a key is another.
      */
     public static void requireTemplateTags(String type, JsonNode properties, CloudFormationTemplateEngine engine) {
-        CfnHandlerPermissions.tags(type).filter(tags -> tags.form() != TagForm.OTHER)
-                .ifPresent(tags -> requireKeys(templateKeys(tags, properties, engine)));
+        requireKeys(templateKeys(type, properties, engine));
+    }
+
+    /**
+     * The keys of the tags that {@code properties} give a resource of {@code type}. The values are not read, so one
+     * that no longer resolves does not matter, and a key that does not is left out.
+     */
+    public static Set<String> templateKeys(String type, JsonNode properties, CloudFormationTemplateEngine engine) {
+        return CfnHandlerPermissions.tags(type).filter(tags -> tags.form() != TagForm.OTHER)
+                .map(tags -> templateKeys(tags, properties, engine)).orElse(Set.of());
     }
 
     private static void requireKeys(Set<String> keys) {
