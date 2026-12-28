@@ -389,7 +389,8 @@ public final class RequestResources {
             // follow what it names, each resource once.
             return rows(table, operation, ctx, partition, region, accountId, stored, labels, targets);
         }
-        // An operation read through its targets acts on each of them, then on what its own rows give (what it makes).
+        // An operation read through its targets acts on each of them, then on what its own rows give (what it makes, or
+        // what its targets record).
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
         return withRows(targetArns(table, operation, targets, form,
                 form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, partition, region, accountId, stored),
@@ -409,10 +410,14 @@ public final class RequestResources {
     /**
      * Whether an operation read through its targets names resources in rows of its own as well, which its targets
      * supplement (Run Command's document, beside the instances its ids name), as against one whose rows are only
-     * what it makes (the flow log {@code CreateFlowLogs} makes).
+     * what it makes (the flow log {@code CreateFlowLogs} makes) or what its targets record (the license configurations
+     * of the instances {@code StartInstances} names): its targets stay those of the request, in its order, a repeated
+     * one repeated, as each is checked with the condition keys of its place in the request.
      */
     private static boolean namesBesideTargets(RequestResourceMembers.Table table, String operation) {
-        return table.operations().getOrDefault(operation, List.of()).stream().anyMatch(row -> !row.made());
+        RequestResourceMembers.Member targets = table.targets().get(operation).member();
+        return table.operations().getOrDefault(operation, List.of()).stream()
+                .anyMatch(row -> !row.made() && !targets.equals(row.through()));
     }
 
     /** The resources the operation's rows of the table give, as {@link #of} reads them. */

@@ -2809,6 +2809,27 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(started(user, licensedInstance), "ec2:StartInstances");
     }
 
+    /** A start that names an instance twice asks for each instance with that instance's own condition keys. */
+    @Test
+    void aStartNamingAnInstanceTwiceIsCheckedOnTheTypeOfEachInstance() {
+        String large = launched(launchTemplate(Map.of("InstanceType", "m5.large")));
+        String small = launched(launchTemplate(Map.of("InstanceType", "t3.micro")));
+        User user = user("res-started-twice");
+        user.policy(startOf(large, "m5.large") + "," + startOf(small, "t3.micro"));
+        started(user, large, small).statusCode(200);
+        started(user, large, small, large).statusCode(200);
+        user.policy(startOf(large, "m5.large") + "," + startOf(small, "m5.large"));
+        refused(started(user, large, small, large), "ec2:StartInstances");
+        refused(started(user, large, large, small), "ec2:StartInstances");
+    }
+
+    private static String startOf(String instance, String type) {
+        String statement = allowOn("ec2:StartInstances",
+                "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/" + instance);
+        return statement.substring(0, statement.length() - 1)
+                + ",\"Condition\":{\"StringEquals\":{\"ec2:InstanceType\":\"" + type + "\"}}}";
+    }
+
     /** An instance an administrator launches from {@code template}, terminated after the test; its id. */
     private String launched(String template) {
         String id = adminEc2("RunInstances").formParam("LaunchTemplate.LaunchTemplateId", template)

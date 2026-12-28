@@ -318,6 +318,24 @@ class RequestResourcesTest {
         assertEquals(List.of(expected.getFirst()), of("ssm:SendCommand", json("{\"DocumentName\":\"run\"}")));
     }
 
+    /** Each instance is checked with the condition keys of its place in the request, so its place is kept. */
+    @Test
+    void whatTheTargetsRecordFollowsThemInTheOrderOfTheRequest() {
+        String instance = "arn:aws:ec2:us-east-1:000000000000:instance/";
+        String license = "arn:aws:license-manager:us-east-1:000000000000:license-configuration:lic-0123456789abcdef";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.through("InstanceIds[]", "i-second", "us-east-1")).thenReturn(List.of(license));
+        Map<String, String> sent = new LinkedHashMap<>();
+        sent.put("InstanceId.1", "i-first");
+        sent.put("InstanceId.2", "i-second");
+        sent.put("InstanceId.3", "i-first");
+        List<String> expected = List.of(instance + "i-first", instance + "i-second", instance + "i-first", license);
+        assertEquals(expected, of("ec2:StartInstances",
+                form("InstanceId.1=i-first&InstanceId.2=i-second&InstanceId.3=i-first"), stored));
+        assertEquals(expected, RequestResources.ofRequest("ec2:StartInstances", new SentRequest(null, sent), "aws",
+                "us-east-1", "000000000000", stored));
+    }
+
     @Test
     void mixedCommandTargetsPreserveExplicitPartitionAndUncataloguedRegion() {
         assertEquals(List.of("arn:aws-iso:ssm:us-iso-future-1:123456789012:document/run",
