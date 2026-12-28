@@ -134,8 +134,8 @@ configuration templates are generated.
   keep their value. Another `TemplateName` replaces the options with the new template's.
 - An environment that drops its `OperationsRole` loses it.
 - With IAM enforcement on, the stack's caller needs `iam:PassRole` for an environment's `OperationsRole` and for the
-  `ServiceRole` of an application's `ResourceLifecycleConfig`. A role that an option names, as `ServiceRole` of
-  `aws:elasticbeanstalk:environment`, is not checked.
+  `ServiceRole` of an application's `ResourceLifecycleConfig`. An update that leaves the property as it was needs none.
+  A role that an option names, as `ServiceRole` of `aws:elasticbeanstalk:environment`, is not checked.
 - `BuildConfiguration`, `ImageConfiguration` and `Process` of an application version are ignored.
 
 ## Configuration

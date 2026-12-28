@@ -71,7 +71,9 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
         String region = ctx.region();
         String description = text(values, "Description");
         ResourceLifecycle lifecycle = lifecycle(values.path("ResourceLifecycleConfig"));
-        if (lifecycle != null) {
+        boolean setsLifecycle = lifecycle != null
+                && (creates || !ctx.leaves(APPLICATION, props, "ResourceLifecycleConfig"));
+        if (setsLifecycle) {
             requirePassed(lifecycle.serviceRole(), region);
         }
         if (creates) {
@@ -88,7 +90,7 @@ public class ElasticBeanstalkCfnProvisioner extends InPlaceCfnLifecycle {
                 if (!ctx.leaves(APPLICATION, props, "Description")) {
                     beanstalk.updateApplication(region, r.getPhysicalId(), description);
                 }
-                if (lifecycle != null && !ctx.leaves(APPLICATION, props, "ResourceLifecycleConfig")) {
+                if (setsLifecycle) {
                     beanstalk.updateResourceLifecycle(region, r.getPhysicalId(), lifecycle);
                 }
             });

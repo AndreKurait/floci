@@ -69,6 +69,27 @@ class ElasticBeanstalkCloudFormationIamIntegrationTest {
     }
 
     @Test
+    void anUpdateThatLeavesTheVersionLifecycleNeedsNoPassRole() {
+        String iam = auth(ACCOUNT, "iam");
+        String user = uniqueName("lifecycle-");
+        UserCredentials credentials = EnforcementFixtures.createUser(cleanup, RestAssured.port, iam, user);
+        try (CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(),
+                credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
+            String anything = statement("Allow", "*", "*");
+            allow(iam, user, anything);
+            String stack = uniqueName("lifecycle-");
+            CfnStackWaits.createStack(caller, stack, application("one", 5), "CREATE_COMPLETE");
+
+            allow(iam, user, anything + "," + statement("Deny", "iam:PassRole", ROLE));
+            CfnStackWaits.updateStack(caller, stack, application("two", 5), "UPDATE_COMPLETE");
+            // Another rule sends the setting, and its role with it.
+            CfnStackWaits.updateStack(caller, stack, application("two", 6), "UPDATE_ROLLBACK_COMPLETE");
+            assertReason(stack);
+            CfnStackWaits.deleteStack(caller, stack);
+        }
+    }
+
+    @Test
     void theTagsOfAResourceNeedAddTagsAndRemoveTags() {
         String iam = auth(ACCOUNT, "iam");
         String user = uniqueName("tags-");
@@ -119,6 +140,13 @@ class ElasticBeanstalkCloudFormationIamIntegrationTest {
                   "App": {"Type": "AWS::ElasticBeanstalk::Application", "Properties": {"Description": "one"%s}},
                   "Env": {"Type": "AWS::ElasticBeanstalk::Environment", "Properties": {
                     "ApplicationName": {"Ref": "App"}%s}}}}""".formatted(application, environment);
+    }
+
+    private static String application(String description, int versions) {
+        return """
+                {"Resources": {"App": {"Type": "AWS::ElasticBeanstalk::Application", "Properties": {
+                  "Description": "%s", "ResourceLifecycleConfig": {"ServiceRole": "%s", "VersionLifecycleConfig": {
+                    "MaxCountRule": {"Enabled": true, "MaxCount": %d}}}}}}}""".formatted(description, ROLE, versions);
     }
 
     private static void allow(String iam, String user, String statements) {
