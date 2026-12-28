@@ -34,7 +34,7 @@ class CloudFormationOperationContextTest {
     private final IamService iam = mock(IamService.class);
     private final RequestContext request = mock(RequestContext.class);
     private final CloudFormationQueryHandler handler = new CloudFormationQueryHandler(
-            service, mock(StackSetService.class), iam, request);
+            service, mock(StackSetService.class), iam, request, null);
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

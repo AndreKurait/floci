@@ -104,7 +104,7 @@ class CloudFormationDeferredDeleteStatusTest {
     }
 
     private void assertDescribeReportsDeleteWithoutPreviousReason() {
-        CloudFormationQueryHandler handler = new CloudFormationQueryHandler(service, null, null, null);
+        CloudFormationQueryHandler handler = new CloudFormationQueryHandler(service, null, null, null, null);
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("StackName", stack.getStackId());
         try (Response response = handler.handle("DescribeStacks", params, REGION)) {

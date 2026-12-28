@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.RegionScopedStorage;
@@ -359,10 +360,15 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                          String administrationRoleArn, String executionRoleName) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
                 autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
-                executionRoleName, false, null);
+                executionRoleName, false, null, keys -> { });
     }
 
-    /** As above, recording the {@code OperationPreferences} the request gave on the operation it starts. */
+    /**
+     * As above, recording the {@code OperationPreferences} the request gave on the operation it starts.
+     *
+     * @param tags     what replaces the tags of the stack set, or null to leave them
+     * @param untagged given the keys of those it takes away before anything is changed, to refuse that
+     */
     public synchronized StackSetOperation updateStackSet(String name, String templateBody,
                                                          Map<String, String> parameters,
                                                          List<String> capabilities, Map<String, String> tags,
@@ -371,10 +377,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                          Boolean retainStacksOnAccountRemoval,
                                                          Boolean managedExecutionActive,
                                                          String administrationRoleArn, String executionRoleName,
-                                                         StackSetOperationPreferences preferences) {
+                                                         StackSetOperationPreferences preferences,
+                                                         Consumer<Set<String>> untagged) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, requestedOperationId,
                 autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
-                executionRoleName, false, preferences);
+                executionRoleName, false, preferences, untagged);
     }
 
     public StackSetOperation updateStackSetResource(String name, String templateBody,
@@ -412,7 +419,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                                                  StackSetOperationPreferences preferences) {
         return updateStackSet(name, templateBody, parameters, capabilities, tags, description, null,
                 autoDeploymentEnabled, retainStacksOnAccountRemoval, managedExecutionActive, administrationRoleArn,
-                executionRoleName, true, preferences);
+                executionRoleName, true, preferences, keys -> { });
     }
 
     /**
@@ -445,10 +452,25 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                                              String requestedOperationId, Boolean autoDeploymentEnabled,
                                              Boolean retainStacksOnAccountRemoval, Boolean managedExecutionActive,
                                              String administrationRoleArn, String executionRoleName,
-                                             boolean replaceSettings, StackSetOperationPreferences preferences) {
+                                             boolean replaceSettings, StackSetOperationPreferences preferences,
+                                             Consumer<Set<String>> untagged) {
         StackSet ss = getStackSetOrThrow(name);
         requireValidRoles(administrationRoleArn, executionRoleName);
         requireValidPreferences(preferences);
+        if (!replaceSettings && tags != null) {
+            tags = new LinkedHashMap<>(tags);
+            Set<String> dropped = new LinkedHashSet<>(ss.getTags().keySet());
+            dropped.removeAll(tags.keySet());
+            for (String key : dropped) {
+                if (SystemTags.isSystem(key)) {
+                    tags.put(key, ss.getTags().get(key));
+                }
+            }
+            dropped.removeIf(SystemTags::isSystem);
+            if (!dropped.isEmpty()) {
+                untagged.accept(dropped);
+            }
+        }
         if (replaceSettings) {
             if ("SERVICE_MANAGED".equals(ss.getPermissionModel())) {
                 autoDeploymentEnabled = Boolean.TRUE.equals(autoDeploymentEnabled);
@@ -479,7 +501,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 ss.getCapabilities().addAll(capabilities);
             }
         }
-        if (replaceSettings || (tags != null && !tags.isEmpty())) {
+        if (replaceSettings || tags != null) {
             ss.setTags(tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags));
         }
         if (replaceSettings || description != null) {

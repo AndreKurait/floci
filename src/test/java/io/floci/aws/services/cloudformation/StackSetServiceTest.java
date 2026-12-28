@@ -239,7 +239,7 @@ class StackSetServiceTest {
         StackSetOperation create = service.createStackInstances(SET, List.of(ACCOUNT), List.of(REGION), List.of(), null,
                 given);
         StackSetOperation update = service.updateStackSet(SET, null, null, null, null, "described", null, null, null,
-                null, null, null, given);
+                null, null, null, given, keys -> { });
         StackSetOperation delete = service.deleteStackInstances(SET, List.of(ACCOUNT), List.of(REGION), List.of(),
                 false, given);
 
@@ -294,7 +294,8 @@ class StackSetServiceTest {
                     assertThrows(AwsException.class, () -> service.createStackInstances(SET, List.of(ACCOUNT),
                             List.of(REGION), List.of(), null, bad)),
                     assertThrows(AwsException.class, () -> service.updateStackSet(SET, null, null, null, null,
-                            "changed", null, null, null, null, null, null, bad)),
+                            "changed", null, null, null, null, null, null, bad,
+                            keys -> { })),
                     assertThrows(AwsException.class, () -> service.deleteStackInstances(SET, List.of(ACCOUNT),
                             List.of(REGION), List.of(), false, bad)))) {
                 assertEquals("ValidationError", error.getErrorCode());

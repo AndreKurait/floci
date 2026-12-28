@@ -3766,8 +3766,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * request a service makes for the caller holds. Empty when allowed, and with IAM enforcement off.
      */
     public Optional<String> operationRefusal(String action, String resource) {
+        return operationRefusal(action, resource, Map.of());
+    }
+
+    /**
+     * As {@link #operationRefusal(String, String)}, where what the operation does has the condition keys
+     * {@code requestKeys}, such as the tags that it takes away.
+     */
+    public Optional<String> operationRefusal(String action, String resource, Map<String, List<String>> requestKeys) {
         return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
-                requestConnection(), Map.of(), null, AskedAs.CALLER);
+                requestConnection(), requestKeys, null, AskedAs.CALLER);
     }
 
     /**

@@ -555,6 +555,11 @@ request naming its stack by no `StackName` (a change set by its ARN alone, `Desc
 `stackset-target` and `type` resources the reference also lists for the stack instance and stack set update calls are
 not checked: no member of those requests gives them.
 
+The tags of an `UpdateStackSet` replace those the stack set has, and an empty `Tags` takes all of them away. A request
+that leaves one out also needs `cloudformation:UntagResource` on the stack set, [as on
+AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html), with the keys of the
+tags it takes away as `aws:TagKeys`. The tags CloudFormation itself gave the stack set stay.
+
 A request is also checked with the condition keys it names by their own names, from the generated request condition
 keys: `cloudformation:ResourceTypes` holds each resource type `CreateStack`, `UpdateStack` and `CreateChangeSet` list
 in `ResourceTypes`, so a policy can allow only some types (`ForAllValues:StringLike`) or deny any of them

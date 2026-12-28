@@ -11,6 +11,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
@@ -392,6 +394,53 @@ class CloudFormationIamResourceEnforcementIntegrationTest extends CloudFormation
                 .formParam("Regions.member.1", "us-east-1").formParam("RetainStacks", "false")
                 .when().post("/").then().statusCode(200);
         awaitRole(first, 404);
+    }
+
+    /** The tags a request has replace those of the stack set, so one that it leaves out is taken away. */
+    @Test
+    void anUpdateOfAStackSetLeavesATagOutOnlyForWhoMayTakeItAway() {
+        String pass = allow("iam:PassRole");
+        Map<String, String> tagger = caller(STACKS_ONLY, pass, statement("Deny", "cloudformation:UntagResource", "*"));
+        Map<String, String> keeper = caller(STACKS_ONLY, pass, """
+                {"Effect": "Deny", "Action": "cloudformation:UntagResource", "Resource": "*",
+                 "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": "owner"}}}""");
+        tagged("CreateStackSet", root, "team", "owner").statusCode(200);
+
+        tagged("UpdateStackSet", tagger, "team", "owner", "cost").statusCode(200);
+        tagged("UpdateStackSet", tagger, "team", "owner").statusCode(403)
+                .body(containsString("is not authorized to perform: cloudformation:UntagResource"));
+        assertTags("team", "owner", "cost");
+
+        tagged("UpdateStackSet", keeper, "team", "owner").statusCode(200);
+        tagged("UpdateStackSet", keeper, "team").statusCode(403);
+        tagged("UpdateStackSet", keeper).statusCode(200);
+        assertTags("team", "owner");
+
+        request("UpdateStackSet", tagger).formParam("Tags", "").when().post("/").then().statusCode(403);
+        assertTags("team", "owner");
+        request("UpdateStackSet", caller(STACKS_ONLY, pass)).formParam("Tags", "").when().post("/").then()
+                .statusCode(200);
+        assertTags();
+    }
+
+    private ValidatableResponse tagged(String action, Map<String, String> caller, String... keys) {
+        RequestSpecification request = request(action, caller);
+        for (int i = 0; i < keys.length; i++) {
+            request.formParam("Tags.member." + (i + 1) + ".Key", keys[i])
+                    .formParam("Tags.member." + (i + 1) + ".Value", "one");
+        }
+        return request.when().post("/").then();
+    }
+
+    private RequestSpecification request(String action, Map<String, String> caller) {
+        return CfnRequests.cfn(action, null).headers(caller).formParam("StackSetName", stack).formParam("TemplateBody",
+                "Resources: {Handle: {Type: 'AWS::CloudFormation::WaitConditionHandle'}}");
+    }
+
+    private void assertTags(String... keys) {
+        String set = "DescribeStackSetResponse.DescribeStackSetResult.StackSet.Tags.member.Key";
+        assertEquals(Set.of(keys), Set.copyOf(stackSet("DescribeStackSet").when().post("/").then().statusCode(200)
+                .extract().xmlPath().getList(set)));
     }
 
     /** Cloud Control makes and deletes a resource as its caller, or as the role the request names. */

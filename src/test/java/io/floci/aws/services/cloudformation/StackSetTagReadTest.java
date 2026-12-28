@@ -7,9 +7,13 @@ import org.junit.jupiter.api.Test;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 
 class StackSetTagReadTest {
@@ -64,4 +68,28 @@ class StackSetTagReadTest {
         assertEquals(Map.of("team", "blue"), service.describeStackSet(SET).getTags());
     }
 
+
+    @Test
+    void anUpdateSaysWhichTagsItTakesAwayBeforeItDoes() {
+        Map<String, String> held = new LinkedHashMap<>(initialTags);
+        held.put("aws:cloudformation:stack-name", "one");
+        service.createStackSet("owned", "{\"Resources\":{}}", null, null, held, null);
+
+        assertThrows(IllegalStateException.class, () -> update(Map.of("team", "blue"), keys -> {
+            assertEquals(Set.of("owner"), keys);
+            throw new IllegalStateException();
+        }));
+        assertEquals(held, service.describeStackSet("owned").getTags());
+
+        update(null, keys -> fail("Tags left out of the request stay: " + keys));
+        assertEquals(held, service.describeStackSet("owned").getTags());
+
+        update(Map.of(), keys -> assertEquals(Set.of("team", "owner"), keys));
+        assertEquals(Map.of("aws:cloudformation:stack-name", "one"), service.describeStackSet("owned").getTags());
+    }
+
+    private void update(Map<String, String> tags, Consumer<Set<String>> untagged) {
+        service.updateStackSet("owned", null, null, null, tags, null, null, null, null, null, null, null, null,
+                untagged);
+    }
 }
