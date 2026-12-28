@@ -127,6 +127,12 @@ public class CodeArtifactCfnProvisioner extends InPlaceCfnLifecycle {
                     domain, null, name, text(values, "Description"), texts(values, "Upstreams"), tags).getArn()));
             convergeRepository(r.getPhysicalId(), values, NOTHING_LEFT, region);
         } else {
+            if (!left.test("ExternalConnections")) {
+                String arn = r.getPhysicalId();
+                ctx.requireMoves(r, connections(repositoryOf(arn, region)), listed(values, "ExternalConnections"),
+                        "codeartifact:AssociateExternalConnection", "codeartifact:DisassociateExternalConnection",
+                        MAPPER.createObjectNode().put("domain", nameOf(arn, 1)).put("repository", nameOf(arn, 2)));
+            }
             change(r, r.getPhysicalId(), tags, ctx,
                     () -> convergeRepository(r.getPhysicalId(), values, left, region));
         }
