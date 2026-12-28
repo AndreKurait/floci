@@ -140,7 +140,7 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
         } else if (explicitName != null) {
             throw CfnExceptions.customNamedReplacement(explicitName);
         } else {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, true);
             create(r, ctx, ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, true), template);
         }
     }

@@ -3613,7 +3613,13 @@ The stack of a stack instance is created with `DELETE`, as on AWS.
 - The stack ends in `UPDATE_FAILED`. It has the template, the parameters and the tags of the update, and the outputs
   and exports from before it.
 - A change that replaces a resource fails with `Replacement type updates not supported on stack with
-  disable-rollback.`, and the resource stays as it is.
+  disable-rollback.`, and the resource stays as it is. This is so too where only the resource shows that it has to be
+  replaced, as an `AWS::RDS::DBInstance` in another Availability Zone than the one the template now names, and for the
+  resources of nested stacks. AWS does not document what it does in a nested stack. A resource that is gone is made
+  again.
+- Nothing the update no longer needs is deleted before an update gets through, or `RollbackStack` does. A nested stack
+  that got through its part is `UPDATE_COMPLETE`, and what its template no longer names stays in it until then. So does
+  what a custom resource had under the `PhysicalResourceId` from before the update: its `Delete` is sent later.
 
 A stack in `UPDATE_FAILED`, or in `CREATE_FAILED` after a create with `DisableRollback`, takes an update only with
 `DisableRollback=true` again. Without it the update is refused with `ValidationError`. The update needs no new template:

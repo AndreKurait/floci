@@ -78,9 +78,11 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         // rollback walker keeps the attempted resource's attributes.
         String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
         String existingId = r.getPhysicalId();
+        boolean standing = false;
         if (existingId != null && !existingId.isBlank()) {
             FlowLog existing = flowLogService.describeFlowLogs(ctx.region(), List.of(existingId))
                     .stream().findFirst().orElse(null);
+            standing = existing != null;
             // Every property except Tags is createOnly, so only the tags change on the reused log.
             if (existing != null && isAsDeclared(existing, props, ctx)) {
                 r.getAttributes().put("Id", existingId);
@@ -96,7 +98,7 @@ public class Ec2FlowLogCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode options = destinationOptionsBlock(props, ctx);
         String deliverLogsPermissionArn = ctx.resolveOptional(props, "DeliverLogsPermissionArn");
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, standing);
         if (access.enforces() && FlowLogService.isLogDelivery(FlowLogService.effectiveLogDestinationType(
                 ctx.resolveOptional(props, "LogDestinationType"), ctx.resolveOptional(props, "LogDestination"),
                 ctx.resolveOptional(props, "LogGroupName")))) {

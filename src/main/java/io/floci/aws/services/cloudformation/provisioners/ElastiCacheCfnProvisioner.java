@@ -351,7 +351,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             requireDisplacedSnapshot(r, ctx);
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             cluster = createCluster(id, engine, port, props, ctx);
         }
 
@@ -575,7 +575,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             requireDisplacedSnapshot(r, ctx);
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             group = createReplicationGroup(id, description, props, ctx);
         }
 

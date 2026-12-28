@@ -279,7 +279,7 @@ public class CfnResourceDispatcher {
                 delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, null);
     }
 
-    /** @param updateReplacePolicy the {@code UpdateReplacePolicy} the template gives the resource, or null */
+    /** For an operation that may replace the resource. */
     public StackResource provision(String logicalId, String resourceType, JsonNode properties,
                                    CloudFormationTemplateEngine engine, String region, String accountId,
                                    String stackName, String existingPhysicalId,
@@ -289,8 +289,25 @@ public class CfnResourceDispatcher {
                                    JsonNode updatePolicy, JsonNode priorUpdatePolicy, String updateReplacePolicy) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, updateReplacePolicy, true,
-                false);
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, updateReplacePolicy, false);
+    }
+
+    /**
+     * @param updateReplacePolicy the {@code UpdateReplacePolicy} the template gives the resource, or null
+     * @param refusesReplacement whether the operation may not replace a resource ({@link ProvisionContext})
+     */
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy, String updateReplacePolicy,
+                                   boolean refusesReplacement) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, updateReplacePolicy,
+                refusesReplacement, true, false);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
@@ -298,7 +315,7 @@ public class CfnResourceDispatcher {
             PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
         return provision(previous.getLogicalId(), previous.getResourceType(), properties, engine, region, accountId,
                 stackName, previous.getPhysicalId(), previous.getAttributes(), progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, null, null, null, false, true);
+                delegatedRoleBoundaryArn, priorEngine, null, null, null, false, false, true);
     }
 
     /**
@@ -314,7 +331,7 @@ public class CfnResourceDispatcher {
                                    boolean inStack) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, null, null, null, inStack, false);
+                delegatedRoleBoundaryArn, priorEngine, null, null, null, false, inStack, false);
     }
 
     private StackResource provision(String logicalId, String resourceType, JsonNode properties,
@@ -324,7 +341,7 @@ public class CfnResourceDispatcher {
                                    JsonNode priorProperties, PropertyChanges changes,
                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
                                    JsonNode updatePolicy, JsonNode priorUpdatePolicy, String updateReplacePolicy,
-                                   boolean inStack, boolean restores) {
+                                   boolean refusesReplacement, boolean inStack, boolean restores) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -360,7 +377,7 @@ public class CfnResourceDispatcher {
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
                         updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork,
-                        updateReplacePolicy);
+                        updateReplacePolicy, refusesReplacement);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
@@ -1075,6 +1092,12 @@ public class CfnResourceDispatcher {
     public void clearUpdate(StackResource resource) {
         registry.forType(resource.getResourceType())
                 .ifPresent(owner -> owner.clearUpdate(resource));
+    }
+
+    /** Ends the resource's part of an update that another one failed ({@link CfnResourceProvisioner#oweReplaced}). */
+    public void oweReplaced(StackResource resource) {
+        CfnHandlerWork.done(resource);
+        registry.forType(resource.getResourceType()).ifPresent(owner -> owner.oweReplaced(resource));
     }
 
     /**

@@ -87,7 +87,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             boolean enableLogFileValidation = JsonNodes.asBoolean(resolved.path("EnableLogFileValidation"), false);
             boolean isOrganizationTrail = JsonNodes.asBoolean(resolved.path("IsOrganizationTrail"), false);
             boolean startsLogging = JsonNodes.asBoolean(resolved.path("IsLogging"), false);
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, replaces);
             if (startsLogging && replaces) {
                 ctx.requireUpdateCall(resource, loggingAction(true), loggingRequest(name));
             } else if (startsLogging) {

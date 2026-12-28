@@ -1130,7 +1130,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                 || !Objects.equals(res.getPathPart(), pathPart)) {
             Map<String, Object> req = new HashMap<>();
             req.put("pathPart", pathPart);
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, res != null);
             res = apiGatewayService.createResource(region, apiId, parentId, req);
         }
         r.setPhysicalId(res.getId());

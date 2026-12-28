@@ -51,6 +51,11 @@ import java.util.function.UnaryOperator;
  *
  * <p>{@code updateReplacePolicy} is the {@code UpdateReplacePolicy} the template of this operation gives the
  * resource, null when it gives none: the resource still holds the previous template's until the update is done.
+ *
+ * <p>{@code refusesReplacement} is whether the operation runs with {@code DisableRollback}, for which "Immutable update
+ * types aren't supported"
+ * (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-failure-options.html). The engine refuses the
+ * replacements it knows of; {@link #requireCreate(StackResource, JsonNode, boolean)} those a provisioner finds.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
@@ -58,12 +63,25 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
                                CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
                                JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles,
-                               CfnHandlerWork handlerWork, String updateReplacePolicy) {
+                               CfnHandlerWork handlerWork, String updateReplacePolicy, boolean refusesReplacement) {
 
     public ProvisionContext {
         if (priorEngine == null) {
             priorEngine = engine;
         }
+    }
+
+    /** The context of an operation that may replace the resource. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            PropertyChanges changes, String delegatedRoleBoundaryArn,
+                            CloudFormationTemplateEngine priorEngine, JsonNode updatePolicy,
+                            JsonNode priorUpdatePolicy, CfnPassedRoles passedRoles,
+                            CfnHandlerWork handlerWork, String updateReplacePolicy) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, passedRoles, handlerWork,
+                updateReplacePolicy, false);
     }
 
     /** The context for a resource whose template gives no {@code UpdateReplacePolicy}. */
@@ -246,12 +264,28 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /**
      * Requires what creating the resource needs, right before the provisioner makes it: an update makes one that is
-     * gone, or that it finds it has to replace.
+     * gone, or that the engine has it replace. One it finds itself that it has to replace goes through
+     * {@link #requireCreate(StackResource, JsonNode, boolean)}.
      */
     void requireCreate(StackResource resource, JsonNode props) {
         if (handlerWork != null && isUpdate()) {
             handlerWork.requireCreate(resource, props, this);
         }
+    }
+
+    /**
+     * The same for a provisioner that compares what the resource has by now with what it is to have. Where the
+     * operation may not replace a resource, a new one that takes the place of one that is {@code standing} is refused
+     * as the engine refuses it, before anything is made or changed.
+     *
+     * @param standing whether the resource still has the entity that the new one takes the place of
+     */
+    void requireCreate(StackResource resource, JsonNode props, boolean standing) {
+        if (refusesReplacement && standing && isUpdate()) {
+            resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+            throw CfnExceptions.replacementRefused();
+        }
+        requireCreate(resource, props);
     }
 
     /**
@@ -422,14 +456,14 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
-                passedRoles, handlerWork, updateReplacePolicy);
+                passedRoles, handlerWork, updateReplacePolicy, refusesReplacement);
     }
 
     /** A copy of this context that differs only in the previous properties, which its prior engine resolves. */
     ProvisionContext withPriorProperties(JsonNode priorProperties) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
-                passedRoles, handlerWork, updateReplacePolicy);
+                passedRoles, handlerWork, updateReplacePolicy, refusesReplacement);
     }
 
     /**
@@ -457,7 +491,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         }
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
                 priorProperties, own, delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy,
-                passedRoles, handlerWork, updateReplacePolicy);
+                passedRoles, handlerWork, updateReplacePolicy, refusesReplacement);
     }
 
     private boolean statesUnchanged(PropertyChanges.PropertyChange change) {

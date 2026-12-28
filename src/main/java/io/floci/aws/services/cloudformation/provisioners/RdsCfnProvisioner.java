@@ -1276,7 +1276,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         boolean created = instance == null;
         if (created) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, replacing);
             familyIdentifiers.requireFreeInstance(id, region);
             if (requireDisplacedDelete(r, ctx, id, attributesBefore)) {
                 requireDisplacedSnapshot(r, ctx, region);
@@ -2150,7 +2150,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> declaredTags = declaredTags(props, engine);
         boolean created = cluster == null;
         if (created) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, replacementReason != null);
             familyIdentifiers.requireFreeCluster(id, region);
             if (requireDisplacedDelete(r, ctx, id, attributesBefore)) {
                 requireDisplacedClusterSnapshot(r, ctx, region);

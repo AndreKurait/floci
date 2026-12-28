@@ -30,6 +30,7 @@ import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
 import io.floci.aws.services.cloudformation.model.ValidationFinding;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
+import io.floci.aws.services.cloudformation.provisioners.CfnExceptions;
 import io.floci.aws.services.cloudformation.provisioners.CfnReplacement;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -136,8 +137,6 @@ public class CloudFormationService implements ResourceProvider {
     private static final String UPDATE_WITH_ROLLBACK_REFUSED = "This stack is currently in a non-terminal [%s] state."
             + " To update the stack from this state, please use the disable-rollback parameter with update-stack API."
             + " To rollback to the last known good state, use the rollback-stack API";
-    private static final String REPLACEMENT_REFUSED =
-            "Replacement type updates not supported on stack with disable-rollback.";
     // Floci's own: no page or public record has CloudFormation's.
     private static final String ROLLBACK_REFUSED = "Stack [%s] is in the state [%s], and only a stack in CREATE_FAILED"
             + " or UPDATE_FAILED can be rolled back";
@@ -3224,7 +3223,8 @@ public class CloudFormationService implements ResourceProvider {
                 } else {
                     executeTemplate(stack, cs.getTemplateBody(), changeSetExecutionTemplate(cs), params, cs.getTags(), claimed.isCreate(),
                             region, accountId, claimed.identity(), cs.getStackPolicyBody(), cs.getResourceTypes(),
-                            false, cs.getCreation() == null && !cs.isDisableValidation(), RollbackSkips.NONE);
+                            false, stack.isDisableRollback(), cs.getCreation() == null && !cs.isDisableValidation(),
+                            RollbackSkips.NONE);
                 }
                 String status = stack.getStatus();
                 boolean deleted = "DELETE_COMPLETE".equals(status);
@@ -4916,13 +4916,15 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * {@code nestedUpdate}: the update belongs to that of the parent, whose root commits or undoes both.
+     * {@code refusesReplacement}: whether the root's operation runs with {@code DisableRollback}. A nested stack undoes
+     * its own failed update all the same, but one that another stack fails stays, so it replaces nothing either.
      * {@code validates}: whether the template is validated first; a change set that was at its creation is not again.
      */
     private void executeTemplate(Stack stack, String originalTemplateBody, String templateBody, Map<String, String> params,
                                  Map<String, String> tags,
                                  boolean isCreate, String region, String accountId, ExecutionIdentity identity, String stackPolicy,
-                                 List<String> resourceTypes, boolean nestedUpdate, boolean validates,
-                                 RollbackSkips skips) {
+                                 List<String> resourceTypes, boolean nestedUpdate, boolean refusesReplacement,
+                                 boolean validates, RollbackSkips skips) {
         Map<String, String> previousTags = stack.tagsSnapshot();
         Map<String, String> operationTags = tags == null ? previousTags : new LinkedHashMap<>(tags);
         boolean stackTagsChanged = !operationTags.equals(previousTags);
@@ -5168,7 +5170,8 @@ public class CloudFormationService implements ResourceProvider {
                     if (STACK_TYPE.equals(type)) {
                         resource = executeNestedStack(stack, logicalId,
                                 props.isMissingNode() ? null : props,
-                                engine, operationTags, region, accountId, isCreate, previousResource, identity);
+                                engine, operationTags, region, accountId, isCreate, refusesReplacement,
+                                previousResource, identity);
                     } else {
                         JsonNode previousDefinition = previousResources.path(logicalId);
                         boolean declaredBefore = type.equals(JsonNodes.asText(previousDefinition.path("Type")));
@@ -5220,7 +5223,7 @@ public class CloudFormationService implements ResourceProvider {
                         }
                         String lookupValues = CfnResolvedChanges.lookupValues(provisionProps, engine, resource);
                         String refused = notUndone != null ? notUndone
-                                : updating && replaces && stack.isDisableRollback() ? REPLACEMENT_REFUSED : null;
+                                : updating && replaces && refusesReplacement ? CfnExceptions.REPLACEMENT_REFUSED : null;
                         resource = refused != null ? unappliedUpdate(previousResource, refused)
                                 : dispatcher.provision(logicalId, type, provisionProps,
                                 engine, region, accountId, stack.getStackName(),
@@ -5236,7 +5239,7 @@ public class CloudFormationService implements ResourceProvider {
                                 },
                                 priorProps, changes, stack.getDelegatedRoleBoundaryArn(), previousEngine,
                                 resDef.get("UpdatePolicy"), previousDefinition.get("UpdatePolicy"),
-                                JsonNodes.asText(resDef.path("UpdateReplacePolicy"), null));
+                                JsonNodes.asText(resDef.path("UpdateReplacePolicy"), null), refusesReplacement);
                         if (resource.getStatus() != null && resource.getStatus().endsWith("_COMPLETE")) {
                             CfnResolvedChanges.remember(resource, lookupValues);
                             CfnStackTags.remember(resource, stackTags);
@@ -5519,8 +5522,10 @@ public class CloudFormationService implements ResourceProvider {
                     // "CloudFormation doesn't start cleaning up nested stack resources until all nested stacks have
                     // been updated or have rolled back": the root's end commits this update or undoes it.
                     // https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html
-                    nestedUpdates.put(stack.getStackId(),
-                            new NestedUpdate(previousState, attemptedResourceIds, rollbackDeployment, commit));
+                    StackUpdateSnapshot updatedFrom = previousState;
+                    nestedUpdates.put(stack.getStackId(), new NestedUpdate(previousState, attemptedResourceIds,
+                            rollbackDeployment, commit, () -> keepNestedUpdate(stack, resources, conditions,
+                                    physicalIds, recoveredAttributes, updatedFrom, attemptedResourceIds, region)));
                     reportUpdateCleanup(stack, null);
                     return;
                 }
@@ -5578,11 +5583,7 @@ public class CloudFormationService implements ResourceProvider {
     private void commitUpdate(Stack stack, JsonNode resources, Map<String, Boolean> conditions,
                               Map<String, String> physicalIds, Map<String, StackResource> recoveredAttributes,
                               Set<String> attemptedResourceIds, String region, String completionReason) {
-        recoveredAttributes.forEach((logicalId, recovered) -> {
-            if (!attemptedResourceIds.contains(logicalId)) {
-                stack.getResources().put(logicalId, recovered);
-            }
-        });
+        putRecovered(stack, recoveredAttributes, attemptedResourceIds);
         stack.setUpdateRollbackSnapshot(null);
         stack.setUpdateRollbackResourceIds(null);
         stack.setDeployedTemplateBody(null);
@@ -5628,6 +5629,58 @@ public class CloudFormationService implements ResourceProvider {
         finishCommittedStackUpdate(stack, cleanupFailures, completionReason);
     }
 
+    private static void putRecovered(Stack stack, Map<String, StackResource> recoveredAttributes,
+                                     Set<String> attemptedResourceIds) {
+        recoveredAttributes.forEach((logicalId, recovered) -> {
+            if (!attemptedResourceIds.contains(logicalId)) {
+                stack.getResources().put(logicalId, recovered);
+            }
+        });
+    }
+
+    /**
+     * Ends the update of a nested stack that got through where that of its root failed and is left as it is. The root
+     * may still go back to its last stable state, so nothing is deleted: what the update removed stays in the stack,
+     * and what it replaced is owed, until an update of the root gets through or the stack is deleted.
+     */
+    private void keepNestedUpdate(Stack stack, JsonNode resources, Map<String, Boolean> conditions,
+                                  Map<String, String> physicalIds, Map<String, StackResource> recoveredAttributes,
+                                  StackUpdateSnapshot previousState, Set<String> attemptedResourceIds, String region) {
+        putRecovered(stack, recoveredAttributes, attemptedResourceIds);
+        refreshTemplateUses(stack, resources, conditions, physicalIds);
+        List<StackResource> updated = resourcesInCreationOrder(stack, region).stream()
+                .filter(resource -> attemptedResourceIds.contains(resource.getLogicalId())
+                        && previousState.resources().containsKey(resource.getLogicalId()))
+                .collect(Collectors.toCollection(ArrayList::new));
+        keepUpdated(stack, updated);
+        if (hasRemovedOrConditionFalseResources(stack, resources, conditions)) {
+            Set<String> declared = new HashSet<>(resources.propertyNames());
+            declared.removeAll(removedOrConditionFalseResources(stack, resources, conditions, region).stream()
+                    .map(StackResource::getLogicalId).toList());
+            recordDeployed(stack, previousState, declared, Map.of(), region);
+        } else {
+            stack.setDeployedTemplateBody(null);
+        }
+        stack.setLastStableState(null);
+        stack.setUpdateRollbackSnapshot(null);
+        stack.setUpdateRollbackResourceIds(null);
+        finishCommittedStackUpdate(stack, List.of(), null);
+    }
+
+    /** Ends the part that {@code updated}, which got through, have in an update that is left failed. */
+    private void keepUpdated(Stack stack, List<StackResource> updated) {
+        putDependentsFirst(updated);
+        List<StackResource> settled = new ArrayList<>();
+        for (StackResource resource : updated) {
+            if (dispatcher.hasReplacementUpdate(resource)) {
+                dispatcher.oweReplaced(resource);
+            } else if (!endNestedUpdate(resource, stack.getRegion(), ownerAccount(stack), NestedUpdate::keep)) {
+                settled.add(resource);
+            }
+        }
+        finishCommittedResourceCleanup(stack, settled, resource -> false);
+    }
+
     /** Whether the update being run goes back to the last stable state, as {@link #rollBackToStableState} has it do. */
     private static boolean isRollingBack(Stack stack) {
         return stack.getStatus() != null && stack.getStatus().startsWith("UPDATE_ROLLBACK_");
@@ -5654,14 +5707,15 @@ public class CloudFormationService implements ResourceProvider {
                 && nestedUpdates.containsKey(resource.getPhysicalId());
     }
 
-    /** Commits the update of the nested stack the resource names, and answers false when it had none. */
-    private boolean commitNestedUpdate(StackResource resource, String region, String accountId) {
+    /** Ends the update of the nested stack the resource names with {@code end}, and answers false when it had none. */
+    private boolean endNestedUpdate(StackResource resource, String region, String accountId,
+                                    Function<NestedUpdate, Runnable> end) {
         if (!isUpdatedNestedStack(resource)) {
             return false;
         }
         NestedUpdate update = nestedUpdates.remove(resource.getPhysicalId());
         try {
-            update.commit().run();
+            end.apply(update).run();
         } catch (RuntimeException e) {
             Stack nested = resolveStack(resource.getPhysicalId(), region, accountId);
             if (nested != null) {
@@ -6062,7 +6116,8 @@ public class CloudFormationService implements ResourceProvider {
         List<StackResource> pending = new ArrayList<>(resources);
         while (!pending.isEmpty()) {
             for (StackResource resource : List.copyOf(pending)) {
-                if (!deleting.test(resource) && commitNestedUpdate(resource, stack.getRegion(), ownerAccount(stack))) {
+                if (!deleting.test(resource) && endNestedUpdate(resource, stack.getRegion(),
+                        ownerAccount(stack), NestedUpdate::commit)) {
                     pending.remove(resource);
                     continue;
                 }
@@ -6370,7 +6425,8 @@ public class CloudFormationService implements ResourceProvider {
     private void rollBackToStableState(Stack stack, RollbackSkips skips, ExecutionIdentity identity, String region) {
         StackUpdateSnapshot stable = stack.getLastStableState();
         executeTemplate(stack, stable.originalTemplateBody(), stable.templateBody(), stable.parameters(), stable.tags(),
-                false, region, ownerAccount(stack), identity, null, List.of(), false, false, skips);
+                false, region, ownerAccount(stack), identity, null, List.of(), false, stack.isDisableRollback(), false,
+                skips);
     }
 
     /**
@@ -6530,7 +6586,8 @@ public class CloudFormationService implements ResourceProvider {
             // Reason and event before the status, which is the volatile publishing write.
             stack.setStatusReason(completionReason);
             // The update before the undone one is still left failed, and only its retry or rollback settles that.
-            String settled = stack.getDeployedTemplateBody() == null ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_FAILED";
+            String settled = stack.getDeployedTemplateBody() == null || keepsRemoved(stack)
+                    ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_FAILED";
             addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, settled, completionReason);
             stack.setStatus(settled);
             LOG.infov("Stack {0} update rolled back ({1})", stack.getStackName(), settled);
@@ -6601,10 +6658,11 @@ public class CloudFormationService implements ResourceProvider {
                 updated.add(resource);
             }
         }
-        putDependentsFirst(updated);
-        finishCommittedResourceCleanup(stack, updated, resource -> false);
+        keepUpdated(stack, updated);
         if (stack.getDeployedTemplateBody() == null) {
             stack.setLastStableState(previousState);
+        } else if (keepsRemoved(stack)) {
+            stack.setLastStableState(previousState.deployedFrom(stack.getDeployedTemplateBody()));
         }
         Set<String> reached = attemptedResourceIds.stream()
                 .filter(id -> !isFailed(stack.getResources().get(id))).collect(Collectors.toSet());
@@ -6617,6 +6675,12 @@ public class CloudFormationService implements ResourceProvider {
         addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, status, reason);
         stack.setStatus(status);
         persistStack(stack);
+    }
+
+    /** Whether {@link #keepNestedUpdate} left a stack that is as its last update made it, with resources it removed. */
+    private static boolean keepsRemoved(Stack stack) {
+        return stack.getParentId() != null && stack.getDeployedTemplateBody() != null
+                && stack.getLastStableState() == null;
     }
 
     private static boolean isFailed(StackResource resource) {
@@ -6787,9 +6851,9 @@ public class CloudFormationService implements ResourceProvider {
         return false;
     }
 
-    /** What commits the update of a nested stack, and what its rollback needs. */
+    /** What commits the update of a nested stack, or keeps it beside a failed one, and what its rollback needs. */
     private record NestedUpdate(StackUpdateSnapshot previousState, Set<String> attemptedResourceIds,
-                                RollbackDeployment deployment, Runnable commit) {}
+                                RollbackDeployment deployment, Runnable commit, Runnable keep) {}
 
     record RollbackDeployment(PreviousDeployment previous, JsonNode attemptedResources, Map<String, JsonNode[]> comparedProperties,
                               CloudFormationTemplateEngine attemptedEngine, boolean retry) {}
@@ -8934,7 +8998,7 @@ public class CloudFormationService implements ResourceProvider {
     private StackResource executeNestedStack(Stack parentStack, String logicalId, JsonNode props,
                                              CloudFormationTemplateEngine engine,
                                              Map<String, String> inheritedTags, String region,
-                                             String accountId, boolean isCreate,
+                                             String accountId, boolean isCreate, boolean refusesReplacement,
                                              StackResource previousResource, ExecutionIdentity identity) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
@@ -9026,7 +9090,7 @@ public class CloudFormationService implements ResourceProvider {
         waitConditionSignals.nestedStackStarted(childStack.getStackId(), parentStack.getStackId());
         try {
             executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
-                    childCreate, region, accountId, identity, null, List.of(), !childCreate, true,
+                    childCreate, region, accountId, identity, null, List.of(), !childCreate, refusesReplacement, true,
                     RollbackSkips.NONE);
         } finally {
             waitConditionSignals.nestedStackEnded(childStack.getStackId());

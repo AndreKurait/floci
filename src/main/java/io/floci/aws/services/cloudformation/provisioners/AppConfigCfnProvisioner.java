@@ -182,7 +182,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         request.put("Description", description);
         request.put("Monitors", monitors);
         request.put("Tags", tags);
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, updating);
         Environment env = service.createEnvironment(applicationId, request);
         r.setPhysicalId(env.getId());
         r.getAttributes().put("EnvironmentId", env.getId());
@@ -282,7 +282,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         request.put("GrowthType", effectiveGrowthType);
         request.put("ReplicateTo", replicateTo);
         request.put("Tags", tags);
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, updating);
         DeploymentStrategy strategy = service.createDeploymentStrategy(request);
         r.setPhysicalId(strategy.getId());
         r.getAttributes().put("Id", strategy.getId());

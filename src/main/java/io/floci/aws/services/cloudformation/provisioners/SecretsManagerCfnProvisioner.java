@@ -244,7 +244,7 @@ public class SecretsManagerCfnProvisioner extends UntaggedCfnLifecycle {
                 }
             });
         } else {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             String value = resolveSecretValue(props, ctx);
             secret = secretsManagerService.createSecretOfType(name, value, null, description, kmsKeyId,
                     ctx.resolveOptional(props, "Type"), tagList(tags), region);

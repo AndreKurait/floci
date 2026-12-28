@@ -357,7 +357,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> before = Map.copyOf(r.getAttributes());
         String associatePublicIp = ctx.resolveOptional(props, "AssociatePublicIpAddress");
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, prior != null);
         LaunchConfiguration lc = autoScalingService.createLaunchConfiguration(region, name,
                 ctx.resolveOptional(props, "InstanceId"), ctx.resolveOptional(props, "ImageId"),
                 ctx.resolveOptional(props, "InstanceType"), ctx.resolveOptional(props, "KeyName"),

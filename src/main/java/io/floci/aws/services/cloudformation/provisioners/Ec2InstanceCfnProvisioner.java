@@ -391,7 +391,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
 
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, prior != null);
         r.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
         if (ctx.isUpdate()) {
             r.getAttributes().put(PRIOR_DECLARATIONS_ATTR, declarations(attributesBefore));

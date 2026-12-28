@@ -268,7 +268,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         // An update that changes no setting of ModifyCluster leaves each of them as it is.
         boolean modifies = !ctx.reusesPriorEntity(id) || !ctx.leavesAllBut(CLUSTER, props, CLUSTER_NOT_MODIFIED);
         if (!ctx.reusesPriorEntity(id)) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             requireDisplacedCluster(r, ctx, id, prior, attributesBefore);
         }
         if (ctx.reusesPriorEntity(id)) {
@@ -676,7 +676,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         }
 
         if (!ctx.reusesPriorEntity(id)) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, prior != null);
             redshiftService.createClusterParameterGroup(id, family, description);
         }
 

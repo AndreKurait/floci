@@ -16,6 +16,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -62,6 +63,7 @@ class CfnFailedReplacementTest {
     private boolean gone;
     /** Whether a resource can not be deleted at the moment. */
     private boolean busy;
+    private boolean withoutRollback;
     private final CloudFormationService service = CloudFormationServiceFixture.create(new CfnResourceDispatcher(mapper,
             new CloudFormationResourceRegistry(List.of(new Replacing())), mock(CfnDynamicReferences.class), null,
             CfnResourceAccesses.enforcing(() -> policy)));
@@ -72,6 +74,7 @@ class CfnFailedReplacementTest {
         afterTheWrite = null;
         gone = false;
         busy = false;
+        withoutRollback = false;
         deleted.clear();
     }
 
@@ -128,6 +131,30 @@ class CfnFailedReplacementTest {
         }
         assertEquals(Set.of("one", "two"), Set.copyOf(deleted));
         assertEquals(2, deleted.size());
+    }
+
+    /** The replaced one is the only one with the stack's data, until an update gets through. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anUpdateThatIsLeftFailedDeletesNothingItReplaced(boolean withTheStack) throws Exception {
+        String stack = "left-" + withTheStack;
+        run(stack, "CREATE", TOPIC, "one");
+        withoutRollback = true;
+        run(stack, "UPDATE", TOPIC, "two", LATER);
+        assertEquals("UPDATE_FAILED", stack(stack).getStatus());
+        run(stack, "UPDATE", TOPIC, "three", LATER);
+        assertEquals("UPDATE_FAILED", stack(stack).getStatus());
+        assertEquals("three", stack(stack).getResources().get("One").getPhysicalId());
+        assertEquals(List.of(), deleted);
+
+        if (withTheStack) {
+            service.deleteStack(stack, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
+            assertEquals(Set.of("one", "two", "three"), Set.copyOf(deleted));
+        } else {
+            run(stack, "UPDATE", TOPIC, "four");
+            assertEquals("UPDATE_COMPLETE", stack(stack).getStatus());
+            assertEquals(Set.of("one", "two", "three"), Set.copyOf(deleted));
+        }
     }
 
     @Test
@@ -228,7 +255,7 @@ class CfnFailedReplacementTest {
                 {"Resources": {"One": {"Type": "%s", "Properties": {"Any": "%s"}}%s}}"""
                 .formatted(type, name, later);
         service.createChangeSet(stack, name, kind, template, null, Map.of(), List.of(), Map.of(), REGION);
-        service.executeChangeSet(stack, name, REGION).get(30, TimeUnit.SECONDS);
+        service.executeChangeSetForRequest(stack, name, REGION, withoutRollback, null).get(30, TimeUnit.SECONDS);
     }
 
     private Stack stack(String name) {

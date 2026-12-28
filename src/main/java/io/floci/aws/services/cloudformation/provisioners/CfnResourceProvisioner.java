@@ -422,6 +422,15 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * Ends the resource's part of an update that another resource failed and that stays as it is. Nothing it replaced
+     * is deleted, as the stack may still go back to that: the next update that gets through owes the delete, or the
+     * stack's delete does. The default is for a record that {@link #clearUpdate} leaves with what is still owed.
+     */
+    default void oweReplaced(StackResource resource) {
+        clearUpdate(resource);
+    }
+
+    /**
      * Drops completed replacement cleanup during stack deletion. The default preserves the normal
      * cleanup behavior; an override may keep rollback configuration until the managed entity is
      * successfully deleted.

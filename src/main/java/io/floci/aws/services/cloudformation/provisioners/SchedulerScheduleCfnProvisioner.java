@@ -105,7 +105,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         boolean sameAddress = inPlace && priorGroup.equals(group);
         boolean groupMove = inPlace && !sameAddress;
         if (!sameAddress) {
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, groupMove);
         }
 
         Schedule schedule;

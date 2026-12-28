@@ -112,7 +112,8 @@ public class Ec2VpcCfnProvisioner implements CfnResourceProvisioner {
         String priorTagKeys = r.getAttributes().get(TAG_KEYS_ATTR);
         Set<String> ownedTags = reused ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
         if (!reused) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, ctx.isUpdate()
+                    && !ec2Service.describeVpcs(region, List.of(ctx.priorPhysicalId()), Map.of()).isEmpty());
         }
         Vpc vpc = reused ? reconciled : ofPool.ofPool() ? ipams.createVpc(region, ofPool, NO_IPV6_BLOCK, false,
                 desiredTenancy, desiredTags.entrySet().stream().map(tag -> new Tag(tag.getKey(), tag.getValue())).toList())
