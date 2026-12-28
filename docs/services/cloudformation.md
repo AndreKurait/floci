@@ -849,8 +849,9 @@ are all it may need, more than one request takes, so Floci asks for less:
   an update that added it. These are `RetentionInDays` and `KmsKeyId` of a log group, `EnableKeyRotation` of a KMS key,
   `LifecyclePolicy` and `RepositoryPolicyText` of an ECR repository, `PermissionsPolicyDocument` of a CodeArtifact
   domain or repository, `Parameters` of an RDS DB or DB cluster parameter group, `AutomaticBackupReplicationRegion` of a
-  DB instance, `LoggingProperties` and `DestinationRegion` of a Redshift cluster, `InlinePolicy` of a permission set and
-  `ModelPackageGroupPolicy` of a SageMaker model package group. A log group's `RetentionInDays` needs
+  DB instance, `LoggingProperties` and `DestinationRegion` of a Redshift cluster, `InlinePolicy` of a permission set,
+  `ModelPackageGroupPolicy` of a SageMaker model package group and `DeliveryStreamEncryptionConfigurationInput` of a
+  Firehose stream. A log group's `RetentionInDays` needs
   `logs:DeleteRetentionPolicy`, for one.
 - An update that changes the tags of a resource leaves those given outside the stack. Eleven types take away every tag
   the template does not have, as their published handlers do ([that of the log
@@ -869,9 +870,13 @@ are all it may need, more than one request takes, so Floci asks for less:
   `VPCGatewayAttachment`, `FileSystemPolicy` and `ReplicationConfiguration` of a file system, `ManagedScalingPolicy` of
   an EMR cluster and `AutoScalingPolicy` of its instance groups, `OperationsRole` of a Beanstalk environment,
   `EncryptionConfiguration` of a table bucket, `PermissionsBoundary` of a permission set, `Policy` of a Payment
-  Cryptography key, `PolicyDocument` of a DSQL cluster, `LockConfiguration` of a backup vault and `Notifications` of one
+  Cryptography key, `PolicyDocument` of a DSQL cluster, the `ResourcePolicy` of a DynamoDB table, of its stream and of
+  each replica of a global table, `LockConfiguration` of a backup vault and `Notifications` of one
   or of a logically air-gapped vault, the `ScraperLoggingConfiguration` of a Prometheus scraper, and
-  `AlertManagerDefinition`, `LoggingConfiguration` and `QueryLoggingConfiguration` of a workspace. For any other property either action will do.
+  `AlertManagerDefinition`, `LoggingConfiguration` and `QueryLoggingConfiguration` of a workspace. The request that
+  writes the `AccessPolicy` of either kind of vault, the `AutoTerminationPolicy` of an EMR cluster or the
+  `ResourcePolicyDocument` of a log group may come without one, but AWS does not say that this takes the policy away, so
+  these need the action that deletes it, too. For any other property either action will do.
 - A KMS key whose template says nothing of `Enabled`
   [is enabled](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-kms-key.html), so
   taking `Enabled: false` away needs `kms:EnableKey`. A new key with `EnableKeyRotation` needs

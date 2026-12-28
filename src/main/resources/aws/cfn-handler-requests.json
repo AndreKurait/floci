@@ -5401,6 +5401,7 @@
         ]
       },
       "removed": [
+        "AccessPolicy",
         "LockConfiguration",
         "Notifications"
       ],
@@ -5629,6 +5630,7 @@
         ]
       },
       "removed": [
+        "AccessPolicy",
         "Notifications"
       ],
       "granting": {
@@ -12451,6 +12453,10 @@
           "Replicas[Region]/KinesisStreamSpecification"
         ]
       },
+      "removed": [
+        "Replicas[Region]/ReplicaStreamSpecification/ResourcePolicy",
+        "Replicas[Region]/ResourcePolicy"
+      ],
       "granting": {
         "Replicas[Region]/ContributorInsightsSpecification": {
           "create": [
@@ -12758,6 +12764,10 @@
           "KinesisStreamSpecification"
         ]
       },
+      "removed": [
+        "ResourcePolicy",
+        "StreamSpecification/ResourcePolicy"
+      ],
       "granting": {
         "ContributorInsightsSpecification": {
           "create": [
@@ -18675,6 +18685,7 @@
         ]
       },
       "removed": [
+        "AutoTerminationPolicy",
         "ManagedScalingPolicy"
       ],
       "granting": {
@@ -25469,6 +25480,9 @@
           "SplunkDestinationConfiguration"
         ]
       },
+      "removed": [
+        "DeliveryStreamEncryptionConfigurationInput"
+      ],
       "granting": {
         "DeliveryStreamEncryptionConfigurationInput": {
           "give": [
@@ -27395,6 +27409,7 @@
       },
       "removed": [
         "KmsKeyId",
+        "ResourcePolicyDocument",
         "RetentionInDays"
       ],
       "granting": {

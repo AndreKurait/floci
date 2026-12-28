@@ -71,9 +71,13 @@ class CloudFormationUpdateActionIntegrationTest extends CloudFormationEnforcemen
                 allow("dynamodb:UpdateTable", "dynamodb:DeleteResourcePolicy"));
 
         Map<String, String> sharer = caller(STACKS_ONLY, allow("dynamodb:PutResourcePolicy"));
-        deploy("UpdateStack", sharer, table(shared, CfnStackWaits.failingResourceAfter("Table")),
-                "UPDATE_ROLLBACK_COMPLETE");
+        Map<String, String> remover = caller(STACKS_ONLY, allow("dynamodb:DeleteResourcePolicy"));
+        assertUndoRefused(sharer, "Table", table(shared, ""), "dynamodb:DeleteResourcePolicy");
+        continueRollback(remover, "UPDATE_ROLLBACK_COMPLETE");
         deploy("UpdateStack", sharer, table(shared, ""), "UPDATE_COMPLETE");
+        assertUpdateRefused(table("", ""), "dynamodb:DeleteResourcePolicy",
+                allow("dynamodb:UpdateTable", "dynamodb:PutResourcePolicy"));
+        deploy("UpdateStack", remover, table("", ""), "UPDATE_COMPLETE");
         deleteStack(root);
     }
 

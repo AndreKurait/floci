@@ -375,14 +375,14 @@ class CfnResourceDispatcherHandlerAccessTest {
         String table = "dynamodb:UpdateTable";
 
         assertRefused(update(allowed(table, delete), plain, shared), put);
-        assertRefused(update(allowed(table), shared, plain), delete);
+        assertRefused(update(allowed(table, put), shared, plain), delete);
         assertRefused(update(allowed(put), plain, shared.replace("KEYS_ONLY", "NEW_IMAGE")), table);
         assertEquals(List.of(), done);
 
         StackResource given = update(allowed(put), plain, shared);
         assertAllowed(given);
-        assertThrows(AwsException.class, () -> rollback(allowed(table), given));
-        rollback(allowed(put), given);
+        assertThrows(AwsException.class, () -> rollback(allowed(table, put), given));
+        rollback(allowed(delete), given);
         assertAllowed(update(allowed(delete), shared, plain));
         assertAllowed(update(allowed(table), shared, shared.replace("KEYS_ONLY", "NEW_IMAGE")));
         // The policy goes with the stream it is of.
@@ -401,7 +401,10 @@ class CfnResourceDispatcherHandlerAccessTest {
         assertRefused(update(allowed("dynamodb:UpdateTable", put), prior,
                 replicas("\"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}", policy)),
                 "dynamodb:UpdateContinuousBackups");
+        assertRefused(update(allowed("dynamodb:UpdateTable", put), prior, replicas("", "")),
+                "dynamodb:DeleteResourcePolicy");
         assertEquals(List.of(), done);
+        assertAllowed(update(allowed("dynamodb:DeleteResourcePolicy"), prior, replicas("", "")));
         assertAllowed(update(allowed(put), prior, replicas(policy, policy)));
         assertAllowed(update(allowed("dynamodb:UpdateTable"), prior, replicas("\"TableClass\": \"b\"", policy)));
     }
@@ -460,6 +463,7 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::CodeArtifact::Repository | PermissionsPolicyDocument | {"a": "b"} | codeartifact:PutRepositoryPermissionsPolicy | codeartifact:DeleteRepositoryPermissionsPolicy
             AWS::ECR::Repository | LifecyclePolicy | {"LifecyclePolicyText": "a"} | ecr:PutLifecyclePolicy | ecr:DeleteLifecyclePolicy
             AWS::ECR::Repository | RepositoryPolicyText | {"a": "b"} | ecr:SetRepositoryPolicy | ecr:DeleteRepositoryPolicy
+            AWS::KinesisFirehose::DeliveryStream | DeliveryStreamEncryptionConfigurationInput | {"KeyType": "AWS_OWNED_CMK"} | firehose:StartDeliveryStreamEncryption | firehose:StopDeliveryStreamEncryption
             AWS::KMS::Key | EnableKeyRotation | true | kms:EnableKeyRotation | kms:DisableKeyRotation
             AWS::Logs::LogGroup | KmsKeyId | "a" | logs:AssociateKmsKey | logs:DisassociateKmsKey
             AWS::Logs::LogGroup | RetentionInDays | 7 | logs:PutRetentionPolicy | logs:DeleteRetentionPolicy
@@ -474,16 +478,20 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::APS::Workspace | AlertManagerDefinition | "a" | aps:PutAlertManagerDefinition | aps:DeleteAlertManagerDefinition
             AWS::APS::Workspace | LoggingConfiguration | {"a": "b"} | aps:UpdateLoggingConfiguration | aps:DeleteLoggingConfiguration
             AWS::APS::Workspace | QueryLoggingConfiguration | {"a": "b"} | aps:UpdateQueryLoggingConfiguration | aps:DeleteQueryLoggingConfiguration
+            AWS::Backup::BackupVault | AccessPolicy | {"a": "b"} | backup:PutBackupVaultAccessPolicy | backup:DeleteBackupVaultAccessPolicy
             AWS::Backup::BackupVault | LockConfiguration | {"MinRetentionDays": 7} | backup:PutBackupVaultLockConfiguration | backup:DeleteBackupVaultLockConfiguration
             AWS::Backup::BackupVault | Notifications | {"a": "b"} | backup:PutBackupVaultNotifications | backup:DeleteBackupVaultNotifications
+            AWS::Backup::LogicallyAirGappedBackupVault | AccessPolicy | {"a": "b"} | backup:PutBackupVaultAccessPolicy | backup:DeleteBackupVaultAccessPolicy
             AWS::Backup::LogicallyAirGappedBackupVault | Notifications | {"a": "b"} | backup:PutBackupVaultNotifications | backup:DeleteBackupVaultNotifications
             AWS::DSQL::Cluster | PolicyDocument | "a" | dsql:PutClusterPolicy | dsql:DeleteClusterPolicy
+            AWS::DynamoDB::Table | ResourcePolicy | {"PolicyDocument": "a"} | dynamodb:PutResourcePolicy | dynamodb:DeleteResourcePolicy
             AWS::EC2::Instance | IamInstanceProfile | "a" | ec2:AssociateIamInstanceProfile | ec2:DisassociateIamInstanceProfile
             AWS::EC2::Instance | Monitoring | true | ec2:MonitorInstances | ec2:UnmonitorInstances
             AWS::EC2::VPCGatewayAttachment | InternetGatewayId | "a" | ec2:AttachInternetGateway | ec2:DetachInternetGateway
             AWS::EC2::VPCGatewayAttachment | VpnGatewayId | "a" | ec2:AttachVpnGateway | ec2:DetachVpnGateway
             AWS::EFS::FileSystem | FileSystemPolicy | {"a": "b"} | elasticfilesystem:PutFileSystemPolicy | elasticfilesystem:DeleteFileSystemPolicy
             AWS::EFS::FileSystem | ReplicationConfiguration | {"a": "b"} | elasticfilesystem:CreateReplicationConfiguration | elasticfilesystem:DeleteReplicationConfiguration
+            AWS::EMR::Cluster | AutoTerminationPolicy | {"IdleTimeout": 60} | elasticmapreduce:PutAutoTerminationPolicy | elasticmapreduce:RemoveAutoTerminationPolicy
             AWS::EMR::Cluster | ManagedScalingPolicy | {"a": "b"} | elasticmapreduce:PutManagedScalingPolicy | elasticmapreduce:RemoveManagedScalingPolicy
             AWS::EMR::InstanceGroupConfig | AutoScalingPolicy | {"a": "b"} | elasticmapreduce:PutAutoScalingPolicy | elasticmapreduce:RemoveAutoScalingPolicy
             AWS::ElasticBeanstalk::Environment | OperationsRole | "a" | elasticbeanstalk:AssociateEnvironmentOperationsRole | elasticbeanstalk:DisassociateEnvironmentOperationsRole
@@ -491,6 +499,7 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::Lambda::Alias | ProvisionedConcurrencyConfig | {"a": "b"} | lambda:PutProvisionedConcurrencyConfig | lambda:DeleteProvisionedConcurrencyConfig
             AWS::Lambda::Function | CodeSigningConfigArn | "a" | lambda:PutFunctionCodeSigningConfig | lambda:DeleteFunctionCodeSigningConfig
             AWS::Lambda::Function | ReservedConcurrentExecutions | 0 | lambda:PutFunctionConcurrency | lambda:DeleteFunctionConcurrency
+            AWS::Logs::LogGroup | ResourcePolicyDocument | {"a": "b"} | logs:PutResourcePolicy | logs:DeleteResourcePolicy
             AWS::PaymentCryptography::Key | Policy | "a" | payment-cryptography:PutResourcePolicy | payment-cryptography:DeleteResourcePolicy
             AWS::S3::Bucket | WebsiteConfiguration | {"a": "b"} | s3:PutBucketWebsite | s3:DeleteBucketWebsite
             AWS::S3Tables::TableBucket | EncryptionConfiguration | {"a": "b"} | s3tables:PutTableBucketEncryption | s3tables:DeleteTableBucketEncryption
