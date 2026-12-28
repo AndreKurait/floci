@@ -596,6 +596,40 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** The skipped undo would have put the policy back. The next update of the replica does, as it writes all of it. */
+    @Test
+    void thePolicyThatASkippedUndoOwedAReplicaIsGivenOnlyByWhoMay() {
+        String type = "AWS::DynamoDB::GlobalTable";
+        String table = named("""
+                "TableName": "NAME", "BillingMode": "PAY_PER_REQUEST",
+                "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}],
+                "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}]""");
+        String policy = named("""
+                "ResourcePolicy": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Sid": "red",
+                "Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "dynamodb:GetItem",
+                "Resource": "*"}]}}""");
+        String replica = ", \"Replicas\": [{\"Region\": \"us-east-1\"";
+        String put = "dynamodb:PutResourcePolicy";
+        deploy("CreateStack", root, resource(type, table + replica + ", " + policy + "}]"), "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", put, "*")), resource(type, table + replica + "}]"),
+                put);
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        String request = named("dynamodb DynamoDB_20120810.GetResourcePolicy "
+                + "{\"ResourceArn\": \"arn:aws:dynamodb:us-east-1:ACCOUNT:table/NAME\"}");
+        String next = resource(type, table + replica + ", " + policy
+                + ", \"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}}]");
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", put, "*")), next, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(request), containsString("PolicyNotFound"));
+
+        deploy("UpdateStack", root, next, "UPDATE_COMPLETE");
+
+        assertThat(read(request), containsString("red"));
+        deleteStack(root);
+    }
+
     /** The set got its tag before the domain was refused, and the next update takes back what that one gave. */
     @Test
     void whatAFailedUpdateGaveAConfigurationSetIsTakenBackByTheNext() {

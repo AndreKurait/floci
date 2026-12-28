@@ -595,12 +595,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             boolean leavesStream = left.test(STREAM_SPECIFICATION);
             boolean leavesStreamPolicy = leavesStream && (plainTable || leavesPolicy);
             boolean streamPolicyApplies = streamPolicyManaged && (desiredStreamPolicy != null || !leavesStreamPolicy);
-            if (policyApplies && inPlaceUpdate && (leavesPolicy || desiredPolicy == null)) {
+            if (policyApplies && inPlaceUpdate) {
                 requirePolicyWrite(r, table.getTableArn(), desiredPolicy, r.getAttributes().get(APPLIED_POLICY_ATTR),
                         ctx);
             }
-            if (streamPolicyApplies && leavesStream && (leavesStreamPolicy || desiredStreamPolicy == null)
-                    && table.isStreamEnabled()) {
+            if (streamPolicyApplies && leavesStream && table.isStreamEnabled()) {
                 requirePolicyWrite(r, table.getStreamArn(), desiredStreamPolicy,
                         appliedStreamPolicy(r, table.getStreamArn()), ctx);
             }
