@@ -190,11 +190,18 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         return kind != null && kind != Kind.UNCHANGED;
     }
 
+    /** {@code properties} without the tags, which the topic also has from its stack and from CloudFormation. */
+    private static JsonNode withoutTags(JsonNode properties) {
+        return properties == null || !properties.isObject() ? properties
+                : ((ObjectNode) properties).deepCopy().without("Tags");
+    }
+
     /** Whether this literal, same-topic update recorded the DisplayName undo that rolls it back. */
     private boolean rememberDisplayName(StackResource resource, JsonNode properties, ProvisionContext ctx,
                                         SnsService.TopicCreation creation) {
         if (creation.created()
-                || !literalTopicProperties(properties) || !literalTopicProperties(ctx.priorProperties())
+                || !literalTopicProperties(withoutTags(properties))
+                || !literalTopicProperties(withoutTags(ctx.priorProperties()))
                 || topicNameChanged(properties, ctx)) {
             return false;
         }

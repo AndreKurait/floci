@@ -998,6 +998,26 @@ class SnsCfnProvisionerTest {
         return r;
     }
 
+    /** Every topic of a stack has the tags CloudFormation gives it, which tell nothing about whose name it is. */
+    @Test
+    void theUndoOfADisplayNameLeavesATopicMadeAgainAlone() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        when(sns.listTagsForResource(TOPIC_ARN, REGION)).thenReturn(Map.of("cost", "1"));
+        StackResource resource = provisionUpdate("{\"TopicName\": \"events\", \"DisplayName\": \"one\"}", """
+                {"TopicName": "events", "DisplayName": "two", "Tags": [{"Key": "cost", "Value": "1"}]}""");
+        SnsService.DriftTopic updated = sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000");
+        when(sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000")).thenReturn(new SnsService.DriftTopic(TOPIC_ARN,
+                "events", Instant.EPOCH.plusSeconds(1), Map.of("DisplayName", "theirs"), Map.of(), false));
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+        verify(sns, never()).setTopicAttributes(TOPIC_ARN, "DisplayName", "one", REGION);
+
+        when(sns.readTopicForDrift(TOPIC_ARN, REGION, "000000000000")).thenReturn(updated);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "one", REGION);
+    }
+
     @Test
     void keyRollbackFailsWhenTheStackTopicIsGone() {
         Topic original = topic(TOPIC_ARN);
