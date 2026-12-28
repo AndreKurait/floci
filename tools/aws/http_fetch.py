@@ -1,16 +1,18 @@
 """The fetch the tools in this directory share for AWS's documentation and service references. A request the server or
 the connection turns down for a moment is asked again: a 429, 500, 502, 503 or 504 answer, a connection that is refused
-or breaks, a timeout, and a 403 from AWS's documentation or Service Reference hosts, which refuse a request now and
-then for no reason about the page. There are at most ATTEMPTS tries in all, waiting between them for twice as long each time, or
-for the Retry-After the server names, never more than MAX_DELAY_SECONDS. The whole fetch, waits included, gives up
-after TOTAL_SECONDS. Any other failure fails at once. A fetch that fails for good raises FetchError, which names the
-URL, the status and that the check could not run; run_main ends the process with that one line and status 2 instead of
-a traceback, so a check that could not read its source never reads as one that found nothing to change.
+or breaks, a page that is cut short, a timeout, and a 403 from AWS's documentation or Service Reference hosts, which
+refuse a request now and then for no reason about the page. There are at most ATTEMPTS tries in all, waiting between
+them for twice as long each time, or for the Retry-After the server names, never more than MAX_DELAY_SECONDS. The whole
+fetch, waits included, gives up after TOTAL_SECONDS. Any other failure fails at once. A fetch that fails for good
+raises FetchError, which names the URL, the status and that the check could not run; run_main ends the process with
+that one line and status 2 instead of a traceback, so a check that could not read its source never reads as one that
+found nothing to change.
 """
 
 from __future__ import annotations
 
 import email.utils
+import http.client
 import re
 import sys
 import time
@@ -28,9 +30,9 @@ DEFAULT_TIMEOUT_SECONDS = 60
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 # Hosts whose 403 is a passing refusal, asked again like a busy answer. A 403 from any other host is a verdict.
 REFERENCE_HOSTS = re.compile(r"docs\.aws\.amazon\.com|servicereference\.[a-z0-9-]+\.amazonaws\.com")
-# Connection failures worth another try: the server or the network refused or broke the connection, or left it to time
-# out.
-TRANSIENT = (ConnectionError, TimeoutError)
+# Connection failures worth another try: the server or the network refused or broke the connection, left it to time
+# out, or closed it before the whole page had come, which http.client reports with an error that is not an OSError.
+TRANSIENT = (ConnectionError, TimeoutError, http.client.IncompleteRead)
 
 
 class FetchError(OSError):
@@ -69,7 +71,7 @@ def get(url: str, *, headers: dict[str, str] | None = None, timeout: float = DEF
             if not _retried(url, error.code):
                 raise _failure(url, attempt, status=error.code, location=_location(error)) from error
             status, cause, retry_after = error.code, None, _retry_after(error.headers)
-        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+        except (urllib.error.URLError, *TRANSIENT) as error:
             cause = error.reason if isinstance(error, urllib.error.URLError) else error
             if not isinstance(cause, TRANSIENT):
                 raise _failure(url, attempt, cause=cause) from error

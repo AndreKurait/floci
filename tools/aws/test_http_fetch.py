@@ -2,7 +2,7 @@ import io
 import socket
 import urllib.error
 from datetime import datetime
-from http.client import RemoteDisconnected
+from http.client import HTTPResponse, RemoteDisconnected
 
 import pytest
 
@@ -127,6 +127,31 @@ def test_a_connection_reset_while_the_page_is_read_is_asked_again():
     responses, sleeps = [Reset(), io.BytesIO(b"ok")], []
     assert get(URL, open_url=lambda request, timeout: responses.pop(0), sleep=sleeps.append) == b"ok"
     assert sleeps == [1.0]
+
+
+def cut_short() -> HTTPResponse:
+    """What http.client reads from a server that announces eight bytes, sends three and closes the connection."""
+    class Connection:
+        def makefile(self, *args):
+            return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nthe")
+
+    response = HTTPResponse(Connection())
+    response.begin()
+    return response
+
+
+def test_a_page_that_is_cut_short_is_asked_again():
+    answers, sleeps = [cut_short(), io.BytesIO(b"the page")], []
+    assert get(URL, open_url=lambda request, timeout: answers.pop(0), sleep=sleeps.append) == b"the page"
+    assert sleeps == [1.0]
+
+
+def test_a_page_that_is_cut_short_every_time_ends_the_run_with_status_2(capsys):
+    sleeps: list[float] = []
+    assert run_main(lambda: len(get(URL, open_url=lambda request, timeout: cut_short(), sleep=sleeps.append))) == 2
+    assert sleeps == [1.0, 2.0, 4.0, 8.0]
+    assert capsys.readouterr().err == (f"error: could not fetch {URL}: IncompleteRead(3 bytes read, 5 more expected) "
+                                       "after 5 attempts; the check could not run\n")
 
 
 def test_other_connection_failures_fail_at_once():
