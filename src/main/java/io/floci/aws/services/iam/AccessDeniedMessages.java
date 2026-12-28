@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamService.HeldPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -153,6 +154,26 @@ public final class AccessDeniedMessages {
     public static String notAuthorized(String callerArn, String action, String resource, String reason) {
         return USER + callerArn + NOT_AUTHORIZED + action + " on resource: " + resource
                 + (reason == null ? "" : " " + reason);
+    }
+
+    /** As {@link #notAuthorized}, for a service whose message names no resource, as an OpenSearch domain's. */
+    public static String notAuthorizedUnnamed(String callerArn, String action, String reason) {
+        return USER + callerArn + NOT_AUTHORIZED + action + (reason == null ? "" : " " + reason);
+    }
+
+    /**
+     * Whether {@code message}, a {@link #notAuthorized} message, gives an explicit deny as its reason. The reason is
+     * the end of the message, so nothing the caller named, such as a resource, is read as one.
+     */
+    public static boolean isExplicitDeny(String message) {
+        return Arrays.stream(PolicyType.values()).map(PolicyType::explicitDeny).anyMatch(message::endsWith);
+    }
+
+    /** Explains a policy-only request once, retaining the existing caller-facing helper. */
+    public static String firstRefusal(IamPolicyEvaluator evaluator, CallerContext caller,
+                                      HeldPolicies held, String action, String resource,
+                                      Map<String, List<String>> context) {
+        return reason(evaluator.explain(caller, action, resource, context).refusal(), caller, held, action);
     }
 
     /**

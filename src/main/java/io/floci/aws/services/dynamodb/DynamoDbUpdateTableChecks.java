@@ -132,7 +132,11 @@ final class DynamoDbUpdateTableChecks {
             if (besideReplicas) {
                 throw invalidParameter("Requests that modify replicas or witnesses must not also modify other fields");
             }
-            if (!"STRONG".equals(JsonNodes.asText(request.path("MultiRegionConsistency"), null))) {
+            String consistency = JsonNodes.asText(request.path("MultiRegionConsistency"), null);
+            boolean creates = request.path("GlobalTableWitnessUpdates").valueStream()
+                    .anyMatch(update -> update.hasNonNull("Create"));
+            // The developer guide deletes a witness with its replica in a request that names no consistency.
+            if (consistency == null ? creates : !"STRONG".equals(consistency)) {
                 throw invalidParameter("MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates "
                         + "parameter is present.");
             }

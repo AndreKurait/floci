@@ -24,7 +24,8 @@ final class DynamoDbLegacyCondition {
         if (condition == null) {
             return true;
         }
-        String op = condition.has("ComparisonOperator") ? JsonNodes.asText(condition.get("ComparisonOperator")) : "EQ";
+        String op = condition.hasNonNull("ComparisonOperator")
+                ? JsonNodes.asText(condition.get("ComparisonOperator")) : "EQ";
         JsonNode avl = condition.get("AttributeValueList");
         JsonNode compareAttr = operand(condition);
 

@@ -4,14 +4,20 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.applicationautoscaling.ScalingConfigurationParser;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
+import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
+import io.floci.aws.services.applicationautoscaling.model.StepScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
+import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -24,7 +30,7 @@ import java.util.Set;
  * {@code ScalingTargetId} carries when a template points one at the other with {@code Ref}.
  */
 @ApplicationScoped
-public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisioner {
+public class ApplicationAutoScalingCfnProvisioner extends UntaggedCfnLifecycle {
 
     static final String SCALABLE_TARGET = "AWS::ApplicationAutoScaling::ScalableTarget";
     static final String SCALING_POLICY = "AWS::ApplicationAutoScaling::ScalingPolicy";
@@ -54,6 +60,7 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
     }
 
     private void provisionTarget(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         Triple triple = Triple.fromProperties(props, ctx);
         // Required by the resource schema, so a template missing either is refused here rather
         // than registering a target with no bounds that silently never scales.
@@ -66,10 +73,41 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
             LOG.warnv("ScalableTarget {0} declares ScheduledActions, which Floci does not run; "
                     + "the target itself is registered", r.getLogicalId());
         }
-        service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
-                min, max, roleArn, suspendedState(props, ctx), ctx.resolveTags(props, "Tags"), ctx.region());
+        SuspendedState suspended = suspendedState(props, ctx);
+        // RegisterScalableTarget merges into a target that is there and the stack would then count it as its
+        // own: a target the resource does not already hold is refused while one is registered.
+        boolean holdsTarget = ctx.isUpdate() && triple.composite().equals(ctx.priorPhysicalId());
+        boolean registered = !service.describeScalableTargets(triple.serviceNamespace(),
+                List.of(triple.resourceId()), triple.scalableDimension(), ctx.region()).isEmpty();
+        if (!holdsTarget && registered) {
+            throw CfnExceptions.alreadyExists(SCALABLE_TARGET, triple.composite());
+        }
+        // A target that was deregistered outside the stack is registered again from the whole template.
+        Runnable register = () -> {
+            if (!registered || !ctx.changesTagsAlone(r)) {
+                service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(),
+                        triple.scalableDimension(), min, max, roleArn, suspended,
+                        registered ? Map.of() : ctx.resolveTags(props, "Tags"), ctx.region());
+            }
+            if (registered) {
+                // RegisterScalableTarget takes no tag away.
+                MovedTags.move(r, props, ctx, service.describeScalableTargets(triple.serviceNamespace(),
+                        List.of(triple.resourceId()), triple.scalableDimension(), ctx.region()).getFirst()
+                        .getScalableTargetArn(), this::tagCalls);
+            }
+        };
+        if (holdsTarget) {
+            change(r, ctx, register);
+        } else {
+            register.run();
+        }
         r.setPhysicalId(triple.composite());
         r.getAttributes().put("Id", triple.composite());
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> service.listTagsForResource(arn, region),
+                keys -> service.untagResource(arn, keys, region), tags -> service.tagResource(arn, tags, region));
     }
 
     private void provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -78,17 +116,26 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
         String policyName = Triple.required(ctx.resolveOptional(props, "PolicyName"), "PolicyName");
         String policyType = Triple.required(ctx.resolveOptional(props, "PolicyType"), "PolicyType");
         Triple triple = Triple.forPolicy(props, ctx);
+        // Through the engine first: these blocks are nested objects, so an intrinsic inside
+        // one is still a non-null node and would read as 0, "" or false rather than failing.
+        TargetTrackingConfiguration targetTracking = ScalingConfigurationParser.parseTargetTracking(
+                ctx.engine().resolveNode(props.path("TargetTrackingScalingPolicyConfiguration")), objectMapper);
+        StepScalingConfiguration stepScaling = ScalingConfigurationParser.parseStepScaling(
+                ctx.engine().resolveNode(props.path("StepScalingPolicyConfiguration")));
+        PredictiveScalingConfiguration predictiveScaling = ScalingConfigurationParser.parsePredictiveScaling(
+                ctx.engine().resolveNode(props.path("PredictiveScalingPolicyConfiguration")), objectMapper);
+        // PutScalingPolicy rewrites a policy of that name and the stack would then count it as its own. The
+        // policy's ARN is its physical id and is minted anew for every policy, so a policy the resource does
+        // not hold by that ARN, one made again by somebody after this one went, is refused rather than written
+        // over, on a rollback's replay as on a create or a move.
+        List<ScalingPolicy> held = service.describeScalingPolicies(triple.serviceNamespace(), triple.resourceId(),
+                triple.scalableDimension(), List.of(policyName), ctx.region());
+        if (!held.isEmpty() && !(ctx.isUpdate() && held.getFirst().getPolicyArn().equals(ctx.priorPhysicalId()))) {
+            throw CfnExceptions.alreadyExists(SCALING_POLICY, held.getFirst().getPolicyArn());
+        }
         ScalingPolicy policy = service.putScalingPolicy(policyName, policyType,
                 triple.serviceNamespace(), triple.resourceId(), triple.scalableDimension(),
-                // Through the engine first: these blocks are nested objects, so an intrinsic inside
-                // one is still a non-null node and would read as 0, "" or false rather than failing.
-                ScalingConfigurationParser.parseTargetTracking(
-                        ctx.engine().resolveNode(props.path("TargetTrackingScalingPolicyConfiguration")), objectMapper),
-                ScalingConfigurationParser.parseStepScaling(
-                        ctx.engine().resolveNode(props.path("StepScalingPolicyConfiguration"))),
-                ScalingConfigurationParser.parsePredictiveScaling(
-                        ctx.engine().resolveNode(props.path("PredictiveScalingPolicyConfiguration")), objectMapper),
-                ctx.region());
+                targetTracking, stepScaling, predictiveScaling, ctx.region());
         // Ref on a scaling policy is its ARN, so the ARN is the physical id rather than the name.
         r.setPhysicalId(policy.getPolicyArn());
         r.getAttributes().put("Arn", policy.getPolicyArn());
@@ -97,7 +144,8 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
     private SuspendedState suspendedState(JsonNode props, ProvisionContext ctx) {
         JsonNode node = ctx.engine().resolveNode(props.path("SuspendedState"));
         if (node == null || !node.isObject()) {
-            return null;
+            // RegisterScalableTarget leaves what it does not get, so a dropped state is sent with nothing suspended.
+            return ctx.previouslyDeclared("SuspendedState") ? new SuspendedState() : null;
         }
         SuspendedState state = new SuspendedState();
         if (node.hasNonNull("DynamicScalingInSuspended")) {
@@ -139,6 +187,10 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
             if (targetId == null || targetId.isBlank()) {
                 return fromProperties(props, ctx);
             }
+            return parse(targetId);
+        }
+
+        static Triple parse(String targetId) {
             String[] parts = targetId.split("\\|", -1);
             if (parts.length != 3) {
                 throw new AwsException("ValidationException",
@@ -191,27 +243,29 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
     }
 
     @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
+    Object held(String resourceType, String physicalId, String region) {
+        Triple triple = Triple.parse(physicalId);
+        return service.describeScalableTargets(triple.serviceNamespace(), List.of(triple.resourceId()),
+                triple.scalableDimension(), region).stream().findFirst().orElse(null);
     }
 
     @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        if (held.isNull()) {
+            // It was deregistered outside the stack, and the update registered it again.
+            delete(resourceType, physicalId, region);
+        } else {
+            service.restoreScalableTarget(objectMapper.convertValue(held, ScalableTarget.class), region);
+        }
     }
 
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, this::delete);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        ReplacementCleanup.clear(resource);
-    }
-
+    /** Only a target has a snapshot: the engine provisions a policy again with what it had. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, this::delete);
+        if (!SCALABLE_TARGET.equals(resource.getResourceType())) {
+            return ReplacementCleanup.rollback(resource, this::delete);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+        return undoUpdate(resource);
     }
 }

@@ -186,15 +186,31 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
 
         request.put("policyStoreId", policyStoreId);
+        // What the update does not change stays as the policy store has it.
+        if (ctx.leaves(POLICY_STORE, props, "ValidationSettings")) {
+            request.putObject("validationSettings").put("mode", current.validationMode());
+        }
+        if (ctx.leaves(POLICY_STORE, props, "Description")) {
+            request.remove("description");
+        }
+        if (ctx.leaves(POLICY_STORE, props, "DeletionProtection")) {
+            request.remove("deletionProtection");
+        }
+        boolean leavesSchema = ctx.leaves(POLICY_STORE, props, "Schema");
+        boolean leavesTags = ctx.leaves(POLICY_STORE, props, "Tags");
         PolicyStore[] updated = {current};
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> {
-            updated[0] = verifiedPermissions.updatePolicyStore(request, region);
-            if (schema != null) {
+            if (!ctx.leavesAllBut(POLICY_STORE, props, "Schema", "Tags")) {
+                updated[0] = verifiedPermissions.updatePolicyStore(request, region);
+            }
+            if (schema != null && !leavesSchema) {
                 verifiedPermissions.putSchema(schemaRequest(policyStoreId, schema), region);
-            } else if (clearSchema && current.schema() != null) {
+            } else if (clearSchema && !leavesSchema && current.schema() != null) {
                 verifiedPermissions.putSchema(schemaRequest(policyStoreId, EMPTY_SCHEMA), region);
             }
-            reconcileTags(current.arn(), touched, tags, region);
+            if (!leavesTags) {
+                reconcileTags(current.arn(), touched, tags, region);
+            }
         });
         return updated[0];
     }
@@ -370,9 +386,12 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
                 ObjectNode settings = MAPPER.createObjectNode();
                 settings.put("policyStoreId", policyStoreId);
                 settings.putObject("validationSettings").put("mode", JsonNodes.asText(snapshot.path("mode")));
-                settings.put("description", Objects.requireNonNullElse(CfnRollback.snapshotText(snapshot, "description"), ""));
+                settings.set("description", snapshot.path("description"));
                 settings.put("deletionProtection", JsonNodes.asText(snapshot.path("deletionProtection")));
                 PolicyStore restored = verifiedPermissions.updatePolicyStore(settings, region);
+                if (snapshot.path("description").isNull() && restored.description() != null) {
+                    verifiedPermissions.clearDescription(policyStoreId, region);
+                }
                 String schema = CfnRollback.snapshotText(snapshot, "schema");
                 if (!Objects.equals(schema, restored.schema())) {
                     // Verified Permissions has no call that removes a schema; an empty one is the nearest.

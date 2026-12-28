@@ -11,7 +11,8 @@ import java.util.Map;
  * {@code healthCheckCustomConfig} are stored as raw JSON strings and re-emitted
  * verbatim as JSON objects so SDK clients round-trip the exact structure.
  * {@code revision} is the monotonic InstancesRevision bumped on every
- * register/deregister of an instance in this service.
+ * register/deregister of an instance in this service. {@code attributes} are the service's own
+ * key-value attributes, set by UpdateServiceAttributes.
  */
 @RegisterForReflection
 public class Service {

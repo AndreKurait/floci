@@ -5,8 +5,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
+import io.floci.aws.services.s3vectors.S3VectorsLogging;
+import io.floci.aws.services.s3vectors.S3VectorsResourceType;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
@@ -39,14 +43,20 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static final String TEXT_SEARCH = "TextSearchConfigurations";
     private static final String TEXT_SEARCH_SNAPSHOT = "__FlociS3VectorsTextSearchBeforeUpdate";
     private static final Pattern KMS_KEY_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:key/.+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":kms:[-a-z0-9]*:[0-9]{12}:"
+                    + KmsResourceType.KEY.prefix() + ".+");
 
     private final S3VectorsService service;
     private final S3VectorsAccessLogs accessLogs;
+    private final S3VectorsLogging logging;
+    private final CfnOperationCaller operationCaller;
 
-    public S3VectorsCfnProvisioner(S3VectorsService service, S3VectorsAccessLogs accessLogs) {
+    public S3VectorsCfnProvisioner(S3VectorsService service, S3VectorsAccessLogs accessLogs,
+                                   S3VectorsLogging logging, CfnOperationCaller operationCaller) {
         this.service = service;
         this.accessLogs = accessLogs;
+        this.logging = logging;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -63,6 +73,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         boolean updatesEntity = ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), before);
         boolean reuse = updatesEntity && immutable.equals(readProperties(resource));
         Map<String, String> tags = ctx.resolveTags(resolved, "Tags");
+        ctx.requireReplacement(resource, updatesEntity && !reuse);
         switch (resource.getResourceType()) {
             case "AWS::S3Vectors::VectorBucket" -> provisionBucket(resource, resolved, tags, reuse, updatesEntity, ctx);
             case "AWS::S3Vectors::Index" -> provisionIndex(resource, resolved, tags, reuse, updatesEntity, ctx);
@@ -76,27 +87,41 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionBucket(StackResource resource, JsonNode props, Map<String, String> tags,
                                  boolean reuse, boolean updatesEntity, ProvisionContext ctx) {
-        VectorBucketLogging logging = logging(props);
-        // Before anything is created or changed, so that a refused target leaves neither a bucket nor changed tags.
-        accessLogs.requireTarget(logging, ctx.region());
+        VectorBucketLogging desiredLogging = logging(props);
         VectorBucket bucket;
         if (reuse) {
             String name = arnParts(ctx.priorPhysicalId(), false)[1];
             bucket = service.getVectorBucket(name, ctx.region());
+            boolean changesLogging = changesLogging(desiredLogging, bucket.getLogging(), ctx);
+            if (changesLogging) {
+                // Before the tags are changed, so that a refused target leaves them as they were.
+                accessLogs.requireTarget(desiredLogging, ctx.region());
+            }
             snapshotTags(resource, bucket.getTags());
             resource.getAttributes().put(LOGGING_SNAPSHOT, MAPPER.valueToTree(bucket.getLogging()).toString());
             service.replaceBucketTags(name, tags, ctx.region());
+            if (changesLogging) {
+                logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
+            }
         } else {
+            // Before the bucket is created, so that a refused target leaves none.
+            accessLogs.requireTarget(desiredLogging, ctx.region());
             String name = physicalName(props, "VectorBucketName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, "bucket/" + name);
+            rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + name);
             bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256", true), tags, ctx.region());
+            if (desiredLogging != null) {
+                try {
+                    logging.put(operationCaller.caller(ctx.region()), name, desiredLogging, ctx.region());
+                } catch (RuntimeException e) {
+                    CfnRollback.removeCreated(resource, ctx, bucket.getVectorBucketArn(), e,
+                            () -> service.deleteVectorBucket(name, ctx.region()));
+                    throw e;
+                }
+            }
         }
         resource.setPhysicalId(bucket.getVectorBucketArn());
         resource.getAttributes().put("VectorBucketArn", bucket.getVectorBucketArn());
         resource.getAttributes().put("CreationTime", bucket.getCreationTime().toString());
-        if (logging != null || bucket.getLogging() != null) {
-            service.putLogging(bucket.getVectorBucketName(), logging, ctx.region());
-        }
     }
 
     /** The LoggingConfiguration {@code props} give, checked as the API's own member is, or null when they give none. */
@@ -116,6 +141,20 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                 Character.toLowerCase(property.getKey().charAt(0)) + property.getKey().substring(1),
                 apiMembers(property.getValue())));
         return members;
+    }
+
+    /**
+     * Whether an update of a bucket calls PutVectorBucketLogging, which asks the caller four permissions on the target
+     * bucket for any configuration it sets. A bucket already logging as the template says needs no call, so an update
+     * of its tags asks the target nothing; one the template stopped declaring logging for is turned off, and one an
+     * older Floci stored without the logging its template declared gets it.
+     */
+    private static boolean changesLogging(VectorBucketLogging desired, VectorBucketLogging current,
+                                          ProvisionContext ctx) {
+        if (desired == null) {
+            return current != null && ctx.previouslyDeclared(LOGGING);
+        }
+        return !desired.equals(current);
     }
 
     private void provisionIndex(StackResource resource, JsonNode props, Map<String, String> tags,
@@ -145,7 +184,8 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             String name = physicalName(props, "IndexName", resource, ctx);
-            rejectSameNameReplacement(ctx, updatesEntity, "bucket/" + bucketName + "/index/" + name);
+            rejectSameNameReplacement(ctx, updatesEntity, S3VectorsResourceType.BUCKET.prefix() + bucketName
+                    + S3VectorsResourceType.INDEX.prefix() + name);
             JsonNode metadataKeys = props.path(METADATA).path("NonFilterableMetadataKeys");
             List<String> keys = new ArrayList<>();
             if (!metadataKeys.isMissingNode()) {
@@ -348,9 +388,9 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             }
         } else {
             service.replaceBucketTags(parts[1], tags, region);
-            String logging = resource.getAttributes().remove(LOGGING_SNAPSHOT);
-            if (logging != null) {
-                service.putLogging(parts[1], MAPPER.treeToValue(readJson(logging), VectorBucketLogging.class), region);
+            String logged = resource.getAttributes().remove(LOGGING_SNAPSHOT);
+            if (logged != null) {
+                service.putLogging(parts[1], MAPPER.treeToValue(readJson(logged), VectorBucketLogging.class), region);
             }
         }
         resource.getAttributes().remove(TAG_SNAPSHOT);

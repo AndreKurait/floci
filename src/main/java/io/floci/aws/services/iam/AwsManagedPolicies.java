@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -20,6 +21,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
@@ -63,14 +65,14 @@ import java.util.stream.Collectors;
  * documents differ in content beyond that is not known; see the open questions in
  * {@code docs/configuration/partitions.md}.
  */
-final class AwsManagedPolicies {
+public final class AwsManagedPolicies {
 
     private static final Logger LOG = Logger.getLogger(AwsManagedPolicies.class);
 
     private static final String COMMERCIAL_PARTITION = "aws";
     /** {@code arn:<partition>:iam::aws:policy/}, the owner slot literally {@code aws} in every partition. */
     private static final Pattern MANAGED_POLICY_ARN = Pattern.compile(
-            "^arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::aws:policy/");
+            "^arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::aws:" + IamResourceType.POLICY.prefix());
     /** Every commercial ARN inside a document; the whole prefix up to and including the second colon. */
     private static final Pattern COMMERCIAL_ARN = Pattern.compile("arn:aws:"); // partition-literal: the commercial prefix this rewrites away
     /**
@@ -113,19 +115,32 @@ final class AwsManagedPolicies {
     private static final Set<String> NOT_ATTACHABLE = POLICIES.stream()
             .filter(def -> !def.attachable()).map(ManagedPolicyDef::name).collect(Collectors.toUnmodifiableSet());
 
+    private static final Map<String, String> PATHS = POLICIES.stream()
+            .collect(Collectors.toUnmodifiableMap(ManagedPolicyDef::name, ManagedPolicyDef::path));
+
     private static final Map<String, List<ManagedPolicyDef>> BY_PARTITION = new ConcurrentHashMap<>();
 
     private AwsManagedPolicies() {
     }
 
+    /** The path of the AWS managed policy {@code name}, the same in every partition; empty for no such policy. */
+    public static Optional<String> path(String name) {
+        return Optional.ofNullable(PATHS.get(name));
+    }
+
     /** {@code arn:<partition>:iam::aws:policy}, without the trailing slash of the path. */
     static String arnPrefix(String partition) {
-        return AwsArnUtils.Arn.global(partition, "iam", "aws", "policy").toString();
+        return AwsArnUtils.Arn.global(partition, "iam", "aws", IamResourceType.POLICY.stem()).toString();
     }
 
     /** True for an AWS managed policy ARN in any partition ({@code arn:aws-cn:iam::aws:policy/...}). */
     static boolean isManagedPolicyArn(String arn) {
         return arn != null && MANAGED_POLICY_ARN.matcher(arn).find();
+    }
+
+    static boolean isServiceLinkedPolicyArn(String arn) {
+        return isManagedPolicyArn(arn)
+                && AwsArnUtils.parse(arn).resource().startsWith(IamResourceType.SERVICE_LINKED_POLICY.prefix());
     }
 
     /**

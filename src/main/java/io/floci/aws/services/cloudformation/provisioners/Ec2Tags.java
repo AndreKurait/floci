@@ -32,6 +32,27 @@ final class Ec2Tags {
     private Ec2Tags() {
     }
 
+    /**
+     * The tags {@code specifications}, a template's {@code TagSpecifications}, has for {@code resourceType}, in template
+     * order. An entry for another resource type is left out, as EC2's create calls leave it out.
+     */
+    static Map<String, String> specified(JsonNode specifications, String resourceType, ProvisionContext ctx) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        JsonNode resolved = specifications == null ? null : ctx.engine().resolveNode(specifications);
+        if (resolved == null || !resolved.isArray()) {
+            return tags;
+        }
+        for (JsonNode specification : resolved) {
+            if (resourceType.equals(ctx.engine().resolve(specification.path("ResourceType")))
+                    && specification.has("Tags")) {
+                ObjectNode entry = MAPPER.createObjectNode();
+                entry.set("Tags", specification.get("Tags"));
+                tags.putAll(ctx.resolveTags(entry, "Tags"));
+            }
+        }
+        return tags;
+    }
+
     static List<Tag> validatedTags(Map<String, String> desired) {
         List<Tag> tags = desired.entrySet().stream()
                 .map(entry -> new Tag(entry.getKey(), entry.getValue())).toList();
@@ -52,6 +73,28 @@ final class Ec2Tags {
             }
         }
         return current;
+    }
+
+    /** Full-tag reconciliation used by DHCP options and their existing rollback snapshots. */
+    static boolean reconcile(Ec2Service ec2Service, String region, String resourceId, Map<String, String> desired) {
+        List<Tag> add = validatedTags(desired);
+        Map<String, String> current = current(ec2Service, region, resourceId);
+        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
+        boolean changed = !stale.isEmpty();
+        for (Tag tag : add) {
+            changed |= !current.containsKey(tag.getKey()) || !Objects.equals(tag.getValue(), current.get(tag.getKey()));
+        }
+        if (!stale.isEmpty()) {
+            List<Tag> remove = new ArrayList<>();
+            for (String key : stale) {
+                remove.add(new Tag(key, current.get(key)));
+            }
+            ec2Service.deleteTags(region, List.of(resourceId), remove);
+        }
+        if (!add.isEmpty()) {
+            ec2Service.createTags(region, List.of(resourceId), add);
+        }
+        return changed;
     }
 
     /**
@@ -94,14 +137,19 @@ final class Ec2Tags {
      * deployment's parameters, conditions and mappings, and the physical ids and attributes the
      * update started from (see {@link ProvisionContext}), so a key taken from a parameter reads as
      * that deployment wrote it. Recorded rather than re-resolved, because a key taken from a dynamic
-     * reference, an export or another stack's output still resolves to its current value there.
+     * reference, an export or another stack's output still resolves to its current value there. A rollback
+     * that provisions the former template again owns the keys of the failed one, too, and so does the update after
+     * one that was not undone.
      */
     static Set<String> ownedKeys(StackResource r, String recordAttr, ProvisionContext ctx) {
         String recorded = r.getAttributes().get(recordAttr);
-        if (recorded == null) {
-            return ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet();
-        }
         Set<String> keys = new LinkedHashSet<>();
+        if (recorded == null || ctx.restoresPrevious() || ctx.writesAll()) {
+            keys.addAll(ProvisionContext.resolveTags(ctx.priorProperties(), "Tags", ctx.priorEngine()).keySet());
+        }
+        if (recorded == null) {
+            return keys;
+        }
         try {
             MAPPER.readTree(recorded).forEach(key -> keys.add(JsonNodes.asText(key)));
         } catch (JacksonException e) {

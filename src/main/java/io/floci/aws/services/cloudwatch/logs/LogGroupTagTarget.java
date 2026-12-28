@@ -6,8 +6,13 @@ import io.floci.aws.core.common.AwsException;
 /** The same locally owned group identity for direct tag authorization and execution. */
 public record LogGroupTagTarget(String name, String arn) {
 
+    public static boolean supports(String action) {
+        return "logs:TagResource".equals(action) || "logs:UntagResource".equals(action)
+                || "logs:ListTagsForResource".equals(action);
+    }
+
     public static LogGroupTagTarget resolve(String input, String region, String account, String partition) {
-        String prefix = new AwsArnUtils.Arn(partition, "logs", region, account, "log-group:").toString();
+        String prefix = new AwsArnUtils.Arn(partition, "logs", region, account, CloudWatchLogsResourceType.LOG_GROUP.prefix()).toString();
         if (AwsArnUtils.isArn(input) && !input.startsWith(prefix)) {
             throw new AwsException("ResourceNotFoundException", "The specified log group does not exist.", 400);
         }
@@ -17,6 +22,6 @@ public record LogGroupTagTarget(String name, String arn) {
             name = name.substring(0, name.length() - 2);
         }
         return new LogGroupTagTarget(name,
-                new AwsArnUtils.Arn(partition, "logs", region, account, "log-group:" + name).toString());
+                new AwsArnUtils.Arn(partition, "logs", region, account, CloudWatchLogsResourceType.LOG_GROUP.prefix() + name).toString());
     }
 }

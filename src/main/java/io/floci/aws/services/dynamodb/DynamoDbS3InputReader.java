@@ -20,31 +20,37 @@ import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 /**
- * Reads the DynamoDB JSON input ImportTable and StartBulkPutItems take from S3: the objects under a prefix of a bucket
- * the caller owns, each read from one snapshot of it, gunzipped when asked, and split into lines.
+ * Reads the DynamoDB JSON input ImportTable and StartBulkPutItems take from S3: the objects under a prefix of a
+ * bucket, each read from one snapshot of it, gunzipped when asked, and split into lines.
  */
 final class DynamoDbS3InputReader {
 
     // Floci's bound on one input line, so a malformed object cannot fill the heap. A DynamoDB item holds at most
     // 400 KB, which its DynamoDB JSON with a condition stays well within.
     static final int MAX_RECORD_BYTES = 2 * 1024 * 1024;
-    static final String ACCESS_DENIED = "Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)";
+    static final String ACCESS_DENIED =
+            "Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)";
 
     /** The failure code and message ImportTable and bulk operations report for a bucket-level S3 error. */
     record Failure(String code, String message) {}
 
     private final S3Service s3Service;
+    private final DynamoDbCallerAccess.Caller caller;
 
-    DynamoDbS3InputReader(S3Service s3Service) {
+    /** {@code caller} is whom S3 is asked as for an object, whose AWS KMS key it then uses. */
+    DynamoDbS3InputReader(S3Service s3Service, DynamoDbCallerAccess.Caller caller) {
         this.s3Service = s3Service;
+        this.caller = caller;
     }
 
     /**
      * The objects under {@code prefix}, without folder markers. A bucket the expected owner does not own
-     * ({@link #ownedByExpectedOwner}) throws {@code AccessDenied}, and a missing one {@code NoSuchBucket}.
+     * ({@link #ownedByExpectedOwner}) throws {@code AccessDenied}, and a missing one {@code NoSuchBucket}. So does
+     * another account's bucket where no policies are decided, though the request names its owner: AWS reads one only
+     * when its bucket policy grants it. The caller decides beforehand whether it may list the bucket.
      */
     List<S3Object> list(String bucket, String prefix, String expectedOwner, String accountId) {
-        if (!ownedByExpectedOwner(bucket, expectedOwner, accountId)) {
+        if (!decidable(expectedOwner, accountId) || !ownedByExpectedOwner(bucket, expectedOwner, accountId)) {
             throw new AwsException("AccessDenied", ACCESS_DENIED, 403);
         }
         return s3Service.listObjects(bucket, prefix, null, Integer.MAX_VALUE).stream()
@@ -67,9 +73,15 @@ final class DynamoDbS3InputReader {
         return (expectedOwner == null ? accountId : expectedOwner).equals(s3Service.getBucketOwnerAccountId(bucket));
     }
 
+    /** Whether the bucket is to be the caller's own, or policies say who may use another account's. */
+    boolean decidable(String expectedOwner, String accountId) {
+        return caller.checked() || expectedOwner == null || expectedOwner.equals(accountId);
+    }
+
     /**
      * Opens one snapshot of the object, refusing what an ordinary GetObject without extra headers would refuse: an
-     * archived or SSE-C object.
+     * object whose AWS KMS key the caller may not use, and an archived or SSE-C one. Whether the caller may read the
+     * object is decided beforehand ({@link DynamoDbCallerAccess.Caller}).
      */
     ObjectLines open(String bucket, String key, boolean gzip) throws IOException {
         return open(bucket, key, gzip, object -> { });
@@ -81,7 +93,7 @@ final class DynamoDbS3InputReader {
      * another's. What it throws closes the snapshot and is thrown.
      */
     ObjectLines open(String bucket, String key, boolean gzip, Consumer<S3Object> readable) throws IOException {
-        S3Service.ObjectRead read = s3Service.openObject(bucket, key, null);
+        S3Service.ObjectRead read = caller.s3().open(s3Service, bucket, key);
         try {
             S3Object object = read.object();
             readable.accept(object);

@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
@@ -74,6 +75,26 @@ public final class ResourcePolicyProviders {
     }
 
     /**
+     * The Region a call a service makes on {@code resourceArn} is made in: the resource's own
+     * ({@link #resourceRegion}), else the one {@code context}, the condition keys of the call, names, else
+     * {@code region}. The ARN of an S3 bucket or an IAM role holds none, and {@code *} is no resource. Null when none
+     * of them gives one: a policy's Deny on {@code aws:RequestedRegion} would go unseen then, so the call is to be
+     * refused.
+     */
+    public static String regionCalled(Instance<ResourcePolicyProvider> providers, String resourceArn,
+                                      Map<String, List<String>> context, String region) {
+        String called = !AwsArnUtils.isArn(resourceArn) ? null
+                : resourceRegion(providers, AwsArnUtils.parse(resourceArn).service(), resourceArn);
+        if (called == null) {
+            called = IamConditionContextResolver.regionCalled(context);
+        }
+        if (called == null) {
+            called = region;
+        }
+        return called == null || called.isBlank() ? null : called;
+    }
+
+    /**
      * The account that owns {@code resourceArn}: the one the first policy supplied for it names, or else the account
      * its ARN names, so a request on another account's resource that supplies no policy is judged as cross-account,
      * where the owner's resource-based policy must allow it too ("AWS allows the request only if both account policy
@@ -92,21 +113,57 @@ public final class ResourcePolicyProviders {
     }
 
     /**
+     * The account a request for {@code action} on {@code resource} is judged as owned by, for a caller of
+     * {@code accountId}: {@link #ownerAccount}'s, except for another account's resource that no resource-based policy
+     * can give {@code action} on, as the vendored {@link ResourcePolicyRequirements#givenByNoPolicy} says ("Systems
+     * Manager doesn't support resource-based policies"), and that the service of {@code namespace} acts on in that
+     * account (a RAM invitation sent to the caller, an SSM document another account owns), as {@code arns} looks it up
+     * ({@link ResourceArnBuilder#reachedInItsAccount}): that account has no policy to judge the request by, its
+     * service sharing the resource by its own means, so the request is judged within the caller's account and the
+     * handler answers whether it was shared. So is a request on what the caller's account owns under another account's
+     * ARN ({@code ownedByCaller}, as {@link ResourceArnBuilder#ownedByCaller} answers), where the policy the ARN's
+     * account holds is another account's and can only refuse. {@code policies} are the resource's for {@code action}.
+     */
+    public static String resourceOwner(ResourceArnBuilder arns, boolean ownedByCaller, String namespace, String action,
+                                       List<ResourcePolicyProvider.ResourcePolicy> policies, String resource,
+                                       String accountId) {
+        if (ownedByCaller) {
+            return accountId;
+        }
+        boolean noPolicy = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
+                .allMatch(document -> document == null || document.isBlank());
+        return noPolicy && ResourcePolicyRequirements.givenByNoPolicy(action, resource)
+                && arns.reachedInItsAccount(namespace, resource, accountId) ? null : ownerAccount(policies, resource);
+    }
+
+    /**
      * The policies applying to an action, as determined by each resource-owning service. A permission the
      * resource's policy does not give ({@link ResourcePolicyRequirements#effectiveIn}) is decided without the
      * policy, which still names the account owning the resource.
      */
     public static List<ResourcePolicyProvider.ResourcePolicy> policiesFor(
             Instance<ResourcePolicyProvider> providers, String credentialScope, String action, String resourceArn) {
+        return policiesFor(providers, credentialScope, action, action, resourceArn);
+    }
+
+    /** Policies for a permission checked as part of the original request operation. */
+    public static List<ResourcePolicyProvider.ResourcePolicy> policiesFor(
+            Instance<ResourcePolicyProvider> providers, String credentialScope, String action,
+            String operationAction, String resourceArn) {
         if (providers == null || providers.isUnsatisfied()) {
             return List.of();
         }
         boolean effective = ResourcePolicyRequirements.effectiveIn(action, resourceArn);
         List<ResourcePolicyProvider.ResourcePolicy> policies = new ArrayList<>();
         for (ResourcePolicyProvider provider : providers) {
-            List<ResourcePolicyProvider.ResourcePolicy> supplied =
-                    action == null ? provider.getResourcePolicies(credentialScope, resourceArn)
-                            : provider.getResourcePolicies(credentialScope, action, resourceArn);
+            List<ResourcePolicyProvider.ResourcePolicy> supplied;
+            if (action == null) {
+                supplied = provider.getResourcePolicies(credentialScope, resourceArn);
+            } else if (action.equals(operationAction)) {
+                supplied = provider.getResourcePolicies(credentialScope, action, resourceArn);
+            } else {
+                supplied = provider.getResourcePolicies(credentialScope, action, operationAction, resourceArn);
+            }
             if (supplied == null) {
                 continue;
             }
@@ -123,8 +180,9 @@ public final class ResourcePolicyProviders {
      * ({@link ResourcePolicyProvider#grantees}), on a resource whose grants allow their grantees
      * ({@link ResourcePolicyRequirements#grantsAllow}), or on none where the request names its grant itself. A grant
      * names its grantee as a policy names a principal, so the caller is matched against the grantees as a policy's
-     * {@code Principal} would match it: a grant naming the caller is {@link ResourcePolicyDecision#GRANT}, and one
-     * naming only the caller's account delegates to the account's IAM policies, as such a policy does. A grantee
+     * {@code Principal} would match it: a grant naming the caller is {@link ResourcePolicyDecision#GRANT}, one naming
+     * the caller's session itself {@link ResourcePolicyDecision#GRANT_TO_SESSION}, and one naming only the caller's
+     * account delegates to the account's IAM policies, as such a policy does. A grantee
      * written as a service principal is matched as a policy's {@code Service} principal, so a grant names a service
      * calling on its own behalf, as AMP's on a workspace's key names {@code aps.region.amazonaws.com}. An explicit
      * Deny in the resource's policy is left as it is, which no grant overrides. So is a policy naming an IAM user of
@@ -141,12 +199,27 @@ public final class ResourcePolicyProviders {
                                                     RequestPrincipal principal, String action, String resourceArn,
                                                     Map<String, List<String>> context,
                                                     Supplier<JsonNode> request) {
+        return withGrants(providers, evaluator, decision, principal, action, action, resourceArn, context, request);
+    }
+
+    /**
+     * As {@link #withGrants(Instance, IamPolicyEvaluator, ResourcePolicyDecision, RequestPrincipal, String, String,
+     * Map, Supplier)}, for an {@code action} a request of {@code operationAction} needs besides its own: a resource
+     * whose setting does not refuse the operation, as an existing bucket does not refuse the creation of one of its
+     * name, does not refuse what the operation needs either.
+     */
+    public static ResourcePolicyDecision withGrants(Instance<ResourcePolicyProvider> providers,
+                                                    IamPolicyEvaluator evaluator, ResourcePolicyDecision decision,
+                                                    RequestPrincipal principal, String action,
+                                                    String operationAction, String resourceArn,
+                                                    Map<String, List<String>> context,
+                                                    Supplier<JsonNode> request) {
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY || providers == null || providers.isUnsatisfied()) {
             return decision;
         }
         String account = IamConditionContextResolver.principalAccount(context);
         for (ResourcePolicyProvider provider : providers) {
-            if (account != null && provider.refuses(resourceArn, action, account)) {
+            if (account != null && provider.refuses(resourceArn, operationAction, account)) {
                 return ResourcePolicyDecision.EXPLICIT_DENY;
             }
         }
@@ -163,8 +236,13 @@ public final class ResourcePolicyProviders {
         }
         ResourcePolicyDecision granted = switch (evaluator.evaluateResourcePolicyFor(
                 List.of(granteesAllowed(grantees, action, resourceArn)), principal, action, resourceArn, context)) {
-            case ALLOW, ALLOW_DIRECT -> decision == ResourcePolicyDecision.ALLOW_DIRECT
-                    && sameAccount(principal, resourceArn) ? decision : ResourcePolicyDecision.GRANT;
+            case ALLOW, ALLOW_DIRECT -> {
+                if (decision == ResourcePolicyDecision.ALLOW_DIRECT && sameAccount(principal, resourceArn)) {
+                    yield decision;
+                }
+                yield namesSession(grantees, principal)
+                        ? ResourcePolicyDecision.GRANT_TO_SESSION : ResourcePolicyDecision.GRANT;
+            }
             case ALLOW_ACCOUNT -> decision == ResourcePolicyDecision.NEUTRAL
                     || decision == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW
                     ? ResourcePolicyDecision.ALLOW_ACCOUNT : decision;
@@ -178,10 +256,40 @@ public final class ResourcePolicyProviders {
         return granted;
     }
 
+    /**
+     * What the resource {@code resourceArn} decides of {@code action} for {@code principal}, as it decides the same
+     * request made directly: {@code policies}, those {@link #policiesFor} supplies for the action, one of which must
+     * allow it on a resource whose own policy has to ({@link IamPolicyEvaluator#withRequirement}: "Unless the key
+     * policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key"), then the resource's
+     * settings and grants ({@link #withGrants}).
+     */
+    public static ResourcePolicyDecision decide(Instance<ResourcePolicyProvider> providers,
+                                                IamPolicyEvaluator evaluator,
+                                                List<ResourcePolicyProvider.ResourcePolicy> policies,
+                                                RequestPrincipal principal, String action, String resourceArn,
+                                                Map<String, List<String>> context) {
+        List<String> documents = policies.stream().map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
+                .filter(document -> document != null && !document.isBlank()).toList();
+        ResourcePolicyDecision decision = withGrants(providers, evaluator, IamPolicyEvaluator.withRequirement(
+                evaluator.evaluateResourcePolicyFor(documents.isEmpty() ? null : documents, principal, action,
+                        resourceArn, context), !documents.isEmpty(), action, resourceArn),
+                principal, action, resourceArn, context, null);
+        return decision == ResourcePolicyDecision.NEUTRAL
+                && policies.stream().anyMatch(ResourcePolicyProvider.ResourcePolicy::grantRequired)
+                ? ResourcePolicyDecision.EXPLICIT_DENY : decision;
+    }
+
     /** Whether {@code decision} allows the request on the resource's side. */
     private static boolean allows(ResourcePolicyDecision decision) {
         return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_DIRECT
-                || decision == ResourcePolicyDecision.ALLOW_ACCOUNT || decision == ResourcePolicyDecision.GRANT;
+                || decision == ResourcePolicyDecision.ALLOW_ACCOUNT || decision.isGrant();
+    }
+
+    /** Whether {@code principal} is a session that {@code grantees} name by its own ARN, not only by its role's. */
+    private static boolean namesSession(List<String> grantees, RequestPrincipal principal) {
+        return AwsArnUtils.isArn(principal.arn())
+                && AwsArnShapes.isSessionPrincipal(AwsArnUtils.parse(principal.arn()))
+                && grantees.contains(principal.arn());
     }
 
     /** Whether {@code principal} is of the account {@code resourceArn} is in. */

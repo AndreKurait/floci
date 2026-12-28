@@ -12,6 +12,8 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.DynamoDbBatchRequestItems;
+import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.floci.aws.services.dynamodb.DynamoDbTableNames;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
@@ -177,7 +179,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 yield new Reply(200, reply, Map.of());
             }
             case "UpdateTable" -> {
-                if (body.has("ReplicaUpdates")) {
+                if (body.has("ReplicaUpdates") || body.has("GlobalTableWitnessUpdates")) {
                     throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
                 }
                 yield null;
@@ -317,7 +319,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             return value;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-        if (!"dynamodb".equals(arn.service()) || !arn.resource().contains("/stream/")) {
+        if (!"dynamodb".equals(arn.service()) || !arn.resource().contains(DynamoDbResourceType.STREAM.nestedPrefix())) {
             return value;
         }
         if (!value.startsWith(publicPrefix(scope))) {
@@ -569,6 +571,18 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return table(call(scope, "DescribeTable", body(tableName)).path("Table"));
     }
 
+    /** DynamoDB Local encrypts nothing, and describes every table without the setting it was created with. */
+    @Override
+    public boolean keepsEncryption() {
+        return false;
+    }
+
+    /** DynamoDB Local bills nothing and publishes no insights, so none of these settings is sent to it. */
+    @Override
+    public boolean keepsTableSettings() {
+        return false;
+    }
+
     @Override
     public Optional<TableDefinition> findTable(Scope scope, String tableName) {
         try {
@@ -631,19 +645,23 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     }
 
     @Override
-    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
-                                                     Integer recoveryPeriodInDays) {
-        if (enabled) {
-            LOG.warnv("DynamoDB Local has no point-in-time recovery, leaving it off for table {0}", tableName);
-        }
-        return describeTable(scope, tableName);
-    }
-
-    @Override
     public TimeToLive timeToLive(Scope scope, String tableName) {
         JsonNode description = call(scope, "DescribeTimeToLive", body(tableName)).path("TimeToLiveDescription");
         return new TimeToLive("ENABLED".equals(text(description, "TimeToLiveStatus")),
                 text(description, "AttributeName"));
+    }
+
+    // DynamoDB Local has no continuous backups, so recovery is always off here.
+    @Override
+    public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
+        return new PointInTimeRecovery(false, null);
+    }
+
+    @Override
+    public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled, Integer recoveryPeriodInDays) {
+        if (enabled) {
+            LOG.warnv("DynamoDB Local has no point-in-time recovery, leaving it off for table {0}", tableName);
+        }
     }
 
     @Override
@@ -675,6 +693,20 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
 
     @Override
     public void deleteResourcePolicy(Scope scope, String tableName) {
+    }
+
+    @Override
+    public Optional<String> streamResourcePolicy(Scope scope, String streamArn) {
+        return Optional.empty();
+    }
+
+    @Override
+    public void putStreamResourcePolicy(Scope scope, String streamArn, String policy) {
+        throw new AwsException("ValidationException", RESOURCE_POLICIES_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public void deleteStreamResourcePolicy(Scope scope, String streamArn) {
     }
 
     @Override
@@ -716,13 +748,13 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        boolean index = parts.length == 4 && "index".equals(parts[2]);
-        if (!"table".equals(parts[0]) || parts.length != 2 && !index) {
+        boolean index = parts.length == 4 && DynamoDbResourceType.INDEX.segment().equals(parts[2]);
+        if (!DynamoDbResourceType.TABLE.segment().equals(parts[0]) || parts.length != 2 && !index) {
             return Map.of();
         }
         String tableArn = regionResolver.buildArn("dynamodb", parsed.region(), parsed.accountId(),
-                "table/" + parts[1]);
-        if (!arn.equals(index ? tableArn + "/index/" + parts[3] : tableArn)) {
+                DynamoDbResourceType.TABLE.prefix() + parts[1]);
+        if (!arn.equals(index ? tableArn + DynamoDbResourceType.INDEX.nestedPrefix() + parts[3] : tableArn)) {
             return Map.of();
         }
         Map<String, String> held = AccountAwareStorageBackend.readInAccount(tags, parsed.accountId(),
@@ -800,6 +832,12 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
     }
 
+    @Override
+    public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
+                                               List<String> removeRegions, DynamoDbConsistencyChange consistency) {
+        return applyReplicaUpdates(scope, tableName, addRegions, removeRegions);
+    }
+
     // ponytail: a single-region global table has no replicas, so it is the table itself.
     @Override
     public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
@@ -828,7 +866,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 for (JsonNode tableName : page.path("TableNames")) {
                     String name = JsonNodes.asText(tableName);
                     resources.add(new ExplorerResource(
-                            regionResolver.buildArn("dynamodb", region, accountId, "table/" + name),
+                            regionResolver.buildArn("dynamodb", region, accountId,
+                                    DynamoDbResourceType.TABLE.prefix() + name),
                             "dynamodb:table", "dynamodb", region, accountId, Instant.now(),
                             tags.getForAccount(accountId, key(region, name)).orElse(Map.of())));
                 }

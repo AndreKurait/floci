@@ -249,7 +249,8 @@ public class DetectiveService implements Resettable {
 
     private String graphArn(String region, DetectiveState state) {
         String graphId = state.getGraphId() == null ? FIRST_GRAPH_ID : state.getGraphId();
-        return AwsArnUtils.Arn.of("detective", region, regionResolver.getAccountId(), "graph:" + graphId).toString();
+        return AwsArnUtils.Arn.of("detective", region, regionResolver.getAccountId(),
+                DetectiveResourceType.GRAPH.resource(graphId)).toString();
     }
 
     private static void requireAccountId(String accountId) {

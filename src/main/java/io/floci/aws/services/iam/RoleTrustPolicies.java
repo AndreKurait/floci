@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegionFacts;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
@@ -63,7 +64,7 @@ public final class RoleTrustPolicies {
         String url = audience(instance.partition());
         return policy("samlProvider", Map.of(
                 "{provider}", AwsArnUtils.Arn.global(instance.partition(), "iam", accountId,
-                        "saml-provider/" + provider).toString(),
+                        IamResourceType.SAML_PROVIDER.prefix() + provider).toString(),
                 "{audience}", url.replace("{region}", region)));
     }
 

@@ -1,12 +1,15 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
+import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -59,23 +62,28 @@ public class RedshiftCsvStager {
     private final S3Service s3Service;
     private final ServiceRoleAuthorizer roleAuthorizer;
     private final IamService iamService;
+    private final IamConditionContextResolver conditions;
+    private final boolean iamEnforced;
     private final Path stagingDirectory;
 
     @Inject
-    public RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService) {
-        this(s3Service, roleAuthorizer, iamService, null);
+    public RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService,
+                             IamConditionContextResolver conditions, EmulatorConfig config) {
+        this(s3Service, roleAuthorizer, iamService, conditions, config.services().iam().enforcementEnabled(), null);
     }
 
     RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer) {
-        this(s3Service, roleAuthorizer, null, null);
+        this(s3Service, roleAuthorizer, null, null, false, null);
     }
 
     /** {@code stagingDirectory} holds the temporary part files; {@code null} uses the JVM temp directory. */
     RedshiftCsvStager(S3Service s3Service, ServiceRoleAuthorizer roleAuthorizer, IamService iamService,
-                      Path stagingDirectory) {
+                      IamConditionContextResolver conditions, boolean iamEnforced, Path stagingDirectory) {
         this.s3Service = s3Service;
         this.roleAuthorizer = roleAuthorizer;
         this.iamService = iamService;
+        this.conditions = conditions;
+        this.iamEnforced = iamEnforced;
         this.stagingDirectory = stagingDirectory;
     }
 
@@ -105,7 +113,7 @@ public class RedshiftCsvStager {
             try {
                 RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
                         DELETE_OBJECT, options.bucketName(), key, "delete");
-                authorizeBucketAndRolePolicy(accountId, roleArn, DELETE_OBJECT, options.bucketName(), key,
+                authorizeBucketAndRolePolicy(accountId, roleArn, DELETE_OBJECT, options.bucketName(), key, Map.of(),
                         s3Service::authorizeSignedDeleteObject);
                 RequestScopes.callAsService(accountId, region, () -> {
                     s3Service.deleteObject(options.bucketName(), key);
@@ -121,16 +129,32 @@ public class RedshiftCsvStager {
     private void uploadPart(String accountId, String region, String taskArn, String key, byte[] payload,
                             RedshiftEndpointOptions options) {
         String roleArn = options.serviceAccessRoleArn();
+        Map<String, List<String>> encryption = encryptionKeys(options, accountId, region);
         RedshiftCopySqlBuilder.requireS3Access(roleAuthorizer, roleArn, accountId, taskArn,
-                PUT_OBJECT, options.bucketName(), key, "stage");
-        authorizeBucketAndRolePolicy(accountId, roleArn, PUT_OBJECT, options.bucketName(), key,
-                s3Service::authorizeSignedPutObject);
+                PUT_OBJECT, options.bucketName(), key, "stage", encryption);
+        authorizeBucketAndRolePolicy(accountId, roleArn, PUT_OBJECT, options.bucketName(), key, encryption,
+                (accessKeyId, sessionToken, bucket, object) -> s3Service.authorizeSignedPutObject(accessKeyId,
+                        sessionToken, bucket, object, encryption));
         String contentType = options.compressCsvFiles() ? "application/gzip" : "text/csv";
         PutObjectOptions putOptions = options.compressCsvFiles()
                 ? new PutObjectOptions().withContentEncoding("gzip")
                 : new PutObjectOptions();
+        putOptions.withServerSideEncryption(options.stagingEncryption()).withSseKmsKeyId(options.stagingKmsKeyId());
+        if (iamEnforced) {
+            // S3 asks AWS KMS for the endpoint's key, or the one the bucket encrypts with, as the role too.
+            putOptions.withCallerRole(roleArn);
+        }
         RequestScopes.callAsService(accountId, region, () -> s3Service.putObject(
                 options.bucketName(), key, payload, contentType, Map.of(), putOptions));
+    }
+
+    /** The condition keys of the encryption a staged file names, its key as the ARN S3 finds for it. */
+    private Map<String, List<String>> encryptionKeys(RedshiftEndpointOptions options, String accountId,
+                                                     String region) {
+        Map<String, List<String>> keys = S3ObjectActions.encryptionConditions(options.stagingEncryption(),
+                options.stagingKmsKeyId());
+        return keys.isEmpty() || conditions == null ? keys : conditions.withFoundResourceArns(PUT_OBJECT, keys,
+                accountId, s3Service.findBucketRegion(options.bucketName()).orElse(region));
     }
 
     /** S3's own check of one object action, made as the session a signed request would name. */
@@ -144,7 +168,8 @@ public class RedshiftCsvStager {
      * {@code COPY} does: the write or delete that follows is Floci's own call, which S3 does not check.
      */
     private void authorizeBucketAndRolePolicy(String accountId, String roleArn, String action, String bucket,
-                                              String key, SignedObjectCheck signedCheck) {
+                                              String key, Map<String, List<String>> requestKeys,
+                                              SignedObjectCheck signedCheck) {
         if (!s3Service.checksAccess()) {
             return;
         }
@@ -153,9 +178,9 @@ public class RedshiftCsvStager {
         }
         RequestScopes.runAs(accountId, () -> {
             RedshiftRoleAccess.authorizeRoleAction(s3Service, iamService, roleArn, action,
-                    RedshiftRoleAccess.objectArn(roleArn, bucket, key));
+                    RedshiftRoleAccess.objectArn(roleArn, bucket, key), requestKeys);
             RedshiftRoleAccess.RoleSession session =
-                    RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER);
+                    RedshiftRoleAccess.resolveBackendRoleSession(roleArn, iamService, RedshiftRoleCaller.NO_CLUSTER);
             try {
                 signedCheck.authorize(session.accessKeyId(), session.sessionToken(), bucket, key);
             } finally {

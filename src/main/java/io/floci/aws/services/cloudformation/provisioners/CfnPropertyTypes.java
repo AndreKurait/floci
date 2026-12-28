@@ -6,8 +6,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.node.ArrayNode;
@@ -49,16 +51,18 @@ import java.util.regex.Pattern;
  * expected type: Boolean, found: String)". Some resource types get no template validation, and
  * their handler converts the values itself; {@link HandlerReader} reads those.
  */
-final class CfnPropertyTypes {
+public final class CfnPropertyTypes {
 
     static final String RESOURCE_NAME = "aws/cfn-property-types.json";
 
     private static final String LIST = "JSONArray";
     private static final Pattern WHOLE_NUMBER = Pattern.compile("-?\\d+");
     private static final Pattern SIGNED_WHOLE_NUMBER = Pattern.compile("[+-]?\\d+");
+    private static final Pattern NUMBER = Pattern.compile("-?(0|[1-9]\\d*)(\\.\\d+)?([eE][+-]?\\d+)?");
     private static final Set<String> TRUE_TEXT = Set.of("true", "True", "TRUE");
     private static final Set<String> FALSE_TEXT = Set.of("false", "False", "FALSE");
-    private static final ObjectWriter SORTED_MEMBERS = JacksonConfig.jsonMapper().writer()
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectWriter SORTED_MEMBERS = MAPPER.writer()
             .with(JsonNodeFeature.WRITE_PROPERTIES_SORTED);
     static final String INTEGER_RANGE_HINT = ". This may occur when a numeric value exceeds 32-bit"
             + " integer max (2147483647). Consider using 'number' type or ensure value fits in integer range.";
@@ -70,6 +74,11 @@ final class CfnPropertyTypes {
     private CfnPropertyTypes() {
     }
 
+    /** The vendored model: each resource type's properties shape, and the shapes below it. */
+    static RequestShapeModel model() {
+        return Holder.MODEL;
+    }
+
     /** The shape the resource schema of {@code resourceType} declares for its property {@code property}. */
     static String propertyShape(String resourceType, String property) {
         String properties = Holder.MODEL.operations().get(resourceType);
@@ -78,6 +87,15 @@ final class CfnPropertyTypes {
             throw notVendored(resourceType + "." + property);
         }
         return shape;
+    }
+
+    /**
+     * Whether the resource schema is known to require {@code member} in each element of the list {@code property}. It
+     * is not for a type that is not vendored, whose handler's checks are not made here either.
+     */
+    public static boolean requires(String resourceType, String property, String member) {
+        return Holder.MODEL.operations().containsKey(resourceType) && Holder.MODEL.shapes().get(Holder.MODEL.shapes()
+                .get(propertyShape(resourceType, property)).element()).required().contains(member);
     }
 
     /**
@@ -292,8 +310,19 @@ final class CfnPropertyTypes {
                 case "string" -> readString(path, property, value, shape);
                 case "integer" -> readInteger(path, property, value);
                 case "boolean" -> readBoolean(path, property, value);
+                case "double" -> readDouble(value);
                 default -> value == raw ? engine.resolveNode(raw) : value;
             };
+        }
+
+        /** A number as it is, and one given as text, as a parameter gives it, as a number; other values stay. */
+        private JsonNode readDouble(JsonNode value) {
+            if (value.isContainer()) {
+                return engine.resolveNode(value);
+            }
+            String text = JsonNodes.asText(value).trim();
+            return value.isString() && NUMBER.matcher(text).matches()
+                    ? MAPPER.readTree(text) : value;
         }
 
         private boolean expect(String path, String property, JsonNode value, JsonNodeType expected) {
@@ -403,9 +432,10 @@ final class CfnPropertyTypes {
     /**
      * Reads template values against the shapes the resource schemas declare and resolves them,
      * converting them as CloudFormation does before the handler sees them: an integer or a boolean
-     * given as text becomes one, and a number or a boolean where text is expected becomes text.
-     * Template validation failures are thrown at once; the first model validation failure waits for
-     * {@link #finish}, so every value read has passed template validation first, as on AWS.
+     * given as text becomes one, as does another number, and a number or a boolean where text is
+     * expected becomes text. Template validation failures are thrown at once; the first model
+     * validation failure waits for {@link #finish}, so every value read has passed template
+     * validation first, as on AWS.
      */
     static final class Reader extends ShapeWalk {
 
@@ -518,7 +548,11 @@ final class CfnPropertyTypes {
             super(engine, model);
         }
 
-        /** The properties {@code props} of a {@code resourceType}, resolved and converted as its handler reads them. */
+        /**
+         * The properties {@code props} of a {@code resourceType}, resolved and converted as its handler reads them. The
+         * tags CloudFormation gives the resource itself are read too, but the schema's constraints are for the others:
+         * it refuses a key that begins with {@code aws:} for several types, and counts at most 50 tags.
+         */
         JsonNode read(String resourceType, JsonNode props) {
             String shape = model.operations().get(resourceType);
             if (shape == null) {
@@ -527,13 +561,22 @@ final class CfnPropertyTypes {
             // ECS forwards unmodeled members and uses presence-only required checks in its API path.
             preserveEcsHandlerSemantics = "AWS::ECS::TaskDefinition".equals(resourceType);
             JsonNode raw = props == null || props.isNull() ? JsonNodeFactory.instance.objectNode() : props;
-            JsonNode read = read("", "", engine.omitNoValue(raw), shape);
+            JsonNode all = engine.omitNoValue(raw);
+            JsonNode checked = CfnStackTags.withoutOwn(resourceType, all);
+            JsonNode read = read("", "", checked, shape);
             if (unconverted) {
                 throw modelValidation(String.join("\n", violations.stream().map(Violation::text).toList()) + ")");
             }
             List<Violation> groupedViolations = violations.stream().filter(Violation::grouped).toList();
             if (!groupedViolations.isEmpty()) {
                 throw modelValidation(grouped(groupedViolations));
+            }
+            if (checked != all) {
+                Map<String, String> members = model.shapes().get(shape).members();
+                all.properties().stream().filter(property -> !property.getValue().equals(checked.get(property.getKey())))
+                        .map(Map.Entry::getKey)
+                        .forEach(name -> ((ObjectNode) read).set(name, read(name, name, all.get(name), members.get(name))));
+                violations.clear();
             }
             return read;
         }

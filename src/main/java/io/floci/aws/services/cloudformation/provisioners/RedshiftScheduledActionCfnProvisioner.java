@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.redshift.RedshiftScheduledActionService;
@@ -10,15 +11,15 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 /**
  * Provisions {@code AWS::Redshift::ScheduledAction} through the Redshift scheduled action service, so the
@@ -28,20 +29,26 @@ import java.util.function.UnaryOperator;
  * once the update commits. Every other property updates in place through ModifyScheduledAction, which leaves
  * a member the template no longer sets as it was, as AWS's resource handler does. A rolled-back update puts
  * the prior action back. A {@code ResizeCluster} target is refused, as CreateScheduledAction refuses it.
+ *
+ * <p>An update that changes nothing does not run ModifyScheduledAction, as the caller was not asked for it, so what was
+ * changed outside the stack stays.
  */
 @ApplicationScoped
 public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::Redshift::ScheduledAction";
-    static final String SNAPSHOT_ATTR = "__FlociRedshiftScheduledActionUpdateSnapshot";
+    static final String SNAPSHOT_ATTR = InPlaceCfnLifecycle.SNAPSHOT_ATTR;
     private static final int NEXT_INVOCATIONS = 5;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final RedshiftScheduledActionService scheduledActions;
+    private final CfnResourceAccess access;
 
     @Inject
-    public RedshiftScheduledActionCfnProvisioner(RedshiftScheduledActionService scheduledActions) {
+    public RedshiftScheduledActionCfnProvisioner(RedshiftScheduledActionService scheduledActions,
+                                                 CfnResourceAccess access) {
         this.scheduledActions = scheduledActions;
+        this.access = access;
     }
 
     @Override
@@ -50,7 +57,7 @@ public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisi
     }
 
     @Override
-    public Map<String, Set<String>> jsonAttributes() {
+    public Map<String, Set<String>> listAttributes() {
         return Map.of(TYPE, Set.of("NextInvocations"));
     }
 
@@ -79,35 +86,69 @@ public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisi
         // The name is required, so none is ever generated: the change only says whether the update replaces.
         NamedChange change = ctx.changes(TYPE, props, name, resource.getLogicalId(), 0, false,
                 UnaryOperator.identity(), stub);
-        ScheduledAction action = ctx.isUpdate() && !stub && !change.replaces()
-                ? modify(resource, request, enable)
-                : create(request, enable);
+        boolean update = ctx.isUpdate() && !stub && !change.replaces();
+        String digest = SettledValues.digest(props, ctx);
+        if (update && SettledValues.unchanged(resource, props, digest, ctx)) {
+            return;
+        }
+        if (!update) {
+            ctx.requireCreate(resource, props);
+        }
+        ScheduledAction action = update ? modify(resource, request, enable, ctx.region())
+                : create(request, enable, ctx.region());
         resource.setPhysicalId(action.getScheduledActionName());
         putAttributes(resource, action);
+        SettledValues.record(resource, digest);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
     }
 
-    private ScheduledAction create(ScheduledAction request, Boolean enable) {
+    private ScheduledAction create(ScheduledAction request, Boolean enable, String region) {
+        requireTarget(request, null, region);
         if (enable != null) {
             request.setEnabled(enable);
         }
-        return scheduledActions.createScheduledAction(request);
+        try {
+            return scheduledActions.createScheduledAction(request);
+        } catch (AwsException refused) {
+            if ("ScheduledActionAlreadyExists".equals(refused.getErrorCode())) {
+                throw CfnExceptions.alreadyExists(TYPE, request.getScheduledActionName());
+            }
+            throw refused;
+        }
     }
 
-    /** The action as it stands is snapshotted first, so a later resource's failure can put it back. */
-    private ScheduledAction modify(StackResource resource, ScheduledAction request, Boolean enable) {
-        List<ScheduledAction> prior = scheduledActions.describeScheduledActions(request.getScheduledActionName(),
-                null, null, null, null, List.of(), List.of(), null, null).items();
-        if (!prior.isEmpty()) {
-            resource.getAttributes().put(SNAPSHOT_ATTR, MAPPER.valueToTree(prior.getFirst()).toString());
-            if (Objects.equals(request.getSchedule(), prior.getFirst().getSchedule())) {
-                // ModifyScheduledAction restarts the count for any schedule it is given, and a stack update
-                // that leaves the schedule alone must not skip an invocation that came due since the last sweep.
-                request.setSchedule(null);
-            }
-        }
+    /** The action as it stood is kept once the change is made, so a later resource's failure can put it back. */
+    private ScheduledAction modify(StackResource resource, ScheduledAction request, Boolean enable, String region) {
         // An action deleted outside the stack fails here with ScheduledActionNotFound, as on AWS.
-        return scheduledActions.modifyScheduledAction(request, enable);
+        ScheduledAction prior = scheduledActions.getScheduledAction(request.getScheduledActionName());
+        requireTarget(request, prior, region);
+        if (Objects.equals(request.getSchedule(), prior.getSchedule())) {
+            // ModifyScheduledAction restarts the count for any schedule it is given, and a stack update
+            // that leaves the schedule alone must not skip an invocation that came due since the last sweep.
+            request.setSchedule(null);
+        }
+        ScheduledAction modified = scheduledActions.modifyScheduledAction(request, enable);
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
+        snapshot.set("held", MAPPER.valueToTree(prior));
+        resource.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        return modified;
+    }
+
+    /**
+     * Requires the operation that {@code action} runs on its cluster, as CreateScheduledAction and
+     * ModifyScheduledAction need it of their caller. An update that leaves both as {@code held} has them needs none.
+     */
+    private void requireTarget(ScheduledAction action, ScheduledAction held, String region) {
+        if (action.getTargetActionType() == null || held != null
+                && action.getTargetActionType().equals(held.getTargetActionType())
+                && Objects.equals(action.getClusterIdentifier(), held.getClusterIdentifier())) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode();
+        request.putObject("TargetAction").putObject(action.getTargetActionType())
+                .put("ClusterIdentifier", action.getClusterIdentifier());
+        access.requireAction("redshift:" + action.getTargetActionType(), held == null
+                ? "redshift:CreateScheduledAction" : "redshift:ModifyScheduledAction", request, region);
     }
 
     /**
@@ -118,7 +159,10 @@ public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisi
         if (props == null || !props.hasNonNull("TargetAction")) {
             return;
         }
-        JsonNode target = ctx.engine().resolveNode(props.get("TargetAction"));
+        JsonNode target = ctx.engine().resolveNodeOmittingNoValue(props.get("TargetAction"));
+        if (target.isMissingNode()) {
+            return;
+        }
         if (!target.isObject() || target.size() != 1) {
             throw new AwsException("InvalidScheduledAction", "TargetAction must set exactly one member.", 400);
         }
@@ -148,11 +192,9 @@ public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisi
     }
 
     private void putAttributes(StackResource resource, ScheduledAction action) {
-        ArrayNode invocations = MAPPER.createArrayNode();
-        scheduledActions.upcomingInvocations(action, NEXT_INVOCATIONS)
-                .forEach(invocation -> invocations.add(invocation.toString()));
         resource.getAttributes().put("State", action.isEnabled() ? "ACTIVE" : "DISABLED");
-        resource.getAttributes().put("NextInvocations", invocations.toString());
+        resource.getAttributes().put("NextInvocations", scheduledActions.upcomingInvocations(action, NEXT_INVOCATIONS)
+                .stream().map(Instant::toString).collect(Collectors.joining(",")));
     }
 
     @Override
@@ -173,19 +215,29 @@ public class RedshiftScheduledActionCfnProvisioner implements CfnResourceProvisi
         ReplacementCleanup.clear(resource);
     }
 
-    /** A replacement is undone through the cleanup record, and an in-place update from the snapshot taken before it. */
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        SettledValues.carryFailedUndo(previous, attempted, SNAPSHOT_ATTR);
+    }
+
+    /**
+     * A replacement is undone through the cleanup record, and an in-place update from the snapshot taken of it, which
+     * needs the operation the action gets back as an update does. One that left no record has changed nothing.
+     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        SettledValues.forget(resource);
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
         if (snapshot == null) {
-            return false;
+            return true;
         }
-        ScheduledAction restored = scheduledActions.restoreScheduledAction(
-                MAPPER.convertValue(snapshot, ScheduledAction.class));
-        putAttributes(resource, restored);
+        ScheduledAction prior = MAPPER.convertValue(snapshot.path("held"), ScheduledAction.class);
+        requireTarget(prior, scheduledActions.getScheduledAction(prior.getScheduledActionName()),
+                CfnRollback.snapshotText(snapshot, "region"));
+        putAttributes(resource, scheduledActions.restoreScheduledAction(prior));
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }

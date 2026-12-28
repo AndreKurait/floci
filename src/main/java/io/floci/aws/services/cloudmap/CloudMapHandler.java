@@ -34,9 +34,9 @@ import java.util.Map;
 public class CloudMapHandler {
 
     private static final Logger LOG = Logger.getLogger(CloudMapHandler.class);
-    private static final long DEFAULT_SOA_TTL = 15;
 
-    private final CloudMapService service;
+    private
+ final CloudMapService service;
     private final ObjectMapper objectMapper;
 
     @Inject
@@ -54,10 +54,10 @@ public class CloudMapHandler {
                         text(request, "Description"), parseTags(request), region));
                 case "CreatePublicDnsNamespace" -> opResponse(service.createPublicDnsNamespace(
                         text(request, "Name"), text(request, "CreatorRequestId"),
-                        text(request, "Description"), parseTags(request), region));
+                        text(request, "Description"), parseTags(request), region, soaTtl(request)));
                 case "CreatePrivateDnsNamespace" -> opResponse(service.createPrivateDnsNamespace(
                         text(request, "Name"), text(request, "Vpc"), text(request, "CreatorRequestId"),
-                        text(request, "Description"), parseTags(request), region));
+                        text(request, "Description"), parseTags(request), region, soaTtl(request)));
                 case "GetNamespace" -> handleGetNamespace(request, region);
                 case "ListNamespaces" -> handleListNamespaces(request, region);
                 case "DeleteNamespace" -> opResponse(service.deleteNamespace(text(request, "Id"), region));
@@ -291,7 +291,7 @@ public class CloudMapHandler {
     // ──────────────────────────── Discovery ────────────────────────────
 
     private Response handleDiscoverInstances(JsonNode request, String region) {
-        Integer maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
+        Integer maxResults = request.hasNonNull("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
         CloudMapService.DiscoverResult result = service.discoverInstances(
                 text(request, "NamespaceName"), text(request, "ServiceName"),
                 text(request, "HealthStatus"), parseAttributes(request.path("QueryParameters")),
@@ -381,7 +381,8 @@ public class CloudMapHandler {
             if (ns.getHostedZoneId() != null) {
                 dns.put("HostedZoneId", ns.getHostedZoneId());
             }
-            dns.putObject("SOA").put("TTL", ns.getSoaTtl() == null ? DEFAULT_SOA_TTL : ns.getSoaTtl());
+            dns.putObject("SOA").put("TTL",
+                    ns.getSoaTtl() == null ? Namespace.DEFAULT_SOA_TTL : ns.getSoaTtl());
         }
         props.putObject("HttpProperties").put("HttpName", ns.getName());
         return props;
@@ -499,6 +500,18 @@ public class CloudMapHandler {
             }
         }
         return tags;
+    }
+
+    /** The {@code Properties.DnsProperties.SOA.TTL} of a create request, or null when it names none. */
+    private Integer soaTtl(JsonNode request) {
+        JsonNode ttl = request.path("Properties").path("DnsProperties").path("SOA").path("TTL");
+        if (ttl.isMissingNode() || ttl.isNull()) {
+            return null;
+        }
+        if (!JsonNodes.canConvertToInt(ttl)) {
+            throw new AwsException("InvalidInput", "The SOA TTL must be an integer.", 400);
+        }
+        return JsonNodes.intValue(ttl);
     }
 
     private String text(JsonNode request, String field) {

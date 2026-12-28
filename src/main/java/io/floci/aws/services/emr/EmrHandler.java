@@ -201,6 +201,8 @@ public class EmrHandler {
         cluster.setScaleDownBehavior(text(request, "ScaleDownBehavior"));
         cluster.setSecurityConfiguration(text(request, "SecurityConfiguration"));
         cluster.setCustomAmiId(text(request, "CustomAmiId"));
+        // Kept as given: no EMR API returns it.
+        cluster.setAdditionalInfo(string(request, "AdditionalInfo"));
         cluster.setVisibleToAllUsers(JsonNodes.asBoolean(request.path("VisibleToAllUsers"), true));
         cluster.setStepConcurrencyLevel(JsonNodes.asInt(request.path("StepConcurrencyLevel"), 1));
         cluster.setEbsRootVolumeSize(JsonNodes.asInt(request.path("EbsRootVolumeSize"), 0));
@@ -444,7 +446,7 @@ public class EmrHandler {
     }
 
     private Response handleModifyCluster(JsonNode request) {
-        Integer level = request.has("StepConcurrencyLevel") ? JsonNodes.asInt(request.path("StepConcurrencyLevel"), 0) : null;
+        Integer level = request.hasNonNull("StepConcurrencyLevel") ? JsonNodes.asInt(request.path("StepConcurrencyLevel"), 0) : null;
         int result = service.modifyCluster(text(request, "ClusterId"), level);
         return Response.ok(objectMapper.createObjectNode().put("StepConcurrencyLevel", result)).build();
     }
@@ -1215,7 +1217,7 @@ public class EmrHandler {
         ArrayNode arr = response.putArray("Instances");
         boolean terminated = EmrClusterLifecycle.isTerminated(cluster.getState());
         List<String> states = stringList(request.path("InstanceStates"));
-        if (terminated && !withinTerminatedInstanceRetention(cluster.getEndDateTime(), Instant.now())) {
+        if (terminated && !withinTerminatedInstanceRetention(cluster.getEndDateTime(), service.now())) {
             return Response.ok(response).build();
         }
         String groupId = text(request, "InstanceGroupId");
@@ -1392,6 +1394,7 @@ public class EmrHandler {
     // ──────────────────────────── Security configurations ────────────────────────────
 
     private Response handleCreateSecurityConfiguration(JsonNode request, String region) {
+        requireMembers(request, "Name", "SecurityConfiguration");
         SecurityConfiguration sc = service.createSecurityConfiguration(
                 text(request, "Name"), text(request, "SecurityConfiguration"), region);
         ObjectNode response = objectMapper.createObjectNode();

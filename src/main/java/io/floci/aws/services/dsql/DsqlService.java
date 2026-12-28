@@ -1,11 +1,14 @@
 package io.floci.aws.services.dsql;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dsql.model.DsqlCluster;
@@ -39,6 +42,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Aurora DSQL's control plane: clusters, their tags and resource policies. Each cluster's
@@ -48,7 +53,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 2026-10-16 and 2026-10-20).
  */
 @ApplicationScoped
-public class DsqlService implements Resettable {
+public class DsqlService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DsqlService.class);
 
@@ -61,6 +66,9 @@ public class DsqlService implements Resettable {
     static final String PENDING_DELETE = "PENDING_DELETE";
 
     private static final int MAX_RESULTS = 100;
+    private static final int MAX_METRIC_GROUPS = 20;
+    private static final int MAX_RECOVERY_PERIOD_DAYS = 35;
+    private static final String STATEMENT_STATISTICS = "STATEMENT_STATISTICS";
     private static final String PUT_POLICY = IamAuthorizedActions.actionFor("dsql", "PutClusterPolicy");
     private static final String DELETE_POLICY = IamAuthorizedActions.actionFor("dsql", "DeleteClusterPolicy");
     private static final String INVALID_PAGE_TOKEN = "Invalid pagination token. Request a new token and try again.";
@@ -77,6 +85,8 @@ public class DsqlService implements Resettable {
     private final ObjectMapper objectMapper;
     private final boolean enabled;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
+    // Creates and deletions run inside, as what they start and stop outlives the storage.
+    private final ResetGate gate = new ResetGate("Aurora DSQL");
 
     @Inject
     public DsqlService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
@@ -106,10 +116,27 @@ public class DsqlService implements Resettable {
                                      Map<String, String> tags, String clientToken, String witnessRegion,
                                      List<String> linkedClusterArns, String policy,
                                      boolean bypassPolicyLockoutSafetyCheck) {
+        return createCluster(region, deletionProtectionEnabled, kmsEncryptionKey, tags, clientToken, witnessRegion,
+                linkedClusterArns, policy, bypassPolicyLockoutSafetyCheck, ClusterSettings.NONE);
+    }
+
+    public DsqlCluster createCluster(String region, Boolean deletionProtectionEnabled, String kmsEncryptionKey,
+                                     Map<String, String> tags, String clientToken, String witnessRegion,
+                                     List<String> linkedClusterArns, String policy,
+                                     boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings) {
+        requireValid(settings);
         String accountId = regionResolver.getAccountId();
+        return gate.call(accountId, () -> create(accountId, region, deletionProtectionEnabled, kmsEncryptionKey, tags,
+                clientToken, witnessRegion, linkedClusterArns, policy, bypassPolicyLockoutSafetyCheck, settings));
+    }
+
+    private DsqlCluster create(String accountId, String region, Boolean deletionProtectionEnabled,
+                               String kmsEncryptionKey, Map<String, String> tags, String clientToken,
+                               String witnessRegion, List<String> linkedClusterArns, String policy,
+                               boolean bypassPolicyLockoutSafetyCheck, ClusterSettings settings) {
         synchronized (lockFor(accountId + "::" + region)) {
             String request = clientRequest(deletionProtectionEnabled, kmsEncryptionKey, tags, witnessRegion,
-                    linkedClusterArns, policy);
+                    linkedClusterArns, policy, settings);
             if (clientToken != null) {
                 Optional<DsqlCluster> earlier = clusters.scan(key -> key.startsWith(region + "::")).stream()
                         .filter(cluster -> clientToken.equals(cluster.getClientToken()))
@@ -142,6 +169,7 @@ public class DsqlService implements Resettable {
             cluster.setClientRequest(clientToken == null ? null : request);
             cluster.setWitnessRegion(blankToNull(witnessRegion));
             cluster.setLinkedClusterArns(linkedClusters(arn, cluster.getWitnessRegion(), linkedClusterArns));
+            apply(cluster, settings);
             // Measured: a multi-Region cluster waits for its peers, a single-Region one is being created.
             cluster.setStatus(cluster.getWitnessRegion() != null ? PENDING_SETUP : CREATING);
             if (keptPolicy != null) {
@@ -196,8 +224,28 @@ public class DsqlService implements Resettable {
     /** A member left null keeps its value. */
     public DsqlCluster updateCluster(String region, String identifier, Boolean deletionProtectionEnabled,
                                      String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns) {
+        return updateCluster(region, identifier, deletionProtectionEnabled, kmsEncryptionKey, witnessRegion,
+                linkedClusterArns, ClusterSettings.NONE);
+    }
+
+    /**
+     * A member left null keeps its value. Metric groups given replace the whole set, so an empty list
+     * turns every group off.
+     */
+    public DsqlCluster updateCluster(String region, String identifier, Boolean deletionProtectionEnabled,
+                                     String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns,
+                                     ClusterSettings settings) {
+        requireValid(settings);
+        return whileNoReset(() -> update(region, identifier, deletionProtectionEnabled, kmsEncryptionKey,
+                witnessRegion, linkedClusterArns, settings));
+    }
+
+    private DsqlCluster update(String region, String identifier, Boolean deletionProtectionEnabled,
+                               String kmsEncryptionKey, String witnessRegion, List<String> linkedClusterArns,
+                               ClusterSettings settings) {
         DsqlCluster cluster = getCluster(region, identifier);
         synchronized (lockFor(cluster.getArn())) {
+            apply(cluster, settings);
             if (deletionProtectionEnabled != null) {
                 cluster.setDeletionProtectionEnabled(deletionProtectionEnabled);
             }
@@ -217,9 +265,33 @@ public class DsqlService implements Resettable {
         return cluster;
     }
 
+    /** Gives a cluster the settings, the policy and the tags it had {@code before} an update. */
+    public void restoreCluster(String region, DsqlCluster before) {
+        whileNoReset(() -> {
+            DsqlCluster cluster = getCluster(region, before.getIdentifier());
+            synchronized (lockFor(cluster.getArn())) {
+                cluster.setDeletionProtectionEnabled(before.isDeletionProtectionEnabled());
+                cluster.setKmsEncryptionKey(before.getKmsEncryptionKey());
+                cluster.setWitnessRegion(before.getWitnessRegion());
+                cluster.setLinkedClusterArns(before.getLinkedClusterArns());
+                cluster.setMetricGroups(before.getMetricGroups());
+                cluster.setRecoveryPeriodInDays(before.getRecoveryPeriodInDays());
+                cluster.setTags(before.getTags());
+                cluster.setPolicy(before.getPolicy());
+                cluster.setPolicyVersion(before.getPolicyVersion());
+                clusters.put(key(region, before.getIdentifier()), cluster);
+            }
+            return cluster;
+        });
+    }
+
     public DsqlCluster deleteCluster(String region, String identifier) {
-        DsqlCluster cluster = getCluster(region, identifier);
         String accountId = regionResolver.getAccountId();
+        return gate.call(accountId, () -> delete(accountId, region, identifier));
+    }
+
+    private DsqlCluster delete(String accountId, String region, String identifier) {
+        DsqlCluster cluster = getCluster(region, identifier);
         boolean failed;
         synchronized (lockFor(cluster.getArn())) {
             if (cluster.isDeletionProtectionEnabled()) {
@@ -257,6 +329,12 @@ public class DsqlService implements Resettable {
 
     public String putClusterPolicy(String region, String identifier, String policy, String expectedPolicyVersion,
                                    boolean bypassPolicyLockoutSafetyCheck) {
+        return whileNoReset(() -> putPolicy(region, identifier, policy, expectedPolicyVersion,
+                bypassPolicyLockoutSafetyCheck));
+    }
+
+    private String putPolicy(String region, String identifier, String policy, String expectedPolicyVersion,
+                             boolean bypassPolicyLockoutSafetyCheck) {
         requireIdentifier(identifier);
         String arn = clusterArn(region, identifier);
         String keptPolicy = checkedPolicy(policy, arn, region, bypassPolicyLockoutSafetyCheck);
@@ -287,6 +365,10 @@ public class DsqlService implements Resettable {
 
     /** Answers the version of the policy deleted, as DSQL does (measured). */
     public String deleteClusterPolicy(String region, String identifier, String expectedPolicyVersion) {
+        return whileNoReset(() -> deletePolicy(region, identifier, expectedPolicyVersion));
+    }
+
+    private String deletePolicy(String region, String identifier, String expectedPolicyVersion) {
         DsqlCluster cluster = getCluster(region, identifier);
         synchronized (lockFor(cluster.getArn())) {
             if (cluster.getPolicy() == null) {
@@ -356,24 +438,26 @@ public class DsqlService implements Resettable {
      * reads one whole set.
      */
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        DsqlCluster cluster = clusterForArn(region, arn, "TagResource");
-        synchronized (lockFor(cluster.getArn())) {
-            Map<String, String> merged = new LinkedHashMap<>(cluster.getTags());
-            merged.putAll(tags == null ? Map.of() : tags);
-            cluster.setTags(merged);
-            clusters.put(key(cluster.getRegion(), cluster.getIdentifier()), cluster);
-        }
+        changeTags(region, arn, "TagResource", current -> current.putAll(tags == null ? Map.of() : tags));
     }
 
     /** Gives the cluster a new map without {@code tagKeys}, under its lock, as {@link #tagResource}. */
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        DsqlCluster cluster = clusterForArn(region, arn, "UntagResource");
-        synchronized (lockFor(cluster.getArn())) {
-            Map<String, String> remaining = new LinkedHashMap<>(cluster.getTags());
-            (tagKeys == null ? List.<String>of() : tagKeys).forEach(remaining::remove);
-            cluster.setTags(remaining);
-            clusters.put(key(cluster.getRegion(), cluster.getIdentifier()), cluster);
-        }
+        changeTags(region, arn, "UntagResource",
+                current -> (tagKeys == null ? List.<String>of() : tagKeys).forEach(current::remove));
+    }
+
+    private void changeTags(String region, String arn, String action, Consumer<Map<String, String>> change) {
+        whileNoReset(() -> {
+            DsqlCluster cluster = clusterForArn(region, arn, action);
+            synchronized (lockFor(cluster.getArn())) {
+                Map<String, String> changed = new LinkedHashMap<>(cluster.getTags());
+                change.accept(changed);
+                cluster.setTags(changed);
+                clusters.put(key(cluster.getRegion(), cluster.getIdentifier()), cluster);
+            }
+            return null;
+        });
     }
 
     /**
@@ -416,14 +500,75 @@ public class DsqlService implements Resettable {
         }
     }
 
+    /** Changes a cluster's record, which no request does during a reset: it would put a wiped record back. */
+    private <T> T whileNoReset(Supplier<T> change) {
+        return gate.call(regionResolver.getAccountId(), change);
+    }
+
+    /**
+     * Refuses changes to clusters and waits for what they started, so that no database comes up after the reset has
+     * read which there are.
+     */
+    @Override
+    public void checkReset() {
+        gate.close();
+        if (!dataPlane.awaitWork(ResetGate.WORK_WAIT).isEmpty()) {
+            throw gate.unfinished();
+        }
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes the databases of every account's clusters while their records still name them. A cluster whose database
+     * could not be removed stays on record and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        ContainerTeardowns.stopForReset(clusters.scanAllAccountEntries(key -> true), this::removeForReset);
+    }
+
+    private void removeForReset(AccountAwareStorageBackend.AccountEntry<DsqlCluster> entry) {
+        DsqlCluster cluster = entry.value();
+        if (!dataPlane.deprovisionForReset(cluster, FAILED.equals(cluster.getStatus()), roles ->
+                savePendingRoles(entry.accountId(), cluster.getRegion(), cluster.getIdentifier(), roles))) {
+            throw new IllegalStateException("Could not remove the database of DSQL cluster "
+                    + cluster.getIdentifier());
+        }
+        AccountAwareStorageBackend.deleteInRecordAccount(clusters, entry.accountId(), entry.key());
+    }
+
     @Override
     public void clear() {
-        for (DsqlCluster cluster : clusters.scanAllAccounts()) {
-            // The clusters go with the storage, so their roles are not saved.
-            dataPlane.deprovision(cluster, false, roles -> { }, () -> { });
-        }
         clusters.clear();
         locks.clear();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the databases of the account's clusters, and the roles they made on an external server. */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<String> left = new ArrayList<>();
+        for (DsqlCluster cluster : clusters.scanForAccount(accountId, key -> true)) {
+            String region = cluster.getRegion();
+            String identifier = cluster.getIdentifier();
+            if (dataPlane.deprovisionNow(cluster, FAILED.equals(cluster.getStatus()),
+                    roles -> savePendingRoles(accountId, region, identifier, roles))) {
+                locks.remove(cluster.getArn());
+            } else {
+                left.add(identifier);
+            }
+        }
+        if (!left.isEmpty()) {
+            throw new IllegalStateException("Could not remove the databases of DSQL clusters " + left);
+        }
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────
@@ -523,7 +668,7 @@ public class DsqlService implements Resettable {
         if (parsed == null || !regionResolver.getAccountId().equals(parsed.accountId())) {
             return Optional.empty();
         }
-        return clusters.get(key(parsed.region(), parsed.resource().substring("cluster/".length())));
+        return clusters.get(key(parsed.region(), parsed.resource().substring(DsqlResourceType.CLUSTER.prefix().length())));
     }
 
     /**
@@ -537,7 +682,8 @@ public class DsqlService implements Resettable {
         if (parsed == null) {
             throw new AwsException("AccessDeniedException", "Invalid input for 'resourceArn'. The cluster ARN that you"
                     + " specified isn't valid. Provide the cluster ARN in the format"
-                    + " 'arn:partition:dsql:region:account-id:cluster/cluster-id' and try again."
+                    + " 'arn:partition:dsql:region:account-id:" + DsqlResourceType.CLUSTER.prefix()
+                    + "cluster-id' and try again."
                     + AccessDeniedMessages.notAuthorized(caller, "dsql:" + action, "*",
                             PolicyType.RESOURCE_BASED_POLICY.explicitDeny()), 403);
         }
@@ -549,7 +695,7 @@ public class DsqlService implements Resettable {
         if (!region.equals(parsed.region())) {
             throw new AwsException("BadRequestException", "Invalid input resource arn: expected region " + region, 400);
         }
-        return clusters.get(key(region, parsed.resource().substring("cluster/".length())))
+        return clusters.get(key(region, parsed.resource().substring(DsqlResourceType.CLUSTER.prefix().length())))
                 .orElseThrow(() -> new AwsException("NotFoundException", "Resource was not found", 404));
     }
 
@@ -562,10 +708,10 @@ public class DsqlService implements Resettable {
             return null;
         }
         String resource = parsed.resource();
-        if (!"dsql".equals(parsed.service()) || !resource.startsWith("cluster/")) {
+        if (!"dsql".equals(parsed.service()) || !resource.startsWith(DsqlResourceType.CLUSTER.prefix())) {
             return null;
         }
-        String identifier = resource.substring("cluster/".length());
+        String identifier = resource.substring(DsqlResourceType.CLUSTER.prefix().length());
         return DsqlIdentifiers.CLUSTER_ID.matcher(identifier).matches()
                 && DsqlIdentifiers.decode(identifier).isPresent() ? parsed : null;
     }
@@ -575,7 +721,7 @@ public class DsqlService implements Resettable {
     }
 
     private String clusterArn(String region, String identifier) {
-        return regionResolver.buildArn("dsql", region, "cluster/" + identifier);
+        return regionResolver.buildArn("dsql", region, DsqlResourceType.CLUSTER.prefix() + identifier);
     }
 
     /**
@@ -662,10 +808,53 @@ public class DsqlService implements Resettable {
     /** What a create asked for, which a later create with the same client token must repeat. */
     private static String clientRequest(Boolean deletionProtectionEnabled, String kmsEncryptionKey,
                                         Map<String, String> tags, String witnessRegion,
-                                        List<String> linkedClusterArns, String policy) {
-        return String.join("\n", String.valueOf(deletionProtectionEnabled), String.valueOf(kmsEncryptionKey),
-                String.valueOf(tags == null ? null : new TreeMap<>(tags)), String.valueOf(witnessRegion),
-                String.valueOf(linkedClusterArns), String.valueOf(policy));
+                                        List<String> linkedClusterArns, String policy, ClusterSettings settings) {
+        String request = String.join("\n", String.valueOf(deletionProtectionEnabled),
+                String.valueOf(kmsEncryptionKey), String.valueOf(tags == null ? null : new TreeMap<>(tags)),
+                String.valueOf(witnessRegion), String.valueOf(linkedClusterArns), String.valueOf(policy));
+        // Added only when the request names them, so a request a stored cluster recorded earlier still matches.
+        return settings.metricGroups() == null && settings.recoveryPeriodInDays() == null ? request
+                : String.join("\n", request, String.valueOf(settings.metricGroups()),
+                        String.valueOf(settings.recoveryPeriodInDays()));
+    }
+
+    /**
+     * Refuses a metric group or recovery period DSQL has no such value for, before anything is changed. The
+     * texts follow the wording of DSQL's other member checks and the model's limits; they are not measured.
+     */
+    private static void requireValid(ClusterSettings settings) {
+        List<String> groups = settings.metricGroups();
+        if (groups != null) {
+            if (groups.size() > MAX_METRIC_GROUPS) {
+                throw constraint("metricGroups", "Member must have length less than or equal to " + MAX_METRIC_GROUPS);
+            }
+            for (int i = 0; i < groups.size(); i++) {
+                if (!STATEMENT_STATISTICS.equals(groups.get(i))) {
+                    throw constraint("metricGroups[" + (i + 1) + "].metricGroup",
+                            "Member must satisfy enum value set: [" + STATEMENT_STATISTICS + "]");
+                }
+            }
+        }
+        Integer days = settings.recoveryPeriodInDays();
+        if (days != null && (days < 0 || days > MAX_RECOVERY_PERIOD_DAYS)) {
+            throw constraint("recoveryPeriodInDays", days < 0 ? "Member must have value greater than or equal to 0"
+                    : "Member must have value less than or equal to " + MAX_RECOVERY_PERIOD_DAYS);
+        }
+    }
+
+    private static AwsException constraint(String member, String constraint) {
+        return new AwsException("ValidationException", "1 validation error detected: Value at '" + member
+                + "' failed to satisfy constraint: " + constraint, 400);
+    }
+
+    /** Sets the members {@code settings} names and leaves the others as they are. */
+    private static void apply(DsqlCluster cluster, ClusterSettings settings) {
+        if (settings.metricGroups() != null) {
+            cluster.setMetricGroups(settings.metricGroups().isEmpty() ? null : List.copyOf(settings.metricGroups()));
+        }
+        if (settings.recoveryPeriodInDays() != null) {
+            cluster.setRecoveryPeriodInDays(settings.recoveryPeriodInDays());
+        }
     }
 
     private static String pageToken(DsqlCluster cluster) {
@@ -692,5 +881,13 @@ public class DsqlService implements Resettable {
 
     /** One page of ListClusters. */
     public record Page(List<DsqlCluster> clusters, String nextToken) {
+    }
+
+    /**
+     * The metric groups and the recovery period a request names; a null member is one the request leaves out.
+     * A group list that is empty names no groups.
+     */
+    public record ClusterSettings(List<String> metricGroups, Integer recoveryPeriodInDays) {
+        public static final ClusterSettings NONE = new ClusterSettings(null, null);
     }
 }

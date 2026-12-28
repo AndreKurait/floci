@@ -211,6 +211,13 @@ public class EmrAppUiService implements AppUiRoutes {
         return copy(require(appUiId));
     }
 
+    /** The ARN of the cluster the caller's persistent UI in {@code region} was made for; empty for one there is not. */
+    Optional<String> clusterArn(String appUiId, String region) {
+        return store.get(appUiId).filter(appUi -> region.equals(appUi.getRegion()))
+                .map(appUi -> regionResolver.buildArn("elasticmapreduce", region,
+                        EmrResourceType.CLUSTER.prefix() + appUi.getClusterId()));
+    }
+
     /**
      * A presigned URL to one of the persistent UI's types, by default its first, for the application asked for. In the
      * docker runner mode the interface opens for real: on a cluster still running or waiting, its primary node's, as

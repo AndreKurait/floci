@@ -36,6 +36,10 @@ public class WebIdentityTrustPolicyEvaluator {
     private final ObjectMapper objectMapper;
     private final IamPolicyEvaluator policyEvaluator;
 
+    public WebIdentityTrustPolicyEvaluator(ObjectMapper objectMapper) {
+        this(objectMapper, new IamPolicyEvaluator(objectMapper));
+    }
+
     @Inject
     public WebIdentityTrustPolicyEvaluator(ObjectMapper objectMapper, IamPolicyEvaluator policyEvaluator) {
         this.objectMapper = objectMapper;
@@ -78,6 +82,28 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
 
+    public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
+                          Map<String, List<String>> claims) {
+        return allows(trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, null, Map.of());
+    }
+
+    public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
+                          Map<String, List<String>> claims, String roleSessionName) {
+        return allows(trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName, Map.of());
+    }
+
+    public boolean allowsAction(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
+                                Map<String, List<String>> claims, String roleSessionName, String action) {
+        return allowsAction(trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName,
+                action, Map.of());
+    }
+
+    public boolean allowsAction(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
+                                Map<String, List<String>> claims, String roleSessionName, String action,
+                                Map<String, List<String>> roleTags) {
+        return allows(action, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName, roleTags);
+    }
+
     private boolean allows(String action, String trustPolicyDocument, String oidcProviderArn,
                            String issuerKeyPrefix, Map<String, List<String>> claims,
                            String roleSessionName, Map<String, List<String>> roleTags) {
@@ -95,6 +121,7 @@ public class WebIdentityTrustPolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
+        statements = DenyStatements.readableTrust(statements);
         Map<String, List<String>> context = context(issuerKeyPrefix, claims, roleSessionName, roleTags);
         String version = JsonNodes.asText(root.path("Version"), null);
 
@@ -206,7 +233,8 @@ public class WebIdentityTrustPolicyEvaluator {
     private static Map<String, List<String>> context(String issuerKeyPrefix, Map<String, List<String>> claims,
                                                      String roleSessionName, Map<String, List<String>> roleTags) {
         Map<String, List<String>> context = new HashMap<>(roleTags);
-        claims.forEach((name, values) -> context.put(issuerKeyPrefix + ":" + name, values));
+        claims.forEach((name, values) -> context.put("sts:SourceIdentity".equals(name)
+                ? name : issuerKeyPrefix + ":" + name, values));
         return TrustPolicyStatements.withRoleSessionName(context, roleSessionName);
     }
 }

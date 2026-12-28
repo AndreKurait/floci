@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import io.floci.core.storage.StorageBackend;
@@ -13,8 +14,10 @@ import tools.jackson.core.type.TypeReference;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,7 +31,8 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.scanInAccount
 @ApplicationScoped
 public class SAMLProviderService {
     private static final Pattern ARN = Pattern.compile(
-            "^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):saml-provider/[A-Za-z0-9+=,.@_-]{1,128}$");
+            "^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):"
+                    + IamResourceType.SAML_PROVIDER.prefix() + "[A-Za-z0-9+=,.@_-]{1,128}$");
     /** {@code tagListType} / {@code tagKeyListType} are both {@code max: 50}, as elsewhere in IAM. */
     static final int MAX_TAGS_PER_SAML_PROVIDER = 50;
     private final StorageBackend<String, SAMLProvider> providers;
@@ -45,7 +49,7 @@ public class SAMLProviderService {
 
     public SAMLProvider create(String partition, String accountId, String name, String metadata,
                                Map<String, String> tags) {
-        String arn = AwsArnUtils.Arn.global(partition, "iam", accountId, "saml-provider/" + name).toString();
+        String arn = AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.SAML_PROVIDER.prefix() + name).toString();
         if (!ARN.matcher(arn).matches()) {
             throw new AwsException("InvalidInput", "Invalid SAML provider name.", 400);
         }
@@ -69,6 +73,7 @@ public class SAMLProviderService {
         }
         SAMLProvider provider = new SAMLProvider();
         provider.setArn(arn);
+        provider.setUuid(UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT));
         provider.setEntityId(parsed.entityId());
         provider.setCertificate(parsed.certificateBase64());
         provider.setMetadataDocument(metadata);
@@ -155,6 +160,7 @@ public class SAMLProviderService {
             // or the new one intact, never a mix.
             SAMLProvider updated = new SAMLProvider();
             updated.setArn(existing.getArn());
+            updated.setUuid(existing.getUuid());
             updated.setCreateDate(existing.getCreateDate());
             updated.setTags(existing.getTags());
             updated.setEntityId(parsed.entityId());

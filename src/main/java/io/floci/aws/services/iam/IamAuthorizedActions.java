@@ -6,6 +6,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
@@ -32,6 +35,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -84,12 +88,32 @@ public final class IamAuthorizedActions {
     private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
     /** What the pair holds the ARN of where the service has one for each resource: the resource itself. */
     private static final String RESOURCE_CONTEXT_ARN = "resource";
+    /**
+     * What each of a context's {@code pairs} holds: the resource's ARN, the name or the account in it, or a value the
+     * service gives with each request, which may be none for some of them.
+     */
+    private static final String CONTEXT_ARN = "arn";
+    private static final String CONTEXT_NAME = "name";
+    private static final String CONTEXT_ACCOUNT = "account";
+    private static final String CONTEXT_GIVEN = "given";
+    private static final String CONTEXT_GIVEN_OR_NONE = "givenOrNone";
+    private static final String CREATE_GRANT = "kms:CreateGrant";
+
+    /** The member naming who a grant is for: one principal, or null in the file where AWS's pages do not say. */
+    private static final String GRANTEE = "GranteePrincipal";
+
+    /** What stands for the resource's Region in a member of a forwarded request. */
+    private static final String REGION_PLACEHOLDER = "<Region>";
+    private static final String PARTITION_PLACEHOLDER = "<Partition>";
+    private static final String ACCOUNT_PLACEHOLDER = "<Account>";
+    /** A part of a forwarded request's member no ARN holds, which the service gives with each request. */
+    private static final Pattern PLACEHOLDER = Pattern.compile("<[A-Z][A-Za-z]+>");
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
     /** An action as the generator writes one: {@code <namespace>:<Action>}. */
-    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z0-9]+");
     /** A code a failed operation reports, as the guide's table of them sets it: one word, S3AccessDenied. */
     private static final Pattern FAILURE_CODE = Pattern.compile("[A-Z][A-Za-z0-9]+");
     /** A namespace as the generator writes one, the part of an action before its colon. */
@@ -143,19 +167,22 @@ public final class IamAuthorizedActions {
                  WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
-                 Map<String, List<String>> eventSourceMappingRoleActions,
+                 Map<String, Map<String, List<String>>> eventSourceMappingRoleActions,
                  Map<String, List<DestinationAction>> onFailureDestinationRoleActions, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, GovernanceBypass> governanceBypass, Map<String, String> missingObject,
                  Map<String, CopySource> copySource, Map<String, OwnerAccount> ownerAccount,
                  Map<String, Set<String>> anonymousRefused, Map<String, String> defaultKmsKey,
-                 Map<String, List<SettingHeaders>> settingHeaders, Map<String, List<Forwarded>> forwarded,
+                 Map<String, List<SettingHeaders>> settingHeaders,
+                 Map<String, List<Forwarded>> forwarded, Map<String, List<String>> forwardedKeys,
+                 Map<String, List<Forwarded>> volumeKeys, Map<String, List<Forwarded>> jobRunKeys,
                  Map<String, List<HeldUse>> heldForwarded, Map<String, List<CreatedRole>> createdRoles,
                  Map<String, List<RoleAction>> executionRole,
                  Map<String, PackageEndpoints> packageEndpoints, Map<String, Reference> references,
                  LoadBalancerLogDelivery loadBalancerLogDelivery,
                  ServiceDelivery vectorBucketLogDelivery, CognitoSesSenders cognitoSesSenders,
-                 SubscriberDelivery subscriberDelivery, Map<String, List<RegistryRead>> schemaRegistryReads,
+                 SubscriberDelivery subscriberDelivery, PipeRole pipeRole,
+                 Map<String, List<RegistryRead>> schemaRegistryReads,
                  RuleTargets ruleTargets, Set<String> withoutPermissions,
                  Map<String, Map<String, List<String>>> neededOn,
                  List<String> postObject, String postObjectFields, Set<String> postObjectFormFields,
@@ -520,6 +547,42 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What the execution role of a pipe is checked for, as the EventBridge user guide and the EventBridge Pipes API
+     * reference give it: the actions it needs on its source ("For Amazon SQS, EventBridge requires the following
+     * permissions to manage resources that are related to your Amazon SQS queue"), by the service of the source's ARN
+     * and the resource type each acts on, and the call a pipe makes to a target, as {@code <namespace>:<Operation>}, by
+     * the service of the target's ARN and its {@code InvocationType}.
+     */
+    public record PipeRole(Map<String, Map<String, List<String>>> sources, Map<String, Map<String, String>> targets) {
+
+        /** The actions a role needs on a source whose ARN names {@code service}, by resource type; none if not given. */
+        public Map<String, List<String>> sourceActions(String service) {
+            return sources.getOrDefault(service, Map.of());
+        }
+
+        /**
+         * The call a pipe makes to a target whose ARN names {@code service}, for its {@code InvocationType}, null when
+         * the pipe gives none; empty where the pages name no call.
+         */
+        public Optional<String> call(String service, String invocationType) {
+            return Optional.ofNullable(targets.getOrDefault(service, Map.of())
+                    .get(invocationType == null ? DEFAULT_INVOCATION : invocationType));
+        }
+    }
+
+    /** The key of a pipe target's call when the target gives no {@code InvocationType}. */
+    private static final String DEFAULT_INVOCATION = "default";
+
+    /** What the execution role of a pipe is checked for. */
+    public static PipeRole pipeRole() {
+        PipeRole role = Holder.TABLE.pipeRole();
+        if (role == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives no role of a pipe");
+        }
+        return role;
+    }
+
+    /**
      * An action the identity publishing an Avro or Protobuf event needs on the resources of {@code types} for
      * EventBridge to read the event's schema, with the condition keys {@code keys} the request carries.
      */
@@ -582,43 +645,89 @@ public final class IamAuthorizedActions {
      * the service's {@code endpoint}. With {@code source}, it acts on what the source a copy reads holds rather than on
      * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
      * carries {@code context}, where the file gives one, is not made for an operation's request {@code unless}
-     * leaves it out for, and is made only for one {@code when} gives, where the file gives those. Where the file gives
-     * it, {@code request} holds the members the request sends beside the resource it names, the service's principal in
-     * the Region written {@code ${ServicePrincipal}} and a member of the operation's own as {@code ${<member>}}: the
-     * grant AMP creates on a workspace's customer managed key, its operations and the principal it is for, and those
-     * Amazon MWAA attaches to an environment's, named after it. Where the file gives it, {@code named} is where the
-     * operation's request names the resource: {@code SSESpecification.KMSMasterKeyId}, the key a DynamoDB table
-     * selects.
+     * leaves it out for, and is made only for one {@code when} gives, where the file gives those. {@code calledVia} is
+     * the principal {@code aws:CalledVia} names the service by, where the file gives one, as the IAM user guide does
+     * DynamoDB in its requests to AWS KMS. {@code members} are what the body holds beside the context, a string's
+     * {@code <Region>}, {@code <Partition>} and {@code <Account>} standing for the resource's: the grantee and the
+     * operations of the grant DynamoDB creates. Any other such part, the {@code <InstanceId>} of the grantee of an
+     * attached volume's grant, is the service's to give. {@code lists} names those of them that are lists. Both are
+     * empty where the file gives none, which it does for no {@code kms:CreateGrant}: a grant always has its operations.
+     * {@code unknown} names the members of a grant that AWS may send but documents no value of, such as the grantee
+     * where the pages don't say who it is for. The body leaves them out, and a condition on a key read from one is
+     * undecided ({@link IamPolicyEvaluator#UNKNOWN_KEYS}).
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request,
-                            ForwardedNamed named) {
+                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, String calledVia,
+                            Map<String, List<String>> members, Set<String> lists, Set<String> unknown) {
 
-        /** A request whose resource no member of the operation's request names. */
+        /** A request whose service {@code aws:CalledVia} does not name and whose body holds its context alone. */
         public Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                         ForwardedUnless unless, ForwardedWhen when, ForwardedContext context, JsonNode request) {
-            this(action, type, viaService, endpoint, source, unless, when, context, request, null);
+                         ForwardedUnless unless, ForwardedWhen when, ForwardedContext context) {
+            this(action, type, viaService, endpoint, source, unless, when, context, null, Map.of(), Set.of(), Set.of());
         }
 
-        /** Where {@link #request} writes the service sending it, as a grant names it. */
-        private static final String SERVICE_PRINCIPAL = "ServicePrincipal";
+        /**
+         * What the service gives with each request: the keys of the context's pairs whose value it gives, and the parts
+         * of the members no ARN holds, as the file writes them ({@code <InstanceId>}).
+         */
+        public Set<String> given() {
+            Set<String> given = new HashSet<>(context == null ? Set.of() : context.given());
+            members.values().stream().flatMap(List::stream).flatMap(value -> PLACEHOLDER.matcher(value).results())
+                    .map(MatchResult::group).forEach(given::add);
+            given.removeAll(Set.of(REGION_PLACEHOLDER, PARTITION_PLACEHOLDER, ACCOUNT_PLACEHOLDER));
+            return Set.copyOf(given);
+        }
+
+        /**
+         * The body of this request for the resource {@code arn} names, as far as the file gives it, with
+         * {@code values} for what the service gives ({@link #given}); null where the file gives nothing.
+         */
+        public ObjectNode request(String arn, Map<String, String> values) {
+            if (context == null && members.isEmpty()) {
+                return null;
+            }
+            ObjectNode request = context == null ? JsonNodeFactory.instance.objectNode()
+                    : context.request(arn, values);
+            AwsArnUtils.Arn resource = AwsArnUtils.parse(arn);
+            members.forEach((member, texts) -> {
+                List<String> held = texts.stream().map(text -> filled(text, resource, values)).toList();
+                if (lists.contains(member)) {
+                    held.forEach(request.putArray(member)::add);
+                } else {
+                    request.put(member, held.getFirst());
+                }
+            });
+            return request;
+        }
+
+        private static String filled(String text, AwsArnUtils.Arn resource, Map<String, String> values) {
+            return PLACEHOLDER.matcher(text).replaceAll(part -> Matcher.quoteReplacement(switch (part.group()) {
+                case REGION_PLACEHOLDER -> resource.region();
+                case PARTITION_PLACEHOLDER -> resource.partition();
+                case ACCOUNT_PLACEHOLDER -> resource.accountId();
+                default -> Optional.ofNullable(values.get(part.group())).filter(value -> !value.isBlank()).orElseThrow(
+                        () -> new IllegalStateException("The request gives no " + part.group() + " of " + text));
+            }));
+        }
+
+        /** This request, its context, where that is what the operation's caller provides alone, of {@code keys}. */
+        private Forwarded sending(Set<String> keys) {
+            if (context == null || !context.providedAlone()) {
+                return this;
+            }
+            ForwardedContext given = keys.isEmpty() ? null : new ForwardedContext(context.member(), null, null, null,
+                    false, keys.stream().collect(Collectors.toUnmodifiableMap(key -> key, key -> CONTEXT_GIVEN)));
+            return new Forwarded(action, type, viaService, endpoint, source, unless, when, given, calledVia, members,
+                    lists, unknown);
+        }
+
+        /** A part of a document a companion or a held request gives, as the file writes it. */
         static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
 
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
             return (unless == null || !unless.value().equals(JsonNodes.asText(request.path(unless.member()), null)))
                     && (when == null || when.holds(request));
-        }
-
-        /**
-         * The members {@link #request} gives, the regional principal {@code principal} of the service sending it in
-         * each place the file writes {@code ${ServicePrincipal}}, and the member of the operation's own request
-         * {@code own} in each it writes
-         * {@code ${<member>}}, empty where {@code own} is null or lacks it; null where the file gives none.
-         */
-        public JsonNode requestSentBy(String principal, JsonNode own) {
-            return request == null ? null : filled(request, variable -> SERVICE_PRINCIPAL.equals(variable) ? principal
-                    : own == null ? "" : JsonNodes.asText(own.path(variable), ""));
         }
 
         static JsonNode filled(JsonNode node, UnaryOperator<String> values) {
@@ -798,51 +907,6 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * Where an operation's own request names the resource a forwarded request is made on: the path of its members
-     * {@code member}, {@code SSESpecification.KMSMasterKeyId} for the key a DynamoDB table selects. Where the file
-     * gives them, the request is made only on a target whose record holds {@code manager} in {@code managerMember}
-     * (DynamoDB's {@code kms:DescribeKey}, on a customer managed key alone, whose {@code KeyManager} is
-     * {@code CUSTOMER}), and a request naming nothing there takes what {@code unnamed} gives.
-     */
-    public record ForwardedNamed(String member, String managerMember, String manager, ForwardedUnnamed unnamed) {
-
-        /**
-         * What the operation's own request {@code request} names, as its handler reads the member: its text where it
-         * is given, what {@link #unnamed} gives where it is absent or null, and null where that gives nothing.
-         */
-        public String in(JsonNode request) {
-            JsonNode value = request.at(pointer(member));
-            if (!value.isMissingNode() && !value.isNull()) {
-                return JsonNodes.asText(value, null);
-            }
-            return unnamed != null && unnamed.holds(request) ? unnamed.resource() : null;
-        }
-
-        /** Whether the request is made on a target whose record gives {@code recorded} each member's value. */
-        public boolean madeOn(Function<String, Optional<String>> recorded) {
-            return manager == null || recorded.apply(managerMember).filter(manager::equals).isPresent();
-        }
-    }
-
-    /**
-     * What a request naming no resource at {@link ForwardedNamed#member} takes where its boolean member at the path
-     * {@code when} is true, read as its handler reads it, an absent one as false: {@code resource}, found in the
-     * caller's account. botocore's DynamoDB model says a table whose {@code SSESpecification} is {@code Enabled}
-     * without a {@code KMSMasterKeyId} takes "the default DynamoDB key alias/aws/dynamodb".
-     */
-    public record ForwardedUnnamed(String when, String resource) {
-
-        boolean holds(JsonNode request) {
-            return JsonNodes.asBoolean(request.at(pointer(when)), false);
-        }
-    }
-
-    /** The JSON pointer of a path of members, {@code SSESpecification.KMSMasterKeyId}. */
-    private static String pointer(String path) {
-        return "/" + path.replace('.', '/');
-    }
-
-    /**
      * The encryption context a forwarded request sends, as the S3 user guide gives it: its request's {@code member}
      * holds one pair, under {@code key}, of the ARN of what the operation acts on, its {@code object} or its
      * {@code bucket}: {@code arn} without an S3 Bucket Key ("If you use SSE-KMS without enabling an S3 Bucket Key,
@@ -851,19 +915,92 @@ public final class IamAuthorizedActions {
      * the object was written with go beside it ("Amazon S3 appends the default encryption context of aws:s3:arn to
      * the one that you provide"). The Step Functions guide gives one ARN, that of the {@code resource} the operation
      * acts on ("the value is the resource Amazon Resource Name (ARN)"), and no {@code bucketKeyArn}.
+     *
+     * <p>A service sending other pairs gives {@code pairs} instead, each key with what it holds: the resource's whole
+     * {@code arn}; its {@code name}, what follows its type; its {@code account}; or a value the service gives with each
+     * request ({@code given}), which no resource's ARN holds. DynamoDB sends two, "The value is the name of the table"
+     * and "The value is the account ID", Amazon EBS one, "the volume ID", and Secrets Manager the secret's ARN and
+     * "the version ID". A service that sends a pair for some requests alone ({@code givenOrNone}) gives an empty value
+     * for the others: a Lambda event source mapping to a self-managed Kafka cluster has no event source ARN.
+     * {@code key} and {@code arn} are then null.
+     *
+     * <p>A context of the {@code provided} pairs alone has neither: EMR Serverless sends the one a job run's
+     * {@code diskEncryptionConfiguration} gives, whose keys {@link #jobRunKey} takes.
+     *
+     * <p>{@code member} is a path where the request holds the context in another member: a {@code CreateGrant}'s
+     * {@code Constraints.EncryptionContextSubset}.
      */
-    public record ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
+    public record ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided,
+                                   Map<String, String> pairs) {
+
+        /** A context of the one pair {@code key} holding an ARN. */
+        public ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
+            this(member, key, arn, bucketKeyArn, provided, Map.of());
+        }
+
+        /** Whether the context is the pairs the operation's caller provides, and no other. */
+        private boolean providedAlone() {
+            return provided && key == null;
+        }
 
         /** The ARN the pair holds for an object written with an S3 Bucket Key or without one. */
         public String arn(boolean bucketKey) {
             return bucketKey ? bucketKeyArn : arn;
         }
 
-        /** The body of the request sent with this context: {@code member} holding the one pair, of {@code arn}. */
+        /** The keys of the pairs whose value the service gives with each request. */
+        public Set<String> given() {
+            return pairs.entrySet().stream()
+                    .filter(pair -> Set.of(CONTEXT_GIVEN, CONTEXT_GIVEN_OR_NONE).contains(pair.getValue()))
+                    .map(Map.Entry::getKey).collect(Collectors.toUnmodifiableSet());
+        }
+
+        /** As {@link #request(String, Map)}, for a context whose pairs the resource's ARN gives. */
         public ObjectNode request(String arn) {
+            return request(arn, Map.of());
+        }
+
+        /**
+         * The body of the request sent with this context for the resource {@code arn} names: {@code member} holding the
+         * one pair, of the ARN, or each of {@code pairs}, of what it holds of the ARN or {@code values} gives it.
+         *
+         * @throws IllegalStateException when {@code values} gives none of a pair the service gives: a condition on it
+         *         would be decided as if AWS sent no such pair
+         */
+        public ObjectNode request(String arn, Map<String, String> values) {
+            if (providedAlone()) {
+                throw new IllegalStateException("The request does not say which encryption context it provides");
+            }
             ObjectNode request = JsonNodeFactory.instance.objectNode();
-            request.putObject(member).put(key, arn);
+            ObjectNode context = holding(request, member);
+            if (pairs.isEmpty()) {
+                context.put(key, arn);
+                return request;
+            }
+            AwsArnUtils.Arn resource = AwsArnUtils.parse(arn);
+            pairs.forEach((name, held) -> {
+                if (CONTEXT_GIVEN_OR_NONE.equals(held) && "".equals(values.get(name))) {
+                    return;
+                }
+                context.put(name, switch (held) {
+                    case CONTEXT_ARN -> arn;
+                    case CONTEXT_ACCOUNT -> resource.accountId();
+                    case CONTEXT_NAME -> resource.resourceAfterType();
+                    default -> Optional.ofNullable(values.get(name)).filter(value -> !value.isBlank()).orElseThrow(
+                            () -> new IllegalStateException("The request gives no value of the encryption context's "
+                                    + name));
+                });
+            });
             return request;
+        }
+
+        /** The object {@code member}, a path, names in {@code request}, added with the ones holding it. */
+        private static ObjectNode holding(ObjectNode request, String member) {
+            ObjectNode held = request;
+            for (String step : member.split("\\.")) {
+                held = held.putObject(step);
+            }
+            return held;
         }
     }
 
@@ -1082,18 +1219,40 @@ public final class IamAuthorizedActions {
      * must have secretsmanager:GetSecretValue for each secret"). An entry naming {@code versionMember}, where the file
      * gives one, needs {@code versionAction} instead, as the S3 user guide's version choice says: a DeleteObjects entry
      * naming a {@code VersionId} is checked as {@code s3:DeleteObjectVersion}, one naming none as
-     * {@code s3:DeleteObject}.
+     * {@code s3:DeleteObject}. An action that varies with the entry's resource names none: {@code byResourceType}
+     * names the side of the tagging API action table ({@code io.floci.aws.core.common.TaggingApiActions}) its handler
+     * reads for each entry's type, as each resource a Resource Groups Tagging API write names needs the tagging
+     * permission of the service that owns it ("you must also have the tagging permission defined by the service that
+     * created the resource"), with the members of the request that check reads ({@link TaggingWrite}).
      */
-    public record PerEntry(String action, String type, String versionMember, String versionAction) {
+    public record PerEntry(String action, String type, String versionMember, String versionAction,
+                           TaggingWrite byResourceType) {
 
         public PerEntry(String action, String type) {
-            this(action, type, null, null);
+            this(action, type, null, null, null);
+        }
+
+        public PerEntry(String action, String type, String versionMember, String versionAction) {
+            this(action, type, versionMember, versionAction, null);
+        }
+
+        /** An action chosen by each entry's resource type from a side of the tagging API action table. */
+        public static PerEntry byResourceType(TaggingWrite write) {
+            return new PerEntry(null, null, null, null, write);
         }
 
         /** The action an entry needs, by whether it names {@link #versionMember}. */
         public String actionFor(boolean namesVersion) {
             return namesVersion && versionAction != null ? versionAction : action;
         }
+    }
+
+    /**
+     * What a Resource Groups Tagging API write checks on each resource it names: the {@code side} of the tagging API
+     * action table, on each ARN of its request's {@code resources} member, with the tags of its {@code tags} member or
+     * the keys of its {@code tagKeys} member, whichever botocore's model gives it; the other is null.
+     */
+    public record TaggingWrite(TaggingApiActions.Side side, String resources, String tags, String tagKeys) {
     }
 
     /**
@@ -1159,7 +1318,10 @@ public final class IamAuthorizedActions {
      * <p>With {@code always}, every request of the operation needs the action, whatever it sets, and the companion
      * names no source: a CloudWatch PromQL query needs {@code cloudwatch:ListMetrics} beside
      * {@code cloudwatch:GetMetricData}, as the user guide's PromQL permissions say ("To execute PromQL queries, you
-     * need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions").
+     * need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions"). It may name {@code types} too: a
+     * DynamoDB StartBulkPutItems, checked as {@code dynamodb:BulkPutItems} on its table, needs
+     * {@code dynamodb:StartBulkOperation} on the {@code bulk-operation} it makes, whose ID no request names, so a
+     * policy must grant it on {@code bulk-operation/*}.
      *
      * <p>A companion with {@code types}, the resource types the Service Reference gives its action, is checked on the
      * resources of those types the operation acts on, or else on the ones of them it creates
@@ -1202,9 +1364,12 @@ public final class IamAuthorizedActions {
      * generating its response, as the Amazon Bedrock user guide's reranking permissions say ("bedrock:InvokeModel,
      * optionally scoped to the reranking models and to the models to use for generating responses"), and a Converse
      * whose {@code /modelId} names a prompt needs {@code bedrock:RenderPrompt} on it ("Required to invoke a prompt
-     * from Prompt management"). A step of a path may take the elements of a list whose field holds a path at or under
-     * the one given ({@code patchOperations[path=/policy].op}): an API Gateway UpdateRestApi whose patch operation
-     * changes the API's {@code policy} needs {@code apigateway:UpdateRestApiPolicy}. A member named as the OpenAPI
+     * from Prompt management"). With {@code named} too, those members hold a name rather than an ARN, of a resource of
+     * the one type in the request's Region and account: a Glue CreateTableOptimizer naming the connection of its VPC
+     * needs {@code glue:PassConnection} on that connection. A step of a path may take the elements of a list whose
+     * field holds a path at or under the one given ({@code patchOperations[path=/policy].op}): an API Gateway
+     * UpdateRestApi whose patch operation changes the API's {@code policy} needs
+     * {@code apigateway:UpdateRestApiPolicy}. A member named as the OpenAPI
      * specification names an extension ({@code x-amazon-apigateway-policy}, {@link #readsDefinition}) is one of the
      * OpenAPI definition the request imports, set when the definition holds it: an ImportRestApi whose definition
      * gives a resource policy needs {@code apigateway:UpdateRestApiPolicy} too.
@@ -1216,7 +1381,10 @@ public final class IamAuthorizedActions {
      * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
      * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
      * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
-     * instance its cluster's {@code DBClusterMembers} name.
+     * instance its cluster's {@code DBClusterMembers} name. With {@code namesRegion}, each value the record holds there
+     * names a Region, and the action is checked on the resource in it, invoked there: a DynamoDB UpdateTimeToLive of a
+     * global table needs {@code dynamodb:UpdateTimeToLive} on the table in the Region of each of its
+     * {@code Replicas}.
      *
      * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
      * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
@@ -1227,21 +1395,70 @@ public final class IamAuthorizedActions {
      * signing key ("Permission to replicate the DKIM signing key from the parent region") needs
      * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent identity, the one it names, in the Region its
      * {@code DomainSigningAttributesOrigin} names, with {@code ses:ReplicaRegion} the Region it is sent to. With
-     * {@code namesRegion} instead, each value is the Region itself, whichever it is: a DynamoDB UpdateTable adding a
-     * replica needs {@code dynamodb:CreateTableReplica} on the table in the Region its
-     * {@code ReplicaUpdates[].Create.RegionName} gives.
+     * {@code namesRegion} instead, each value is the Region itself, whichever it is, and the action is invoked there: a
+     * DynamoDB UpdateTable adding a replica needs {@code dynamodb:CreateTableReplica} on the table in the Region its
+     * {@code ReplicaUpdates[].Create.RegionName} gives, with {@code aws:RequestedRegion} that Region. The Regions may
+     * be those the values at another path name ({@code regionsAt}): one that gives the global table a witness too needs
+     * {@code dynamodb:CreateGlobalTableWitness} on the table in the Region of each replica it adds.
      *
      * <p>With {@code forwarded}, the action has its own service make a request of another as the caller, on what the
      * record of each resource the request names ({@code on}) holds: a PutSubscriptionFilter naming the secret of its
      * OTLP endpoint needs {@code secretsmanager:GetSecretValue} on the secret and {@code kms:Decrypt} on its key, which
      * Secrets Manager asks AWS KMS for.
+     *
+     * <p>With {@code emptied}, a value at the member's path calls for the action where it is empty, or with
+     * {@code false} where it is not: an UpdateDomainName of an HTTP API's domain name that gives a truststore needs
+     * {@code apigateway:AddCertificateToDomain}, and one that gives an empty {@code TruststoreUri}, as the developer
+     * guide turns mutual TLS off, {@code apigateway:RemoveCertificateFromDomain}.
+     *
+     * <p>With {@code actingOn}, every request of the operation that acts on one of those resources needs the action
+     * ({@link #actsOn}), each given as the resource part of its ARN: a Data Exports CreateExport or UpdateExport
+     * whose query selects from {@code table/COST_AND_USAGE_REPORT} needs {@code cur:PutReportDefinition}, as the user
+     * guide says (a user without it "will be blocked from creating or updating exports of these two tables").
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
                             String held, String keyResource, Map<String, String> regions, boolean namesRegion,
-                            HeldForwarded forwarded) {
+                            HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named,
+                            Boolean emptied) {
+
+        /** A companion a value calls for whether it is empty or not, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                         HeldForwarded forwarded, List<String> actingOn, String regionsAt, boolean named) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions,
+                    namesRegion, forwarded, actingOn, regionsAt, named, null);
+        }
+
+        /** A companion checked on what the request names by ARN, or on no resource it names, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                         HeldForwarded forwarded, List<String> actingOn, String regionsAt) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions,
+                    namesRegion, forwarded, actingOn, regionsAt, false);
+        }
+
+        /** A companion needed whatever the operation acts on, as all but one kind are. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                         HeldForwarded forwarded) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions,
+                    namesRegion, forwarded, List.of(), null);
+        }
 
         /** A companion whose action has its service ask nothing of another, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -1283,6 +1500,26 @@ public final class IamAuthorizedActions {
         }
 
         /**
+         * A companion every request of an operation acting on one of {@code actingOn} needs, checked on {@code *} with
+         * each of {@code keys}.
+         */
+        public static Companion onRequestsActingOn(List<String> actingOn, String action,
+                                                   Map<String, CompanionKey> keys) {
+            return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
+                    null, false, true, Map.copyOf(keys), List.of(), null, null, Map.of(), false, null,
+                    List.copyOf(actingOn), null);
+        }
+
+        /**
+         * Whether a request acting on {@code resources}, the ARNs its operation is checked on, may need this companion:
+         * one of them is among {@code actingOn}, where the file names any.
+         */
+        public boolean actsOn(List<String> resources) {
+            return actingOn.isEmpty() || resources.stream().filter(AwsArnUtils::isArn)
+                    .anyMatch(arn -> actingOn.contains(AwsArnUtils.parse(arn).resource()));
+        }
+
+        /**
          * Whether a request whose headers {@code headers} reads (null for one it does not send) sets the member this
          * companion reads from a header, to one of its {@code values} where it names any, letter case aside; one not
          * sending it sets it to {@code defaultValue}, where there is one. False for a companion reading no header.
@@ -1304,7 +1541,8 @@ public final class IamAuthorizedActions {
          * own.
          */
         public boolean readsPath() {
-            return member != null && header == null && (member.startsWith("/") || member.indexOf('.') >= 0);
+            return member != null && header == null
+                    && (member.startsWith("/") || member.indexOf('.') >= 0);
         }
 
         /**
@@ -1317,9 +1555,13 @@ public final class IamAuthorizedActions {
 
         /**
          * Whether the values a request gives the member at the companion's path call for it: any value, or one of
-         * {@code values} where it names any, as the request gives it.
+         * {@code values} where it names any, as the request gives it, or one that is empty or not as {@code emptied}
+         * says.
          */
         public boolean givenIn(List<String> given) {
+            if (emptied != null) {
+                return given.stream().anyMatch(value -> value.isEmpty() == emptied);
+            }
             return !given.isEmpty() && (values.isEmpty() || given.stream().anyMatch(values::contains));
         }
 
@@ -1342,13 +1584,18 @@ public final class IamAuthorizedActions {
             return key != null && key.contains(TAG_KEY);
         }
 
-        /** Whether the companion is checked in the Regions the values a request gives its member name. */
+        /** Whether the companion is checked in the Regions the values a request gives {@link #regionMember} name. */
         public boolean checkedInRegions() {
             return namesRegion || !regions.isEmpty();
         }
 
+        /** The member whose values name the Regions the companion is checked in: its own, unless it gives another. */
+        public String regionMember() {
+            return regionsAt == null ? member : regionsAt;
+        }
+
         /**
-         * The Regions the values a request gives the companion's member name, each once, in the order given: with
+         * The Regions the values a request gives {@link #regionMember} name, each once, in the order given: with
          * {@code namesRegion} each value that is not blank, otherwise the one {@code regions} gives it, none for a
          * value it gives none.
          */
@@ -1952,16 +2199,32 @@ public final class IamAuthorizedActions {
         return Optional.ofNullable(Holder.TABLE.ownerAccount().get(action));
     }
 
+    /** What AWS's {@code SQSUnlockQueuePolicy} leaves a member account's root to do on a queue whose policy locks it. */
+    private static final Set<String> QUEUE_POLICY_ACTIONS =
+            Set.of("sqs:SetQueueAttributes", "sqs:GetQueueAttributes", "sqs:GetQueueUrl");
+
     /**
      * Whether {@code principalArn} is an account's root calling {@code action}, of an operation botocore's S3 model
      * says the resource owner's root calls past its bucket policy ({@link OwnerAccount#rootPastPolicy}): "the root
      * principal in a bucket owner's Amazon Web Services account can perform the GetBucketPolicy, PutBucketPolicy, and
-     * DeleteBucketPolicy API actions, even if their bucket policy explicitly denies the root principal's access". The
-     * caller decides whether that root is the owner's.
+     * DeleteBucketPolicy API actions, even if their bucket policy explicitly denies the root principal's access". Or
+     * one a queue's root takes to "edit or delete an Amazon SQS resource-based policy that denies all principals" (IAM
+     * User Guide, "Tasks that require root user credentials"). The caller decides whether that root is the owner's.
      */
     public static boolean rootPastPolicy(String principalArn, String action) {
-        return AwsArnShapes.isAccountRoot(principalArn)
-                && ownerAccountOnly(action).filter(OwnerAccount::rootPastPolicy).isPresent();
+        return AwsArnShapes.isAccountRoot(principalArn) && (QUEUE_POLICY_ACTIONS.contains(action)
+                || ownerAccountOnly(action).filter(OwnerAccount::rootPastPolicy).isPresent());
+    }
+
+    /**
+     * Whether {@code principalArn} is an account's root making {@code action}'s call on {@code resourceArn} past the
+     * resource's policy: one {@link #rootPastPolicy(String, String)} names, or any where the policies of the
+     * resource's service do not restrict its owner's root ({@link ResourcePolicyRequirements#restrictsOwnerRoot}). The
+     * caller decides whether that root is the owner's.
+     */
+    public static boolean rootPastPolicy(String principalArn, String action, String resourceArn) {
+        return rootPastPolicy(principalArn, action) || AwsArnShapes.isAccountRoot(principalArn)
+                && !ResourcePolicyRequirements.restrictsOwnerRoot(resourceArn);
     }
 
     /**
@@ -2032,6 +2295,50 @@ public final class IamAuthorizedActions {
      */
     public static List<Forwarded> forwarded(String operation) {
         return Holder.TABLE.forwarded().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The condition keys that are true on a request for {@code action} an AWS service makes for its caller, as
+     * {@code kms:GrantIsForAWSResource} is on a {@code kms:CreateGrant}: "only when an AWS service integrated with AWS
+     * KMS calls the operation on the user's behalf".
+     */
+    public static List<String> forwardedKeys(String action) {
+        return Holder.TABLE.forwardedKeys().getOrDefault(action, List.of());
+    }
+
+    /**
+     * The requests Amazon EC2 makes as the caller on an encrypted volume's key for {@code use}, as
+     * {@code ec2:Encrypt}: what the key is used for decides them rather than the operation, as CreateVolume and
+     * RunInstances both make volumes and a volume from an unencrypted snapshot needs more than one from an encrypted
+     * snapshot.
+     *
+     * @throws IllegalStateException when the file gives {@code use} none: the key would be used unchecked
+     */
+    public static List<Forwarded> volumeKey(String use) {
+        List<Forwarded> requests = Holder.TABLE.volumeKeys().getOrDefault(use, List.of());
+        if (requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + use + " no request on a volume's key");
+        }
+        return requests;
+    }
+
+    /**
+     * The requests EMR Serverless makes as the user submitting a job run on the key that the run's
+     * {@code configuration} names, as {@code s3MonitoringConfiguration}: "If the user who submits the job lacks the KMS
+     * key permissions, EMR Serverless rejects the job run submission". They are given by configuration, as the key of
+     * the workers' disks needs more than a log's.
+     *
+     * @param contextKeys the keys of the encryption context the configuration itself gives, whose values the service
+     *                    gives with each request sending it ({@link Forwarded#given})
+     * @throws IllegalStateException when the file gives {@code configuration} none: the key would be used unchecked
+     */
+    public static List<Forwarded> jobRunKey(String configuration, Set<String> contextKeys) {
+        List<Forwarded> requests = Holder.TABLE.jobRunKeys().getOrDefault("emr-serverless:" + configuration, List.of());
+        if (requests.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + configuration
+                    + " no request on a job run's key");
+        }
+        return requests.stream().map(request -> request.sending(contextKeys)).toList();
     }
 
     /**
@@ -2205,6 +2512,35 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The sides of the tagging API action table a Resource Groups Tagging API write {@code operation} checks on each
+     * resource, the ones its per-entry rows name ({@link PerEntry#byResourceType}); none for an operation the file
+     * gives no such row. The write's handler and the role path both read them here, so they cannot drift apart.
+     */
+    public static List<TaggingApiActions.Side> taggingSides(String operation) {
+        return taggingWritesOf(perEntry(operation)).stream().map(TaggingWrite::side).toList();
+    }
+
+    private static List<TaggingWrite> taggingWritesOf(List<PerEntry> entries) {
+        return entries.stream().map(PerEntry::byResourceType).filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * Every Resource Groups Tagging API write the per-entry rows check through the tagging API action table, keyed
+     * {@code <namespace>:<Operation>}, with the sides it checks and the members of its request the check reads: the
+     * operations whose per-entry rows name a side ({@link PerEntry#byResourceType}), and no other.
+     */
+    public static Map<String, List<TaggingWrite>> taggingWrites() {
+        Map<String, List<TaggingWrite>> found = new LinkedHashMap<>();
+        Holder.TABLE.perEntry().forEach((operation, entries) -> {
+            List<TaggingWrite> writes = taggingWritesOf(entries);
+            if (!writes.isEmpty()) {
+                found.put(operation, writes);
+            }
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
      * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when its request sets a
      * precondition; none for an operation the file gives none.
      */
@@ -2277,13 +2613,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The actions an event source mapping's execution role must be allowed on a resource of {@code namespace} for the
-     * mapping to read it, in the order Lambda checks them: those the AWS managed policy the Lambda developer guide
-     * names allows on it ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda
-     * needs to read from your Amazon SQS queue"). None where the file gives none.
+     * The actions an event source mapping's execution role must be allowed on a source of {@code namespace} for the
+     * mapping to read it, by the resource type each acts on, in the order Lambda checks a queue's: those the AWS
+     * managed policy the Lambda developer guide names allows on it ("The AWSLambdaSQSQueueExecutionRole AWS managed
+     * policy includes the permissions that Lambda needs to read from your Amazon SQS queue"). None where the file gives
+     * none.
      */
-    public static List<String> eventSourceMappingRoleActions(String namespace) {
-        return Holder.TABLE.eventSourceMappingRoleActions().getOrDefault(namespace, List.of());
+    public static Map<String, List<String>> eventSourceMappingRoleActions(String namespace) {
+        return Holder.TABLE.eventSourceMappingRoleActions().getOrDefault(namespace, Map.of());
     }
 
     /**
@@ -2646,7 +2983,7 @@ public final class IamAuthorizedActions {
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
                 executeApiInvocation(document.path("executeApiInvocation")),
-                roleActions(document, "eventSourceMappingRoleActions", IamAuthorizedActions::texts),
+                sourceActions(document.path("eventSourceMappingRoleActions"), "eventSourceMappingRoleActions"),
                 destinationRoleActions(document),
                 authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
@@ -2655,14 +2992,15 @@ public final class IamAuthorizedActions {
                 copySource(document.path("copySource")), ownerAccount(document.path("ownerAccount")),
                 anonymousRefused(document.path("anonymousRefused")), defaultKmsKey(document.path("defaultKmsKey")),
                 settingHeaders(document.path("settingHeaders")),
-                forwarded(document.path("forwarded")), heldUses(document.path("heldForwarded")),
-                createdRoles(document.path("createdRoles")),
+                forwarded(document.path("forwarded")), forwardedKeys(document.path("forwardedKeys")),
+                forwarded(document.path("volumeKeys")), forwarded(document.path("jobRunKeys")),
+                heldUses(document.path("heldForwarded")), createdRoles(document.path("createdRoles")),
                 executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")),
                 references(document.path("secretReferences")),
                 loadBalancerLogDelivery(document.path("loadBalancerLogDelivery")),
                 serviceDelivery("vectorBucketLogDelivery", document.path("vectorBucketLogDelivery")),
                 cognitoSesSenders(document.path("cognitoSesSenders")),
-                subscriberDelivery(document.path("subscriberDelivery")),
+                subscriberDelivery(document.path("subscriberDelivery")), pipeRole(document.path("pipeRole")),
                 schemaRegistryReads(document.path("schemaRegistryReads")), ruleTargets(document.path("ruleTargets")),
                 withoutPermissions(document.path("withoutPermissions")), neededOn(document.path("neededOn")),
                 postObject(document.path("postObject")), postObjectFields(document.path("postObjectFields")),
@@ -3397,6 +3735,62 @@ public final class IamAuthorizedActions {
         return new SubscriberDelivery(Map.copyOf(targets), deadLetter);
     }
 
+    /** What the execution role of a pipe is checked for; null where the file gives none. */
+    private static PipeRole pipeRole(JsonNode role) {
+        if (role.isMissingNode()) {
+            return null;
+        }
+        Map<String, Map<String, List<String>>> sources = sourceActions(role.path("sources"), "pipeRole.sources");
+        Map<String, Map<String, String>> targets = new LinkedHashMap<>();
+        role.path("targets").properties().forEach(service -> {
+            Map<String, String> calls = new LinkedHashMap<>();
+            service.getValue().properties()
+                    .forEach(call -> calls.put(call.getKey(), JsonNodes.asText(call.getValue(), "")));
+            targets.put(service.getKey(), Map.copyOf(calls));
+        });
+        boolean noCall = targets.values().stream().anyMatch(calls -> !calls.containsKey(DEFAULT_INVOCATION)
+                || calls.values().stream().anyMatch(call -> call.indexOf(':') <= 0));
+        if (noCall) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a role of a pipe " + role
+                    + " that is not the actions on each source and the call of each target");
+        }
+        return new PipeRole(sources, Map.copyOf(targets));
+    }
+
+    /**
+     * What a role needs to read a source, by the service of the source's ARN and the resource type each action acts on:
+     * actions of the service's own namespace, each named once.
+     */
+    private static Map<String, Map<String, List<String>>> sourceActions(JsonNode services, String section) {
+        if (services.isMissingNode()) {
+            return Map.of();
+        }
+        if (!services.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + section + " as something other than a map");
+        }
+        Map<String, Map<String, List<String>>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            Map<String, List<String>> kinds = new LinkedHashMap<>();
+            service.getValue().properties().forEach(kind -> kinds.put(kind.getKey(), texts(kind.getValue())));
+            List<String> actions = kinds.values().stream().flatMap(List::stream).toList();
+            if (kinds.isEmpty() || kinds.containsValue(List.<String>of())
+                    || !eachOnceOf(service.getKey(), actions)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + section + "." + service.getKey() + " "
+                        + service.getValue()
+                        + ", which is not actions of its own namespace by resource type, each named once");
+            }
+            found.put(service.getKey(), Map.copyOf(kinds));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** Whether {@code actions} are one or more actions of {@code namespace}, each named once. */
+    private static boolean eachOnceOf(String namespace, List<String> actions) {
+        return !actions.isEmpty() && new HashSet<>(actions).size() == actions.size()
+                && actions.stream().allMatch(action -> action.startsWith(namespace + ":")
+                        && ACTION.matcher(action).matches());
+    }
+
     /** What publishing through each kind of schema registry needs. */
     private static Map<String, List<RegistryRead>> schemaRegistryReads(JsonNode registries) {
         Map<String, List<RegistryRead>> found = new LinkedHashMap<>();
@@ -3539,6 +3933,22 @@ public final class IamAuthorizedActions {
             return null;
         }
         String member = JsonNodes.asText(context.path("member"), null);
+        if (context.has("pairs")) {
+            Map<String, String> pairs = new LinkedHashMap<>();
+            context.path("pairs").properties().forEach(pair ->
+                    pairs.put(pair.getKey(), JsonNodes.asText(pair.getValue(), "")));
+            if (member == null || pairs.isEmpty() || context.size() != 2
+                    || !Set.of(CONTEXT_ARN, CONTEXT_NAME, CONTEXT_ACCOUNT, CONTEXT_GIVEN, CONTEXT_GIVEN_OR_NONE)
+                            .containsAll(pairs.values())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives a forwarded request a context " + context
+                        + " that is not a member and pairs each holding the resource's ARN, its name, its account or"
+                        + " a value given with the request");
+            }
+            return new ForwardedContext(member, null, null, null, false, Collections.unmodifiableMap(pairs));
+        }
+        if (member != null && context.size() == 2 && JsonNodes.asBoolean(context.path("provided"), false)) {
+            return new ForwardedContext(member, null, null, null, true);
+        }
         String key = JsonNodes.asText(context.path("key"), null);
         String arn = JsonNodes.asText(context.path("arn"), null);
         String bucketKeyArn = JsonNodes.asText(context.path("bucketKeyArn"), null);
@@ -3681,30 +4091,43 @@ public final class IamAuthorizedActions {
         String type = JsonNodes.asText(use.path("type"), null);
         String viaService = JsonNodes.asText(use.path("viaService"), null);
         String endpoint = JsonNodes.asText(use.path("endpoint"), null);
+        String calledVia = JsonNodes.asText(use.path("calledVia"), null);
+        Map<String, List<String>> members = new LinkedHashMap<>();
+        Set<String> lists = new HashSet<>();
+        Set<String> unknown = new HashSet<>();
+        use.path("request").properties().forEach(member -> {
+            if (CREATE_GRANT.equals(action) && member.getValue().isNull()) {
+                unknown.add(member.getKey());
+                return;
+            }
+            boolean list = member.getValue().isArray();
+            members.put(member.getKey(), list ? texts(member.getValue())
+                    : List.of(JsonNodes.asText(member.getValue(), "")));
+            if (list) {
+                lists.add(member.getKey());
+            }
+        });
         int colon = action.indexOf(':');
-        JsonNode request = use.path("request");
-        String named = JsonNodes.asText(use.path("named"), null);
-        String managerMember = JsonNodes.asText(use.path("keyManager").path("member"), null);
-        String manager = JsonNodes.asText(use.path("keyManager").path("value"), null);
-        JsonNode unnamed = use.path("unnamed");
-        String when = JsonNodes.asText(unnamed.path("when"), null);
-        String resource = JsonNodes.asText(unnamed.path("resource"), null);
         if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace + ":")
                 || type == null || endpoint == null
-                || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")
-                || !request.isMissingNode() && (!request.isObject() || request.isEmpty())
-                || (managerMember == null) != (manager == null) || !unnamed.isMissingNode() && (when == null
-                        || resource == null) || named == null && (manager != null || !unnamed.isMissingNode())) {
-            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":" + operation
-                    + " a forwarded request " + use + " that is not another service's action on a type, sent from an "
-                    + "endpoint with the members it sends and the member naming its resource, the manager of what it "
-                    + "is made on and what a request naming none takes");
+                || calledVia != null && !calledVia.equals(ServicePrincipals.of(calledVia))
+                || members.values().stream().anyMatch(values -> values.isEmpty() || values.contains(""))
+                || CREATE_GRANT.equals(action) && !(lists.contains("Operations") && !lists.contains(GRANTEE)
+                        && (members.containsKey(GRANTEE) || unknown.contains(GRANTEE)))
+                || use.has("request") && use.path("request").properties().isEmpty()
+                // A resource the operation's request names is its own handler's to ask for; nothing here reads one.
+                || use.has("named") || use.has("unnamed") || use.has("of")
+                // S3Controller builds the body itself, from the context alone.
+                || "s3".equals(namespace) && use.has("request")
+                || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace + ":"
+                    + operation + " a forwarded request " + use + " that is not another service's"
+                    + " action on a type, sent from an endpoint with the members it gives");
         }
-        return new Forwarded(action, type, viaService, endpoint, JsonNodes.asBoolean(use.path("source"), false),
-                forwardedUnless(use.path("unless")), forwardedWhen(use.path("when")),
-                forwardedContext(use.path("context")), request.isObject() ? request.deepCopy() : null,
-                named == null ? null : new ForwardedNamed(named, managerMember, manager,
-                        unnamed.isMissingNode() ? null : new ForwardedUnnamed(when, resource)));
+        return new Forwarded(action, type, viaService, endpoint,
+                JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
+                forwardedWhen(use.path("when")), forwardedContext(use.path("context")), calledVia,
+                Collections.unmodifiableMap(members), Set.copyOf(lists), Set.copyOf(unknown));
     }
 
     /**
@@ -3723,6 +4146,21 @@ public final class IamAuthorizedActions {
         }
         int colon = action.indexOf(':');
         return new HeldForwarded(forwardedUse(action.substring(0, colon), action.substring(colon + 1), use), held);
+    }
+
+    /** The keys true on each action's request a service makes for its caller, keys of the action's own namespace. */
+    private static Map<String, List<String>> forwardedKeys(JsonNode actions) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        actions.properties().forEach(action -> {
+            List<String> keys = texts(action.getValue());
+            String namespace = action.getKey().substring(0, action.getKey().indexOf(':') + 1);
+            if (namespace.length() < 2 || keys.isEmpty() || keys.stream().anyMatch(key -> !key.startsWith(namespace))) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + action.getKey() + " the keys " + keys
+                        + " on a request a service makes for its caller, which are not its namespace's");
+            }
+            found.put(action.getKey(), keys);
+        });
+        return Map.copyOf(found);
     }
 
     /**
@@ -3905,8 +4343,14 @@ public final class IamAuthorizedActions {
             JsonNode accept = entry.path("accept");
             JsonNode policy = entry.path("policy");
             List<ReplicaKeyUse> uses = new ArrayList<>();
-            entry.path("keyUses").forEach(use -> uses.add(new ReplicaKeyUse(forwardedUse(namespace, operation, use),
-                    JsonNodes.asText(use.path("of"), null))));
+            for (JsonNode use : entry.path("keyUses")) {
+                JsonNode made = use.deepCopy();
+                if (made instanceof ObjectNode members) {
+                    members.remove("of");
+                }
+                uses.add(new ReplicaKeyUse(forwardedUse(namespace, operation, made),
+                        JsonNodes.asText(use.path("of"), null)));
+            }
             String on = JsonNodes.asText(accept.path("on"), null);
             String type = JsonNodes.asText(accept.path("type"), null);
             String endpoint = JsonNodes.asText(accept.path("endpoint"), null);
@@ -3918,7 +4362,7 @@ public final class IamAuthorizedActions {
             }
             found.put(namespace, new CrossAccountReplication(operation, new ReplicaAccept(
                     new Forwarded(actionOf(namespace, operation, accept.path("action")), type, null, endpoint, false,
-                            null, null, null, null), on,
+                            null, null, null), on,
                     companionKeys(namespace + ":" + operation, accept.path("keys"))), List.copyOf(uses),
                     new ReplicaPolicy(JsonNodes.asText(policy.path("operation"), ""),
                             JsonNodes.asText(policy.path("member"), ""), policy.path("name").asString(),
@@ -4255,9 +4699,7 @@ public final class IamAuthorizedActions {
         Map<String, List<String>> found = new LinkedHashMap<>();
         namespaces.properties().forEach(namespace -> {
             List<String> actions = read.apply(namespace.getValue());
-            String prefix = namespace.getKey() + ":";
-            if (actions.isEmpty() || new HashSet<>(actions).size() != actions.size() || actions.stream()
-                    .anyMatch(action -> !action.startsWith(prefix) || !ACTION.matcher(action).matches())) {
+            if (!eachOnceOf(namespace.getKey(), actions)) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + section + "." + namespace.getKey() + " "
                         + namespace.getValue()
                         + ", which is not actions of its own namespace, each named once");
@@ -4407,6 +4849,11 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<PerEntry> needed = new ArrayList<>();
             for (JsonNode each : operation.getValue()) {
+                if (each.has("byResourceType")) {
+                    needed.add(PerEntry.byResourceType(taggingWrite(namespace.getKey() + ":" + operation.getKey(),
+                            each)));
+                    continue;
+                }
                 String type = JsonNodes.asText(each.path("type"), "");
                 if (type.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
@@ -4425,6 +4872,21 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
         return Map.copyOf(found);
+    }
+
+    /** A row of {@code operation} choosing its action by each entry's type: its side and the members it reads. */
+    private static TaggingWrite taggingWrite(String operation, JsonNode row) {
+        TaggingWrite write = new TaggingWrite(
+                TaggingApiActions.Side.of(JsonNodes.asText(row.path("byResourceType"), "")),
+                JsonNodes.asText(row.path("resources"), null), JsonNodes.asText(row.path("tags"), null),
+                JsonNodes.asText(row.path("tagKeys"), null));
+        if (row.size() != 3 || write.side() == null || write.resources() == null
+                || (write.tags() == null) == (write.tagKeys() == null)) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " an action on each entry chosen"
+                    + " from no side of the tagging API action table, or without the members of its request naming the"
+                    + " resources and the tags or tag keys");
+        }
+        return write;
     }
 
     /**
@@ -4499,7 +4961,10 @@ public final class IamAuthorizedActions {
                             || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
                             || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
                             || companion.has("on")
-                            || companion.has("types") && texts(companion.path("types")).isEmpty()) {
+                            || companion.has("types") && texts(companion.path("types")).isEmpty()
+                            || companion.has("regions") || companion.has("regionsAt")
+                            || companion.has("namesRegion") && (member != null || !companion.has("types")
+                            || !JsonNodes.asBoolean(companion.path("namesRegion"), false))) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion a resource's record calls for that names "
                                 + "another source or no type");
@@ -4510,7 +4975,7 @@ public final class IamAuthorizedActions {
                             texts(companion.path("types")), null, values, false, null, false, false,
                             companion.has("keys") ? companionKeys(namespace.getKey() + ":" + operation.getKey(),
                                     companion.path("keys")) : Map.of(),
-                            List.of(), held, null));
+                            List.of(), held, null, Map.of(), companion.has("namesRegion"), null));
                     continue;
                 }
                 boolean namesRegion = JsonNodes.asBoolean(companion.path("namesRegion"), false);
@@ -4522,7 +4987,10 @@ public final class IamAuthorizedActions {
                     companion.path("regions").properties().forEach(region -> regions.put(region.getKey(),
                             JsonNodes.asText(region.getValue(), "")));
                     List<String> types = texts(companion.path("types"));
+                    String regionsAt = JsonNodes.asText(companion.path("regionsAt"), null);
                     if (member == null || member.indexOf('.') < 0 || member.startsWith("/")
+                            || companion.has("regionsAt") && (!namesRegion || regionsAt == null
+                            || regionsAt.indexOf('.') < 0 || regionsAt.startsWith("/") || regionsAt.equals(member))
                             || regions.isEmpty() == !namesRegion || companion.has("regions") == namesRegion
                             || regions.containsKey("") || regions.containsValue("") || types.isEmpty()
                             || attribute != null || claim != null || key != null || carried != null || always
@@ -4537,12 +5005,29 @@ public final class IamAuthorizedActions {
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, types, null,
                             List.copyOf(regions.keySet()), false, null, false, false,
                             companionKeys(namespace.getKey() + ":" + operation.getKey(), companion.path("keys")),
-                            List.of(), null, null, Map.copyOf(regions), namesRegion, null));
+                            List.of(), null, null, Map.copyOf(regions), namesRegion, null, List.of(), regionsAt));
+                    continue;
+                }
+                if (companion.has("actingOn")) {
+                    List<String> actingOn = texts(companion.path("actingOn"));
+                    if (actingOn.isEmpty() || actingOn.contains("") || !anyResource || member != null
+                            || attribute != null || claim != null || key != null || carried != null || always
+                            || companion.has("types") || companion.has("on") || companion.has("header")
+                            || companion.has("values")) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion of requests acting on some resources that names "
+                                + "none, another source or a resource of its own");
+                    }
+                    needed.add(Companion.onRequestsActingOn(actingOn, anyAction(namespace.getKey(), operation.getKey(),
+                            companion.path("action")), companionKeys(namespace.getKey() + ":" + operation.getKey(),
+                            companion.path("keys"))));
                     continue;
                 }
                 if (always) {
+                    List<String> types = texts(companion.path("types"));
                     if (member != null || attribute != null || claim != null || key != null || carried != null
-                            || !anyResource && companion.has("keys")) {
+                            || !anyResource && companion.has("keys")
+                            || companion.has("types") && (anyResource || types.isEmpty())) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion every request needs that also names a source");
                     }
@@ -4552,7 +5037,7 @@ public final class IamAuthorizedActions {
                                     + operation.getKey(), companion.path("keys")))
                             : Companion.onEveryRequest(
                                     actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
-                                    List.of()));
+                                    types));
                     continue;
                 }
                 List<String> values = new ArrayList<>();
@@ -4600,6 +5085,21 @@ public final class IamAuthorizedActions {
                             + operation.getKey() + " a companion checked on what members name, of no type or for "
                             + "no member");
                 }
+                boolean named = JsonNodes.asBoolean(companion.path("named"), false);
+                if (companion.has("named") && (!named || on.isEmpty() || companion.has("forwarded")
+                        || texts(companion.path("types")).size() != 1
+                        || !RequestResources.hasTypes(namespace.getKey(), texts(companion.path("types"))))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion checked on a resource its members name that says "
+                            + "nowhere to read the name, or not of one type");
+                }
+                Boolean emptied = companion.path("emptied").isBoolean() ? companion.path("emptied").asBoolean() : null;
+                if (companion.has("emptied") && (emptied == null || member == null || member.indexOf('.') < 0
+                        || companion.size() != 4 || !companion.has("callerPolicyWhenChained"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion an empty value calls for that names no path or "
+                            + "more than that");
+                }
                 String defaultValue = JsonNodes.asText(companion.path("default"), null);
                 if ((header != null || !values.isEmpty()) && member == null || values.contains("")
                         || defaultValue != null && (values.isEmpty() || defaultValue.isBlank())) {
@@ -4613,7 +5113,8 @@ public final class IamAuthorizedActions {
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, keys, on,
-                        null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on)));
+                        null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on),
+                        List.of(), null, named, emptied));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

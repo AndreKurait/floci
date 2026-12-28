@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.KeyedSetting;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -23,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -32,6 +34,7 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -61,11 +64,11 @@ public class DynamoDbStreamService {
 
     /**
      * How the native engine shapes its streams: the open shards each has, how long a shard stays open before a child
-     * takes its keys (null for good), whether iterators expire and records age out as on AWS, and how many records a
-     * stream keeps.
+     * takes its keys (null for good), whether iterators expire and records age out as on AWS, how many records a
+     * stream keeps, and the labels chosen for the first streams of single tables, by {@code ACCOUNT/REGION/TABLE}.
      */
     record Settings(int shardCount, Duration shardRollover, boolean iteratorExpiry, boolean retention,
-                    int maxRecords) {
+                    int maxRecords, Map<String, String> labels) {
 
         static final Settings DEFAULTS = new Settings(1, null, false, false);
 
@@ -82,13 +85,15 @@ public class DynamoDbStreamService {
         }
 
         Settings(int shardCount, Duration shardRollover, boolean iteratorExpiry, boolean retention) {
-            this(shardCount, shardRollover, iteratorExpiry, retention, MAX_RECORDS);
+            this(shardCount, shardRollover, iteratorExpiry, retention, MAX_RECORDS, Map.of());
         }
 
         static Settings from(EmulatorConfig.DynamoDbServiceConfig config) {
             long rollover = config.streamShardRolloverSeconds();
             return new Settings(config.streamShardCount(), rollover > 0 ? Duration.ofSeconds(rollover) : null,
-                    config.streamIteratorExpiryEnabled(), config.streamRetentionEnabled(), config.streamMaxRecords());
+                    config.streamIteratorExpiryEnabled(), config.streamRetentionEnabled(), config.streamMaxRecords(),
+                    KeyedSetting.parse("floci.services.dynamodb.stream-labels", "ACCOUNT/REGION/TABLE",
+                            config.streamLabels().orElse(List.of())));
         }
     }
 
@@ -144,9 +149,10 @@ public class DynamoDbStreamService {
         if (tableStore == null) {
             return;
         }
-        // No request scope at startup, so keys() would only see the default account's tables.
+        // No request scope at startup, so keys() would only see the default account's tables. Reading them leaves
+        // the entries from before accounts where they are: DynamoDbService gives each to the account its ARN names.
         if (tableStore instanceof AccountAwareStorageBackend<TableDefinition> aware) {
-            aware.scanAllAccountsRaw().values().forEach(this::loadPersistedStream);
+            aware.scanAllAccountsWithRawKeys().values().forEach(this::loadPersistedStream);
             return;
         }
         for (String tableKey : tableStore.keys()) {
@@ -195,10 +201,14 @@ public class DynamoDbStreamService {
         if (streamArn == null) {
             // Without a stream, or with all of them expired, there is none to come after: the history is not searched.
             now = existing == null ? now : afterEveryStreamOf(tableArn, now);
-            label = STREAM_LABEL_FORMAT.format(now);
-            streamArn = tableArn + "/stream/" + label;
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(tableArn);
+            // Only the table's first stream: AWS never gives a stream enabled again the label of the one before.
+            String chosen = table.getStreamArn() != null ? null
+                    : settings.labels().get(String.join("/", arn.accountId(), arn.region(), tableName));
+            label = chosen != null ? chosen : STREAM_LABEL_FORMAT.format(now);
+            streamArn = tableArn + DynamoDbResourceType.STREAM.nestedPrefix() + label;
         } else {
-            label = streamArn.split("/stream/", 2)[1];
+            label = streamArn.split(DynamoDbResourceType.STREAM.nestedPrefix(), 2)[1];
         }
 
         StreamDescription sd = new StreamDescription();
@@ -228,16 +238,26 @@ public class DynamoDbStreamService {
 
     /**
      * {@code now}, or the first millisecond after the table's newest stream when that is later: two streams can start
-     * within one millisecond, and a clock can step back. Streams are listed newest first by the label this becomes.
+     * within one millisecond, and a clock can step back. Streams are listed newest first by the label this becomes. A
+     * label chosen for the first stream ({@link Settings#labels}) that is not a time has none to come after.
      */
     private Instant afterEveryStreamOf(String tableArn, Instant now) {
-        String prefix = tableArn + "/stream/";
+        String prefix = tableArn + DynamoDbResourceType.STREAM.nestedPrefix();
         return history.keySet().stream()
                 .filter(streamArn -> streamArn.startsWith(prefix))
+                .flatMap(streamArn -> timeOf(streamArn.substring(prefix.length())).stream())
                 .max(Comparator.naturalOrder())
-                .map(newest -> STREAM_LABEL_FORMAT.parse(newest.substring(prefix.length()), Instant::from).plusMillis(1))
+                .map(newest -> newest.plusMillis(1))
                 .filter(next -> next.isAfter(now))
                 .orElse(now);
+    }
+
+    private static Optional<Instant> timeOf(String label) {
+        try {
+            return Optional.of(STREAM_LABEL_FORMAT.parse(label, Instant::from));
+        } catch (DateTimeException notATime) {
+            return Optional.empty();
+        }
     }
 
     /**

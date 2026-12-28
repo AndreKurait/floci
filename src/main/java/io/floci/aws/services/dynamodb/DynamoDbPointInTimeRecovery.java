@@ -38,6 +38,12 @@ final class DynamoDbPointInTimeRecovery {
     /** {@code oldItem} or {@code newItem} is null when the item did not exist then. */
     record ItemChange(JsonNode oldItem, JsonNode newItem, Instant lastWrite) {}
 
+    /** Until it is closed, no change of the table goes for the limit, so its window stays what it was. */
+    interface Reading extends AutoCloseable {
+        @Override
+        void close();
+    }
+
     /** The changes of one table, oldest first. */
     private static final class Changes {
         private final ArrayDeque<PointInTimeChange> list = new ArrayDeque<>();
@@ -45,6 +51,9 @@ final class DynamoDbPointInTimeRecovery {
         private boolean dropped;
         // itemsAt leaves out a change recorded after it read the list, so that change must fall after its time.
         private Instant notBefore = Instant.MIN;
+        // Changes until then have gone for the limit, so no earlier time can be brought back.
+        private Instant completeFrom = Instant.EPOCH;
+        private int readings;
     }
 
     private final StorageBackend<String, PointInTimeChange> store;
@@ -52,6 +61,7 @@ final class DynamoDbPointInTimeRecovery {
     private final Clock clock;
     // Keyed like DynamoDbService.itemsByTable: "<account>/<region>::<table>".
     private final ConcurrentHashMap<String, Changes> changesByTable = new ConcurrentHashMap<>();
+    private volatile int maxChanges = Integer.MAX_VALUE;
 
     DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
                                 Duration latestLag, Clock clock) {
@@ -74,7 +84,18 @@ final class DynamoDbPointInTimeRecovery {
                         .list.add(entry.getValue()));
         for (Changes changes : changesByTable.values()) {
             changes.nextSequence = changes.list.getLast().getSequence() + 1;
+            if (changes.list.getLast().getCompleteFrom() != null) {
+                changes.completeFrom = changes.list.getLast().getCompleteFrom();
+            } else if (changes.list.getFirst().getSequence() > 0) {
+                // An older version did not store why the changes before it have gone. The limit can be the reason.
+                changes.completeFrom = nextSecond(changes.list.getFirst().getTime());
+            }
         }
+    }
+
+    /** Keeps at most this many changes of a table from its next one on. The oldest go first. 0 or less keeps all. */
+    void keepAtMost(int changes) {
+        maxChanges = changes > 0 ? changes : Integer.MAX_VALUE;
     }
 
     void clear() {
@@ -139,18 +160,54 @@ final class DynamoDbPointInTimeRecovery {
             PointInTimeChange change = new PointInTimeChange(changes.nextSequence++, now, itemKey,
                     oldItem != null ? DynamoDbHeldItem.copyOf(oldItem) : null);
             changes.list.add(change);
-            put(accountId, storageKey, change);
+            List<PointInTimeChange> gone = new ArrayList<>();
             Instant cutoff = now.minus(recoveryPeriod(table));
             while (changes.list.getFirst().getTime().isBefore(cutoff)) {
-                delete(accountId, storageKey, changes.list.removeFirst());
+                gone.add(changes.list.removeFirst());
             }
+            while (changes.list.size() > maxChanges && changes.readings == 0) {
+                PointInTimeChange oldest = changes.list.removeFirst();
+                gone.add(oldest);
+                changes.completeFrom = nextSecond(oldest.getTime());
+            }
+            // Stored before the others go, so a restart in between still knows that they can be missing.
+            change.setCompleteFrom(changes.completeFrom);
+            put(accountId, storageKey, change);
+            gone.forEach(dropped -> delete(accountId, storageKey, dropped));
         }
     }
 
-    /** AWS words an InvalidRestoreTimeException with the latest time to the nanosecond. */
-    RestoreWindow window(TableDefinition table) {
+    Reading reading(String accountId, String storageKey) {
+        Changes changes = changesByTable.computeIfAbsent(key(accountId, storageKey), ignored -> new Changes());
+        synchronized (changes) {
+            changes.readings++;
+        }
+        return () -> {
+            synchronized (changes) {
+                changes.readings--;
+            }
+        };
+    }
+
+    /**
+     * AWS words an InvalidRestoreTimeException with the latest time to the nanosecond. Where the limit leaves less than
+     * the lag of that time, the latest time is the current one: the earliest moves on with each write, so a caller who
+     * has asked for the window could not restore it any more.
+     */
+    RestoreWindow window(String accountId, String storageKey, TableDefinition table) {
         Instant now = clock.instant();
         Instant earliest = later(table.getPointInTimeRecoveryStartDateTime(), now.minus(recoveryPeriod(table)));
+        Instant completeFrom = Instant.EPOCH;
+        Changes changes = changesByTable.get(key(accountId, storageKey));
+        if (changes != null) {
+            synchronized (changes) {
+                completeFrom = changes.completeFrom;
+            }
+        }
+        if (completeFrom.isAfter(earliest)) {
+            boolean shorterThanLag = completeFrom.isAfter(now.minus(latestLag));
+            return new RestoreWindow(completeFrom, shorterThanLag ? later(completeFrom, now) : now.minus(latestLag));
+        }
         return new RestoreWindow(earliest, later(earliest, now.minus(latestLag)));
     }
 
@@ -301,6 +358,11 @@ final class DynamoDbPointInTimeRecovery {
 
     private static Instant later(Instant a, Instant b) {
         return a.isAfter(b) ? a : b;
+    }
+
+    /** The first full second after {@code time}: EarliestRestorableDateTime is answered in full seconds. */
+    private static Instant nextSecond(Instant time) {
+        return time.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1);
     }
 
     private static String key(String accountId, String storageKey) {

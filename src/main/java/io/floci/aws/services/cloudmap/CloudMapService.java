@@ -14,6 +14,7 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.SrvRecord;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
@@ -57,6 +58,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * Cloud Map (AWS service discovery) business logic. Mirrors the EventBridge service
@@ -69,10 +71,10 @@ public class CloudMapService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(CloudMapService.class);
     private static final String SERVICE = "servicediscovery";
-    private static final String NAMESPACE_TYPE = "namespace";
-    private static final String SERVICE_TYPE = "service";
-    private static final String NAMESPACE_RESOURCE = NAMESPACE_TYPE + "/";
-    private static final String SERVICE_RESOURCE = SERVICE_TYPE + "/";
+    private static final String NAMESPACE_TYPE = CloudMapResourceType.NAMESPACE.stem();
+    private static final String SERVICE_TYPE = CloudMapResourceType.SERVICE.stem();
+    private static final String NAMESPACE_RESOURCE = CloudMapResourceType.NAMESPACE.prefix();
+    private static final String SERVICE_RESOURCE = CloudMapResourceType.SERVICE.prefix();
     private static final String ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
     /** Route 53 answers a service discovery query with at most eight records. */
     private static final int MAX_DNS_ANSWERS = 8;
@@ -132,27 +134,42 @@ public class CloudMapService implements StoredResourceArns {
                                          String description, Map<String, String> tags, String region) {
         Namespace ns = newNamespace(name, "HTTP", description, creatorRequestId, tags, region);
         namespaceStore.put(ns.getId(), ns);
-        return submitOperation("CREATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+        return submitOperation("CREATE_NAMESPACE", ns.getId(), Map.of("NAMESPACE", ns.getId()), region);
     }
 
     public Operation createPublicDnsNamespace(String name, String creatorRequestId,
                                               String description, Map<String, String> tags, String region) {
+        return createPublicDnsNamespace(name, creatorRequestId, description, tags, region, null);
+    }
+
+    /** As above, with the SOA time to live of the namespace's {@code Properties}, or null for the default. */
+    public Operation createPublicDnsNamespace(String name, String creatorRequestId, String description,
+                                              Map<String, String> tags, String region, Integer soaTtl) {
         Namespace ns = newNamespace(name, "DNS_PUBLIC", description, creatorRequestId, tags, region);
+        applySoaTtl(ns, soaTtl);
         ns.setHostedZoneId(createZone(ns, null));
         namespaceStore.put(ns.getId(), ns);
-        return submitOperation("CREATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+        return submitOperation("CREATE_NAMESPACE", ns.getId(), Map.of("NAMESPACE", ns.getId()), region);
     }
 
     public Operation createPrivateDnsNamespace(String name, String vpc, String creatorRequestId,
                                                String description, Map<String, String> tags, String region) {
+        return createPrivateDnsNamespace(name, vpc, creatorRequestId, description, tags, region, null);
+    }
+
+    /** As above, with the SOA time to live of the namespace's {@code Properties}, or null for the default. */
+    public Operation createPrivateDnsNamespace(String name, String vpc, String creatorRequestId,
+                                               String description, Map<String, String> tags, String region,
+                                               Integer soaTtl) {
         if (vpc == null || vpc.isBlank()) {
             throw new AwsException("InvalidInput", "Vpc is required for a private DNS namespace.", 400);
         }
         Namespace ns = newNamespace(name, "DNS_PRIVATE", description, creatorRequestId, tags, region);
+        applySoaTtl(ns, soaTtl);
         ns.setVpc(vpc);
         ns.setHostedZoneId(createZone(ns, new VpcAssociation(vpc, region)));
         namespaceStore.put(ns.getId(), ns);
-        return submitOperation("CREATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+        return submitOperation("CREATE_NAMESPACE", ns.getId(), Map.of("NAMESPACE", ns.getId()), region);
     }
 
     private Namespace newNamespace(String name, String type, String description,
@@ -206,6 +223,10 @@ public class CloudMapService implements StoredResourceArns {
         return result;
     }
 
+    public PaginatedResult<Namespace> listNamespaces(String region, Integer maxResults, String nextToken) {
+        return listNamespaces(region, List.of(), maxResults, nextToken);
+    }
+
     public PaginatedResult<Namespace> listNamespaces(String region, List<NamespaceFilter> filters,
                                                      Integer maxResults, String nextToken) {
         for (NamespaceFilter filter : filters) {
@@ -255,16 +276,62 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     public void updateNamespace(String id, String description) {
-        updateNamespace(requireNamespace(id), description);
+        updateNamespace(requireNamespace(id), description, null);
     }
 
     public void updateNamespace(String id, String description, String region) {
-        updateNamespace(requireNamespace(id, region), description);
+        updateNamespace(requireNamespace(id, region), description, null);
     }
 
-    private void updateNamespace(Namespace ns, String description) {
+    /** Sets the description and, when given, the SOA time to live of a DNS namespace. */
+    public void updateNamespace(String id, String description, Integer soaTtl, String region) {
+        updateNamespace(requireNamespace(id, region), description, soaTtl);
+    }
+
+    private void updateNamespace(Namespace ns, String description, Integer soaTtl) {
+        if (soaTtl != null) {
+            if (!isDnsNamespace(ns)) {
+                throw new AwsException("InvalidInput", "Only a DNS namespace has an SOA time to live.", 400);
+            }
+            checkSoaTtl(soaTtl);
+            updateSoaTtl(ns, soaTtl);
+            ns.setSoaTtl(soaTtl.longValue());
+        }
         ns.setDescription(description);
         namespaceStore.put(ns.getId(), ns);
+    }
+
+    /**
+     * Puts back what an update overwrote: the description, the SOA time to live the namespace held, null for none of
+     * its own, and the one its zone's SOA record had, null for a record the update left alone.
+     */
+    public synchronized void restoreNamespace(String id, String description, Long soaTtl, Long zoneSoaTtl,
+                                              String region) {
+        Namespace ns = requireNamespace(id, region);
+        if (zoneSoaTtl != null) {
+            updateSoaTtl(ns, zoneSoaTtl);
+        }
+        ns.setSoaTtl(soaTtl);
+        ns.setDescription(description);
+        namespaceStore.put(ns.getId(), ns);
+    }
+
+    /** The time to live of the SOA record in a DNS namespace's zone, empty when the zone or its record is gone. */
+    public Optional<Long> zoneSoaTtl(String id, String region) {
+        return zoneSoa(requireNamespace(id, region)).map(ResourceRecordSet::getTtl);
+    }
+
+    private static void applySoaTtl(Namespace ns, Integer soaTtl) {
+        if (soaTtl != null) {
+            checkSoaTtl(soaTtl);
+            ns.setSoaTtl(soaTtl.longValue());
+        }
+    }
+
+    private static void checkSoaTtl(int soaTtl) {
+        if (soaTtl < 0) {
+            throw new AwsException("InvalidInput", "The SOA TTL must be at least 0.", 400);
+        }
     }
 
     /**
@@ -287,27 +354,31 @@ public class CloudMapService implements StoredResourceArns {
             ns.setDescription(description);
         }
         namespaceStore.put(ns.getId(), ns);
-        return submitOperation("UPDATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+        return submitOperation("UPDATE_NAMESPACE", ns.getId(), Map.of("NAMESPACE", ns.getId()), region);
     }
 
     private void updateSoaTtl(Namespace ns, long ttl) {
+        zoneSoa(ns).ifPresent(record -> {
+            ResourceRecordSet soa = new ResourceRecordSet(record);
+            soa.setTtl(ttl);
+            route53Service.changeResourceRecordSets(ns.getHostedZoneId(),
+                    List.of(Map.of("action", "UPSERT", "rrs", soa)),
+                    "Updated by Cloud Map namespace " + ns.getId());
+        });
+    }
+
+    private Optional<ResourceRecordSet> zoneSoa(Namespace ns) {
         try {
-            route53Service.listResourceRecordSets(ns.getHostedZoneId(), ns.getName(), "SOA", 1).stream()
+            return route53Service.listResourceRecordSets(ns.getHostedZoneId(), ns.getName(), "SOA", 1).stream()
                     .filter(record -> "SOA".equals(record.getType()))
-                    .findFirst()
-                    .ifPresent(record -> {
-                        ResourceRecordSet soa = new ResourceRecordSet(record);
-                        soa.setTtl(ttl);
-                        route53Service.changeResourceRecordSets(ns.getHostedZoneId(),
-                                List.of(Map.of("action", "UPSERT", "rrs", soa)),
-                                "Updated by Cloud Map namespace " + ns.getId());
-                    });
+                    .findFirst();
         } catch (AwsException e) {
             if (!"NoSuchHostedZone".equals(e.getErrorCode())) {
                 throw e;
             }
             LOG.debugv("Hosted zone {0} of Cloud Map namespace {1} was already deleted",
                     ns.getHostedZoneId(), ns.getId());
+            return Optional.empty();
         }
     }
 
@@ -334,7 +405,7 @@ public class CloudMapService implements StoredResourceArns {
             }
         }
         namespaceStore.delete(ns.getId());
-        return submitOperation("DELETE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+        return submitOperation("DELETE_NAMESPACE", ns.getId(), Map.of("NAMESPACE", ns.getId()), region);
     }
 
     // ──────────────────────────── Services ────────────────────────────
@@ -481,7 +552,7 @@ public class CloudMapService implements StoredResourceArns {
         service.setHealthCheckConfig(healthCheck.isObject()
                 ? ((ObjectNode) healthCheck.deepCopy()).retain(HEALTH_CHECK_MEMBERS).toString() : null);
         serviceStore.put(service.getId(), service);
-        return submitOperation("UPDATE_SERVICE", "SERVICE", service.getId(), region);
+        return submitOperation("UPDATE_SERVICE", service.getNamespaceId(), Map.of("SERVICE", service.getId()), region);
     }
 
     private String updatedDnsConfig(Service service, JsonNode records) {
@@ -526,6 +597,9 @@ public class CloudMapService implements StoredResourceArns {
     /** Adds the attributes to the ones of the service, replacing the values of those it already has. */
     public synchronized void updateServiceAttributes(String id, Map<String, String> attributes, String region) {
         Service service = requireService(id, region);
+        if (attributes == null || attributes.isEmpty()) {
+            throw new AwsException("InvalidInput", "Attributes are required.", 400);
+        }
         Map<String, String> updated = new TreeMap<>(service.getAttributes());
         updated.putAll(attributes);
         if (updated.size() > MAX_SERVICE_ATTRIBUTES) {
@@ -536,8 +610,12 @@ public class CloudMapService implements StoredResourceArns {
         serviceStore.put(service.getId(), service);
     }
 
+    /** Removes the attributes of the keys from the service; a key it does not have is ignored. */
     public synchronized void deleteServiceAttributes(String id, List<String> keys, String region) {
         Service service = requireService(id, region);
+        if (keys == null || keys.isEmpty()) {
+            throw new AwsException("InvalidInput", "Attributes are required.", 400);
+        }
         Map<String, String> updated = new TreeMap<>(service.getAttributes());
         keys.forEach(updated::remove);
         service.setAttributes(updated);
@@ -603,7 +681,8 @@ public class CloudMapService implements StoredResourceArns {
         }
         service.setRevision(service.getRevision() + 1);
         serviceStore.put(service.getId(), service);
-        return submitOperation("REGISTER_INSTANCE", "INSTANCE", instanceId, region);
+        return submitOperation("REGISTER_INSTANCE", service.getNamespaceId(),
+                Map.of("SERVICE", service.getId(), "INSTANCE", instanceId), region);
     }
 
     private static String initialHealthStatus(Service service, Map<String, String> attributes) {
@@ -637,7 +716,8 @@ public class CloudMapService implements StoredResourceArns {
         service.setInstanceCount(Math.max(0, service.getInstanceCount() - 1));
         service.setRevision(service.getRevision() + 1);
         serviceStore.put(service.getId(), service);
-        return submitOperation("DEREGISTER_INSTANCE", "INSTANCE", instanceId, region);
+        return submitOperation("DEREGISTER_INSTANCE", service.getNamespaceId(),
+                Map.of("SERVICE", service.getId(), "INSTANCE", instanceId), region);
     }
 
     public Instance getInstance(String serviceId, String instanceId, String region) {
@@ -772,6 +852,27 @@ public class CloudMapService implements StoredResourceArns {
 
     public Optional<DnsAnswer> resolveDnsNameIfOwned(String queryName, int type) {
         return resolveDnsNameIfOwned(queryName, type, dnsNamespacesByLongestName());
+    }
+
+    public Optional<DnsAnswer> resolvePublicDnsNameIfOwned(String queryName, int type, ClientVpc origin) {
+        if (route53Service.isCoveredByPrivateZone(queryName, origin)) {
+            return Optional.empty();
+        }
+        String recordType = switch (type) {
+            case 1 -> "A";
+            case 28 -> "AAAA";
+            case 33 -> "SRV";
+            default -> null;
+        };
+        Optional<String> zone = route53Service.publicDnsRegistrationZoneId(queryName, recordType);
+        if (zone.isEmpty()) {
+            return Optional.empty();
+        }
+        List<Namespace> namespaces = dnsNamespacesByLongestName().stream()
+                .filter(namespace -> "DNS_PUBLIC".equals(namespace.getType())
+                        && zone.orElseThrow().equals(namespace.getHostedZoneId()))
+                .toList();
+        return resolveDnsNameIfOwned(queryName, type, namespaces);
     }
 
     public Optional<DnsAnswer> resolveDnsNameIfOwned(String queryName, int type, ClientVpc origin) {
@@ -1115,14 +1216,15 @@ public class CloudMapService implements StoredResourceArns {
         return true;
     }
 
-    private Operation submitOperation(String type, String targetType, String targetId, String region) {
+    private Operation submitOperation(String type, String namespaceId, Map<String, String> targets, String region) {
         Operation op = new Operation();
         op.setId(randomId(32) + "-" + randomId(8));
         op.setType(type);
         op.setCreateDate(Instant.now());
         op.setUpdateDate(Instant.now());
         op.setRegion(region);
-        op.getTargets().put(targetType, targetId);
+        op.setNamespaceId(namespaceId);
+        op.getTargets().putAll(targets);
         if (scheduler == null) {
             op.setStatus("SUCCESS");
             operationStore.put(op.getId(), op);
@@ -1176,15 +1278,13 @@ public class CloudMapService implements StoredResourceArns {
 
     private void addTags(Object resource, Map<String, String> tags) {
         if (resource instanceof Namespace ns) {
-            Map<String, String> merged = new LinkedHashMap<>(ns.getTags());
-            merged.putAll(tags);
-            ns.setTags(merged);
-            namespaceStore.put(ns.getId(), ns);
+            Map<String, String> previous = ns.getTags();
+            ns.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(namespaceStore, ns.getId(), ns, previous, ns::setTags);
         } else if (resource instanceof Service s) {
-            Map<String, String> merged = new LinkedHashMap<>(s.getTags());
-            merged.putAll(tags);
-            s.setTags(merged);
-            serviceStore.put(s.getId(), s);
+            Map<String, String> previous = s.getTags();
+            s.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(serviceStore, s.getId(), s, previous, s::setTags);
         }
     }
 
@@ -1200,15 +1300,13 @@ public class CloudMapService implements StoredResourceArns {
 
     private void removeTags(Object resource, List<String> tagKeys) {
         if (resource instanceof Namespace ns) {
-            Map<String, String> remaining = new LinkedHashMap<>(ns.getTags());
-            tagKeys.forEach(remaining::remove);
-            ns.setTags(remaining);
-            namespaceStore.put(ns.getId(), ns);
+            Map<String, String> previous = ns.getTags();
+            ns.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(namespaceStore, ns.getId(), ns, previous, ns::setTags);
         } else if (resource instanceof Service s) {
-            Map<String, String> remaining = new LinkedHashMap<>(s.getTags());
-            tagKeys.forEach(remaining::remove);
-            s.setTags(remaining);
-            serviceStore.put(s.getId(), s);
+            Map<String, String> previous = s.getTags();
+            s.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(serviceStore, s.getId(), s, previous, s::setTags);
         }
     }
 
@@ -1227,6 +1325,28 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     /**
+     * The namespace and the service the caller's operation an {@code OperationId} names acts on, by the ids it was
+     * submitted with, one deleted since included: the namespace itself, or a service's namespace and the service for
+     * an instance registered in it or removed from it.
+     */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        if (!"OperationId".equals(member)) {
+            return List.of();
+        }
+        return operationStore.get(value).filter(operation -> answeredIn(operation.getRegion(), region)).stream()
+                .flatMap(operation -> Stream.of(
+                        resource(NAMESPACE_RESOURCE, Objects.requireNonNullElseGet(operation.getNamespaceId(),
+                                () -> operation.getTargets().getOrDefault("NAMESPACE", ""))),
+                        resource(SERVICE_RESOURCE, operation.getTargets().getOrDefault("SERVICE", ""))))
+                .flatMap(Optional::stream).map(resource -> regionResolver.buildArn(SERVICE, region, resource)).toList();
+    }
+
+    private static Optional<String> resource(String prefix, String id) {
+        return id.isEmpty() ? Optional.empty() : Optional.of(prefix + id);
+    }
+
+    /**
      * The ARN of the caller's namespace in the Region that another service's request names by its name, as ECS's
      * Service Connect configuration does ({@code ecs:namespace}), where ECS looks it up; empty for any other type and
      * for a name that matches none of the caller's namespaces in the Region.
@@ -1242,7 +1362,7 @@ public class CloudMapService implements StoredResourceArns {
      */
     @Override
     public Optional<String> findNamedByOtherServiceInAccount(String type, String name, String account, String region) {
-        if (!"namespace".equals(type)) {
+        if (!CloudMapResourceType.NAMESPACE.stem().equals(type)) {
             return Optional.empty();
         }
         return AccountAwareStorageBackend.readAllInAccount(namespaceStore, account, key -> true).stream()
@@ -1252,9 +1372,9 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the namespace or the service whose ARN is {@code arn}, in the request's account, where the tag
-     * handlers read: an ARN of another account names none. Each is read in place by the id its ARN ends in, one stored
-     * before storage was account-aware included. That is the id the handlers find it by, so an ARN naming another
+     * The tags of the namespace or the service whose ARN is {@code arn}, in the account the ARN names, whichever
+     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too.
+     * Each is read in place by the id its ARN ends in, one stored before storage was account-aware included. That is the id the handlers find it by, so an ARN naming another
      * Region than the resource's reads its tags too, although a request sent there finds no resource. A tag without
      * a value reads as an empty one. Tag calls give the resource a new map, so the read is of one whole set.
      */
@@ -1264,8 +1384,8 @@ public class CloudMapService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String account = regionResolver.getAccountId();
-        if (!parsed.accountId().equals(account)) {
+        String account = parsed.accountId();
+        if (account.isBlank()) {
             return Map.of();
         }
         String resource = parsed.resource();
@@ -1401,9 +1521,13 @@ public class CloudMapService implements StoredResourceArns {
         return sb.toString();
     }
 
-    /** Creates the Route 53 zone behind a DNS namespace (private when a VPC association is given). */
+    /**
+     * Creates the Route 53 zone behind a DNS namespace (private when a VPC association is given). Its SOA record has
+     * the time to live the namespace reports.
+     */
     private String createZone(Namespace ns, VpcAssociation vpc) {
-        return route53Service.createHostedZone(ns.getName(), "cloudmap-" + ns.getId(),
-                "Created by Cloud Map namespace " + ns.getId(), vpc).zone().getId();
+        return route53Service.createHostedZoneWithSoaTtl(ns.getName(), "cloudmap-" + ns.getId(),
+                "Created by Cloud Map namespace " + ns.getId(), vpc,
+                ns.getSoaTtl() == null ? Namespace.DEFAULT_SOA_TTL : ns.getSoaTtl()).zone().getId();
     }
 }

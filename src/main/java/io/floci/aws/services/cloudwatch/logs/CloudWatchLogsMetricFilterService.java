@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -28,6 +29,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,7 +63,7 @@ import static io.floci.aws.services.cloudwatch.logs.MetricFilterRules.withSystem
  * this one about ingestion and deleted groups through CDI events.
  */
 @ApplicationScoped
-public class CloudWatchLogsMetricFilterService implements Resettable {
+public class CloudWatchLogsMetricFilterService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(CloudWatchLogsMetricFilterService.class);
 
@@ -86,6 +89,8 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
     static final int MAX_QUEUED_SAMPLES = 100_000;
     private final int queueCapacity;
     private final ArrayDeque<Batch> queued = new ArrayDeque<>();
+    /** The batches the publisher has taken off the queue and is writing, false once their account was purged. */
+    private final Map<Batch, Boolean> publishing = new IdentityHashMap<>();
     private int queuedSamples;
     /** Bumped by every reset or clear, so a batch taken before one is never written after it. */
     private int resetGeneration;
@@ -222,7 +227,7 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
                 filter.setFilterName(filterName);
                 filter.setFilterPattern(definition.getFilterPattern());
                 filter.setMetricTransformations(List.of(copy(transformation)));
-                filter.setCreationTime(before == null ? System.currentTimeMillis() : before.getCreationTime());
+                filter.setCreationTime(before == null ? logsService.currentTimeMillis() : before.getCreationTime());
                 filter.setApplyOnTransformedLogs(definition.getApplyOnTransformedLogs());
                 filter.setFieldSelectionCriteria(definition.getFieldSelectionCriteria());
                 filter.setEmitSystemFieldDimensions(definition.getEmitSystemFieldDimensions() == null
@@ -567,7 +572,11 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
         Owner owner = new Owner(account, event.region(), event.logGroupName(), filter.getFilterName());
         List<Publication> publications = new ArrayList<>();
         for (LogEvent logEvent : event.events()) {
-            FilterMatch match = pattern.match(logEvent.getMessage());
+            String message = logEvent.messageForFilter(Boolean.TRUE.equals(filter.getApplyOnTransformedLogs()));
+            if (message == null) {
+                continue;
+            }
+            FilterMatch match = pattern.match(message);
             Double value = t.getDefaultValue();
             List<Dimension> dimensions = new ArrayList<>();
             if (match.matched()) {
@@ -647,8 +656,15 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
                 }
                 queuedSamples -= batch.publications().size();
                 generation = resetGeneration;
+                publishing.put(batch, Boolean.TRUE);
             }
-            write(batch, generation);
+            try {
+                write(batch, generation);
+            } finally {
+                synchronized (store) {
+                    publishing.remove(batch);
+                }
+            }
         }
     }
 
@@ -668,7 +684,7 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
         RuntimeException firstFailure = null;
         for (Publication publication : batch.publications()) {
             synchronized (store) {
-                if (paused || generation != resetGeneration) {
+                if (paused || generation != resetGeneration || Boolean.FALSE.equals(publishing.get(batch))) {
                     return;
                 }
                 try {
@@ -848,6 +864,28 @@ public class CloudWatchLogsMetricFilterService implements Resettable {
         synchronized (store) {
             discardQueued();
             pending.clear();
+            forgetCompletedOutages();
+        }
+    }
+
+    /**
+     * Drops the samples a closed account's log events produced and are still waiting to reach the Metrics
+     * sink: queued batches, the batch being written (its remaining samples are skipped), the failed samples
+     * held for retry and the outage reports. Other accounts' samples are left alone.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (store) {
+            for (Iterator<Batch> batches = queued.iterator(); batches.hasNext();) {
+                Batch batch = batches.next();
+                if (accountId.equals(batch.owner().account())) {
+                    queuedSamples -= batch.publications().size();
+                    batches.remove();
+                }
+            }
+            publishing.replaceAll((batch, wanted) -> wanted && !accountId.equals(batch.owner().account()));
+            pending.values().removeIf(publication -> accountId.equals(publication.owner().account()));
+            reportedOutages.removeIf(owner -> accountId.equals(owner.account()));
             forgetCompletedOutages();
         }
     }

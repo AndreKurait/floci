@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ssm.SsmService;
@@ -17,9 +18,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -29,12 +32,14 @@ import java.util.TreeSet;
  * with those spaces is a different name, so the update replaces that parameter.
  *
  * <p>A create, and the replacement a changed name makes, is one {@code PutParameter} that carries
- * the template's tags and does not overwrite, as AWS's handler sends it: a name that already exists
- * outside the stack fails the resource instead of being overwritten or adopted. Both a create and an
- * update send the template's description, allowed pattern, tier, data type and policies, and leave out
- * the ones the template does not have, so SSM decides what an omitted one means. An update that keeps
- * the name overwrites the parameter and drives the template's tags, after keeping what it changes on
- * the resource, so a failed stack update can put it back. A replacement leaves the displaced
+ * the template's tags and the three {@code aws:cloudformation:} tags of the stack, and does not
+ * overwrite, as AWS's handler sends it: a name that already exists outside the stack fails the
+ * resource instead of being overwritten or adopted. Both a create and an update send the template's
+ * description, allowed pattern, tier, data type and policies, and leave out the ones the template does
+ * not have, so SSM decides what an omitted one means. An update that keeps the name overwrites the
+ * parameter and drives the template's tags, after keeping what it changes on the resource, so a
+ * failed stack update can put it back; the stack's own tags stay, and are written again when the
+ * parameter lacks one. A replacement leaves the displaced
  * parameter to the {@link ReplacementCleanup} record: deleted once the update commits, unless
  * {@code UpdateReplacePolicy} is {@code Retain}, and named again when the update rolls back.
  */
@@ -55,6 +60,11 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TYPE);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> ssmService.getParameter(id.getFirst(), false, region) != null);
     }
 
     @Override
@@ -82,19 +92,33 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         String allowedPattern = ctx.resolveOptionalWritten(props, "AllowedPattern");
         String tier = ctx.resolveOptionalWritten(props, "Tier");
         String dataType = ctx.resolveOptionalWritten(props, "DataType");
+        // As in AWS's handler an update sends what the template has, so PutParameter decides what a dropped
+        // property means: the pattern goes, the policies, tier and data type stay.
         List<JsonNode> policies = SsmService.parsePolicies(ctx.resolveOptionalWritten(props, "Policies"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsmService.validateTagKeys(tags);
+        Map<String, String> stackTags = ctx.stackOwnTags(r);
         // A dispatcher stub created nothing, so a parameter that takes over its id is a create.
         boolean inPlace = ctx.isUpdate() && !change.replaces()
                 && !CfnResourceDispatcher.isStub(name, attributesBefore);
         if (inPlace) {
             snapshotBeforeUpdate(r, name, attributesBefore, tags.keySet(), ctx);
-        }
-        ssmService.putParameter(name, value, type, description, inPlace, inPlace ? null : tags, null,
-                allowedPattern, tier, policies, dataType, null, ctx.region());
-        if (inPlace) {
-            reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
+            if (!ctx.changesTagsAlone(r)) {
+                ssmService.putParameter(name, value, type, description, true, null, null, allowedPattern, tier,
+                        policies, dataType, null, ctx.region());
+            }
+            if (!ctx.leavesTags(r)) {
+                reconcileTags(name, templateTagKeys(attributesBefore), tags, ctx.region());
+            }
+            // The stack's own tags are written again, so that a parameter which lacks one gets it back.
+            if (!stackTags.isEmpty()) {
+                ssmService.addTagsToResource(name, stackTags, ctx.region());
+            }
+        } else {
+            Map<String, String> created = new LinkedHashMap<>(tags);
+            created.putAll(stackTags);
+            ssmService.putParameter(name, value, type, description, false, created, null, allowedPattern, tier,
+                    policies, dataType, null, ctx.region());
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Name", name);
@@ -143,7 +167,8 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         }
         Set<String> managedKeys = new TreeSet<>(templateTagKeys(attributesBefore));
         managedKeys.addAll(desiredTagKeys);
-        CfnRollback.putTagSnapshot(snapshot, managedKeys, current.getTags() == null ? Map.of() : current.getTags());
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, managedKeys,
+                current.getTags() == null ? Map.of() : current.getTags());
         r.getAttributes().put(CfnRollback.SSM_PARAMETER_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 

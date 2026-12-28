@@ -32,6 +32,8 @@ public class DeploymentGroup {
     private String outdatedInstancesStrategy;
     private Map<String, Object> targetRevision;
     private Boolean terminationHookEnabled;
+    private Map<String, Object> deploymentQueue;
+    private Map<String, Object> ec2DeploymentOptions;
 
     public String getApplicationName() { return applicationName; }
     public void setApplicationName(String applicationName) { this.applicationName = applicationName; }
@@ -95,4 +97,10 @@ public class DeploymentGroup {
 
     public Boolean getTerminationHookEnabled() { return terminationHookEnabled; }
     public void setTerminationHookEnabled(Boolean terminationHookEnabled) { this.terminationHookEnabled = terminationHookEnabled; }
+
+    public Map<String, Object> getDeploymentQueue() { return deploymentQueue; }
+    public void setDeploymentQueue(Map<String, Object> deploymentQueue) { this.deploymentQueue = deploymentQueue; }
+
+    public Map<String, Object> getEc2DeploymentOptions() { return ec2DeploymentOptions; }
+    public void setEc2DeploymentOptions(Map<String, Object> ec2DeploymentOptions) { this.ec2DeploymentOptions = ec2DeploymentOptions; }
 }

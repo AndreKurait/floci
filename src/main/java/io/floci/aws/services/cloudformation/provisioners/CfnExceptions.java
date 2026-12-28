@@ -10,7 +10,15 @@ import java.util.List;
  */
 public final class CfnExceptions {
 
+    /** Why an update with {@code DisableRollback} fails a resource that it would have to replace. */
+    public static final String REPLACEMENT_REFUSED =
+            "Replacement type updates not supported on stack with disable-rollback.";
+
     private CfnExceptions() {
+    }
+
+    public static AwsException replacementRefused() {
+        return new AwsException("ValidationError", REPLACEMENT_REFUSED, 400);
     }
 
     /**

@@ -211,8 +211,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put("name", live.getName());
         }
         if (description != null) {
-            // UpdateStudio leaves a null description as it is, so one the Studio did not have is put back empty.
-            snapshot.put("description", live.getDescription() == null ? "" : live.getDescription());
+            snapshot.put("description", live.getDescription());
         }
         if (location != null) {
             snapshot.put("defaultS3Location", live.getDefaultS3Location());
@@ -229,8 +228,10 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
                         studios.updateStudio(id, name, description, subnetIds, location, null);
                         settingsChanged.set(true);
                     }
-                    tagsTouched.set(true);
-                    reconcileTags(id, Ec2Tags.touched(owned, tags), tags);
+                    if (!ctx.leavesTags(r)) {
+                        tagsTouched.set(true);
+                        reconcileTags(id, Ec2Tags.touched(owned, tags), tags);
+                    }
                     Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
                 });
     }
@@ -243,6 +244,9 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
             String location = CfnRollback.snapshotText(snapshot, "defaultS3Location");
             if (name != null || description != null || location != null) {
                 studios.updateStudio(id, name, description, null, location, null);
+            }
+            if (snapshot.path("description").isNull()) {
+                studios.clearDescription(id);
             }
         }
         if (tagsTouched) {
