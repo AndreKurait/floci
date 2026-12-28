@@ -101,8 +101,6 @@ abstract class CloudFormationHalfMadeUpdateFixture {
     private static final int PARTS = 7;
     private static final String HALF_MADE = "half-made-updates.tsv";
     private static final String OPEN = "open-half-made-updates.tsv";
-    /** Follows the file in a row that is for one more record of it, before the value that the record has, if any. */
-    private static final String ADDED = " >>";
     /** Files that the audit leaves out, as other resources change them, too, by the types that keep their own there. */
     private static final Map<String, String> OWN_FILES = Map.of("AWS::Config::", "|(?<![a-z-])config-",
             "AWS::CloudWatch::", "|cwalarms", "AWS::ResourceExplorer2::", "|resourceexplorer2",
@@ -127,27 +125,16 @@ abstract class CloudFormationHalfMadeUpdateFixture {
             if (!type.equals(left.type)) {
                 return false;
             }
-            int added = field.indexOf(ADDED);
+            int added = field.indexOf(CloudFormationUpdateAuditTest.ADDED);
             if (added >= 0) {
                 return field.substring(0, added).equals(left.field)
-                        && left.adds(field.substring(added + ADDED.length()).strip());
+                        && CloudFormationUpdateAuditTest.adds(left.text, field);
             }
             if (field.contains(" =")) {
                 // An added record in brackets has nothing but this value.
                 return left.text.strip().endsWith(field) || left.text.strip().endsWith("[" + field + "]");
             }
             return left.field.startsWith(field);
-        }
-
-        /** Whether the update added a record to the file, one with {@code value} if there is any. */
-        private boolean adds(String value) {
-            String record = ADDED + " one more record: [";
-            int start = text.indexOf(record);
-            if (start < 0) {
-                return false;
-            }
-            String values = ", " + text.substring(start + record.length()).strip().replaceAll("]$", ", ");
-            return value.isEmpty() || values.contains(", " + field + "." + value + ", ");
         }
     }
 

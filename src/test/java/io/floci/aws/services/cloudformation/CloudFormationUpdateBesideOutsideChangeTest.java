@@ -156,11 +156,19 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 List<String> known = leftByARollback(named.getKey());
                 differencesAfterARollback(new Step(one, first, changed, null, List.copyOf(changed.keySet())),
                         ("back" + named.getKey()).toLowerCase()).stream()
-                        .filter(difference -> known.stream().noneMatch(difference::startsWith))
+                        .filter(difference -> known.stream().noneMatch(row -> leaves(row, difference)))
                         .forEach(difference -> found.add(named.getKey() + " " + difference));
             }
         }
         assertEquals(List.of(), found, "A rollback left what the update changed");
+    }
+
+    /** Whether {@code difference} is what {@code row} says that a rollback leaves. */
+    private static boolean leaves(String row, String difference) {
+        int added = row.indexOf(CloudFormationUpdateAuditTest.ADDED);
+        return added < 0 ? difference.startsWith(row)
+                : difference.startsWith(row.substring(0, added) + CloudFormationUpdateAuditTest.ADDED)
+                        && CloudFormationUpdateAuditTest.adds(difference, row);
     }
 
     /** How what the rollback of the case {@code name} leaves begins, by the two files that say so. */

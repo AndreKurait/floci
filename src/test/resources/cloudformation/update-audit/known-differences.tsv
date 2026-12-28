@@ -19,7 +19,7 @@ ApiKey	ba	apigateway-apikeys.stageKeys	open: no AWS page says what dropping it d
 AthenaWorkGroup	ba	workgroups.Configuration.ManagedQueryResultsConfiguration	the handler AWS publishes leaves it when the template drops it
 BatchComputeEnvironment	ba	batch-compute-environments.state	open: no AWS page says what dropping it does
 BatchComputeEnvironment	ba	batch-compute-environments.unmanagedvCpus	open: no AWS page says what dropping it does
-BatchJobDefinition	both	batch-job-definitions	the previous version stays
+BatchJobDefinition	both	batch-job-definitions >> status = INACTIVE	the revision before is deregistered and stays as INACTIVE, https://docs.aws.amazon.com/batch/latest/APIReference/API_DeregisterJobDefinition.html
 BatchJobQueue	ba	batch-job-queues.state	open: no AWS page says what dropping it does
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.latestVersion	an update makes a new version
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.versions	an update makes a new version
