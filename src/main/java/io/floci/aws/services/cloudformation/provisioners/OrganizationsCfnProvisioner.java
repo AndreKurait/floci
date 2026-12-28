@@ -527,7 +527,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
             String caller = ctx.accountId();
             String id = r.getPhysicalId();
             policy = organizationsService.describePolicy(caller, id);
-            TargetChange change = TargetChange.between(templateTargets(r, ctx), desiredTargets, policy.getTargets());
+            boolean leavesTargets = ctx.leaves(POLICY, props, "TargetIds");
+            TargetChange change = leavesTargets ? TargetChange.NONE
+                    : TargetChange.between(templateTargets(r, ctx), desiredTargets, policy.getTargets());
             requireTargets(r, change, ctx);
             Map<String, String> wantedTags = wantedTags(r, tags, changes, ctx);
             ObjectNode snapshot = snapshot(r, ctx, id, wantedTags).put("name", policy.getName())
@@ -546,7 +548,9 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
                 replaceTags(r, ctx, id, wantedTags);
                 changeTargets(caller, id, change);
             });
-            recordTargets(r, id, MAPPER.valueToTree(desiredTargets));
+            if (!leavesTargets) {
+                recordTargets(r, id, MAPPER.valueToTree(desiredTargets));
+            }
         } else {
             if (replaces) {
                 leaveTargets(r, ctx);
@@ -598,6 +602,8 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
      * templates is left as it is, so what was attached or detached outside the template stays so.
      */
     private record TargetChange(List<String> attached, List<String> detached) {
+
+        static final TargetChange NONE = new TargetChange(List.of(), List.of());
 
         static TargetChange between(Collection<String> previous, Collection<String> desired, Collection<String> live) {
             return new TargetChange(
