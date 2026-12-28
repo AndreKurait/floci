@@ -2267,6 +2267,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> securityGroupIds = resolveStringList(props, "VpcSecurityGroupIds", engine);
         // refused before a cluster is created or modified, as the API refuses a request it cannot take
+        if (!created && !unsent.contains("VpcSecurityGroupIds")) {
+            rdsService.requireClusterSecurityGroups(region, id, securityGroupIds);
+        }
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
         String masterAuthentication = apiSettings.masterUserAuthenticationType();
         if (created && !restores) {
@@ -2373,6 +2376,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         ? rdsService.defaultClusterVpcSecurityGroupIds(region, cluster.getDbClusterIdentifier())
                         : List.of();
                 securityGroupIds = defaultGroup.isEmpty() ? null : defaultGroup;
+            }
+            if (created) {
+                // in the VPC the new cluster was placed in
+                rdsService.requireClusterSecurityGroups(region, cluster.getDbClusterIdentifier(), securityGroupIds);
             }
             rdsService.setDbClusterRequestSettings(cluster.getDbClusterIdentifier(), region,
                     securityGroupIds, backupWindow, maintenanceWindow);
