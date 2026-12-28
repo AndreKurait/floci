@@ -1354,9 +1354,9 @@ IAM_TAG_ON_CREATE_PATHS := src/main/resources/aws/iam-tag-on-create.json tools/a
 	tools/aws/test_fetch_tag_member_descriptions.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/sources/query-member-names.json tools/aws/fetch_query_member_names.py \
 	tools/aws/test_fetch_query_member_names.py tools/aws/regen_rest_routes.py tools/aws/regen_iam_request_resources.py
-# The generator keys on the request resources table's ARN formats, takes API Gateway's methods from rest-routes.json,
-# cross-checks the tag-on-create table and reads the Service Reference through the authorized-actions generator, so
-# those are its sources too.
+# The generator keys on the request resources table's ARN formats, takes API Gateway's methods from rest-routes.json and
+# each page's side from the authorized-actions table, cross-checks the tag-on-create table and reads the Service
+# Reference through the authorized-actions generator, so those are its sources too.
 IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.json \
 	tools/aws/regen_iam_tagging_api_actions.py tools/aws/test_regen_iam_tagging_api_actions.py \
 	tools/aws/sources/tagging-api-permissions.json tools/aws/fetch_tagging_api_permissions.py \
@@ -1366,8 +1366,8 @@ IAM_TAGGING_API_ACTIONS_PATHS := src/main/resources/aws/iam-tagging-api-actions.
 	tools/aws/sources/tagging-api-exceptions.json tools/aws/fetch_tagging_api_exceptions.py \
 	tools/aws/test_fetch_tagging_api_exceptions.py tools/aws/fetch_eks_conditions.py \
 	src/main/resources/aws/iam-request-resources.json src/main/resources/aws/rest-routes.json \
-	src/main/resources/aws/iam-tag-on-create.json tools/aws/regen_iam_authorized_actions.py \
-	tools/aws/regen_partitions.py tools/aws/regen_query_services.py
+	src/main/resources/aws/iam-tag-on-create.json src/main/resources/aws/iam-authorized-actions.json \
+	tools/aws/regen_iam_authorized_actions.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py
 DYNAMODB_CONDITION_KEYS_PATHS := src/main/resources/aws/dynamodb-condition-keys.json \
 	tools/aws/regen_dynamodb_condition_keys.py tools/aws/test_regen_dynamodb_condition_keys.py \
 	tools/aws/sources/dynamodb-request-keys.json tools/aws/fetch_dynamodb_request_keys.py \
@@ -1717,6 +1717,7 @@ TAGGING_API_EXCEPTIONS_PATHS := tools/aws/sources/tagging-api-exceptions.json \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 LAMBDA_CROSS_ACCOUNT_ACTIONS_PATHS := tools/aws/sources/lambda-cross-account-actions.json \
 	tools/aws/fetch_lambda_cross_account_actions.py tools/aws/test_fetch_lambda_cross_account_actions.py \
+	tools/aws/sources/lambda-function-url-permissions.json \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 SCHEDULER_UNSUPPORTED_ACTIONS_PATHS := tools/aws/sources/scheduler-unsupported-actions.json \
 	tools/aws/fetch_scheduler_unsupported_actions.py tools/aws/test_fetch_scheduler_unsupported_actions.py \

@@ -169,6 +169,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         return cleanup;
     }
 
+    @Override
+    public String publicPhysicalId(String physicalId) {
+        return childPhysicalId(physicalId);
+    }
+
     private static String childPhysicalId(String identity) {
         return identity == null ? null : identity.substring(identity.indexOf('/') + 1);
     }
@@ -631,7 +636,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                     failure.addSuppressed(cleanupFailure);
                 }
                 resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
-                        "Could not delete replacement API " + replacement.getApiId());
+                        "Could not delete replacement API " + replacement.getApiId() + ": "
+                                + cleanupFailure.getMessage());
             }
             throw failure;
         }
@@ -1061,11 +1067,16 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (previous == null) {
             return;
         }
+        boolean undone = cleanupFailures.isEmpty();
         try {
             restoreChildren(region, apiId, previous, replacement.routeIds());
         } catch (RuntimeException restoreFailure) {
             failure.addSuppressed(restoreFailure);
-            // The undo of the update puts them back with the rest of the API, or fails and leaves them to the next.
+            undone = false;
+        }
+        // The undo of the update does the rest with that of the API, or fails and leaves it to the next. An API made by
+        // this provision has no snapshot and is deleted.
+        if (!undone && r.getAttributes().containsKey(API_SNAPSHOT)) {
             rememberBody(r, previous);
         }
     }

@@ -32,6 +32,7 @@ import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.Utf8;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
@@ -6498,15 +6499,31 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * PutBucketTagging, which a bucket with ABAC enabled refuses: its tags then change only by TagResource and
-     * UntagResource, and the refused request leaves them as they were.
+     * UntagResource, and the refused request leaves them as they were. One that leaves out a tag only AWS gives, as
+     * those CloudFormation gives a stack's bucket, is refused, too.
      */
     public void putBucketTaggingOutsideAbac(String bucketName, Map<String, String> tags) {
-        updateBucketTaggingForAccount(null, bucketName, true, existing -> tags != null ? tags : new HashMap<>());
+        Map<String, String> replacing = tags != null ? tags : Map.of();
+        updateBucketTaggingForAccount(null, bucketName, true, existing -> {
+            if (!replacing.keySet().containsAll(systemTags(existing).keySet())) {
+                throw new AwsException("InvalidTag", "System tags cannot be removed by requester", 400);
+            }
+            return replacing;
+        });
     }
 
-    /** DeleteBucketTagging, which a bucket with ABAC enabled refuses as it does PutBucketTagging. */
+    /**
+     * DeleteBucketTagging, which a bucket with ABAC enabled refuses as it does PutBucketTagging. The tags only AWS
+     * gives stay, as their keys are not the requester's to remove.
+     */
     public void deleteBucketTaggingOutsideAbac(String bucketName) {
-        updateBucketTaggingForAccount(null, bucketName, true, existing -> Map.of());
+        updateBucketTaggingForAccount(null, bucketName, true, S3Service::systemTags);
+    }
+
+    private static Map<String, String> systemTags(Map<String, String> tags) {
+        Map<String, String> system = new HashMap<>(tags);
+        system.keySet().removeIf(key -> !SystemTags.isSystem(key));
+        return system;
     }
 
     // --- ABAC ---

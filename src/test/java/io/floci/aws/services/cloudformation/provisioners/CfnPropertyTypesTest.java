@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestShapeModel;
+import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -16,6 +18,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -505,6 +511,60 @@ class CfnPropertyTypesTest {
 
         assertEquals(properties, new CfnPropertyTypes.HandlerReader(engine())
                 .read("AWS::SES::ConfigurationSetEventDestination", properties));
+    }
+
+    /** A key may not begin with aws: there and a group has 50 tags, but CloudFormation's own tag is neither's. */
+    @Test
+    void handlerReaderHoldsCloudFormationsOwnTagToNoRuleOfTheSchema() {
+        String type = "AWS::MemoryDB::ParameterGroup";
+        String own = "{\"Key\": \"aws:cloudformation:stack-name\", \"Value\": \"s\"}";
+        String group = "{\"ParameterGroupName\": \"g\", \"Family\": \"memorydb_valkey7\", \"Tags\": [" + own + "%s]}";
+        JsonNode alone = json(group.formatted(""));
+        JsonNode full = json(group.formatted(IntStream.range(0, 50)
+                .mapToObj(", {\"Key\": \"k%d\", \"Value\": \"v\"}"::formatted).collect(Collectors.joining())));
+        JsonNode badTag = json(group.formatted(", {\"Key\": \"memorydb:mine\", \"Value\": \"v\"}"));
+        String query = "AWS::ResourceGroups::Group";
+        JsonNode ofTheStack = json("""
+                {"Name": "g", "ResourceQuery": {"Type": "TAG_FILTERS_1_0", "Query": {"TagFilters": [
+                  {"Key": "aws:cloudformation:stack-name", "Values": ["s"]}]}}, "Tags": [%s]}""".formatted(own));
+        CfnPropertyTypes.HandlerReader reader = new CfnPropertyTypes.HandlerReader(engine());
+
+        SystemTags.during(Set.of("aws:cloudformation:stack-name"), () -> {
+            assertEquals(alone, reader.read(type, alone));
+            assertEquals(full, reader.read(type, full));
+            assertEquals(ofTheStack, reader.read(query, ofTheStack));
+        });
+        AwsException mine = assertThrows(AwsException.class, () -> SystemTags.during(
+                Set.of("aws:cloudformation:stack-name"), () -> new CfnPropertyTypes.HandlerReader(engine()).read(type, badTag)));
+        assertEquals("Model validation failed (#/Tags/0/Key: failed validation constraint for keyword [pattern])",
+                mine.getMessage());
+        assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine()).read(type, alone));
+    }
+
+    /** The schema requires the tags in each entry, and a template may do without the entry but not without its tags. */
+    @Test
+    void handlerReaderTakesAnEndpointThatHasOnlyCloudFormationsOwnTag() {
+        String type = "AWS::EC2::ClientVpnEndpoint";
+        String endpoint = """
+                {"ConnectionLogOptions": {"Enabled": false}, "ServerCertificateArn": "certificate",
+                 "AuthenticationOptions": [{"Type": "certificate-authentication"}]%s}""";
+        String entry = ", \"TagSpecifications\": [{\"ResourceType\": \"client-vpn-endpoint\"%s}]";
+        String name = "aws:cloudformation:stack-name";
+
+        SystemTags.during(Set.of(name), () -> {
+            for (String template : List.of("", entry.formatted(", \"Tags\": []"),
+                    entry.formatted(", \"Tags\": [{\"Key\": \"a\", \"Value\": \"b\"}]"))) {
+                JsonNode given = CfnStackTags.merged(type, json(endpoint.formatted(template)), Map.of(name, "s"),
+                        engine());
+                assertTrue(given.at("/TagSpecifications/0/Tags").toString().contains(name), given.toString());
+                assertEquals(given, new CfnPropertyTypes.HandlerReader(engine()).read(type, given));
+            }
+            JsonNode bare = CfnStackTags.merged(type, json(endpoint.formatted(entry.formatted(""))), Map.of(name, "s"),
+                    engine());
+            assertEquals("Model validation failed (#/TagSpecifications/0: required key [Tags] not found)",
+                    assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine())
+                            .read(type, bare)).getMessage());
+        });
     }
 
     /**

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
@@ -168,19 +169,20 @@ class SamHttpApiIntegrationTest {
                 """.formatted(stackName, origin, number, disabled);
     }
 
-    private static void assertSettings(String apiId, String origin, int number, boolean disabled) {
+    private void assertSettings(String apiId, String origin, int number, boolean disabled) {
         JsonPath api = get("/v2/apis/" + apiId);
         assertEquals(List.of(origin), api.getList("corsConfiguration.allowOrigins"));
         assertEquals(number, api.getInt("corsConfiguration.maxAge"));
         assertEquals(disabled, api.getBoolean("disableExecuteApiEndpoint"));
-        assertEquals(Map.of("number", "" + number, "httpapi:createdBy", "SAM"), api.getMap("tags"));
+        Map<String, String> tags = Map.of("number", "" + number, "httpapi:createdBy", "SAM");
+        assertEquals(tags, StackTags.besideOwn(stackName, "Api", api.getMap("tags")));
 
         JsonPath stage = get("/v2/apis/" + apiId + "/stages/live");
         assertEquals(Map.of("number", "" + number), stage.getMap("stageVariables"));
         assertEquals(number, stage.getInt("defaultRouteSettings.throttlingBurstLimit"));
         assertEquals(number, stage.getInt("routeSettings.'GET /items'.throttlingBurstLimit"));
         assertEquals(5.0, stage.getDouble("routeSettings.'GET /items'.throttlingRateLimit"));
-        assertEquals(api.getMap("tags"), stage.getMap("tags"));
+        assertEquals(tags, StackTags.besideOwn(stackName, "ApiApiDefaultStage", stage.getMap("tags")));
 
         for (String routeKey : List.of("GET /documented", "GET /items")) {
             JsonPath integration = get("/v2/apis/" + apiId + "/" + routeValue(apiId, routeKey, "target"));

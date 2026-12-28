@@ -121,6 +121,13 @@ class CognitoIdentityProviderCfnProvisionerTest {
     }
 
     @Test
+    void anEventNamesItWithoutItsUserPool() {
+        assertEquals("orders", provisioner.publicPhysicalId("[\"us-east-1_pool\",\"orders\"]"));
+        assertEquals("[orders]", provisioner.publicPhysicalId("[orders]"));
+        assertNull(provisioner.publicPhysicalId(null));
+    }
+
+    @Test
     void servesIdentityProviderType() {
         assertEquals(Set.of("AWS::Cognito::UserPoolIdentityProvider"), provisioner.resourceTypes());
     }

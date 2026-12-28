@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
@@ -3725,7 +3726,7 @@ public class GlueService {
         if (securityConfiguration != null) {
             validateDataQualityName(securityConfiguration, "DataQualitySecurityConfiguration");
         }
-        if (tags != null && tags.size() > MAX_TAGS) {
+        if (tags != null && SystemTags.counted(tags) > MAX_TAGS) {
             throw new AwsException("InvalidInputException", "Tags must have at most " + MAX_TAGS + " entries.", 400);
         }
         String key = dataQualityRulesetKey(region, name);

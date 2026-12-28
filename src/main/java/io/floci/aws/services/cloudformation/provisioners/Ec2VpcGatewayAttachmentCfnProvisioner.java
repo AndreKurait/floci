@@ -152,6 +152,8 @@ public class Ec2VpcGatewayAttachmentCfnProvisioner implements CfnResourceProvisi
             if (attempted.get() != null) {
                 ReplacementCleanup.note(resource, attempted.get(), DETACH_OWED_NOTE,
                         detachFailed.get() ? DETACH_OWED : DETACH_DONE);
+                // Either way the prior pair is not attached again.
+                ReplacementCleanup.failRollback(resource);
             }
             throw failure;
         }

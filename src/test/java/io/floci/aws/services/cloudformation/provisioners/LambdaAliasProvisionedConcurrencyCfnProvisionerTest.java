@@ -92,7 +92,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         verify(lambda, never()).deleteAlias(anyString(), anyString(), anyString());
     }
 
-    /** The rollback of the create deletes what the resource owns: it reports the alias, or tries again. */
+    /** The rollback of the create reports an alias that is deleted, and deletes what the resource still owns. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aCreatedAliasIsDeletedAndStaysTheRollbacksToReport(boolean deleted) throws Exception {
@@ -111,7 +111,10 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
         assertTrue(failure.getMessage().contains("runtime initialization failed"));
         verify(lambda).deleteAlias("us-east-1", "pc-function", "live");
         assertEquals(ARN, resource.getPhysicalId());
-        assertEquals("true", resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertEquals("true", resource.getAttributes().get(
+                deleted ? CfnRollback.ROLLBACK_DELETED_ATTR : CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertFalse(resource.getAttributes().containsKey(
+                deleted ? CfnRollback.ROLLBACK_OWNED_ATTR : CfnRollback.ROLLBACK_DELETED_ATTR));
     }
 
     @Test
@@ -236,7 +239,7 @@ class LambdaAliasProvisionedConcurrencyCfnProvisionerTest {
 
         assertEquals("InternalFailure", failure.getErrorCode());
         assertArrayEquals(new Throwable[] {denied}, failure.getSuppressed());
-        assertTrue(attempted.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains("cleanup denied"));
+        ProvisionContexts.assertLeftToTheCleanup(attempted, ARN);
         assertEquals(Set.of(ARN), ReplacementCleanup.owedPhysicalIds(attempted));
         StackResource previous = resource();
         previous.setPhysicalId(priorArn);

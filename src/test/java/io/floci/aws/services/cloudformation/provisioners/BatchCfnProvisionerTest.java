@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -746,9 +747,7 @@ class BatchCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        ArgumentCaptor<JsonNode> calls = ArgumentCaptor.forClass(JsonNode.class);
-        verify(batch, Mockito.times(2)).updateComputeEnvironment(calls.capture());
-        JsonNode restore = calls.getAllValues().get(1);
+        JsonNode restore = restored();
         assertEquals("team-before", restore.path("context").asString());
         assertEquals(2, restore.path("unmanagedvCpus").asInt());
         assertEquals("DISABLED", restore.path("ecsSettings").path("containerInsights").asString());
@@ -1018,29 +1017,14 @@ class BatchCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r), "an in-place update is restorable from the snapshot");
 
-        ArgumentCaptor<JsonNode> calls = ArgumentCaptor.forClass(JsonNode.class);
-        verify(batch, Mockito.times(2)).updateComputeEnvironment(calls.capture());
-        JsonNode restore = calls.getAllValues().get(1);
-        assertEquals(CE_ARN, restore.path("computeEnvironment").asString());
+        JsonNode restore = restored();
         assertEquals("ENABLED", restore.path("state").asString(), "the state it was found with");
         assertEquals("role-before", restore.path("serviceRole").asString());
     }
 
-    /**
-     * Pins a known limitation rather than a fix, the way
-     * {@code CognitoCfnProvisionerTest.anInPlaceUserPoolClientUpdateCannotBeRolledBack} pins
-     * Cognito's. The snapshot records what the describe returned, so a field that was absent
-     * before the update is absent from the snapshot and omitted from the restore call, and
-     * UpdateComputeEnvironment leaves an omitted field alone. The value the failed update added
-     * therefore survives.
-     *
-     * <p>Asserting the survivor explicitly, rather than just that the rollback returned true, is
-     * what makes this test useful: it goes red if the merge semantics ever change without the
-     * disclosure on {@code rollbackUpdate} changing with them.
-     */
+    /** UpdateComputeEnvironment keeps what it is not sent, so the undo does not go through it. */
     @Test
-    void aRollbackCannotRemoveAValueTheFailedUpdateAdded() {
-        // No serviceRole before the update: the environment simply does not carry one.
+    void aRollbackTakesAwayAValueTheFailedUpdateAdded() {
         when(batch.describeComputeEnvironments(any())).thenReturn(
                 detail("computeEnvironments", CE_ARN, Map.of("state", "ENABLED")));
         StackResource r = resource("AWS::Batch::ComputeEnvironment", "Compute");
@@ -1048,23 +1032,19 @@ class BatchCfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode();
         props.put("ComputeEnvironmentName", "envy");
         props.put("Type", "MANAGED");
-        props.put("State", "DISABLED");
         props.put("ServiceRole", "role-the-update-added");
         provisioner.provision(r, props, updateCtx(CE_ARN));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        ArgumentCaptor<JsonNode> calls = ArgumentCaptor.forClass(JsonNode.class);
-        verify(batch, Mockito.times(2)).updateComputeEnvironment(calls.capture());
-        JsonNode failedUpdate = calls.getAllValues().get(0);
-        JsonNode restore = calls.getAllValues().get(1);
+        assertFalse(restored().has("serviceRole"));
+        verify(batch).updateComputeEnvironment(any());
+    }
 
-        assertEquals("role-the-update-added", failedUpdate.path("serviceRole").asString(),
-                "the failed update did set a serviceRole");
-        assertEquals("ENABLED", restore.path("state").asString(),
-                "a value the environment already carried is restored exactly");
-        assertFalse(restore.has("serviceRole"),
-                "the restore cannot ask for a serviceRole it never saw, so the added one survives");
+    private JsonNode restored() {
+        ArgumentCaptor<JsonNode> before = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).restoreComputeEnvironment(eq(CE_ARN), before.capture());
+        return before.getValue();
     }
 
     @Test

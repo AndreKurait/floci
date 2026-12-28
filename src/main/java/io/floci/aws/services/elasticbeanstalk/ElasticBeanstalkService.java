@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplication;
@@ -753,7 +754,7 @@ public class ElasticBeanstalkService implements Resettable {
         Map<String, String> tags = new LinkedHashMap<>(tagged.tags());
         removed.forEach(tags::remove);
         tags.putAll(added);
-        if (tags.size() > TAG_LIMIT) {
+        if (SystemTags.counted(tags) > TAG_LIMIT) {
             throw new AwsException("TooManyTagsException",
                     "The resource would have more than " + TAG_LIMIT + " tags.", 400);
         }

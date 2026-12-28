@@ -1,6 +1,4 @@
 AgentCoreHarness	both	bedrock-agentcore-harnesses	the update and its rollback each give a harness its next version
-AppSyncGraphQLApi	both	appsync-apis	an empty list for none
-BatchComputeEnvironment	ab	batch-compute-environments	UpdateComputeEnvironment takes no setting away
 BatchJobDefinition	both	batch-job-definitions	the version of the update stays
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.latestVersion	the update and its rollback each make a new version
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.versions	the update and its rollback each make a new version
@@ -22,17 +20,12 @@ Database	ab	rds-instances.publiclyAccessible	stays, as on AWS: its handler sends
 DatabaseStorage	ab	rds-instances.allocatedStorage	stays, as on AWS: its handler sends neither the engine version nor the storage on a rollback, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L506-L514
 DatabaseStorage	ab	rds-instances.engineVersion	stays, as on AWS: its handler sends neither the engine version nor the storage on a rollback, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/Translator.java#L506-L514
 ECSCapacityProvider	both	ecs-capacity-providers.updateStatus	the status names the last change
-EMRServerlessApplication	ab	emr-serverless-applications.autoStopConfiguration	UpdateApplication takes no setting away
-EMRServerlessApplication	ab	emr-serverless-applications.maximumCapacity	UpdateApplication takes no setting away
-EMRStudio	ab	emr-studios.description	taken away by an empty one, as an update does
-EMRStudio	ab	emr-studios.subnetIds	UpdateStudio takes no subnet away
+EMRServerlessApplication	ab	emr-serverless-applications.autoStopConfiguration	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-emrserverless/blob/2daba8e3f8d003bfcaf6f3f3f7b4ef36fd906184/aws-emrserverless-application/src/main/java/software/amazon/emrserverless/application/Translator.java#L603-L623
+EMRServerlessApplication	ab	emr-serverless-applications.maximumCapacity	stays, as on AWS: its handler sends nothing for a property the previous template leaves out, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-emrserverless/blob/2daba8e3f8d003bfcaf6f3f3f7b4ef36fd906184/aws-emrserverless-application/src/main/java/software/amazon/emrserverless/application/Translator.java#L603-L623
+EMRStudio	ab	emr-studios.subnetIds[] = <id>	UpdateStudio takes no subnet away
 EksClusterOneWay	ab	eks-clusters.version	the version of a cluster is not lowered
 EndpointServicePayer	ab	ec2-vpc-endpoint-services.payerResponsibility	written out as the default a resource has that never named it
 Fleet	both	ec2-fleets	a fleet keeps an entry for each of its changes
-Group	ab	autoscaling-groups.capacityRebalance	written out as the default a resource has that never named it
-Group	ab	autoscaling-groups.maxInstanceLifetime	written out as the default a resource has that never named it
-Group	both	autoscaling-groups.desiredCapacityType	written out as the default a resource has that never named it
-GuardDutyMalwareProtectionPlan	both	guardduty-malware-protection-plans	an empty map for none
 IAMServerCertificate	both	iam-server-certificates.formerArns	Floci keeps the ARNs that a certificate had
 IoTPolicy	both	[iot-policies.versions[].document.Statement[].Action = iot:Connect, iot-policies.versions[].document.Statement[].Action = iot:Publish, iot-policies.versions[].document.Statement[].Effect = Allow, iot-policies.versions[].document.Statement[].Resource = *, iot-policies.versions[].document.Version = 2012-10-17]	the versions of the update and its rollback stay
 LambdaMicrovmImage	both	lambda-microvm-images.latestActiveImageVersion	the update and its rollback each make a new version
@@ -59,9 +52,6 @@ Secret	both	secretsmanager-secrets	the version the update made stays as the prev
 SecretsManagerSecretTargetAttachment	both	secretsmanager-secrets	the version of the update stays
 SecurityHubConfigurationPolicy	ab	securityhub-state	a description written out as null
 Stream	both	kinesis-streams	the shards that were split or merged stay until their records expire
-TableProtected	ab	dynamodb-tables.contributorInsights	written out as the default a resource has that never named it
-TableProtected	ab	dynamodb-tables.onDemandMaxReadRequestUnits	written out as the default a resource has that never named it
-TableProtected	ab	dynamodb-tables.onDemandMaxWriteRequestUnits	written out as the default a resource has that never named it
+TableProtected	ab	dynamodb-tables.contributorInsights	the time of the last change of the status stays
 TableProtected	ab	dynamodb-tables.tableClass	written out as the default a resource has that never named it
 TopicPolicy	both	sns-topics.Attributes.Policy	the topic's default policy, written out
-VerifiedPermissionsPolicyStore	ab	verifiedpermissions-policy-stores.description	taken away by an empty one, as an update does

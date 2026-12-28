@@ -177,7 +177,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                         "Cannot replace Lambda function " + r.getPhysicalId()
                                 + " without a new FunctionName", 400);
             }
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, replacement);
             func = createFunction(region, desired.createRequest());
             // A failed reservation or configuration still owes rollback the function we created. The one a
             // replacement displaces stays until the stack update commits.

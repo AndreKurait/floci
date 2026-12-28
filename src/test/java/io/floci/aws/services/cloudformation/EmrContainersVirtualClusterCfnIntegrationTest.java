@@ -47,7 +47,7 @@ class EmrContainersVirtualClusterCfnIntegrationTest {
             .body("virtualCluster.state", equalTo("RUNNING"))
             .body("virtualCluster.containerProvider.id", equalTo("eks-cfn"))
             .body("virtualCluster.containerProvider.info.eksInfo.namespace", equalTo("spark"))
-            .body("virtualCluster.tags", aMapWithSize(1))
+            .body("virtualCluster.tags.findAll { !it.key.startsWith('aws:') }", aMapWithSize(1))
             .body("virtualCluster.tags.stage", equalTo("v1"));
 
         Stack retagged = stack.update(template("spark", "v2", false), "UPDATE_COMPLETE");

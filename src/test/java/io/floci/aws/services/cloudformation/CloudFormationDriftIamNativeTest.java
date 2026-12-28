@@ -80,12 +80,16 @@ class CloudFormationDriftIamNativeTest {
     }
 
     @Test
-    void stackTagsCannotSatisfyNativeTopicTagConditionsAndFreshTopicTagsDo() {
+    void aTagOfTheStackCountsForATopicOnlyWhileTheTopicHasIt() {
         try (CfnDriftNativeFixture f = new CfnDriftNativeFixture(ACCOUNT, Region.US_EAST_1);
              Caller caller = new Caller()) {
             caller.policy(List.of(allow("cloudformation:DetectStackResourceDrift", f.stack.stackId()),
                     Map.of("Effect", "Allow", "Action", "sns:GetTopicAttributes", "Resource", f.topics.get("A"),
                             "Condition", Map.of("StringEquals", Map.of("aws:ResourceTag/OwnedDrift", f.marker)))));
+            // CloudFormation gave the topic the stack's tag. Once that is off the topic, only the stack has it.
+            assertDoesNotThrow(() -> caller.client.detectStackResourceDrift(request ->
+                    request.stackName(f.name).logicalResourceId("A")));
+            f.sns.untagResource(request -> request.resourceArn(f.topics.get("A")).tagKeys("OwnedDrift"));
             denied(() -> caller.client.detectStackResourceDrift(request ->
                     request.stackName(f.name).logicalResourceId("A")), "sns:GetTopicAttributes");
             f.sns.tagResource(request -> request.resourceArn(f.topics.get("A"))

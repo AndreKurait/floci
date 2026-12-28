@@ -295,8 +295,8 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertAll(
                     () -> assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason()),
                     () -> given().urlEncodingEnabled(false).get(tagsPath).then().statusCode(200)
-                            .body("Tags", containsInAnyOrder(Map.of("Key", "a", "Value", "1"),
-                                    Map.of("Key", "b", "Value", "2"))));
+                            .body("Tags.findAll { !it.Key.startsWith('aws:') }", containsInAnyOrder(
+                                    Map.of("Key", "a", "Value", "1"), Map.of("Key", "b", "Value", "2"))));
         } finally {
             deleteStack(stack);
         }
@@ -553,23 +553,22 @@ class CloudFormationSchedulerScheduleIntegrationTest {
 
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(FAILURE, queue),
                 Map.of("Name", replacementName, "Payload", "first-failed"));
-        outputs(stack, "UPDATE_ROLLBACK_FAILED");
+        outputs(stack, "UPDATE_ROLLBACK_COMPLETE");
+        cloudFormationRequest(stack, "DescribeStackEvents", null, Map.of()).post("/").then().body(
+                "**.findAll { it.ResourceStatus == 'DELETE_FAILED' }.PhysicalResourceId", equalTo(replacementName));
         Instant firstCreation = scheduler.getSchedule(replacementName, "default", "us-east-1").getCreationDate();
         doCallRealMethod().when(scheduler).deleteSchedule(replacementName, "default", "us-east-1");
         given().delete("/schedules/" + replacementName).then().statusCode(200);
         doThrow(new AwsException("InternalServerException", "replacement deletion still unavailable", 500))
                 .when(scheduler).deleteSchedule(replacementName, "default", "us-east-1");
-        // With its delete still failing, the rollback finishes only by skipping the schedule, which
-        // keeps the replacement owed when the next update recreates it at the same address.
-        CfnStackWaits.continueUpdateRollback(stack, AUTH, "Schedule");
-        outputs(stack, "UPDATE_ROLLBACK_COMPLETE");
 
+        // The replacement is still owed when the next update recreates it at the same address.
         // Change both resources so the engine actually retries the replacement and its failing dependent.
         String repeatedFailure = FAILURE.replace("\"SecretString\":\"explicit\"",
                 "\"SecretString\":\"explicit-second\"");
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(repeatedFailure, queue),
                 Map.of("Name", replacementName, "Payload", "second-failed"));
-        outputs(stack, "UPDATE_ROLLBACK_FAILED");
+        outputs(stack, "UPDATE_ROLLBACK_COMPLETE");
         assertFalse(firstCreation.equals(scheduler.getSchedule(replacementName, "default", "us-east-1").getCreationDate()));
         StackResource resource = scheduleResource(stack);
         assertEquals(originalName, resource.getPhysicalId());

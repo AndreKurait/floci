@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -49,7 +50,7 @@ import java.util.regex.Pattern;
  * expected type: Boolean, found: String)". Some resource types get no template validation, and
  * their handler converts the values itself; {@link HandlerReader} reads those.
  */
-final class CfnPropertyTypes {
+public final class CfnPropertyTypes {
 
     static final String RESOURCE_NAME = "aws/cfn-property-types.json";
 
@@ -85,6 +86,15 @@ final class CfnPropertyTypes {
             throw notVendored(resourceType + "." + property);
         }
         return shape;
+    }
+
+    /**
+     * Whether the resource schema is known to require {@code member} in each element of the list {@code property}. It
+     * is not for a type that is not vendored, whose handler's checks are not made here either.
+     */
+    public static boolean requires(String resourceType, String property, String member) {
+        return Holder.MODEL.operations().containsKey(resourceType) && Holder.MODEL.shapes().get(Holder.MODEL.shapes()
+                .get(propertyShape(resourceType, property)).element()).required().contains(member);
     }
 
     /**
@@ -500,7 +510,11 @@ final class CfnPropertyTypes {
             super(engine, model);
         }
 
-        /** The properties {@code props} of a {@code resourceType}, resolved and converted as its handler reads them. */
+        /**
+         * The properties {@code props} of a {@code resourceType}, resolved and converted as its handler reads them. The
+         * tags CloudFormation gives the resource itself are read too, but the schema's constraints are for the others:
+         * it refuses a key that begins with {@code aws:} for several types, and counts at most 50 tags.
+         */
         JsonNode read(String resourceType, JsonNode props) {
             String shape = model.operations().get(resourceType);
             if (shape == null) {
@@ -509,13 +523,22 @@ final class CfnPropertyTypes {
             // ECS forwards unmodeled members and uses presence-only required checks in its API path.
             preserveEcsHandlerSemantics = "AWS::ECS::TaskDefinition".equals(resourceType);
             JsonNode raw = props == null || props.isNull() ? JsonNodeFactory.instance.objectNode() : props;
-            JsonNode read = read("", "", engine.omitNoValue(raw), shape);
+            JsonNode all = engine.omitNoValue(raw);
+            JsonNode checked = CfnStackTags.withoutOwn(resourceType, all);
+            JsonNode read = read("", "", checked, shape);
             if (unconverted) {
                 throw modelValidation(String.join("\n", violations.stream().map(Violation::text).toList()) + ")");
             }
             List<Violation> groupedViolations = violations.stream().filter(Violation::grouped).toList();
             if (!groupedViolations.isEmpty()) {
                 throw modelValidation(grouped(groupedViolations));
+            }
+            if (checked != all) {
+                Map<String, String> members = model.shapes().get(shape).members();
+                all.properties().stream().filter(property -> !property.getValue().equals(checked.get(property.getKey())))
+                        .map(Map.Entry::getKey)
+                        .forEach(name -> ((ObjectNode) read).set(name, read(name, name, all.get(name), members.get(name))));
+                violations.clear();
             }
             return read;
         }

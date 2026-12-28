@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
@@ -270,7 +271,7 @@ public class BedrockAgentCoreHarnessRegistry {
         Harness harness = getByArn(region, arn);
         Map<String, String> previous = harness.getTags();
         Map<String, String> merged = TagCommits.with(previous, tags);
-        if (merged.size() > MAX_TAGS) {
+        if (SystemTags.counted(merged) > MAX_TAGS) {
             throw validation("A harness can have at most " + MAX_TAGS + " tags.");
         }
         harness.setTags(merged);
@@ -392,7 +393,7 @@ public class BedrockAgentCoreHarnessRegistry {
         if (tags == null) {
             return Map.of();
         }
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw validation("A harness can have at most " + MAX_TAGS + " tags.");
         }
         return tags;

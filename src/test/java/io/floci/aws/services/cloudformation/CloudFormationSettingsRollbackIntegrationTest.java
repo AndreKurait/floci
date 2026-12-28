@@ -60,6 +60,7 @@ class CloudFormationSettingsRollbackIntegrationTest {
                 () -> assertEquals(version, value.versionId()),
                 () -> assertEquals("first", secret.description()),
                 () -> assertEquals(Map.of("stage", "one"), secret.tags().stream()
+                        .filter(tag -> !tag.key().startsWith("aws:"))
                         .collect(Collectors.toMap(tag -> tag.key(), tag -> tag.value()))));
     }
 

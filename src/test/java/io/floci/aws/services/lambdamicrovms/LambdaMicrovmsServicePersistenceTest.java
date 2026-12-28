@@ -5,6 +5,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.lambdamicrovms.LifecycleHooks.ImageHooks;
+import io.floci.aws.services.lambdamicrovms.LifecycleHooks.MicrovmHooks;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
@@ -83,19 +85,23 @@ class LambdaMicrovmsServicePersistenceTest {
         LambdaMicrovmsService first = process();
         LambdaMicrovmsService.RuntimeSettings settings = new LambdaMicrovmsService.RuntimeSettings(
                 List.of("connector-one"), "/aws/lambda-microvms/persisted", false,
-                Map.of("STAGE", "one"), List.of("ALL"), List.of("ARM_64"));
+                Map.of("STAGE", "one"), List.of("ALL"), List.of("ARM_64"), "stream-one", 512,
+                new LifecycleHooks(9000, new MicrovmHooks("ENABLED", 30, null, null, null, null, "DISABLED", null),
+                        new ImageHooks("ENABLED", 600, null, null)));
         first.createImage(REGION, ACCOUNT_ID, "configured-image",
                 "arn:aws:lambda:us-east-1::microvm-image/al2023-1", "arn:aws:iam::000000000000:role/build",
-                "s3://bucket/artifact.zip", null, "9", settings, Map.of("owner", "image-fields"));
+                "s3://bucket/artifact.zip", "first build", "9", settings, Map.of("owner", "image-fields"));
         first.updateImage(REGION, "configured-image", "arn:aws:lambda:us-east-1::microvm-image/al2023-1",
                 "arn:aws:iam::000000000000:role/build", "s3://bucket/next.zip", null, "10",
                 new LambdaMicrovmsService.RuntimeSettings(null, null, true, Map.of("STAGE", "two"),
-                        List.of(), List.of()));
+                        List.of(), List.of(), null, null, null));
 
         LambdaMicrovmsService.MicrovmImage image = process().getImage(REGION, "configured-image");
         assertEquals("10", image.baseImageVersion);
         assertEquals(Map.of("owner", "image-fields"), image.tags);
         assertEquals(settings, image.versions.get(0).runtimeSettings);
+        assertEquals("first build", image.versions.get(0).description);
+        assertNull(image.versions.get(1).description);
         assertEquals(Map.of("STAGE", "two"), image.runtimeSettings.environmentVariables());
         assertTrue(image.versions.get(1).runtimeSettings.loggingDisabled());
         assertEquals(image.runtimeSettings, image.versions.get(1).runtimeSettings);

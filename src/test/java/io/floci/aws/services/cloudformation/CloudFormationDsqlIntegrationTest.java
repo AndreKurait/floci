@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
@@ -120,7 +121,8 @@ class CloudFormationDsqlIntegrationTest {
                 {"DeletionProtectionEnabled": false, "Tags": [{"Key": "a", "Value": "3"}], "PolicyDocument": %s}"""
                 .formatted(policy("One")), true));
         assertEquals(first, outputs(stack).get("PolicyVersion"));
-        dsql().get("/cluster/" + identifier).then().statusCode(200).body("tags", equalTo(Map.of("a", "3")));
+        assertEquals(Map.of("a", "3"), StackTags.besideOwn(stack, "Cluster",
+                dsql().get("/cluster/" + identifier).then().statusCode(200).extract().path("tags")));
 
         updateStack(stack, updatable("""
                 {"DeletionProtectionEnabled": false, "Tags": [{"Key": "a", "Value": "3"}], "PolicyDocument": %s}"""
@@ -128,9 +130,9 @@ class CloudFormationDsqlIntegrationTest {
         assertThat(Long.parseLong(outputs(stack).get("PolicyVersion")), greaterThan(Long.parseLong(first)));
 
         updateStack(stack, updatable("{}", false));
-        dsql().get("/cluster/" + identifier).then().statusCode(200)
-                .body("deletionProtectionEnabled", equalTo(false))
-                .body("tags", nullValue());
+        assertEquals(Map.of(), StackTags.besideOwn(stack, "Cluster",
+                dsql().get("/cluster/" + identifier).then().statusCode(200)
+                        .body("deletionProtectionEnabled", equalTo(false)).extract().path("tags")));
         dsql().get("/cluster/" + identifier + "/policy").then().statusCode(404);
 
         given().contentType("application/x-www-form-urlencoded")

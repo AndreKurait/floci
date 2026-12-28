@@ -209,6 +209,7 @@ class CloudFormationEcrRepositoryRollbackIntegrationTest {
 
     private static Map<String, String> tags(EcrClient ecr, Repository repository) {
         return ecr.listTagsForResource(r -> r.resourceArn(repository.repositoryArn()))
-                .tags().stream().collect(Collectors.toMap(Tag::key, Tag::value));
+                .tags().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 }

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.ecs.container.EcsInstanceVolumes;
 import io.floci.aws.services.ecs.container.EcsRequestShapes;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
@@ -1782,7 +1783,7 @@ public class EcsJsonHandler {
         if (!node.isArray()) {
             return result;
         }
-        if (node.size() > MAX_TAGS_PER_RESOURCE) {
+        if (SystemTags.counted(node) > MAX_TAGS_PER_RESOURCE) {
             throw new AwsException("InvalidParameterException",
                     "Too many tags specified. A resource takes at most "
                             + MAX_TAGS_PER_RESOURCE + " tags.", 400);

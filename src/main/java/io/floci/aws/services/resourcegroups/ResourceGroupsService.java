@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.CloudFormationService;
@@ -176,7 +177,7 @@ public class ResourceGroupsService implements Resettable {
         ResourceGroup group = byArn(region, account, "Tag", arn, request);
         Map<String, String> tags = new LinkedHashMap<>(group.tags());
         tags.putAll(tags(request.get("Tags")));
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw bad("A resource group can have at most " + MAX_TAGS + " tags.");
         }
         return stored(region, account, group.withTags(tags));
@@ -687,7 +688,7 @@ public class ResourceGroupsService implements Resettable {
         if (tags == null || tags.isNull()) {
             return result;
         }
-        if (!tags.isObject() || tags.size() > MAX_TAGS) {
+        if (!tags.isObject() || SystemTags.counted(tags) > MAX_TAGS) {
             throw bad("Tags must be an object containing at most " + MAX_TAGS + " entries.");
         }
         tags.properties().iterator().forEachRemaining(entry -> {

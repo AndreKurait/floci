@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.CustomEntityType;
@@ -311,7 +312,7 @@ public class GlueCustomEntityService {
         if (value == null || value.isNull()) {
             return Map.of();
         }
-        if (!value.isObject() || value.size() > 50) {
+        if (!value.isObject() || SystemTags.counted(value) > 50) {
             throw GlueErrors.invalidInput("Tags must be an object containing at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();

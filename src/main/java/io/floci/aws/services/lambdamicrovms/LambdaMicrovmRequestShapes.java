@@ -3,7 +3,7 @@ package io.floci.aws.services.lambdamicrovms;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import tools.jackson.databind.JsonNode;
 
-final class LambdaMicrovmRequestShapes {
+public final class LambdaMicrovmRequestShapes {
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/lambda-microvm-request-shapes.json", "MicroVM request shapes",
@@ -12,7 +12,7 @@ final class LambdaMicrovmRequestShapes {
     private LambdaMicrovmRequestShapes() {
     }
 
-    static void check(String operation, JsonNode request) {
+    public static void check(String operation, JsonNode request) {
         CHECK.check(operation, request);
     }
 }

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.ReservedTagKeys;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.cloudformation.CfnHandlerAccess;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
 import io.floci.aws.services.cloudformation.CfnHandlerRequests;
@@ -13,6 +14,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerRequests.Work;
 import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.CfnRequestRefusedException;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -33,6 +35,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -276,7 +279,7 @@ public class CfnResourceDispatcher {
                 delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, null);
     }
 
-    /** @param updateReplacePolicy the {@code UpdateReplacePolicy} the template gives the resource, or null */
+    /** For an operation that may replace the resource. */
     public StackResource provision(String logicalId, String resourceType, JsonNode properties,
                                    CloudFormationTemplateEngine engine, String region, String accountId,
                                    String stackName, String existingPhysicalId,
@@ -286,8 +289,25 @@ public class CfnResourceDispatcher {
                                    JsonNode updatePolicy, JsonNode priorUpdatePolicy, String updateReplacePolicy) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, updateReplacePolicy, true,
-                false);
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, updateReplacePolicy, false);
+    }
+
+    /**
+     * @param updateReplacePolicy the {@code UpdateReplacePolicy} the template gives the resource, or null
+     * @param refusesReplacement whether the operation may not replace a resource ({@link ProvisionContext})
+     */
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   JsonNode updatePolicy, JsonNode priorUpdatePolicy, String updateReplacePolicy,
+                                   boolean refusesReplacement) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, updatePolicy, priorUpdatePolicy, updateReplacePolicy,
+                refusesReplacement, true, false);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
@@ -295,7 +315,7 @@ public class CfnResourceDispatcher {
             PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
         return provision(previous.getLogicalId(), previous.getResourceType(), properties, engine, region, accountId,
                 stackName, previous.getPhysicalId(), previous.getAttributes(), progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, null, null, null, false, true);
+                delegatedRoleBoundaryArn, priorEngine, null, null, null, false, false, true);
     }
 
     /**
@@ -311,7 +331,7 @@ public class CfnResourceDispatcher {
                                    boolean inStack) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, null, null, null, inStack, false);
+                delegatedRoleBoundaryArn, priorEngine, null, null, null, false, inStack, false);
     }
 
     private StackResource provision(String logicalId, String resourceType, JsonNode properties,
@@ -321,7 +341,7 @@ public class CfnResourceDispatcher {
                                    JsonNode priorProperties, PropertyChanges changes,
                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
                                    JsonNode updatePolicy, JsonNode priorUpdatePolicy, String updateReplacePolicy,
-                                   boolean inStack, boolean restores) {
+                                   boolean refusesReplacement, boolean inStack, boolean restores) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -330,9 +350,13 @@ public class CfnResourceDispatcher {
             existingAttributes = Map.of();
         }
         resource.setAttributes(new HashMap<>(existingAttributes));
+        resource.getAttributes().remove(CfnRollback.ROLLBACK_DELETED_ATTR);
         boolean unfinished = CfnHandlerWork.begin(resource);
 
         try {
+            // First, as a provisioner takes back what the resource still owes a delete.
+            leaveRemade(resource).forEach((physicalId, reason) ->
+                    ProvisionContext.report(progress, physicalId, "DELETE_SKIPPED", reason));
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
             if (owner != null) {
                 List<String> ignored = inStack
@@ -345,12 +369,15 @@ public class CfnResourceDispatcher {
                     // then rolls back.
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
+                if (inStack) {
+                    CfnStackTags.requireTemplateTags(resourceType, properties, engine);
+                }
                 CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, owner, restores);
                 handlerWork.follows(existingAttributes);
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
                         updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork,
-                        updateReplacePolicy);
+                        updateReplacePolicy, refusesReplacement);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
@@ -465,6 +492,7 @@ public class CfnResourceDispatcher {
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
             CfnHandlerWork.failed(resource, existingPhysicalId);
         }
+        ReplacementCleanup.keepIdentities(resource, accountId, identities);
         return resource;
     }
 
@@ -474,15 +502,27 @@ public class CfnResourceDispatcher {
                 value -> ctx.engine().resolveNode(value));
         ctx.handlerWork().names(told);
         if (ctx.isUpdate()) {
-            leaveToCleanup(resource);
+            ReplacementCleanup.endRollbackRetry(resource);
         }
+        // After every check of what the stack's role or the caller may do: CloudFormation gives these, not they.
+        Map<String, String> ownTags = CfnStackTags.own(resource.getResourceType(), ctx.stackOwnTags(resource));
+        JsonNode given = CfnStackTags.merged(resource.getResourceType(), properties, ownTags, ctx.engine());
+        Map<String, String> tags = MovedTags.given(resource, given, ctx);
         try {
-            owner.provision(resource, properties, ctx);
+            SystemTags.during(ownTags.keySet(), () -> owner.provision(resource, given, ctx));
         } catch (RuntimeException e) {
+            String undeleted = ReplacementCleanup.undeletedByRollback(resource);
+            if (undeleted != null) {
+                // Its provisioner rolled a replacement back, and all that is left is a new resource to delete.
+                ReplacementCleanup.endRollbackRetry(resource);
+                ProvisionContext.report(ctx.progress(), undeleted, "DELETE_FAILED", Objects.requireNonNullElse(
+                        resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR), e.getMessage()));
+            }
             if (!Objects.equals(resource.getPhysicalId(), ctx.priorPhysicalId())) {
                 CfnHandlerAccess.keep(resource, told);
             }
-            owner.undoFailedCreate(resource, ctx, e);
+            SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
+                    () -> owner.undoFailedCreate(resource, ctx, e));
             if (!restores && keptItsPlace(resource, properties, ctx)) {
                 if (resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
                         || owner.leavesUndoToTheStack(resource)) {
@@ -496,17 +536,7 @@ public class CfnResourceDispatcher {
             throw e;
         }
         CfnHandlerAccess.keep(resource, told);
-    }
-
-    /**
-     * Has the next cleanup, and no rollback, delete a replacement that the undo of an update could not.
-     *
-     * @return whether there is one
-     */
-    public static boolean leaveToCleanup(StackResource resource) {
-        boolean left = ReplacementCleanup.retriesDelete(resource);
-        ReplacementCleanup.endRollbackRetry(resource);
-        return left;
+        MovedTags.keep(resource, tags);
     }
 
     /**
@@ -800,7 +830,22 @@ public class CfnResourceDispatcher {
     /** Whether the create being rolled back took over what was there, which is as it was again now. */
     public boolean undoTakeover(StackResource resource, String region) {
         return registry.forType(resource.getResourceType())
-                .filter(owner -> owner.undoTakeover(resource, region)).isPresent();
+                .filter(owner -> SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
+                        () -> owner.undoTakeover(resource, region))).isPresent();
+    }
+
+    /** Whether the create of the resource wrote over what was there, which is not back yet. */
+    public boolean tookOver(StackResource resource) {
+        return registry.forType(resource.getResourceType())
+                .filter(owner -> resource.getAttributes().containsKey(owner.takeoverRecord())).isPresent();
+    }
+
+    /** Whether two resources of a stack name one entity; see {@link CfnResourceProvisioner#isSameEntity}. */
+    public boolean isSameEntity(StackResource one, StackResource other) {
+        return one.getResourceType().equals(other.getResourceType()) && one.getPhysicalId() != null
+                && one.getPhysicalId().equals(other.getPhysicalId())
+                && !isStub(one.getPhysicalId(), one.getAttributes())
+                && registry.forType(one.getResourceType()).filter(owner -> owner.isSameEntity(one, other)).isPresent();
     }
 
     /** Whether another resource of {@code stack} still declares what {@code resource} made, so its delete keeps it. */
@@ -897,6 +942,19 @@ public class CfnResourceDispatcher {
         if (ReplacementCleanup.hasReplacement(resource)) {
             ReplacementCleanup.release(resource, takenOver(resource, stack).keySet());
         }
+    }
+
+    /**
+     * Has the resource owe no delete any more for an entity that somebody removed and made again under its name since;
+     * see {@link ReplacementCleanup#leaveRemade}.
+     *
+     * @return the physical ids of the entities left in place, each with the reason
+     */
+    public Map<String, String> leaveRemade(StackResource resource) {
+        Map<String, String> left = ReplacementCleanup.leaveRemade(resource, identities);
+        left.forEach((physicalId, reason) -> LOG.warnv("Left {0} of {1} in place: {2}", physicalId,
+                resource.getLogicalId(), reason));
+        return left;
     }
 
     /**
@@ -1036,6 +1094,12 @@ public class CfnResourceDispatcher {
                 .ifPresent(owner -> owner.clearUpdate(resource));
     }
 
+    /** Ends the resource's part of an update that another one failed ({@link CfnResourceProvisioner#oweReplaced}). */
+    public void oweReplaced(StackResource resource) {
+        CfnHandlerWork.done(resource);
+        registry.forType(resource.getResourceType()).ifPresent(owner -> owner.oweReplaced(resource));
+    }
+
     /**
      * Puts the physical entity back to its pre-update configuration when a later resource fails
      * the stack update, delegated to the provisioner that owns the type.
@@ -1048,7 +1112,8 @@ public class CfnResourceDispatcher {
      * The same, for a stack operation in {@code region}: it needs what the update needed ({@link CfnHandlerWork}).
      * Deleting the replacement the update made needs what a delete does. One that is refused leaves the replacement
      * standing, reported {@code DELETE_FAILED} and owed to the next cleanup, with the resource put back: CloudFormation
-     * removes new resources once the rollback is complete, so that failing to does not fail it.
+     * removes new resources once the rollback is complete, so that failing to does not fail it. A replacement that
+     * somebody removed and made again under its name since stays too, reported {@code DELETE_SKIPPED}.
      *
      * @return whether the update is undone: not where the resource owes that and its provisioner had no record of it
      * @throws AwsException {@code AccessDenied} when undoing the update is not allowed
@@ -1086,22 +1151,52 @@ public class CfnResourceDispatcher {
         if (!new CfnHandlerWork(access, handlers, owner, true).requireUndo(resource, region)) {
             return true;
         }
-        String replacement = handlers.enforces() ? ReplacementCleanup.rollbackDeletes(resource) : null;
-        Optional<String> refused = replacement == null ? Optional.empty()
-                : handlers.refusal(resource.getResourceType(), Work.DELETE, replacement,
+        String replacement = ReplacementCleanup.rollbackDeletes(resource);
+        boolean remade = false;
+        Optional<String> refused = Optional.empty();
+        if (replacement != null) {
+            try {
+                remade = ReplacementCleanup.remade(resource, replacement, identities).isPresent();
+            } catch (IllegalStateException unreadable) {
+                refused = Optional.of(unreadable.getMessage());
+            }
+            if (!remade && refused.isEmpty() && handlers.enforces()) {
+                refused = handlers.refusal(resource.getResourceType(), Work.DELETE, replacement,
                         replacement.equals(resource.getPhysicalId()) ? resource.getAttributes()
                                 : ReplacementCleanup.owedAttributes(resource, replacement), region);
-        if (refused.isPresent()) {
-            ReplacementCleanup.keepReplacement(resource);
+            }
+            if (remade || refused.isPresent()) {
+                ReplacementCleanup.keepReplacement(resource);
+            }
         }
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
-        boolean rolledBack = CfnRollback.keepingRecords(resource, () -> {
-            boolean done = undo.test(owner);
-            // A provisioner with a record of its own does not look for one that its failed update could not delete.
+        BooleanSupplier rollback = () -> {
+            boolean done = SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()), () -> undo.test(owner));
+            // A provisioner with a record of its own does not look for one that an earlier rollback could not delete.
             return ReplacementCleanup.retriesDelete(resource)
                     ? ReplacementCleanup.rollback(resource, owner::delete) : done;
-        });
+        };
+        boolean rolledBack;
+        try {
+            rolledBack = CfnRollback.keepingRecords(resource, rollback);
+        } catch (RuntimeException failure) {
+            String undeleted = ReplacementCleanup.undeletedByRollback(resource);
+            if (undeleted == null) {
+                throw failure;
+            }
+            // CloudFormation deletes new resources once the stack is rolled back, so one that stays does not undo that.
+            ProvisionContext.report(progress, undeleted, "DELETE_FAILED",
+                    Objects.requireNonNullElse(failure.getMessage(), failure.getClass().getSimpleName()));
+            ReplacementCleanup.keepReplacement(resource);
+            try {
+                rolledBack = CfnRollback.keepingRecords(resource, rollback);
+            } catch (RuntimeException notRestored) {
+                // What stays can be in the way of the prior resource, so a continued rollback deletes it first.
+                ReplacementCleanup.retryDelete(resource, undeleted);
+                throw notRestored;
+            }
+        }
         if (rolledBack && CfnHandlerWork.owesUndo(resource) && Objects.equals(physicalId, resource.getPhysicalId())
                 && attributes.equals(SettledValues.without(resource))) {
             // An undo ends the record it was done from. Where there was none, the failed update is still in place.
@@ -1109,6 +1204,10 @@ public class CfnResourceDispatcher {
         }
         if (refused.isPresent()) {
             ProvisionContext.report(progress, replacement, "DELETE_FAILED", refused.get());
+        }
+        if (remade) {
+            leaveRemade(resource).forEach((left, reason) ->
+                    ProvisionContext.report(progress, left, "DELETE_SKIPPED", reason));
         }
         if (rolledBack) {
             CfnHandlerWork.endOwedUndo(resource);

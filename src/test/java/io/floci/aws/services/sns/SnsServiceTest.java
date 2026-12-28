@@ -536,6 +536,20 @@ class SnsServiceTest {
                 .containsKey("FilterPolicyScope"), "A cleared filter policy hides the stored scope");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"FilterPolicy", "DeliveryPolicy", "RedrivePolicy"})
+    void setSubscriptionAttribute_anEmptyPolicyTakesItAway(String policy) {
+        Topic topic = snsService.createTopic("cleared-topic", null, null, REGION);
+        Subscription sub = snsService.subscribe(topic.getTopicArn(), "sqs",
+                "arn:aws:sqs:us-east-1:000000000000:my-queue", REGION, Map.of(policy, "{}"));
+        Map<String, String> held = snsService.getSubscriptionAttributes(sub.getSubscriptionArn(), REGION);
+        assertEquals("{}", held.get(policy));
+
+        snsService.setSubscriptionAttribute(sub.getSubscriptionArn(), policy, "", REGION);
+
+        assertFalse(snsService.getSubscriptionAttributes(sub.getSubscriptionArn(), REGION).containsKey(policy));
+    }
+
     @Test
     void getSubscriptionAttributes_reportsAScopeSetBeforeThePolicyOnceThePolicyIsSet() {
         Topic topic = snsService.createTopic("scope-first-topic", null, null, REGION);

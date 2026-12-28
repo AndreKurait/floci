@@ -163,17 +163,19 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         JsonNode request = toCamelCase(ctx.engine().resolveNodeOmittingNoValue(props), Set.of("FunctionName"));
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         WebFunctionRevision revision = null;
+        boolean standing = false;
         if (reusablePrior(ctx, attributesBefore)) {
             WebFunction fn = find(() -> service.getFunction(ctx.region(), functionName));
             String prior = ctx.priorPhysicalId();
             WebFunctionRevision existing = find(() -> service.getRevision(ctx.region(), functionArnOf(prior), prior));
+            standing = existing != null;
             if (fn != null && existing != null && existing.functionArn.equals(fn.functionArn)
                     && service.revisionMatches(existing, request)) {
                 revision = existing;
             }
         }
         if (revision == null) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, standing);
             revision = service.createRevision(ctx.region(), functionName, request);
         }
         r.setPhysicalId(revision.revisionArn);
@@ -203,10 +205,12 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         WebFunctionEndpoint endpoint = null;
+        boolean standing = false;
         if (reusablePrior(ctx, attributesBefore)) {
             WebFunction fn = find(() -> service.getFunction(ctx.region(), functionName));
             String prior = ctx.priorPhysicalId();
             WebFunctionEndpoint existing = find(() -> service.getEndpoint(ctx.region(), functionArnOf(prior), prior));
+            standing = existing != null;
             if (fn != null && existing != null && existing.functionArn.equals(fn.functionArn)) {
                 if (sameIdentity(existing, resolved, ctx.region())) {
                     r.getAttributes().put(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR,
@@ -219,7 +223,7 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         if (endpoint == null) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, standing);
             endpoint = service.createEndpoint(ctx.region(), functionName, toCamelCase(resolved, Set.of("FunctionName")));
         }
         r.setPhysicalId(endpoint.endpointArn);

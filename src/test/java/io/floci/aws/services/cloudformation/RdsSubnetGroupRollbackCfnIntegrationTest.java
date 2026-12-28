@@ -54,7 +54,8 @@ class RdsSubnetGroupRollbackCfnIntegrationTest {
                 "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(Set.of("env=blue"), rds().listTagsForResource(request -> request.resourceName(arn))
-                .tagList().stream().map(RdsSubnetGroupRollbackCfnIntegrationTest::pair)
+                .tagList().stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .map(RdsSubnetGroupRollbackCfnIntegrationTest::pair)
                 .collect(Collectors.toSet()));
     }
 

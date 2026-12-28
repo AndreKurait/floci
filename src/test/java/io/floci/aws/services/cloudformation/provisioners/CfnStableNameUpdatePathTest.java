@@ -71,6 +71,7 @@ class CfnStableNameUpdatePathTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
         return priorPhysicalId == null
                 ? new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack")
@@ -268,14 +269,15 @@ class CfnStableNameUpdatePathTest {
     void microvmImageUpdateGoesThroughUpdateImageInsteadOfRecreatingIt() {
         LambdaMicrovmsService microvms = mock(LambdaMicrovmsService.class);
         when(microvms.createImage(anyString(), anyString(), anyString(), any(), any(), any(), any(), any(), any(),
-                any()))
+                any(), any()))
                 .thenAnswer(inv -> microvmImage(inv.getArgument(2)));
-        when(microvms.updateImage(anyString(), anyString(), any(), any(), any(), any()))
+        when(microvms.updateImage(anyString(), anyString(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> microvmImage(inv.getArgument(1)));
         LambdaMicrovmsCfnProvisioner provisioner = new LambdaMicrovmsCfnProvisioner(microvms);
-        JsonNode props = mapper.createObjectNode()
+        ObjectNode props = mapper.createObjectNode()
                 .put("BaseImageArn", "arn:aws:lambda:us-east-1::base-image:nodejs")
                 .put("BuildRoleArn", "arn:aws:iam::000000000000:role/build");
+        props.putObject("CodeArtifact").put("Uri", "s3://bucket/code.zip");
 
         StackResource created = resource("AWS::Lambda::MicrovmImage", "Image");
         provisioner.provision(created, props, ctx(null));
@@ -293,8 +295,9 @@ class CfnStableNameUpdatePathTest {
         // createImage on an existing image silently mints a new version rather than rejecting, so
         // here the assertion is that the update went to the schema's update handler instead.
         verify(microvms, times(1)).createImage(anyString(), anyString(), eq(generatedName), any(), any(), any(), any(),
-                any(), any(), any());
-        verify(microvms).updateImage(eq("us-east-1"), eq(generatedName), any(), any(), any(), any());
+                any(), any(), any(), any());
+        verify(microvms).updateImage(eq("us-east-1"), eq(generatedName), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     private static LambdaMicrovmsService.MicrovmImage microvmImage(String name) {

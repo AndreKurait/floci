@@ -334,7 +334,7 @@ class SesCfnProvisionerTest {
 
         verify(ses).deleteIdentity("example.com", "us-east-1");
         assertNull(resource.getPhysicalId());
-        assertTrue(resource.getAttributes().isEmpty());
+        assertEquals(Map.of(CfnRollback.ROLLBACK_DELETED_ATTR, "true"), resource.getAttributes());
     }
 
     @Test

@@ -25,6 +25,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -59,6 +63,9 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
     private static final String CR_PROPERTIES_ATTR = "__FlociResourceProperties";
     private static final String CR_STACK_ID_ATTR = "__FlociStackId";
     private static final String CR_SERVICE_TIMEOUT_ATTR = "__FlociServiceTimeoutSeconds";
+    /** The ids that updates replaced and that still have no Delete, each with its properties and Region. */
+    private static final String CR_OWED_DELETES_ATTR = "__FlociCustomResourceOwedDeletes";
+    private static final int MAX_DELETE_ATTEMPTS = 3;
     /** {@code ServiceTimeout}'s range and default in seconds: how long CloudFormation waits for the handler's response. */
     private static final int MIN_SERVICE_TIMEOUT_SECONDS = 1;
     private static final int MAX_SERVICE_TIMEOUT_SECONDS = 3600;
@@ -264,45 +271,108 @@ public class CustomResourceCfnProvisioner implements CfnResourceProvisioner {
     /** An update whose handler answered a new PhysicalResourceId replaced the resource. */
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
-        return replacedPhysicalId(resource) != null;
+        return replacedPhysicalId(resource) != null || !owedDeletes(resource).isEmpty();
     }
 
     @Override
     public String updateCleanupPhysicalId(StackResource resource) {
+        List<ObjectNode> owed = owedDeletes(resource);
+        if (!owed.isEmpty()) {
+            return JsonNodes.asText(owed.getFirst().path("physicalId"));
+        }
         return "Retain".equals(resource.getUpdateReplacePolicy()) ? null : replacedPhysicalId(resource);
     }
 
     /**
      * Sends the id a committed update replaced a Delete with the properties it had, as CloudFormation
-     * does in UPDATE_COMPLETE_CLEANUP_IN_PROGRESS. One attempt per call: the count lives on the
-     * snapshot, and a handler that keeps failing leaves the update committed.
+     * does in UPDATE_COMPLETE_CLEANUP_IN_PROGRESS, and so each id an update left failed replaced before. One attempt
+     * per call for each: the count lives on the resource, and a handler that keeps failing leaves the update
+     * committed.
      */
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR);
-        if (snapshot == null) {
-            return UpdateCleanupResult.notApplicable();
+        boolean updated = resource.getAttributes().containsKey(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR);
+        oweReplaced(resource);
+        List<ObjectNode> owed = owedDeletes(resource);
+        if (owed.isEmpty()) {
+            return updated ? new UpdateCleanupResult(true, true, null, 0, null) : UpdateCleanupResult.notApplicable();
         }
-        String replacedId = updateCleanupPhysicalId(resource);
-        if (replacedId == null) {
-            return new UpdateCleanupResult(true, true, null, 0, null);
+        List<ObjectNode> failed = owed.stream().filter(entry -> !deleted(resource, entry)).toList();
+        writeOwedDeletes(resource, failed);
+        if (failed.isEmpty()) {
+            return new UpdateCleanupResult(true, true, JsonNodes.asText(owed.getFirst().path("physicalId")), 0, null);
+        }
+        ObjectNode next = Collections.min(failed, Comparator.comparingInt(CustomResourceCfnProvisioner::attempts));
+        return new UpdateCleanupResult(true, false, JsonNodes.asText(next.path("physicalId")), attempts(next),
+                JsonNodes.asText(next.path("cleanupFailureReason")));
+    }
+
+    /** One attempt at the Delete of {@code entry}, unless it has had all of them. */
+    private boolean deleted(StackResource resource, ObjectNode entry) {
+        if (attempts(entry) >= MAX_DELETE_ATTEMPTS) {
+            return false;
         }
         try {
             AllowedProvider provider = allowed(resource.getAttributes().get(CR_SERVICE_TOKEN_ATTR),
-                    JsonNodes.asText(snapshot.path("region")));
-            requireSuccess(invokeDelete(provider, resource, replacedId, (ObjectNode) snapshot.get("properties")));
-            return new UpdateCleanupResult(true, true, replacedId, 0, null);
+                    JsonNodes.asText(entry.path("region")));
+            requireSuccess(invokeDelete(provider, resource, JsonNodes.asText(entry.path("physicalId")),
+                    (ObjectNode) entry.get("properties")));
+            return true;
         } catch (AwsException e) {
-            int attempts = JsonNodes.asInt(snapshot.path("cleanupAttempts"), 0) + 1;
-            ((ObjectNode) snapshot).put("cleanupAttempts", attempts);
-            resource.getAttributes().put(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-            return new UpdateCleanupResult(true, false, replacedId, attempts, e.getMessage());
+            entry.put("cleanupAttempts", attempts(entry) + 1).put("cleanupFailureReason", e.getMessage());
+            return false;
         }
+    }
+
+    private static int attempts(ObjectNode entry) {
+        return JsonNodes.asInt(entry.path("cleanupAttempts"), 0);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR);
+        writeOwedDeletes(resource, owedDeletes(resource).stream()
+                .filter(entry -> attempts(entry) < MAX_DELETE_ATTEMPTS).toList());
+    }
+
+    /** The id the update replaced keeps its Delete: the snapshot that names it goes with the next update. */
+    @Override
+    public void oweReplaced(StackResource resource) {
+        String replaced = "Retain".equals(resource.getUpdateReplacePolicy()) ? null : replacedPhysicalId(resource);
+        if (replaced != null) {
+            JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR);
+            List<ObjectNode> owed = new ArrayList<>(owedDeletes(resource));
+            owed.removeIf(entry -> replaced.equals(JsonNodes.asText(entry.path("physicalId"))));
+            ObjectNode entry = objectMapper.createObjectNode().put("physicalId", replaced)
+                    .put("region", JsonNodes.asText(snapshot.path("region")));
+            entry.set("properties", snapshot.get("properties"));
+            owed.add(entry);
+            writeOwedDeletes(resource, owed);
+        }
+        resource.getAttributes().remove(CfnRollback.CUSTOM_RESOURCE_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    /** The replaced ids that are owed a Delete, but the one the resource has again. */
+    private List<ObjectNode> owedDeletes(StackResource resource) {
+        String raw = resource.getAttributes().get(CR_OWED_DELETES_ATTR);
+        List<ObjectNode> owed = new ArrayList<>();
+        if (raw != null) {
+            objectMapper.readTree(raw).forEach(entry -> {
+                if (!JsonNodes.asText(entry.path("physicalId")).equals(resource.getPhysicalId())) {
+                    owed.add((ObjectNode) entry);
+                }
+            });
+        }
+        return owed;
+    }
+
+    private void writeOwedDeletes(StackResource resource, List<ObjectNode> owed) {
+        if (owed.isEmpty()) {
+            resource.getAttributes().remove(CR_OWED_DELETES_ATTR);
+        } else {
+            resource.getAttributes().put(CR_OWED_DELETES_ATTR,
+                    objectMapper.createArrayNode().addAll(owed).toString());
+        }
     }
 
     /** The physical id the update replaced, or null when there is no update or it kept its id. */

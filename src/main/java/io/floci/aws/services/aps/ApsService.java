@@ -10,6 +10,7 @@ import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -2016,7 +2017,7 @@ public class ApsService implements TagHandler, StoredResourceArns, AccountPurgea
         // Per AMP's TagResource: keys must not begin with the reserved "aws:" prefix
         // (case-insensitive, matching the sibling checks in FisService and BatchService).
         for (String tagKey : tags.keySet()) {
-            if (tagKey.regionMatches(true, 0, "aws:", 0, 4)) {
+            if (tagKey.regionMatches(true, 0, "aws:", 0, 4) && !SystemTags.given(tagKey)) {
                 throw invalid("tags", "Tag keys must not begin with aws:. Offending key: " + tagKey);
             }
         }

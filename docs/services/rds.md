@@ -284,8 +284,10 @@ template declares them, and go back to its value. `Port` and `EngineVersion` cou
 When an update fails, the rollback puts back the cluster settings the previous template declared. Of the ones it
 left out, `BackupRetentionPeriod` goes to `1`, `EnableCloudwatchLogsExports` to what the cluster had, and
 `ManageMasterUserPassword` is turned off again when the previous template declares a `MasterUserPassword`.
-Every other keeps the failed update's value, IAM database authentication and a master password among them. The
-source for updates and rollbacks is the public handler of AWS, archived since October 2025, which
+Every other keeps the failed update's value, IAM database authentication and a master password among them.
+When a value in the previous template can't be read any more, such as a deleted Systems Manager parameter's, a setting
+it stands for goes back to what the cluster had before the update.
+The source for updates and rollbacks is the public handler of AWS, archived since October 2025, which
 [sends nothing](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420)
 for most properties that a template leaves out.
 
@@ -742,11 +744,15 @@ RDS documents for `CreateDBInstance` and `CreateDBInstanceReadReplica`. A same-R
 otherwise takes its source's groups, but only in the source's VPC: in another VPC it gets that VPC's
 default group. A modify that moves an instance to another VPC without naming groups puts it on the
 new VPC's default group, since the old VPC's groups cannot go with it. A cluster member's groups are
-its cluster's, so it keeps none and `DescribeDBInstances` reports its cluster's groups. It reports the
-VPC's default group for an instance that keeps none otherwise, such as a member of a cluster that has
-no groups or an instance stored before these defaults, and `sg-00000000` only when its VPC is unknown. A CloudFormation update checks its groups against the VPC it leaves the instance in
+its cluster's, so `DescribeDBInstances` reports those, whatever the member's own request named. It
+reports the VPC's default group for an instance that has none otherwise, such as a member of a cluster
+without groups or an instance stored before these defaults, and `sg-00000000` only when its VPC is unknown. A CloudFormation update checks its groups against the VPC it leaves the instance in
 before it changes anything, and a rollback leaves the groups of an instance the update moved to
 another VPC, which it does not move back.
+When a value in an instance's previous template can't be read any more, such as a deleted Systems Manager
+parameter's, an update compares with what the instance has, and its rollback goes back to that. An update that
+compares such a value of `AvailabilityZone` or of the source the instance was copied from fails before it changes
+anything, since Floci can't tell whether it replaces the instance.
 
 ## Endpoints in a VPC
 
@@ -774,6 +780,11 @@ sharing Floci's address on a proxy port:
   Floci there: with Floci in a container, at its address on that network, which Floci is on as RDS's database
   containers need it to be. IAM authentication tokens bind to the name and port,
   and the managed master-user secret carries them.
+- The relay tells the proxy which client a connection comes from, so a client of the endpoint is let in or refused by
+  its own VPC, as one that dials the proxy port is; see
+  [Who reaches a resource in a VPC](ec2.md#who-reaches-a-resource-in-a-vpc). Where the proxy can't tell the relay from
+  other clients, the endpoint lets in whoever reaches the relay: with Floci running natively on Docker Desktop, or
+  natively on Linux with a `FLOCI_DOCKER_HOST_OVERRIDE`.
 - The relay gets the routes of its subnet's route table, as an EC2 instance does
   (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an association of its
   VPC changes, or a router its routes go through does, so a client in a peered VPC, or one behind a transit gateway,

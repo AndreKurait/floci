@@ -9,6 +9,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTagKeys;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.services.ses.address.SesAddressLength;
 import io.floci.aws.services.ses.address.SesAddressSyntax;
 import io.floci.aws.services.ses.mime.SesContentScan;
@@ -1710,7 +1711,7 @@ public class SesService {
         for (Tag tag : added) {
             result.put(tag.key(), tag.value());
         }
-        SesTags.validateMergedCount(result.size());
+        SesTags.validateMergedCount(SystemTags.counted(result));
     }
 
     public void untagResource(String arn, String region, List<String> tagKeys) {
@@ -1731,7 +1732,7 @@ public class SesService {
             throw new AwsException("BadRequestException", "Failed to untag resource", 400);
         }
         // A key of AWS's own is not the caller's to remove, as it is not the caller's to set.
-        if (tagKeys.stream().anyMatch(ReservedTagKeys::isReserved)) {
+        if (tagKeys.stream().anyMatch(key -> ReservedTagKeys.isReserved(key) && !SystemTags.given(key))) {
             throw new AwsException("BadRequestException", "Failed to untag resource", 400);
         }
         domain.untag(ref.name(), region, tagKeys);

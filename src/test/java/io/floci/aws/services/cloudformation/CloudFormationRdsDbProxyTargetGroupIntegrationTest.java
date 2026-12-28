@@ -150,7 +150,8 @@ class CloudFormationRdsDbProxyTargetGroupIntegrationTest {
 
     private Map<String, String> tags(String proxy) {
         return rds().listTagsForResource(request -> request.resourceName(group(proxy).targetGroupArn())).tagList()
-                .stream().collect(Collectors.toMap(Tag::key, Tag::value));
+                .stream().filter(tag -> !tag.key().startsWith("aws:"))
+                .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 
     private RdsClient rds() {

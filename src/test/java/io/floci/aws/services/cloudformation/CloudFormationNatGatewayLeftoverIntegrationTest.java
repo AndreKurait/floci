@@ -19,15 +19,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
 
 /**
- * A NAT gateway the template no longer names, left by a rollback that skipped it, still holds its
- * Elastic IP and its subnet, so DeleteStack has to delete it before either of them, though only
- * its hidden attributes say what it uses.
+ * A NAT gateway the template no longer names, left by a rollback that could not delete it, still
+ * holds its Elastic IP and its subnet, so DeleteStack has to delete it before either of them, though
+ * only its hidden attributes say what it uses.
  */
 @QuarkusTest
 class CloudFormationNatGatewayLeftoverIntegrationTest {
@@ -46,7 +45,7 @@ class CloudFormationNatGatewayLeftoverIntegrationTest {
     }
 
     @Test
-    void deleteStackDeletesASkippedNatGatewayBeforeItsElasticIpSubnetAndVpc() {
+    void deleteStackDeletesALeftNatGatewayBeforeItsElasticIpSubnetAndVpc() {
         String stack = "nat-leftover-" + Long.toString(System.nanoTime(), 36);
         AtomicBoolean failNatDeletes = new AtomicBoolean(true);
         doAnswer(invocation -> {
@@ -66,15 +65,14 @@ class CloudFormationNatGatewayLeftoverIntegrationTest {
                                   "Properties": {"Name": "%1$s-secret", "SecretString": "explicit",
                                                  "GenerateSecretString": {"PasswordLength": 32}}}""".formatted(stack);
             request("UpdateStack", "StackName", stack, "TemplateBody", template(stack, nat)).statusCode(200);
-            String reason = CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED").reason();
-            assertTrue(reason.contains("Nat"), reason);
-            failNatDeletes.set(false);
-
-            CfnStackWaits.continueUpdateRollback(stack, CFN_AUTH, "Nat");
             CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+            failNatDeletes.set(false);
+            request("DescribeStackResource", "StackName", stack, "LogicalResourceId", "Nat").statusCode(200)
+                    .body(containsString("<ResourceStatus>DELETE_FAILED</ResourceStatus>"))
+                    .body(containsString("simulated NAT gateway delete failure"));
             assertEquals(1, XmlParser.extractAll(ec2("DescribeNatGateways", "Filter.1.Name", "subnet-id",
                     "Filter.1.Value.1", created.get("Subnet")).statusCode(200).extract().asString(), "natGatewayId")
-                    .size(), "the skipped gateway is left in place");
+                    .size(), "the gateway is left in place");
 
             request("DeleteStack", "StackName", stack).statusCode(200);
             CfnStackWaits.awaitStackDeleted(stack, CFN_AUTH);

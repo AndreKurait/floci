@@ -662,7 +662,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 ? heldIpv6 != null && ctx.droppedProperties(props).contains("Ipv6CidrBlock")
                 : heldIpv6 == null || !CidrCanonicalizer.sameBlock(ipv6Cidr, heldIpv6.getIpv6CidrBlock()));
         if (!reuse) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null);
         } else if (ipv6Changes) {
             requireIpv6Change(r, existing.getSubnetId(), heldIpv6, ipv6, ctx);
         }
@@ -861,7 +861,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         boolean reuse = existing != null && existing.getAttachments().stream()
                 .anyMatch(attachment -> vpcId.equals(attachment.getVpcId()));
         if (!reuse) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null);
         }
         EgressOnlyInternetGateway eigw = reuse ? existing
                 : ec2Service.createEgressOnlyInternetGateway(ctx.region(), vpcId, null, List.of());
@@ -880,7 +880,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         RouteTable existing = ctx.isUpdate() ? findRouteTable(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean reuse = existing != null && Objects.equals(vpcId, existing.getVpcId());
         if (!reuse) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null);
         }
         RouteTable rt = reuse ? existing : ec2Service.createRouteTable(ctx.region(), vpcId);
         r.setPhysicalId(rt.getRouteTableId());
@@ -901,7 +901,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         boolean reuse = existing != null && Objects.equals(routeTableId, existing.getRouteTableId())
                 && Objects.equals(subnetId, existing.getSubnetId());
         if (!reuse) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null);
         }
         RouteTableAssociation assoc = reuse ? existing
                 : ec2Service.associateRouteTable(ctx.region(), routeTableId, subnetId);
@@ -1036,7 +1036,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 && connectivityType.equalsIgnoreCase(existing.getConnectivityType() == null ? "public" : existing.getConnectivityType())
                 && (privateIpAddress == null || holdsPrivateIp(existing, privateIpAddress));
         if (!reuse) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null);
         }
         NatGateway nat = reuse ? existing
                 : ec2Service.createNatGateway(ctx.region(), subnetId, allocationId, connectivityType, privateIpAddress,

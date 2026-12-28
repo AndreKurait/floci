@@ -193,6 +193,7 @@ class CloudFormationSecurityGroupUpdateRollbackIntegrationTest {
         Map<String, String> tags = new TreeMap<>();
         ec2.describeTags(request -> request.filters(filter -> filter.name("resource-id").values(groupId)))
                 .tags().forEach(tag -> tags.put(tag.key(), tag.value()));
+        tags.keySet().removeIf(key -> key.startsWith("aws:"));
         return tags;
     }
 }

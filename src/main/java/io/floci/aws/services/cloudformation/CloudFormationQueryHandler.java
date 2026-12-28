@@ -192,7 +192,7 @@ public class CloudFormationQueryHandler {
         Map<String, String> parameters = extractParameters(params);
         List<String> capabilities = extractList(params, "Capabilities.member.");
         List<String> resourceTypes = resourceTypes(params);
-        Map<String, String> tags = extractTags(params);
+        Map<String, String> tags = stackTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
                 params.getFirst("StackPolicyURL"), " to be applied after stack creation", region);
 
@@ -249,7 +249,7 @@ public class CloudFormationQueryHandler {
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
         List<String> resourceTypes = resourceTypes(params);
-        Map<String, String> tags = extractTags(params);
+        Map<String, String> tags = stackTags(params);
         String stackPolicy = cfnService.resolveStackPolicy(params.getFirst("StackPolicyBody"),
                 params.getFirst("StackPolicyURL"), " to be applied after stack update", region);
 
@@ -417,7 +417,7 @@ public class CloudFormationQueryHandler {
                 extractParameters(params, cfnService.currentParameters(stackName, region));
         List<String> capabilities = extractList(params, "Capabilities.member.");
         List<String> resourceTypes = resourceTypes(params);
-        Map<String, String> tags = extractTags(params);
+        Map<String, String> tags = stackTags(params);
 
         // The CreateChangeSet operation, unlike the change sets CreateStack/UpdateStack build
         // internally, may attach a CREATE change set to a stack still in REVIEW_IN_PROGRESS.
@@ -1152,6 +1152,15 @@ public class CloudFormationQueryHandler {
             result.put(key, value != null ? value : "");
         }
         return result;
+    }
+
+    /** The tags a request gives a stack, or null where it gives none. */
+    private Map<String, String> stackTags(MultivaluedMap<String, String> params) {
+        Map<String, String> tags = extractTags(params);
+        if (tags != null) {
+            CfnStackTags.require(tags);
+        }
+        return tags;
     }
 
     private Map<String, String> extractTags(MultivaluedMap<String, String> params) {

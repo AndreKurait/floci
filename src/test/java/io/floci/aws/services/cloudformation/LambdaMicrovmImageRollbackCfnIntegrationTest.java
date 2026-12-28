@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * What a failed update of an {@code AWS::Lambda::MicrovmImage} leaves behind: a later resource fails
- * the update after the image took another description, build role and code artifact, and the rollback
+ * the update after the image took another description, environment, build role and code artifact, and the rollback
  * gives back what the previous template declared. The restore is a rebuild like any update, so the
  * version it mints carries the previous build inputs and the failed update's version stays in the history.
  */
@@ -44,10 +44,12 @@ class LambdaMicrovmImageRollbackCfnIntegrationTest {
                 .body("latestActiveImageVersion", equalTo("3.0"));
         given().get(IMAGES + "/" + name + "/versions/3.0").then().statusCode(200)
                 .body("buildRoleArn", equalTo("arn:aws:iam::000000000000:role/build-a"))
-                .body("codeArtifact.uri", equalTo("s3://cfn-bucket/a.zip"));
+                .body("codeArtifact.uri", equalTo("s3://cfn-bucket/a.zip"))
+                .body("environmentVariables.STAGE", equalTo("first"));
         given().get(IMAGES + "/" + name + "/versions/2.0").then().statusCode(200)
                 .body("buildRoleArn", equalTo("arn:aws:iam::000000000000:role/build-b"))
-                .body("codeArtifact.uri", equalTo("s3://cfn-bucket/b.zip"));
+                .body("codeArtifact.uri", equalTo("s3://cfn-bucket/b.zip"))
+                .body("environmentVariables.STAGE", equalTo("second"));
     }
 
     private static String template(String name, String description, String role, String artifact, String failing) {
@@ -61,11 +63,12 @@ class LambdaMicrovmImageRollbackCfnIntegrationTest {
                         "BaseImageArn": "arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1",
                         "BuildRoleArn": "arn:aws:iam::000000000000:role/%s",
                         "CodeArtifact": {"Uri": "s3://cfn-bucket/%s"},
+                        "EnvironmentVariables": [{"Key": "STAGE", "Value": "%s"}],
                         "Description": "%s"
                       }
                     }%s
                   }
                 }
-                """.formatted(name, role, artifact, description, failing);
+                """.formatted(name, role, artifact, description, description, failing);
     }
 }

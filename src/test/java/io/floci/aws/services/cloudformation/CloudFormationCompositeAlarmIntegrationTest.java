@@ -62,7 +62,8 @@ class CloudFormationCompositeAlarmIntegrationTest {
         List<Map<String, String>> tags = cw("ListTagsForResource", Map.of("ResourceARN", arn))
                 .then().statusCode(200).extract().jsonPath().getList("Tags");
         assertEquals(Map.of("team", "old", "drop", "restore", "external", "keep"),
-                tags.stream().collect(Collectors.toMap(t -> t.get("Key"), t -> t.get("Value"))));
+                tags.stream().filter(t -> !t.get("Key").startsWith("aws:"))
+                        .collect(Collectors.toMap(t -> t.get("Key"), t -> t.get("Value"))));
         if (rename) {
             assertMissing(next);
         }

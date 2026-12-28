@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -427,9 +426,7 @@ class IotDomainConfigurationCfnProvisionerTest {
     }
 
     @Test
-    void replacementWhoseCleanupAlsoFailsReportsTheRollbackFailureInsteadOfClaimingARestore() {
-        // If the new configuration cannot be removed, the engine must not report a clean rollback:
-        // the failure marker makes it end in UPDATE_ROLLBACK_FAILED with the reason.
+    void aReplacementThatCannotBeDeletedEitherIsLeftToTheCleanup() {
         String oldArn = "arn:aws:iot:us-east-1:000000000000:domainconfiguration/old-name/aaaaa";
         when(service.describeDomainConfiguration("old-name", REGION))
                 .thenReturn(stored("old-name", oldArn, "iot.example.com", "ENABLED"));
@@ -449,10 +446,7 @@ class IotDomainConfigurationCfnProvisionerTest {
 
         assertEquals("InternalFailureException", failure.getErrorCode());
         assertEquals(1, failure.getSuppressed().length);
-        String reason = r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-        assertNotNull(reason);
-        assertTrue(reason.contains(NAME), reason);
-        assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
+        ProvisionContexts.assertLeftToTheCleanup(r, NAME);
         verify(service, never()).deleteDomainConfiguration(any(), any());
     }
 

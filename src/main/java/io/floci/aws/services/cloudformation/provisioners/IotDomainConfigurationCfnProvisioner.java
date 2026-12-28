@@ -90,7 +90,7 @@ public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
         if (!tags.isEmpty()) {
             request.set("tags", tagList(tags));
         }
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, prior != null);
         IotDomainConfiguration created = domainConfigurationService.createDomainConfiguration(name, request, region);
         // Recorded at once and marked as owned by this stack: the create rollback deletes only a
         // resource that has a physical id and carries that marker, so a failure in the calls

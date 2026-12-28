@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.securityhub.model.SecurityHubState;
@@ -70,6 +71,21 @@ class SecurityHubServiceTest {
         assertTrue(state.isEnabled());
         assertEquals("STANDARD_CONTROL", state.getControlFindingGenerator());
         assertEquals(Map.of("env", "test"), service.tagsForResource(REGION, service.hubArn(REGION)));
+    }
+
+    /** The tags CloudFormation gave a hub are not those of a later request, which has to keep to its own. */
+    @Test
+    void aHubOfAStackTakesTheTagsOfARequestButNoneOfAws() {
+        String given = "aws:cloudformation:stack-name";
+        SystemTags.during(Set.of(given), () -> service.enableSecurityHub(REGION,
+                objectMapper.readTree("{\"Tags\": {\"" + given + "\": \"stack\"}}")));
+        String hub = service.hubArn(REGION);
+
+        service.tagResource(REGION, hub, Map.of("team", "data"));
+        assertEquals(Map.of(given, "stack", "team", "data"), service.tagsForResource(REGION, hub));
+        assertThrows(AwsException.class, () -> service.tagResource(REGION, hub, Map.of("aws:team", "ops")));
+        assertThrows(AwsException.class, () -> service.tagResource(REGION, hub, Map.of(given, "other")));
+        assertEquals(Map.of(given, "stack", "team", "data"), service.tagsForResource(REGION, hub));
     }
 
     /**

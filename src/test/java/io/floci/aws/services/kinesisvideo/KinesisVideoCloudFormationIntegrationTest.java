@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.kinesisvideo.model.KinesisVideoStream;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -78,7 +79,7 @@ class KinesisVideoCloudFormationIntegrationTest {
         assertEquals("device-" + value, stream.deviceName());
         assertEquals("video/" + value, stream.mediaType());
         assertEquals(retention, stream.dataRetentionInHours());
-        assertEquals(Map.of("Owner", value), stream.tags());
+        assertEquals(Map.of("Owner", value), StackTags.others(stream.tags()));
     }
 
     private static String template(String name, String value, int retention, String more) {

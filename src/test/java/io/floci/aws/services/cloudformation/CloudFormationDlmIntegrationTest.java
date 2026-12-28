@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
@@ -54,7 +55,7 @@ class CloudFormationDlmIntegrationTest {
         assertEquals("arn:aws:iam::000000000000:role/" + stage, held.getString("Policy.ExecutionRoleArn"));
         assertEquals(count, held.getInt("Policy.PolicyDetails.Schedules[0].RetainRule.Count"));
         assertEquals("backup", held.getString("Policy.PolicyDetails.TargetTags[0].Key"));
-        assertEquals(Map.of("stage", stage), held.getMap("Policy.Tags"));
+        assertEquals(Map.of("stage", stage), StackTags.others(held.getMap("Policy.Tags")));
     }
 
     private static JsonPath policy(String id, int status) {

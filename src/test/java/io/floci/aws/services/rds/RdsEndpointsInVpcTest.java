@@ -1730,6 +1730,7 @@ class RdsEndpointsInVpcTest {
     private Function<String, VpcResource> relayVpcs() {
         rdsService.vpcResources = new NamedVpcs();
         rdsService.registerRelayPolicies();
+        verify(proxyManager).endpointRelays(endpointAddresses.relays());
         ArgumentCaptor<Function<String, VpcResource>> vpcs = ArgumentCaptor.forClass(Function.class);
         verify(proxyManager).resourceVpcs(vpcs.capture());
         return vpcs.getValue();
@@ -1738,7 +1739,7 @@ class RdsEndpointsInVpcTest {
     /** What a Floci process starts with: no relay served and no name known. */
     private RdsEndpointAddresses newEndpointAddresses() {
         return new RdsEndpointAddresses(config, new RegionResolver(REGION, ACCOUNT), hostResolver,
-                fixture.relays(RdsEndpointAddresses.SERVICE, null));
+                fixture.relays(RdsEndpointAddresses.SERVICE, null), Optional::empty);
     }
 
     private RdsService newServiceView() {

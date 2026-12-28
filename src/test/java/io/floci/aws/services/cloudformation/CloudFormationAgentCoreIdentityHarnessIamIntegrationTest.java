@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
@@ -76,8 +77,8 @@ class CloudFormationAgentCoreIdentityHarnessIamIntegrationTest extends CloudForm
 
         deploy("UpdateStack", root, template(NEW, failingResourceAfter("Helper")), "UPDATE_ROLLBACK_COMPLETE");
         assertOld(id, "3");
-        assertTags(key, Map.of("stage", "old"));
-        assertTags(login, Map.of());
+        assertTags("Key", key, Map.of("stage", "old"));
+        assertTags("Login", login, Map.of());
         deploy("UpdateStack", updater(key + "x", login + "x", arn), template(NEW, ""), "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: bedrock-agentcore:Update"));
@@ -85,8 +86,8 @@ class CloudFormationAgentCoreIdentityHarnessIamIntegrationTest extends CloudForm
         identity("Get" + KEY, "crm").body("apiKeySecretJsonKey", equalTo("new"));
         identity("Get" + LOGIN, "idp")
                 .body("oauth2ProviderConfigOutput.customOauth2ProviderConfig.clientId", equalTo("new"));
-        assertTags(key, Map.of("stage", "new"));
-        assertTags(login, Map.of("stage", "new"));
+        assertTags("Key", key, Map.of("stage", "new"));
+        assertTags("Login", login, Map.of("stage", "new"));
         get("harnesses/" + id)
                 .body("harness.model.bedrockModelConfig.modelId", equalTo("new"))
                 .body("harness.maxIterations", equalTo(5))
@@ -111,9 +112,9 @@ class CloudFormationAgentCoreIdentityHarnessIamIntegrationTest extends CloudForm
                 "UPDATE_ROLLBACK_COMPLETE");
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: bedrock-agentcore:TagResource on resource: " + key));
-        assertTags(key, Map.of("stage", "old"));
+        assertTags("Key", key, Map.of("stage", "old"));
         deploy("UpdateStack", caller(STACKS_ONLY, on(key, TAGS)), retagged, "UPDATE_COMPLETE");
-        assertTags(key, Map.of("stage", "new"));
+        assertTags("Key", key, Map.of("stage", "new"));
     }
 
     @Test
@@ -147,8 +148,9 @@ class CloudFormationAgentCoreIdentityHarnessIamIntegrationTest extends CloudForm
                 .body("harness.hooks[0].beforeInvocation.target.lambda.arn", containsString(":function:check"));
     }
 
-    private void assertTags(String arn, Map<String, String> tags) {
-        agentCore().get("/tags/{arn}", arn).then().statusCode(200).body("tags", equalTo(tags));
+    private void assertTags(String logicalId, String arn, Map<String, String> tags) {
+        assertEquals(tags, StackTags.besideOwn(stack, logicalId,
+                agentCore().get("/tags/{arn}", arn).then().statusCode(200).extract().path("tags")));
     }
 
     private String template(String[] properties, String more) {

@@ -3,6 +3,7 @@ package io.floci.aws.services.sagemaker;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -97,7 +98,8 @@ class SageMakerCloudFormationIntegrationTest {
         assertEquals("InService", endpoint.endpointStatusAsString());
         assertEquals(name + "-" + step, endpoint.endpointConfigName());
         assertEquals(List.of(Tag.builder().key("Step").value(step).build()),
-                client().listTags(request -> request.resourceArn(endpoint.endpointArn())).tags());
+                StackTags.others(client().listTags(request -> request.resourceArn(endpoint.endpointArn())).tags(),
+                        Tag::key));
     }
 
     private DescribeEndpointResponse endpoint(String name) {

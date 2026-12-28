@@ -114,6 +114,24 @@ class EcsTagWriterAgreementTest {
         assertEquals(TAGS, clusters.scan(key -> true).getFirst().getTags());
     }
 
+    /** "All task definition tags that were added by users", and none of those AWS gave it. */
+    @Test
+    void aTaskGetsTheTagsUsersGaveItsTaskDefinition() {
+        service.createCluster("guarded", REGION);
+        ContainerDefinition container = new ContainerDefinition();
+        container.setName("app");
+        container.setImage("busybox:latest");
+        Map<String, String> tags = new LinkedHashMap<>(TAGS);
+        tags.put("aws:cloudformation:stack-name", "stack");
+        service.registerTaskDefinition("family", List.of(container), null, null, null, null, null, List.of(), tags,
+                REGION);
+        RunTaskRequest request = EcsService.runTaskRequest("guarded", "family", 1, LaunchType.FARGATE, null, null,
+                List.of(), null);
+        request.setPropagateTags(EcsService.PROPAGATE_TAGS_TASK_DEFINITION);
+
+        assertEquals(TAGS, service.runTask(request, REGION).getFirst().getTags());
+    }
+
     @Test
     void aTaskLaunchedDuringARefusedTagWriteOnItsTaskDefinitionCarriesTheTagsTheStoreAccepted() throws Exception {
         service.createCluster("guarded", REGION);

@@ -14,6 +14,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerVpcSource;
@@ -2326,6 +2327,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current -> storeAutoMode(current, new AutoMode(compute, storage, loadBalancing)));
     }
 
+    /** Whether the IAM principal has an access entry on the cluster, whatever its authentication mode is. */
+    public boolean hasAccessEntry(String name, String principalArn) {
+        return accessEntries != null && accessEntries.hasEntry(requireClusterInRequestRegion(name), principalArn);
+    }
+
+    /**
+     * Takes back the access entry an update had EKS make for the node role ({@link #ensureAutoModeNodeEntry}), for a
+     * stack rollback of that update. One changed since stays.
+     */
+    public void undoAutoModeNodeEntry(String name, String nodeRoleArn) {
+        if (accessEntries != null) {
+            accessEntries.undoAutoModeNodeEntry(requireClusterInRequestRegion(name), nodeRoleArn);
+        }
+    }
+
     /** Puts back the deletion protection an update changed. */
     public void restoreDeletionProtection(String name, boolean deletionProtection) {
         restoreSetting(name, current -> current.setDeletionProtection(deletionProtection));
@@ -4125,7 +4141,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /** The TagMap limits: at most 50 tags, keys of 1 to 128 characters and values of at most 256. */
     private static void checkTagLimits(Map<String, String> tags) {
-        if (tags.size() > 50) {
+        if (SystemTags.counted(tags) > 50) {
             throw new AwsException("BadRequestException", "Too many tags: maximum is 50", 400);
         }
         for (Map.Entry<String, String> tag : tags.entrySet()) {

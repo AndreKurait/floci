@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -21,6 +22,7 @@ import software.amazon.awssdk.services.codeartifact.model.UpstreamRepositoryInfo
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
@@ -93,10 +95,11 @@ class CloudFormationCodeArtifactIntegrationTest {
                     .packageGroup().originConfiguration().restrictions().get(PUBLISH).modeAsString());
 
             stack.update(group(domain, "/*", ""), "UPDATE_COMPLETE");
+            UnaryOperator<Map<String, String>> own = tags -> StackTags.besideOwn(stack.name(), "Group", tags);
             List<Object> taken = List.of("owners", "stack", "BLOCK", "BLOCK", Map.of("owner", "team", "stage", "one"));
-            assertEquals(taken, rootGroup(codeArtifact, domain));
+            assertEquals(taken, rootGroup(codeArtifact, domain, own));
             CfnStackWaits.deleteStack(stack.name());
-            assertEquals(taken, rootGroup(codeArtifact, domain));
+            assertEquals(taken, rootGroup(codeArtifact, domain, own));
         } finally {
             CfnStackWaits.deleteStack(stack.name());
             codeArtifact.deleteDomain(r -> r.domain(domain));
@@ -113,14 +116,19 @@ class CloudFormationCodeArtifactIntegrationTest {
 
     /** The contact, description, publish and external restriction and the tags of the domain's root group. */
     private static List<Object> rootGroup(CodeartifactClient codeArtifact, String domain) {
+        return rootGroup(codeArtifact, domain, UnaryOperator.identity());
+    }
+
+    private static List<Object> rootGroup(CodeartifactClient codeArtifact, String domain,
+                                          UnaryOperator<Map<String, String>> tags) {
         PackageGroupDescription root = codeArtifact.describePackageGroup(r -> r.domain(domain).packageGroup("/*"))
                 .packageGroup();
         return List.of(root.contactInfo(), String.valueOf(root.description()),
                 root.originConfiguration().restrictions().get(PUBLISH).modeAsString(),
                 root.originConfiguration().restrictions().get(PackageGroupOriginRestrictionType.EXTERNAL_UPSTREAM)
                         .modeAsString(),
-                codeArtifact.listTagsForResource(r -> r.resourceArn(root.arn())).tags().stream()
-                        .collect(Collectors.toMap(Tag::key, Tag::value)));
+                tags.apply(codeArtifact.listTagsForResource(r -> r.resourceArn(root.arn())).tags().stream()
+                        .collect(Collectors.toMap(Tag::key, Tag::value))));
     }
 
     @Test
@@ -258,7 +266,7 @@ class CloudFormationCodeArtifactIntegrationTest {
         for (String output : List.of("Domain", "App", "Group")) {
             assertEquals(Map.of("stage", stage, "kept", "1"), codeArtifact
                     .listTagsForResource(r -> r.resourceArn(output(stack, output))).tags().stream()
-                    .collect(Collectors.toMap(Tag::key, Tag::value)));
+                    .filter(tag -> !tag.key().startsWith("aws:")).collect(Collectors.toMap(Tag::key, Tag::value)));
         }
     }
 }

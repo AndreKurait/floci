@@ -8,10 +8,19 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 public record DocDbInstanceSettings(Boolean autoMinorVersionUpgrade,
                                     String preferredMaintenanceWindow,
                                     Boolean copyTagsToSnapshot,
-                                    Integer promotionTier) {
+                                    Integer promotionTier,
+                                    String caCertificateIdentifier,
+                                    Boolean performanceInsightsEnabled,
+                                    String performanceInsightsKmsKeyId) {
 
     public static DocDbInstanceSettings defaults() {
-        return new DocDbInstanceSettings(null, null, null, null);
+        return new DocDbInstanceSettings(null, null, null, null, null, null, null);
+    }
+
+    /** The same settings with the certificate authority and the key the request's names stand for. */
+    public DocDbInstanceSettings with(String certificateIdentifier, String insightsKeyArn) {
+        return new DocDbInstanceSettings(autoMinorVersionUpgrade, preferredMaintenanceWindow, copyTagsToSnapshot,
+                promotionTier, certificateIdentifier, performanceInsightsEnabled, insightsKeyArn);
     }
 
     public void validate() {
@@ -32,6 +41,15 @@ public record DocDbInstanceSettings(Boolean autoMinorVersionUpgrade,
         }
         if (promotionTier != null) {
             instance.setPromotionTier(promotionTier);
+        }
+        if (caCertificateIdentifier != null) {
+            instance.setCaCertificateIdentifier(caCertificateIdentifier);
+        }
+        if (performanceInsightsEnabled != null) {
+            instance.setPerformanceInsightsEnabled(performanceInsightsEnabled);
+        }
+        if (performanceInsightsKmsKeyId != null) {
+            instance.setPerformanceInsightsKmsKeyId(performanceInsightsKmsKeyId);
         }
     }
 }

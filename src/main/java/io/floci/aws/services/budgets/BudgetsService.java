@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -332,7 +333,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         if (incoming != null && incoming.isArray()) {
             incoming.forEach(tag -> tags.put(text(tag, "Key"), text(tag, "Value")));
         }
-        if (tags.size() > 200) {
+        if (SystemTags.counted(tags) > 200) {
             throw new AwsException("ServiceQuotaExceededException", "Tag limit exceeded.", 400);
         }
         tags.forEach((key, value) -> {
@@ -676,14 +677,15 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         if (tags == null || tags.isNull()) {
             return;
         }
-        if (!tags.isArray() || tags.size() > 200) {
+        if (!tags.isArray() || SystemTags.counted(tags) > 200) {
             throw invalid("ResourceTags must contain at most 200 tags.");
         }
         Set<String> keys = new HashSet<>();
         for (JsonNode tag : tags) {
             String key = text(tag, "Key");
             String value = text(tag, "Value");
-            if (key == null || key.isBlank() || key.length() > 128 || key.startsWith("aws:")
+            if (key == null || key.isBlank() || key.length() > 128
+                    || key.startsWith("aws:") && !SystemTags.given(key)
                     || value == null || value.length() > 256) {
                 throw invalid("ResourceTags contains an invalid tag.");
             }

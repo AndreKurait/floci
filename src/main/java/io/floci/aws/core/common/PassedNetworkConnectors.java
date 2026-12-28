@@ -48,11 +48,15 @@ final class PassedNetworkConnectors {
 
     /** The connectors a request for {@code operation} passes, in the order AWS checks them; empty when it passes none. */
     static List<String> of(String operation, ContainerRequestContext ctx, String region) {
+        return Holder.TABLE.containsKey(operation) ? ofBody(operation, PassedRoles.jsonBody(ctx), region) : List.of();
+    }
+
+    /** The same for a request made for its sender, such as a stack's, from its JSON {@code body}. */
+    static List<String> ofBody(String operation, JsonNode body, String region) {
         List<Member> members = Holder.TABLE.get(operation);
         if (members == null) {
             return List.of();
         }
-        JsonNode body = PassedRoles.jsonBody(ctx);
         List<String> connectors = new ArrayList<>();
         for (Member member : members) {
             List<String> named = new ArrayList<>();

@@ -12273,8 +12273,9 @@ def with_qualifier(resources: list[dict], types: list[str], formats: dict[str, s
 @functools.cache
 def granted_in_other_accounts(page: Path = LAMBDA_CROSS_ACCOUNT) -> frozenset[str]:
     """The operations the Lambda guide's page on resource-based policies (`LAMBDA_CROSS_ACCOUNT`) lists as what a
-    function's own policy can grant another account, as it stands."""
-    return frozenset(f"lambda:{name}" for name in json.loads(page.read_text(encoding="utf-8"))["operations"])
+    function's own policy can grant another account, as it stands, in the namespace its policies name."""
+    guide = json.loads(page.read_text(encoding="utf-8"))
+    return frozenset(f"{guide['namespace']}:{name}" for name in guide["operations"])
 
 
 def granted_actions(operations: dict[str, dict]) -> frozenset[str]:
@@ -12328,16 +12329,31 @@ def with_the_function_alone(entry: dict | None, models: dict[str, dict], operati
         else resource for resource in entry.get("resources") or []]}
 
 
-def with_in_its_account(entry: dict | None, granted: frozenset[str]) -> dict | None:
+def function_kind(operations: dict[str, dict]) -> str | None:
+    """The type the member naming the function (`function_member`) names, as the entries of the guide's list
+    (`granted_in_other_accounts`) read it: the one that member fills alone. None where they read none, and more than one
+    is refused."""
+    listed = granted_in_other_accounts() & set(operations)
+    if not listed:
+        return None
+    member = function_member()
+    kinds = {resource["type"] for operation in listed for resource in operations[operation].get("resources") or []
+             if set((resource.get("fill") or {}).values()) == {member}}
+    if len(kinds) > 1:
+        raise ValueError(f"{member} alone names each of {sorted(kinds)}, not one type")
+    return next(iter(kinds), None)
+
+
+def with_in_its_account(entry: dict | None, granted: frozenset[str], function: str | None) -> dict | None:
     """The operation's entry, the function it acts on read in the account its ARN names (`inItsAccount`) where the
     operation's action is one the Lambda guide says another account can be granted (`granted_actions`): the
     function's own policy then decides, as AWS decides a call on another account's function. The function is each
     function, version or alias the member the guide names one by gives (`function_member`), or, for an operation
-    without one, the function among the types its one ARN member may be of (TagResource's `Resource`), read apart from
-    those other types. The other resources, and every operation of an action the guide does not list, stay checked as
-    the caller's resource of that name too. So is each EventBridge bus, or rule on one, whose bus a member gives by its
-    ARN (`EVENT_BUS_REFERENCE`). tools/aws/test_regen_iam_request_resources.py's `FOREIGN_ARN_PINS` names the tests
-    showing the handler of each operation marked serves that account."""
+    without one, `function` (`function_kind`) among the types its one ARN member may be of (TagResource's
+    `Resource`), read apart from those other types. The other resources, and every operation of an action the guide
+    does not list, stay checked as the caller's resource of that name too. So is each EventBridge bus, or rule on one,
+    whose bus a member gives by its ARN (`EVENT_BUS_REFERENCE`). tools/aws/test_regen_iam_request_resources.py's
+    `FOREIGN_ARN_PINS` names the tests showing the handler of each operation marked serves that account."""
     if not entry:
         return entry
     namespace, bus = EVENT_BUS_REFERENCE
@@ -12354,9 +12370,9 @@ def with_in_its_account(entry: dict | None, granted: frozenset[str]) -> dict | N
     for resource, by_member in zip(resources, named):
         if by_member:
             found.append(_with_before(resource, "inItsAccount", True, "apis"))
-        elif not any(named) and "arn" in resource and "function" in resource["types"]:
-            found.append(_with_before({**resource, "types": ["function"]}, "inItsAccount", True, "apis"))
-            others = [kind for kind in resource["types"] if kind != "function"]
+        elif not any(named) and "arn" in resource and function in resource["types"]:
+            found.append(_with_before({**resource, "types": [function]}, "inItsAccount", True, "apis"))
+            others = [kind for kind in resource["types"] if kind != function]
             if others:
                 found.append({**resource, "types": others})
         else:
@@ -13107,8 +13123,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     dataset = dataset_rows(namespaces, formats, acted, data)
     operations = dict(sorted({**operations, **{operation: with_routed(operations.get(operation), entry)
                                                for operation, entry in dataset.items()}}.items()))
-    granted = granted_actions(operations)
-    operations = {operation: with_in_its_account(entry, granted) for operation, entry in operations.items()}
+    granted, function = granted_actions(operations), function_kind(operations)
+    operations = {operation: with_in_its_account(entry, granted, function) for operation, entry in operations.items()}
     unqualified = unqualified_types(formats, operations, namespaces, data)
     alternates = alternate_formats(formats)
     narrower = narrower_formats(formats, path_formats, alternates)
@@ -14792,7 +14808,7 @@ def derive(document: dict, data: Path) -> list[str]:
                                         set(document["namespaces"]))
         dataset = dataset_rows(document["namespaces"], document["arnFormats"],
                                {entry["action"]: entry["types"] for entry in document["operations"].values()}, data)
-        granted = granted_actions(document["operations"])
+        granted, function = granted_actions(document["operations"]), function_kind(document["operations"])
     except ValueError as e:
         return problems + [str(e)]
     for operation, entry in document["operations"].items():
@@ -14800,7 +14816,7 @@ def derive(document: dict, data: Path) -> list[str]:
         models = told_apart(namespace_models(namespace), operation.split(":", 1)[1])
         if operation in routes_read and not any(operation.split(":", 1)[1] in model.get("operations", {})
                                                 for model in models.values()):
-            routed_entry = with_in_its_account(routes_read[operation], granted)
+            routed_entry = with_in_its_account(routes_read[operation], granted, function)
             if routed_entry != entry:
                 problems.append(f"{operation}: the file gives {json.dumps(entry)}, the vendored routes of its "
                                 f"endpoint give {json.dumps(routed_entry)}")
@@ -14817,7 +14833,7 @@ def derive(document: dict, data: Path) -> list[str]:
         except ValueError as e:
             problems.append(str(e))
             continue
-        expected = with_in_its_account(expected, granted)
+        expected = with_in_its_account(expected, granted, function)
         if expected != entry:
             problems.append(f"{operation}: the file has {json.dumps(entry)}, botocore gives {json.dumps(expected)}")
     try:

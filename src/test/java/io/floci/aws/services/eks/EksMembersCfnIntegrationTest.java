@@ -4,6 +4,7 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.AfterEach;
@@ -99,7 +100,7 @@ class EksMembersCfnIntegrationTest {
 
     private void assertSecond() {
         assertEquals("{\"set\": \"two\"}", addon("coredns").configurationValues());
-        assertEquals(Map.of("stage", "v2"), addon("coredns").tags());
+        assertEquals(Map.of("stage", "v2"), beside(addon("coredns").tags()));
         assertEquals(List.of("tools/two"), associations());
     }
 
@@ -117,12 +118,12 @@ class EksMembersCfnIntegrationTest {
         String target = "\"TargetRoleArn\": \"" + second + "\", ";
         update(association("web", target, "v2", failingResourceAfter("Member")), "UPDATE_ROLLBACK_COMPLETE");
         assertNull(association().targetRoleArn());
-        assertEquals(Map.of("stage", "v1"), association().tags());
+        assertEquals(Map.of("stage", "v1"), beside(association().tags()));
 
         update(association("web", target, "v2", ""), "UPDATE_COMPLETE");
         assertEquals(first.associationId(), association().associationId());
         assertEquals(second, association().targetRoleArn());
-        assertEquals(Map.of("stage", "v2"), association().tags());
+        assertEquals(Map.of("stage", "v2"), beside(association().tags()));
 
         String identity = """
                 "WorkloadIdentityConfig": {"Enabled": true,
@@ -155,11 +156,11 @@ class EksMembersCfnIntegrationTest {
 
         update(profile("", "apps", "v2", ""), "UPDATE_COMPLETE");
         assertEquals(first.fargateProfileArn(), profile().fargateProfileArn());
-        assertEquals(Map.of("stage", "v2"), profile().tags());
+        assertEquals(Map.of("stage", "v2"), beside(profile().tags()));
 
         update(profile("", "jobs", "v3", failingResourceAfter("Member")), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(first.fargateProfileArn(), profile().fargateProfileArn());
-        assertEquals(Map.of("stage", "v2"), profile().tags());
+        assertEquals(Map.of("stage", "v2"), beside(profile().tags()));
 
         update(profile("", "jobs", "v2", ""), "UPDATE_COMPLETE");
         assertNotEquals(first.fargateProfileName(), profile().fargateProfileName());
@@ -195,12 +196,16 @@ class EksMembersCfnIntegrationTest {
 
         update(provider("first", "a", "v2", ""), "UPDATE_COMPLETE");
         assertEquals(first.identityProviderConfigArn(), provider("first").identityProviderConfigArn());
-        assertEquals(Map.of("stage", "v2"), provider("first").tags());
+        assertEquals(Map.of("stage", "v2"), beside(provider("first").tags()));
 
         update(provider("second", "b", "v2", ""), "UPDATE_COMPLETE");
         assertEquals(List.of("second"), providers());
         deleteStack();
         assertEquals(List.of(), providers());
+    }
+
+    private Map<String, String> beside(Map<String, String> tags) {
+        return StackTags.besideOwn(name, "Member", tags);
     }
 
     private Stack create(String member, String arnAttribute) {

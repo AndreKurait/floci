@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -576,7 +577,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         SigningProfile profile = requireProfileFromArn(region, arn);
         Map<String, String> merged = new LinkedHashMap<>(profile.getTags());
         merged.putAll(tags);
-        if (merged.size() > MAX_TAGS) {
+        if (SystemTags.counted(merged) > MAX_TAGS) {
             throw validation("A signing profile supports at most " + MAX_TAGS + " tags.");
         }
         Map<String, String> previous = profile.getTags();
@@ -981,7 +982,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private static void validateTags(Map<String, String> tags) {
         for (Map.Entry<String, String> tag : tags.entrySet()) {
             String key = tag.getKey() == null ? "" : tag.getKey();
-            if (!TAG_KEY.matcher(key).matches()) {
+            if (!TAG_KEY.matcher(key).matches() && !SystemTags.given(key)) {
                 throw validation("Tag key " + key
                         + " must be 1 to 128 characters and must not use the aws: prefix.");
             }
@@ -989,7 +990,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
                 throw validation("Tag value for " + key + " must be at most 256 characters.");
             }
         }
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw validation("A signing profile supports at most " + MAX_TAGS + " tags.");
         }
     }

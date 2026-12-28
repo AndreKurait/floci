@@ -83,10 +83,14 @@ public class GlobalSecondaryIndex {
     public void setIndexSizeBytes(long indexSizeBytes) { this.indexSizeBytes = indexSizeBytes; }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
-    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }
+    public void setOnDemandMaxReadRequestUnits(Integer v) {
+        this.onDemandMaxReadRequestUnits = TableDefinition.onDemandMaximum(v);
+    }
 
     public Integer getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
-    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = v; }
+    public void setOnDemandMaxWriteRequestUnits(Integer v) {
+        this.onDemandMaxWriteRequestUnits = TableDefinition.onDemandMaximum(v);
+    }
 
     @JsonIgnore
     public Long getWarmReadUnitsPerSecond() { return warmReadUnitsPerSecond; }

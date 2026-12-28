@@ -140,7 +140,7 @@ public class RedshiftQueryHandler {
             }
             String multiAz = params.getFirst("MultiAZ");
             if (hasParameterGroup || multiAz != null || publiclyAccessible != null || !settings.isEmpty()) {
-                cluster = applyToNewCluster(identifier, parameterGroupName,
+                cluster = applyToNewCluster(identifier, parameterGroupName, null,
                         multiAz == null ? null : Boolean.valueOf(multiAz), publiclyAccessible, settings);
             }
             String xml = new XmlBuilder()
@@ -332,10 +332,17 @@ public class RedshiftQueryHandler {
             String ownerAccount = snapshot.owner() != null ? snapshot.owner() : params.getFirst("OwnerAccount");
             Boolean publiclyAccessible = booleanParam(params, "PubliclyAccessible");
             RedshiftClusterSettings settings = clusterSettings(params, true);
-            Cluster cluster = service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(),
-                    snapshot.cluster(), nodeType, ownerAccount);
-            if (publiclyAccessible != null || !settings.isEmpty()) {
-                cluster = applyToNewCluster(clusterIdentifier, null, null, publiclyAccessible, settings);
+            String subnetGroupName = params.getFirst("ClusterSubnetGroupName");
+            List<String> vpcSecurityGroupIds = memberList(params, "VpcSecurityGroupIds");
+            Cluster cluster = subnetGroupName == null || subnetGroupName.isBlank()
+                    ? service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(), snapshot.cluster(),
+                            nodeType, ownerAccount)
+                    : service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(), snapshot.cluster(),
+                            ownerAccount, nodeType, subnetGroupName, false, null,
+                            regionResolver.resolveRegionFromAuth(authorizationHeader), caller);
+            if (!vpcSecurityGroupIds.isEmpty() || publiclyAccessible != null || !settings.isEmpty()) {
+                cluster = applyToNewCluster(clusterIdentifier, null,
+                        vpcSecurityGroupIds.isEmpty() ? null : vpcSecurityGroupIds, null, publiclyAccessible, settings);
             }
             String xml = new XmlBuilder()
                     .start("RestoreFromClusterSnapshotResponse")
@@ -1252,14 +1259,14 @@ public class RedshiftQueryHandler {
      * Applies the settings a create or restore names beside the cluster itself. Refused, as when the parameter group
      * was deleted meanwhile, the request fails as a whole and leaves no cluster.
      */
-    private Cluster applyToNewCluster(String identifier, String parameterGroupName, Boolean multiAz,
-                                      Boolean publiclyAccessible, RedshiftClusterSettings settings) {
+    private Cluster applyToNewCluster(String identifier, String parameterGroupName, List<String> vpcSecurityGroupIds,
+                                      Boolean multiAz, Boolean publiclyAccessible, RedshiftClusterSettings settings) {
         try {
             Cluster cluster = null;
-            if (parameterGroupName != null && !parameterGroupName.isBlank() || multiAz != null
-                    || publiclyAccessible != null) {
-                cluster = service.modifyCluster(identifier, null, null, null, parameterGroupName, null, multiAz,
-                        null, publiclyAccessible);
+            if (parameterGroupName != null && !parameterGroupName.isBlank() || vpcSecurityGroupIds != null
+                    || multiAz != null || publiclyAccessible != null) {
+                cluster = service.modifyCluster(identifier, null, null, null, parameterGroupName,
+                        vpcSecurityGroupIds, multiAz, null, publiclyAccessible);
             }
             return settings.isEmpty() ? cluster : service.applyClusterSettings(identifier, settings);
         } catch (AwsException refused) {

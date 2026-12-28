@@ -138,7 +138,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
         try {
             applySettings(created, settings, ctx.region(), Set.of());
         } catch (RuntimeException e) {
-            removeQuietly(created, ctx.region());
+            CfnRollback.removeCreated(r, ctx, name, e, () -> delete(TYPE, name, ctx.region()));
             throw e;
         }
         record(r, created);
@@ -354,15 +354,6 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     private static Long days(JsonNode lock, String property, ProvisionContext ctx) {
         Integer value = ctx.resolveOptionalInt(lock, property);
         return value == null ? null : value.longValue();
-    }
-
-    /** Best effort: the failure being reported is the setting's, not this clean-up's. */
-    private void removeQuietly(BackupVault vault, String region) {
-        try {
-            backupService.deleteBackupVault(vault.getBackupVaultName(), region);
-        } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not remove backup vault {0} after a refused setting", vault.getBackupVaultName());
-        }
     }
 
     /**

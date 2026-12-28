@@ -156,6 +156,13 @@ public final class ProvisionContexts {
         return r;
     }
 
+    /** A replacement that a failed update could not delete fails no rollback, and the next cleanup deletes it. */
+    static void assertLeftToTheCleanup(StackResource r, String physicalId) {
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        assertTrue(ReplacementCleanup.owedPhysicalIds(r).contains(physicalId));
+    }
+
     /** {@code text} parsed as JSON, for template properties written into a test. */
     public static JsonNode json(String text) {
         try {

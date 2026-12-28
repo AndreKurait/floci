@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.DualStackSubnets;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -117,6 +118,70 @@ class CloudFormationNeptuneIntegrationTest {
         assertEquals(1, snapshots.size());
         neptune().deleteDBClusterSnapshot(request -> request
                 .dbClusterSnapshotIdentifier(snapshots.getFirst().dbClusterSnapshotIdentifier()));
+    }
+
+    /** A cluster of another major version gives its instances the group named for it, until a rollback. */
+    @Test
+    void aMajorUpgradeGivesTheInstancesTheirParameterGroup() {
+        stack.create(upgrade("1.2.1.0", ""));
+        assertUpgrade("1.2.1.0", "IPV4", "default.neptune1.2");
+
+        stack.update(upgrade("1.2.1.1", ""), "UPDATE_COMPLETE");
+        assertUpgrade("1.2.1.1", "IPV4", "default.neptune1.2");
+
+        stack.update(upgrade("1.3.2.1", CfnStackWaits.failingResourceAfter("Instance")), "UPDATE_ROLLBACK_COMPLETE");
+        assertUpgrade("1.2.1.1", "IPV4", "default.neptune1.2");
+
+        Stack updated = stack.update(upgrade("1.3.2.1", ""), "UPDATE_COMPLETE");
+        assertUpgrade("1.3.2.1", "IPV4", output(updated, "Group"));
+    }
+
+    @Test
+    void theNetworkTypeFollowsTheTemplate() {
+        String dual = ", \"NetworkType\": \"DUAL\"";
+        stack.create(dualStack("", ""));
+        assertUpgrade("1.3.2.1", "IPV4", "default.neptune1.3");
+
+        stack.update(dualStack(dual, CfnStackWaits.failingResourceAfter("Instance")), "UPDATE_ROLLBACK_COMPLETE");
+        assertUpgrade("1.3.2.1", "IPV4", "default.neptune1.3");
+
+        stack.update(dualStack(dual, ""), "UPDATE_COMPLETE");
+        assertUpgrade("1.3.2.1", "DUAL", "default.neptune1.3");
+    }
+
+    private void assertUpgrade(String engineVersion, String networkType, String instanceGroup) {
+        DBCluster cluster = cluster();
+        assertEquals(engineVersion, cluster.engineVersion());
+        assertEquals(networkType, cluster.networkType());
+        DBInstance instance = instance(cluster.dbClusterMembers().getFirst().dbInstanceIdentifier());
+        assertEquals(networkType, instance.networkType());
+        assertEquals(instanceGroup, instance.dbParameterGroups().getFirst().dbParameterGroupName());
+    }
+
+    private String upgrade(String engineVersion, String more) {
+        return """
+                {"Resources": {
+                  "Group": {"Type": "AWS::Neptune::DBParameterGroup", "Properties": {
+                    "Family": "neptune1.3", "Description": "after the upgrade",
+                    "Parameters": {"neptune_query_timeout": 100}}},
+                  "Cluster": {"Type": "AWS::Neptune::DBCluster", "Properties": {"DBClusterIdentifier": "%s",
+                    "EngineVersion": "%s", "DBInstanceParameterGroupName": {"Ref": "Group"}}},
+                  "Instance": {"Type": "AWS::Neptune::DBInstance", "Properties": {
+                    "DBClusterIdentifier": {"Ref": "Cluster"}, "DBInstanceClass": "db.r5.large"}}%s},
+                 "Outputs": {"Group": {"Value": {"Ref": "Group"}}}}
+                """.formatted(stack.name(), engineVersion, more);
+    }
+
+    private String dualStack(String settings, String more) {
+        return """
+                {"Resources": {%s,
+                  "Subnets": {"Type": "AWS::Neptune::DBSubnetGroup", "Properties": {
+                    "DBSubnetGroupDescription": "dual", "SubnetIds": [{"Ref": "SubnetA"}, {"Ref": "SubnetB"}]}},
+                  "Cluster": {"Type": "AWS::Neptune::DBCluster", "Properties": {"DBClusterIdentifier": "%s",
+                    "DBSubnetGroupName": {"Ref": "Subnets"}%s}},
+                  "Instance": {"Type": "AWS::Neptune::DBInstance", "Properties": {
+                    "DBClusterIdentifier": {"Ref": "Cluster"}, "DBInstanceClass": "db.r5.large"}}%s}}
+                """.formatted(DualStackSubnets.resources(), stack.name(), settings, more);
     }
 
     private void assertOld() {

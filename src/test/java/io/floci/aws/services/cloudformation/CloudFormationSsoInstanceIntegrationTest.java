@@ -68,7 +68,9 @@ class CloudFormationSsoInstanceIntegrationTest {
                         .body("Name", equalTo("first"))
                         .body("OwnerAccountId", equalTo(ACCOUNT))
                         .body("IdentityStoreId", equalTo(identityStoreId));
-                tags(instanceArn).body("Tags[0].Key", equalTo("team")).body("Tags[0].Value", equalTo("blue"));
+                tags(instanceArn)
+                        .body("Tags.find { !it.Key.startsWith('aws:') }.Key", equalTo("team"))
+                        .body("Tags.find { !it.Key.startsWith('aws:') }.Value", equalTo("blue"));
                 ssoAdmin(ACCOUNT, "ListInstances", "{}").statusCode(200).body("Instances.size()", equalTo(1))
                         .body("Instances[0].InstanceArn", equalTo(instanceArn))
                         .body("Instances[0].Status", equalTo("ACTIVE"));
@@ -77,7 +79,7 @@ class CloudFormationSsoInstanceIntegrationTest {
                         TEMPLATE.formatted("second", "green"), "UPDATE_COMPLETE");
                 assertEquals(instanceArn, CfnStackWaits.output(updated, "Ref"));
                 describeInstance(instanceArn).statusCode(200).body("Name", equalTo("second"));
-                tags(instanceArn).body("Tags[0].Value", equalTo("green"));
+                tags(instanceArn).body("Tags.find { !it.Key.startsWith('aws:') }.Value", equalTo("green"));
                 ssoAdmin(ACCOUNT, "ListInstances", "{}").statusCode(200).body("Instances.size()", equalTo(1))
                         .body("Instances[0].InstanceArn", equalTo(instanceArn));
 
@@ -131,7 +133,7 @@ class CloudFormationSsoInstanceIntegrationTest {
                 ssoAdmin(UPDATE_ROLLBACK_ACCOUNT, "DescribeInstance", "{\"InstanceArn\":\"" + instanceArn + "\"}")
                         .statusCode(200).body("Name", equalTo("kept"));
                 ssoAdmin(UPDATE_ROLLBACK_ACCOUNT, "ListTagsForResource", "{\"ResourceArn\":\"" + instanceArn + "\"}")
-                        .statusCode(200).body("Tags[0].Value", equalTo("blue"));
+                        .statusCode(200).body("Tags.find { !it.Key.startsWith('aws:') }.Value", equalTo("blue"));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }

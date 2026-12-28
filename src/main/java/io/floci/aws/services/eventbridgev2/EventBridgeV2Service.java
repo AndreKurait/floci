@@ -15,6 +15,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
@@ -209,7 +210,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         if (buses.get(key).isPresent()) {
             throw resourceAlreadyExists();
         }
-        requireStoredTagLimit(tags.size());
+        requireStoredTagLimit(SystemTags.counted(tags));
 
         Instant now = clock.instant();
         EventBusV2 bus = new EventBusV2();
@@ -243,7 +244,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         refuseReservedTagKeys(tags.keySet());
         eventSources.requireBusKey(kmsKeyIdentifier, region);
         checks.update(bus.getKmsKeyIdentifier(), Objects.requireNonNullElse(kmsKeyIdentifier, ""), bus.getArn());
-        requireStoredTagLimit(tags.size());
+        requireStoredTagLimit(SystemTags.counted(tags));
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
         bus.setRetentionPeriodInDays(retentionPeriodInDays);
@@ -545,7 +546,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         applySettings(subscriber, request, filterConfiguration, region);
         requireFilters(filterConfiguration);
         requirePointInTime(request, subscriber, bus);
-        requireStoredTagLimit(tags.size());
+        requireStoredTagLimit(SystemTags.counted(tags));
         requireDeliverable(subscriber);
         subscriber.setCreationTime(now);
         subscriber.setLastModifiedTime(now);
@@ -580,7 +581,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         checks.subscriber(subscriberBus.getKmsKeyIdentifier(), subscriberBus.getArn());
         Map<String, String> tags = readTags(request.get("Tags"));
         refuseReservedTagKeys(tags.keySet());
-        requireStoredTagLimit(tags.size());
+        requireStoredTagLimit(SystemTags.counted(tags));
         boolean resuming = !RUNNING.equals(subscriber.getState()) && !"STOPPED".equals(text(request, "State"));
         return changeSettings(subscriber, request, region, resuming ? text(request, "ResumePosition") : null);
     }
@@ -775,7 +776,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         List<String> keys = new ArrayList<>(tags.size());
         tags.propertyNames().iterator().forEachRemaining(keys::add);
         Taggable resource = findTaggable(request, region, keys, "tagged");
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw SmithyValidationErrors.exception("InvalidInputException", "Value '"
                     + RequestConstraintCheck.hashOrderedMapText(tags)
                     + "' at 'addedTags' failed to satisfy constraint: Member must have length less than or equal to "
@@ -783,7 +784,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         }
         Map<String, String> merged = new LinkedHashMap<>(resource.tags());
         tags.properties().forEach(tag -> merged.put(tag.getKey(), tag.getValue().stringValue(null)));
-        requireStoredTagLimit(merged.size());
+        requireStoredTagLimit(SystemTags.counted(merged));
         resource.store().accept(merged);
     }
 
@@ -830,7 +831,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
     }
 
     static void refuseReservedTagKeys(Collection<String> keys) {
-        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:"))) {
+        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key))) {
             throw new AwsException("AccessDeniedException",
                     "Not authorized to set or remove tag keys with the reserved 'aws:' prefix", 403);
         }
@@ -2412,7 +2413,7 @@ public class EventBridgeV2Service implements Resettable, AccountPurgeable {
         if (!node.isObject()) {
             throw invalidInput("Tags must be a map of tag keys to values.");
         }
-        if (node.size() > MAX_TAGS) {
+        if (SystemTags.counted(node) > MAX_TAGS) {
             throw invalidInput("Tags may hold at most " + MAX_TAGS + " tags.");
         }
         for (Map.Entry<String, JsonNode> tag : node.properties()) {

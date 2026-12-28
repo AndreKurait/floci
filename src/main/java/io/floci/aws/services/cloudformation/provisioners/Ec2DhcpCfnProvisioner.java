@@ -55,7 +55,7 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
         DhcpOptions existing = existingOptions(resource, ctx);
         boolean reused = existing != null && configurationMap(existing.getConfigurations()).equals(configurationMap(desired));
         if (!reused) {
-            ctx.requireCreate(resource, props);
+            ctx.requireCreate(resource, props, existing != null);
         }
         DhcpOptions options = reused ? existing : ec2.createDhcpOptions(ctx.region(), desired);
         String id = options.getDhcpOptionsId();
@@ -63,7 +63,7 @@ public class Ec2DhcpCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().put("DhcpOptionsId", id);
         CfnRollback.guarded(resource, ctx, !reused, () -> ec2.deleteDhcpOptions(ctx.region(), id),
                 () -> undoInPlace(resource), () -> {
-                    if (!applyTags) {
+                    if (!applyTags || reused && ctx.leavesTags(resource)) {
                         return;
                     }
                     if (reused) {

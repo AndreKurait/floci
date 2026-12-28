@@ -616,6 +616,54 @@ class CloudFormationEksIntegrationTest {
         return clusterStack("\"DeletionProtection\": " + protection, fails);
     }
 
+    @Test
+    void aRollbackOfTurningAutoModeOnTakesTheNodeRolesNewAccessEntryAndLeavesOneItHadBefore() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-eks-node-" + suffix;
+        String role = "eks-auto-" + suffix;
+        String mode = "\"AccessConfig\": {\"AuthenticationMode\": \"API\"}";
+        String autoMode = mode + ", \"ComputeConfig\": {\"Enabled\": true, \"NodePools\": [\"system\"],"
+                + " \"NodeRoleArn\": \"arn:aws:iam::000000000000:role/" + role + "\"},"
+                + " \"StorageConfig\": {\"BlockStorage\": {\"Enabled\": true}},"
+                + " \"KubernetesNetworkConfig\": {\"ElasticLoadBalancing\": {\"Enabled\": true}}";
+        iam("CreateRole", role, "AssumeRolePolicyDocument", "{\"Version\": \"2012-10-17\", \"Statement\": [{"
+                + "\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ec2.amazonaws.com\"},"
+                + " \"Action\": \"sts:AssumeRole\"}]}");
+        try (CloudFormationClient client = AwsTestClients.create(
+                CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
+            String nodeRole = "arn:aws:iam::000000000000:role/" + role;
+            CfnStackWaits.createStack(client, stack, clusterStack(mode, false), "CREATE_COMPLETE");
+            String cluster = "/clusters/" + physicalId(client, stack, "Subject");
+            assertEquals(false, accessEntries(cluster).contains(nodeRole));
+
+            CfnStackWaits.updateStack(client, stack, clusterStack(autoMode, true), "UPDATE_ROLLBACK_COMPLETE");
+            assertNotEquals(true, given().get(cluster).jsonPath().get("cluster.computeConfig.enabled"));
+            assertEquals(false, accessEntries(cluster).contains(nodeRole));
+
+            given().contentType("application/json").body(Map.of("principalArn", nodeRole, "type", "EC2"))
+                    .post(cluster + "/access-entries").then().statusCode(200);
+            CfnStackWaits.updateStack(client, stack, clusterStack(autoMode, true), "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(true, accessEntries(cluster).contains(nodeRole));
+            given().delete(cluster + "/access-entries/" + nodeRole).then().statusCode(200);
+
+            CfnStackWaits.updateStack(client, stack, clusterStack(autoMode, false), "UPDATE_COMPLETE");
+            assertEquals(true, accessEntries(cluster).contains(nodeRole));
+        } finally {
+            CfnStackWaits.deleteStack(stack);
+            iam("DeleteRole", role);
+        }
+    }
+
+    private static List<String> accessEntries(String cluster) {
+        return given().get(cluster + "/access-entries").then().statusCode(200).extract().jsonPath()
+                .getList("accessEntries");
+    }
+
+    private static void iam(String action, String role, String... params) {
+        String[] all = Stream.concat(Stream.of("RoleName", role), Stream.of(params)).toArray(String[]::new);
+        QueryRequests.request("000000000000", "us-east-1", "iam", action, all).post("/").then().statusCode(200);
+    }
+
     /** A cluster with {@code settings}, and a resource after it that fails when {@code fails}. */
     private static String clusterStack(String settings, boolean fails) {
         String template = subjectStack("", "", "AWS::EKS::Cluster", ROLE + settings);

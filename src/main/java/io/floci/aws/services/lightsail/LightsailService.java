@@ -221,7 +221,6 @@ public class LightsailService implements ResourceProvider {
         disk.put("sizeInGb", JsonNodes.asInt(request.path("sizeInGb"), 8));
         disk.put("isSystemDisk", false);
         disk.put("iops", Math.max(100, JsonNodes.asInt(request.path("sizeInGb"), 8) * 3));
-        disk.put("path", "/dev/xvdf");
         disk.put("state", "available");
         disk.put("isAttached", false);
         disk.put("attachmentState", "detached");
@@ -270,10 +269,7 @@ public class LightsailService implements ResourceProvider {
                     "Disk " + name + " is not attached to any instance.",
                     400);
         }
-        disk.remove("attachedTo");
-        disk.put("isAttached", false);
-        disk.put("attachmentState", "detached");
-        disk.put("state", "available");
+        detach(disk);
         resourceStore.put(resourceKey(region, RESOURCE_DISK, name), disk);
         return operations(region, RESOURCE_DISK, name, "DetachDisk");
     }
@@ -700,15 +696,21 @@ public class LightsailService implements ResourceProvider {
             if (key.startsWith(resourceKeyPrefix(region, RESOURCE_DISK))) {
                 resourceStore.get(key).ifPresent(disk -> {
                     if (instanceName.equals(JsonNodes.asText(disk.path("attachedTo"), null))) {
-                        disk.remove("attachedTo");
-                        disk.put("isAttached", false);
-                        disk.put("attachmentState", "detached");
-                        disk.put("state", "available");
+                        detach(disk);
                         resourceStore.put(key, disk);
                     }
                 });
             }
         }
+    }
+
+    /** A disk that is attached to no instance has no path, as a new one. */
+    private static void detach(ObjectNode disk) {
+        disk.remove("attachedTo");
+        disk.remove("path");
+        disk.put("isAttached", false);
+        disk.put("attachmentState", "detached");
+        disk.put("state", "available");
     }
 
     private ObjectNode keyPair(String region, String name, String publicKeyBase64, ArrayNode tags) {

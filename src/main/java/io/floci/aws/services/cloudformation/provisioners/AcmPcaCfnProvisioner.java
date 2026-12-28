@@ -115,7 +115,7 @@ public class AcmPcaCfnProvisioner implements CfnResourceProvisioner {
                 acmPcaService.update(update, ctx.region());
             }
         } else {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null && !"DELETED".equals(existing.path("Status").asString()));
             arn = acmPcaService.create(create, ctx.region()).path("CertificateAuthorityArn").asString();
         }
         r.setPhysicalId(arn);

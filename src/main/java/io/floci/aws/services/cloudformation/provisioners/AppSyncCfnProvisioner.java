@@ -606,8 +606,7 @@ public class AppSyncCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Replays the snapshot through the update call that changed the entity, if the resource carries
      * one, and spends it. A GraphQL API's {@code xrayEnabled}, {@code additionalAuthenticationProviders}
-     * and tags are not cleared by a null, so an API that had none gets {@code false}, an empty list
-     * and an empty map back.
+     * and tags are not cleared by a null, but by {@code false}, an empty list and an empty map.
      */
     @SuppressWarnings("unchecked")
     private void restoreSnapshot(StackResource r) {

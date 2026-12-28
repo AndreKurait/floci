@@ -307,6 +307,7 @@ class CloudFormationElbV2SubnetMappingAddressIntegrationTest {
     }
 
     private String logicalName(Address address) {
-        return address.tags().getFirst().value().substring(stack.length() + 1);
+        return address.tags().stream().filter(tag -> "Name".equals(tag.key())).findFirst().orElseThrow().value()
+                .substring(stack.length() + 1);
     }
 }

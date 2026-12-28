@@ -184,7 +184,7 @@ public class LambdaEventSourceMappingCfnProvisioner extends UntaggedCfnLifecycle
             if (!tags.isEmpty()) {
                 req.put("Tags", tags);
             }
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, existing != null);
             EventSourceMapping esm = lambdaService.createEventSourceMapping(ctx.region(), req,
                     operationCaller.caller(ctx.region()));
             String esmArn = LambdaArnUtils.eventSourceMappingArn(esm.getRegion(), esm.getAccountId(), esm.getUuid());

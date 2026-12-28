@@ -111,7 +111,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         JsonNode declaredEgress = props == null ? null : props.get("SecurityGroupEgress");
         String initialEgressDescription = reconciled == null ? ipv4AllowAllDescription(declaredEgress) : null;
         if (reconciled == null) {
-            ctx.requireCreate(r, props);
+            ctx.requireCreate(r, props, ctx.isUpdate() && stands(ctx.priorPhysicalId(), region));
         }
         SecurityGroup sg;
         if (reconciled != null) {
@@ -706,6 +706,14 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             return pair.getGroupId();
         }
         return pair.getGroupName() == null ? null : peerGroupId.apply(pair.getGroupName());
+    }
+
+    private boolean stands(String groupId, String region) {
+        try {
+            return !ec2Service.describeSecurityGroups(region, List.of(groupId), List.of(), Map.of()).isEmpty();
+        } catch (AwsException notFound) {
+            return false;
+        }
     }
 
     /**

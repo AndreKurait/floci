@@ -229,6 +229,16 @@ class SesTagsTest {
     }
 
     @Test
+    void merge_atFifty_doesNotCountWhatCloudFormationGives() {
+        List<Tag> existing = new ArrayList<>(List.of(tag("aws:cloudformation:stack-name", "mail")));
+        for (int i = 0; i < 49; i++) {
+            existing.add(tag("k" + i, "v"));
+        }
+        assertEquals(51, assertDoesNotThrow(() -> SesTags.merge(existing, List.of(tag("k49", "v")))).size());
+        assertThrows(AwsException.class, () -> SesTags.merge(existing, List.of(tag("k49", "v"), tag("k50", "v"))));
+    }
+
+    @Test
     void merge_overFiftyUniqueKeys_rejectedWithMergeMessage() {
         List<Tag> existing = new ArrayList<>();
         for (int i = 0; i < 50; i++) {

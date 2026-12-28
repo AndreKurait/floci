@@ -114,8 +114,10 @@ class CloudFormationDnsFirewallIntegrationTest {
             assertEquals("second", link(created).getString("FirewallRuleGroupAssociation.Name"));
             assertEquals(400, link(created).getInt("FirewallRuleGroupAssociation.Priority"));
             assertEquals("DISABLED", failOpen(created));
-            assertEquals(List.of("second"), tags(output(created, "DeniedArn")).getList("Tags.Value"));
-            assertEquals(List.of("second"), tags(output(created, "RulesArn")).getList("Tags.Value"));
+            assertEquals(List.of("second"),
+                    tags(output(created, "DeniedArn")).getList("Tags.findAll { !it.Key.startsWith('aws:') }.Value"));
+            assertEquals(List.of("second"),
+                    tags(output(created, "RulesArn")).getList("Tags.findAll { !it.Key.startsWith('aws:') }.Value"));
         } finally {
             CfnStackWaits.deleteStack(cfn, stack);
         }

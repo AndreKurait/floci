@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -410,14 +411,15 @@ public class RumService implements ResourceProvider {
             return null;
         }
         JsonNode tagsNode = request.get("Tags");
-        if (tagsNode == null || !tagsNode.isObject() || tagsNode.size() > 50) {
+        if (tagsNode == null || !tagsNode.isObject() || SystemTags.counted(tagsNode) > 50) {
             throw validation("Tags must be an object with at most 50 entries.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
         tagsNode.properties().iterator().forEachRemaining(entry -> {
             String key = entry.getKey();
             JsonNode valueNode = entry.getValue();
-            if (key.length() < 1 || key.length() > 128 || !TAG_KEY_PATTERN.matcher(key).matches()
+            if (key.length() < 1 || key.length() > 128
+                    || !TAG_KEY_PATTERN.matcher(key).matches() && !SystemTags.given(key)
                     || !valueNode.isString() || valueNode.stringValue(null).length() > 256) {
                 throw validation("Tags contains an invalid key or value.");
             }

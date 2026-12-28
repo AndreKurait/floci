@@ -160,7 +160,7 @@ public class Ec2NetworkAclCfnProvisioner implements CfnResourceProvisioner {
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
             return;
         }
-        ctx.requireCreate(r, props);
+        ctx.requireCreate(r, props, existing != null);
         NetworkAcl acl = ec2Service.createNetworkAcl(region, vpcId);
         String aclId = acl.getNetworkAclId();
         r.setPhysicalId(aclId);
