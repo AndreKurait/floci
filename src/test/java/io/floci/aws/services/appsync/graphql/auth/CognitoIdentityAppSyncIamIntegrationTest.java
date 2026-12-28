@@ -1,7 +1,11 @@
 package io.floci.aws.services.appsync.graphql.auth;
 
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.appsync.GraphqlSidecarClient.PlanResult;
+import io.floci.aws.services.appsync.GraphqlSidecarClient.PlannedField;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
+import io.floci.aws.services.appsync.model.AuthenticationType;
+import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamRole;
@@ -28,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,6 +60,7 @@ class CognitoIdentityAppSyncIamIntegrationTest {
 
     @Inject IamService iamService;
     @Inject IamAuthValidator validator;
+    @Inject SidecarFieldAuthorizationPlanner planner;
     @Inject ObjectMapper mapper;
 
     @Test
@@ -171,10 +177,18 @@ class CognitoIdentityAppSyncIamIntegrationTest {
         return AwsSessionCredentials.create(accessKey, secret, token);
     }
 
+    /** The two checks of a request before anything of it runs: its signature, then its caller's policies. */
     private Map<String, Object> authorize(Map<String, String> headers) {
         AuthRequestInfo info = new AuthRequestInfo("{ public secret }", null, Map.of(), List.of("127.0.0.1"),
                 "cognito-direct-context", ACCOUNT, REGION, headers, BODY);
-        return validator.validateRequest(headers.get("Authorization"), API, info);
+        Map<String, Object> identity = validator.validateRequest(headers.get("Authorization"), API, info);
+        GraphqlApi api = new GraphqlApi();
+        api.setApiId(API);
+        PlanResult plan = new PlanResult("QUERY", List.of(new PlannedField("Query", "public", List.of(), List.of()),
+                new PlannedField("Query", "secret", List.of(), List.of())));
+        planner.requirePermission(plan, new AppSyncAuthContext(identity, AppSyncAuth.AUTH_TYPE_IAM,
+                AuthenticationType.AWS_IAM, Set.of(), api, (String) identity.get("user"), REGION, ACCOUNT));
+        return identity;
     }
 
     @SuppressWarnings("deprecation")
