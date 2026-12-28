@@ -1076,7 +1076,7 @@ class RdsQueryHandlerTest {
         verify(service).rebootDbInstance("mydb", "us-west-2");
         verify(service).listDbClusters(null, "us-west-2");
         verify(service, times(2)).getDbCluster("mycluster", "us-west-2");
-        verify(service).deleteDbCluster("mycluster", "us-west-2", true, "last");
+        verify(service).deleteDbCluster("mycluster", "us-west-2", true, "last", false);
         verify(service).modifyDbCluster("mycluster", null, null,
                 null, null, null, null, null, null, false, false, "us-west-2", null);
     }
