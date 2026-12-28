@@ -154,7 +154,6 @@ class StepFunctionsExecutionVisibilityServiceTest {
                 DEFINITION, ROLE + "-updated", null, false, null, false, null, false, false, null));
         fixture.service.tagResource(MACHINE, Map.of("owner", "test"));
         fixture.service.untagResource(MACHINE, List.of("owner"));
-        fixture.service.replaceStateMachineTags(MACHINE, Map.of("replacement", "test"));
         StateMachineVersion version = fixture.service.publishStateMachineVersion(MACHINE);
         String alias = fixture.service.createStateMachineAlias("LIVE", null,
                 List.of(new RoutingConfiguration(version.getStateMachineVersionArn(), 100)))

@@ -2891,15 +2891,6 @@ public class StepFunctionsService
                 .anyMatch(published -> versionArn.equals(published.getStateMachineVersionArn()));
     }
 
-    public synchronized void replaceStateMachineTags(String arn, Map<String, String> tags) {
-        StateMachine current = stateMachineStore.get(arn)
-                .orElseThrow(() -> new AwsException(
-                        "StateMachineDoesNotExist", "State machine does not exist: " + arn, 400));
-        StateMachine updated = copyStateMachine(current);
-        updated.setTags(new HashMap<>(tags != null ? tags : Map.of()));
-        stateMachineStore.put(arn, updated);
-    }
-
     public synchronized void replaceActivityTags(String arn, Map<String, String> tags) {
         Activity current = describeActivity(arn);
         Activity updated = new Activity();
