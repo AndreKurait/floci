@@ -169,6 +169,20 @@ class Route53AzAffinityIntegrationTest {
         change(zone, delete(record), create(simple));
     }
 
+    /** So are AZ-affinity records from before Floci kept their location, which a stack changes one by one. */
+    @Test
+    void aRecordWithoutAnyRoutingPolicyMayBeGivenItsLocationBesideAnother() {
+        String zone = publicZone();
+        ResourceRecordSet near = at("www." + domain, "Region", "us-east-1", IN_A);
+        ResourceRecordSet far = at("www." + domain, "Global", "global", IN_B);
+        change(zone, create(withoutLocation(near)), create(withoutLocation(far)));
+        change(zone, upsert(near));
+        change(zone, upsert(far));
+        assertEquals(2, locations(zone).size());
+        assertAwsError("InvalidChangeBatch", 400, () -> change(zone,
+                create(withoutLocation(far).copy(record -> record.setIdentifier("weighted").weight(1L)))));
+    }
+
     @Test
     void aRecordInUseIsDeletedWhileALargerAreaStillAnswers() {
         String zone = publicZone();
@@ -247,6 +261,10 @@ class Route53AzAffinityIntegrationTest {
         return Change.builder().action(ChangeAction.CREATE).resourceRecordSet(record).build();
     }
 
+    private static Change upsert(ResourceRecordSet record) {
+        return Change.builder().action(ChangeAction.UPSERT).resourceRecordSet(record).build();
+    }
+
     private static Change delete(ResourceRecordSet record) {
         return Change.builder().action(ChangeAction.DELETE).resourceRecordSet(record).build();
     }
@@ -258,6 +276,10 @@ class Route53AzAffinityIntegrationTest {
     private static ResourceRecordSet at(String name, String type, String id, String value) {
         return simple(name, "A", value).copy(record -> record.setIdentifier(type + " " + id)
                 .azAffinity(location(type, id)));
+    }
+
+    private static ResourceRecordSet withoutLocation(ResourceRecordSet record) {
+        return record.copy(other -> other.azAffinity((AZAffinity) null));
     }
 
     private static ResourceRecordSet aliasAt(String name, String type, String id, String zone, String target) {

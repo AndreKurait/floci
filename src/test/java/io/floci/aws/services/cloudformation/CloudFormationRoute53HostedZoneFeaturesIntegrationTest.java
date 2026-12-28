@@ -11,9 +11,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.route53.Route53Client;
+import software.amazon.awssdk.services.route53.model.ChangeAction;
 import software.amazon.awssdk.services.route53.model.ChangeGuardrail;
 import software.amazon.awssdk.services.route53.model.ChangeGuardrailStatus;
+import software.amazon.awssdk.services.route53.model.CreateHostedZoneResponse;
 import software.amazon.awssdk.services.route53.model.HostedZone;
+import software.amazon.awssdk.services.route53.model.RRType;
+import software.amazon.awssdk.services.route53.model.ResourceRecordSet;
 
 import java.util.Arrays;
 import java.util.List;
@@ -121,6 +125,64 @@ class CloudFormationRoute53HostedZoneFeaturesIntegrationTest extends CloudFormat
         assertEquals(id, zone().id().replace("/hostedzone/", ""));
     }
 
+    /** The zone may have lost it outside the stack, or before Floci kept the tier a template names. */
+    @Test
+    void aZoneGetsTheTierBackThatItsTemplateNamesAllAlongWithAFeatureThatNeedsIt() {
+        deploy("CreateStack", root, zone(ADVANCED, ""), "CREATE_COMPLETE");
+        String id = zone().id();
+        route53.updateHostedZoneTier(request -> request.hostedZoneId(id).hostedZoneTier("STANDARD"));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("route53:ChangeTagsForResource")), zone(ADVANCED, "",
+                "\"HostedZoneTags\":[{\"Key\":\"team\",\"Value\":\"dns\"}]"), "UPDATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(COMMENT)), zone(ADVANCED + ",\"Comment\":\"ours\"", "",
+                "\"HostedZoneTags\":[{\"Key\":\"team\",\"Value\":\"dns\"}]"), "UPDATE_COMPLETE");
+        assertEquals("STANDARD", zone().config().hostedZoneTierAsString());
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(FEATURES)), zone(ADVANCED, guardrails("ALIAS_TARGET_CHECK")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + TIER));
+        assertEquals("STANDARD", zone().config().hostedZoneTierAsString());
+
+        deploy("UpdateStack", root, zone(ADVANCED, guardrails("ALIAS_TARGET_CHECK")), "UPDATE_COMPLETE");
+        assertEquals("ADVANCED", zone().config().hostedZoneTierAsString());
+        assertEquals(alwaysAnd("ALIAS_TARGET_CHECK"), guardrailsOf(zone()));
+    }
+
+    /** The guardrails refuse such a delegation in a change, but the rollback only writes back what was there. */
+    @Test
+    void aRollbackWritesADelegationBackWhoseZoneIsGone() {
+        String parent = "parent-" + suffix + ".example.";
+        String id = createZone(parent).hostedZone().id();
+        CreateHostedZoneResponse child = createZone("child." + parent);
+        String servers = child.delegationSet().nameServers().stream().map(server -> "\"" + server + ".\"")
+                .collect(Collectors.joining(","));
+        String records = group(id, record("child." + parent, "NS", servers),
+                record("www." + parent, "A", "\"192.0.2.1\""));
+        deploy("CreateStack", root, records, "CREATE_COMPLETE");
+        List<ResourceRecordSet> before = recordsOf(id);
+        assertEquals(4, before.size(), before.toString());
+        route53.deleteHostedZone(request -> request.id(child.hostedZone().id()));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("route53:ChangeResourceRecordSets")), failingAfter("Resource",
+                group(id, record("other." + parent, "A", "\"192.0.2.2\""))), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(before, recordsOf(id));
+    }
+
+    @Test
+    void aZoneThatIsNotEmptyKeepsItsAcceleratedRecovery() {
+        deploy("CreateStack", root, zone("", RECOVERY), "CREATE_COMPLETE");
+        String id = zone().id();
+        ResourceRecordSet record = ResourceRecordSet.builder().name("www." + zone().name()).type(RRType.A).ttl(60L)
+                .resourceRecords(value -> value.value("192.0.2.1")).build();
+        change(id, ChangeAction.CREATE, record);
+        cfn("DeleteStack", root).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "DELETE_FAILED", root.get("Authorization"));
+        assertEquals("ENABLED", zone().features().acceleratedRecoveryStatusAsString());
+        change(id, ChangeAction.DELETE, record);
+        deleteStack(root);
+        assertEquals(List.of(), route53.listHostedZones().hostedZones());
+    }
+
     @Test
     void aZoneWithAcceleratedRecoveryIsDeletedByWhoMayTurnThatOff() {
         deploy("CreateStack", root, zone("", RECOVERY), "CREATE_COMPLETE");
@@ -130,6 +192,29 @@ class CloudFormationRoute53HostedZoneFeaturesIntegrationTest extends CloudFormat
         assertEquals("ENABLED", zone().features().acceleratedRecoveryStatusAsString());
         deleteStack(caller(STACKS_ONLY, allow(DELETE, FEATURES)));
         assertEquals(List.of(), route53.listHostedZones().hostedZones());
+    }
+
+    private CreateHostedZoneResponse createZone(String name) {
+        return route53.createHostedZone(request -> request.name(name).callerReference(name));
+    }
+
+    private void change(String zone, ChangeAction action, ResourceRecordSet record) {
+        route53.changeResourceRecordSets(request -> request.hostedZoneId(zone).changeBatch(batch -> batch
+                .changes(change -> change.action(action).resourceRecordSet(record))));
+    }
+
+    private List<ResourceRecordSet> recordsOf(String zone) {
+        return route53.listResourceRecordSets(request -> request.hostedZoneId(zone)).resourceRecordSets();
+    }
+
+    private static String group(String zone, String... records) {
+        return resource("AWS::Route53::RecordSetGroup", "\"HostedZoneId\":\"" + zone.replace("/hostedzone/", "")
+                + "\",\"RecordSets\":[" + String.join(",", records) + "]");
+    }
+
+    private static String record(String name, String type, String values) {
+        return "{\"Name\":\"" + name + "\",\"Type\":\"" + type + "\",\"TTL\":\"60\",\"ResourceRecords\":["
+                + values + "]}";
     }
 
     private HostedZone zone() {

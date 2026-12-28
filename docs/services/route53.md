@@ -98,7 +98,8 @@ exists without a record of the requested type still gets no data, and a name the
 up elsewhere.
 
 A Change Guardrail refuses the whole request of `ChangeResourceRecordSets`, also one of a stack, with
-`InvalidChangeBatch` and the name of the guardrail. It judges the zone as it would be after the request:
+`InvalidChangeBatch` and the name of the guardrail. A stack's rollback, which writes back what was there, is held
+against none; AWS doesn't say so. A guardrail judges the zone as it would be after the request:
 
 | Guardrail | Refuses |
 |---|---|

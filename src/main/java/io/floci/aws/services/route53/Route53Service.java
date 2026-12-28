@@ -408,7 +408,8 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         return zone;
     }
 
-    public synchronized ChangeInfo deleteHostedZone(String id) {
+    /** Refuses a hosted zone that is not empty, so that a caller can ask before it readies the zone for deletion. */
+    public synchronized void requireEmptyZone(String id) {
         HostedZone zone = getHostedZone(id);
         List<ResourceRecordSet> records = recordStore.get(id).orElse(List.of());
         long nonDefault = records.stream()
@@ -422,6 +423,11 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
             throw new AwsException("HostedZoneNotEmpty",
                     "The hosted zone has DNSSEC signing enabled. Disable it before you delete the hosted zone.", 400);
         }
+    }
+
+    public synchronized ChangeInfo deleteHostedZone(String id) {
+        HostedZone zone = getHostedZone(id);
+        requireEmptyZone(id);
         if (featuresOf(zone).acceleratedRecovery()) {
             throw new AwsException("InvalidInput", "The hosted zone has accelerated recovery enabled. "
                     + "Disable it before you delete the hosted zone.", 400);
@@ -810,7 +816,8 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
 
     /**
      * Changes the records of a zone back as a stack's rollback does, in the reverse order of the update: a record may
-     * route to a location of a CIDR collection that the rollback gives back only after it.
+     * route to a location of a CIDR collection that the rollback gives back only after it. What was there before is
+     * held against no change guardrail and no rule on records beside each other.
      */
     public synchronized ChangeInfo restoreResourceRecordSets(String zoneId, List<Map<String, Object>> changes,
                                                              String comment) {
@@ -835,13 +842,17 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 ResourceRecordSet changed = (ResourceRecordSet) change.get("rrs");
                 validateCidrRouting(changed, current, zone, restores);
                 Route53AzAffinityRouting.requireValid(changed);
-                requireOneKindBesideAzAffinity(changed, current);
+                if (!restores) {
+                    requireOneKindBesideAzAffinity(changed, current);
+                }
             }
         }
 
-        guardrails.check(zone, recordStore.get(zoneId).orElse(List.of()), current, changes.stream()
-                .filter(change -> !"DELETE".equals(change.get("action")))
-                .map(change -> (ResourceRecordSet) change.get("rrs")).toList());
+        if (!restores) {
+            guardrails.check(zone, recordStore.get(zoneId).orElse(List.of()), current, changes.stream()
+                    .filter(change -> !"DELETE".equals(change.get("action")))
+                    .map(change -> (ResourceRecordSet) change.get("rrs")).toList());
+        }
 
         zone.setResourceRecordSetCount(current.size());
         zoneStore.put(zoneId, zone);
@@ -1957,15 +1968,25 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
      * "You can't create non-AZ-affinity records that have the same values for Record name and Record type as
      * AZ-affinity records"
      * (https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-values-azaffinity.html).
+     * A record with a set identifier and no routing policy is of neither kind: AZ-affinity records were stored without
+     * their location before it was kept, and are given it one by one.
      */
     private static void requireOneKindBesideAzAffinity(ResourceRecordSet changed, List<ResourceRecordSet> current) {
         String name = normalizeRecordName(changed.getName());
         boolean routed = Route53AzAffinityRouting.isRouted(changed);
         if (current.stream().anyMatch(other -> Route53AzAffinityRouting.isRouted(other) != routed
+                && !lacksItsPolicy(routed ? other : changed)
                 && other.getType().equals(changed.getType()) && normalizeRecordName(other.getName()).equals(name))) {
             throw refusedRecordSet(name, changed, " cannot be created because " + (routed ? "a non AZ-affinity"
                     : "an AZ-affinity") + " RRSet exists with the same name and type");
         }
+    }
+
+    private static boolean lacksItsPolicy(ResourceRecordSet record) {
+        return record.getSetIdentifier() != null && !record.getSetIdentifier().isBlank()
+                && record.getWeight() == null && record.getRegion() == null && record.getFailover() == null
+                && record.getMultiValueAnswer() == null && record.getGeoLocation() == null
+                && record.getCidrRoutingConfig() == null && record.getAzAffinity() == null;
     }
 
     private void applyChange(String action, ResourceRecordSet rrs, List<ResourceRecordSet> current) {

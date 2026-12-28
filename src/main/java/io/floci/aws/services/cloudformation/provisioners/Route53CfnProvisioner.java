@@ -71,6 +71,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     private static final String ASSOCIATE_VPC = "route53:AssociateVPCWithHostedZone";
     private static final String DISASSOCIATE_VPC = "route53:DisassociateVPCFromHostedZone";
     private static final String UPDATE_FEATURES = "route53:UpdateHostedZoneFeatures";
+    private static final String UPDATE_TIER = "route53:UpdateHostedZoneTier";
 
     private static final Set<String> ZONE_RECORD_TYPES = Set.of("NS", "SOA");
     /** Where the CNAME that validates a certificate points: {@code _<token>.<label>.acm-validations.aws.}. */
@@ -1215,7 +1216,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         }, () -> restoreZone(resource), () -> {
             if (!createdHere) {
                 updateZone(id, comment, vpcs, prior);
-                updateTierAndFeatures(id, tier, features, prior);
+                updateTierAndFeatures(resource, id, tier, features, prior, ctx);
             } else if (!features.equals(Route53ZoneFeatures.Change.NONE)) {
                 ctx.requireUpdateCall(resource, UPDATE_FEATURES, MAPPER.createObjectNode().put("HostedZoneId", id));
                 route53Service.updateHostedZoneFeatures(id, features, false);
@@ -1311,22 +1312,35 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
      * Gives a zone that stays the template's tier and features. A tier is there before a feature it offers is turned
      * on, and "before you move a hosted zone to a tier that doesn't offer an optional feature that you turned on, turn
      * off that feature" (https://docs.aws.amazon.com/Route53/latest/APIReference/API_UpdateHostedZoneTier.html). What
-     * the template says no more goes back to what it is by default.
+     * the template says no more goes back to what it is by default. A zone that lacks the {@code ADVANCED} tier its
+     * template has named all along gets it with other features, and an update that changes neither leaves its tier.
      */
-    private void updateTierAndFeatures(String id, String tier, Route53ZoneFeatures.Change features, JsonNode prior) {
+    private void updateTierAndFeatures(StackResource resource, String id, String tier,
+                                       Route53ZoneFeatures.Change features, JsonNode prior, ProvisionContext ctx) {
         String wanted = tier == null ? HostedZoneFeatures.STANDARD : tier;
         String held = Objects.requireNonNullElse(tierOf(prior), HostedZoneFeatures.STANDARD);
-        boolean moves = !wanted.equals(held);
-        if (moves && HostedZoneFeatures.ADVANCED.equals(wanted)) {
+        Route53ZoneFeatures.Change before = featuresOf(prior);
+        if (wanted.equals(held) && features.equals(before)) {
+            return;
+        }
+        if (HostedZoneFeatures.ADVANCED.equals(wanted) && !hasAdvancedTier(id)) {
+            if (wanted.equals(held)) {
+                ctx.requireUpdateCall(resource, UPDATE_TIER, MAPPER.createObjectNode().put("HostedZoneId", id)
+                        .put("HostedZoneTier", wanted));
+            }
             route53Service.updateHostedZoneTier(id, wanted, false);
         }
-        Route53ZoneFeatures.Change before = featuresOf(prior);
         if (!features.equals(before)) {
             route53Service.updateHostedZoneFeatures(id, features.insteadOf(before), false);
         }
-        if (moves && !HostedZoneFeatures.ADVANCED.equals(wanted)) {
+        if (!wanted.equals(held) && !HostedZoneFeatures.ADVANCED.equals(wanted)) {
             route53Service.updateHostedZoneTier(id, wanted, false);
         }
+    }
+
+    private boolean hasAdvancedTier(String id) {
+        return Optional.ofNullable(route53Service.getHostedZone(id))
+                .map(zone -> Route53Service.featuresOf(zone).hasAdvancedTier()).orElse(false);
     }
 
     private static String tierOf(JsonNode properties) {
@@ -1452,9 +1466,10 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         removeZone(id);
     }
 
-    /** Deletes the zone, whose accelerated recovery has to be off for that. */
+    /** Deletes the zone, whose accelerated recovery has to be off for that. It stays on in a zone that stays. */
     private void removeZone(String id) {
         if (recoversFaster(id)) {
+            route53Service.requireEmptyZone(id);
             route53Service.updateHostedZoneFeatures(id,
                     new Route53ZoneFeatures.Change(false, null, Map.of()), false);
         }
