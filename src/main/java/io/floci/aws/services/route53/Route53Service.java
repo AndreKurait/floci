@@ -61,6 +61,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
     private static final List<String> DEFAULT_NAME_SERVERS = List.of("ns-1.awsdns-01.org", "ns-2.awsdns-02.net",
             "ns-3.awsdns-03.com", "ns-4.awsdns-04.co.uk");
     private static final List<String> NAME_SERVER_TLDS = List.of("org", "net", "com", "co.uk");
+    private static final long DEFAULT_SOA_TTL = 900;
     private static final int MAX_VPC_ASSOCIATIONS_PER_ZONE = 300;
     private static final int MAX_VPC_ASSOCIATION_AUTHORIZATIONS = 1000;
 
@@ -296,6 +297,18 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
 
     public synchronized CreateZoneResult createHostedZone(String name, String callerReference, String comment,
                                                            VpcAssociation vpcAssociation, String delegationSetId) {
+        return createHostedZone(name, callerReference, comment, vpcAssociation, delegationSetId, DEFAULT_SOA_TTL);
+    }
+
+    /** Creates a zone for a service that sets the time to live of the zone's SOA record itself. */
+    public synchronized CreateZoneResult createHostedZoneWithSoaTtl(String name, String callerReference,
+                                                                     String comment, VpcAssociation vpcAssociation,
+                                                                     long soaTtl) {
+        return createHostedZone(name, callerReference, comment, vpcAssociation, null, soaTtl);
+    }
+
+    private CreateZoneResult createHostedZone(String name, String callerReference, String comment,
+                                              VpcAssociation vpcAssociation, String delegationSetId, long soaTtl) {
         // Route 53 stores alphabetic characters of a domain name lowercased
         String normalizedName = lowerName(name);
 
@@ -327,7 +340,8 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         }
         zoneNameCounts(zone.isPrivateZone()).merge(normalizedName, 1, Integer::sum);
         zoneStore.put(id, zone);
-        List<ResourceRecordSet> records = buildDefaultRecords(normalizedName, zone.getDelegationNameServers());
+        List<ResourceRecordSet> records = buildDefaultRecords(normalizedName, zone.getDelegationNameServers(),
+                soaTtl);
         recordStore.put(id, records);
         indexPublicAliases(zone, callerAccountId, records);
         ChangeInfo change = newChange(null);
@@ -1642,13 +1656,13 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         return change;
     }
 
-    private List<ResourceRecordSet> buildDefaultRecords(String zoneName, List<String> zoneNameServers) {
+    private List<ResourceRecordSet> buildDefaultRecords(String zoneName, List<String> zoneNameServers, long soaTtl) {
         List<ResourceRecordSet> records = new ArrayList<>();
 
         ResourceRecordSet soa = new ResourceRecordSet();
         soa.setName(zoneName);
         soa.setType("SOA");
-        soa.setTtl(900L);
+        soa.setTtl(soaTtl);
         soa.setRecords(List.of(new ResourceRecord(
                 normalizeName(zoneNameServers.get(0)) + " awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400")));
         records.add(soa);

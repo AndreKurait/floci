@@ -195,6 +195,7 @@ SecurityHubStandard	ab	securityhub-state	the settings of the account, made by th
 Service	ba	ecs-services.loadBalancers	AWS removes load balancers only through an empty list
 Service	ba	ecs-services.unparsed	open: no AWS page says what dropping Monitoring, GatewayConnectors or VpcLatticeConfigurations does, and AWS removes volume configurations only through an empty list
 ServiceDiscoveryPublicDnsNamespace	ba	cloudmap-namespaces.soaTtl	open: no AWS page says what dropping it does
+ServiceDiscoveryPublicDnsNamespace	ba	route53-records[].ttl	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterEnabled	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterSize	open: no AWS page says what dropping it does
 Stage	ba	apigateway-stages.cacheClusterStatus	the status follows the cache cluster, which stays

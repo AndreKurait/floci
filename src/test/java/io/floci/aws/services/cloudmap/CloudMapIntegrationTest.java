@@ -255,6 +255,9 @@ class CloudMapIntegrationTest {
         assertThat(soaTtl(publicId), equalTo(120));
         assertThat(soaTtl(privateId), equalTo(0));
         assertThat(soaTtl(defaultId), equalTo(15));
+        assertThat(zoneSoaTtl(publicId), equalTo("120"));
+        assertThat(zoneSoaTtl(privateId), equalTo("0"));
+        assertThat(zoneSoaTtl(defaultId), equalTo("15"));
     }
 
     @Test
@@ -353,6 +356,12 @@ class CloudMapIntegrationTest {
         Map<String, Object> props = (Map<String, Object>) ns.get("Properties");
         Map<String, Object> dns = (Map<String, Object>) props.get("DnsProperties");
         return (Integer) ((Map<String, Object>) dns.get("SOA")).get("TTL");
+    }
+
+    private static String zoneSoaTtl(String nsId) {
+        return given().get("/2013-04-01/hostedzone/" + hostedZoneId(nsId) + "/rrset").then().statusCode(200)
+                .extract().xmlPath().getString("ListResourceRecordSetsResponse.ResourceRecordSets.ResourceRecordSet"
+                        + ".find { it.Type == 'SOA' }.TTL");
     }
 
     @SuppressWarnings("unchecked")

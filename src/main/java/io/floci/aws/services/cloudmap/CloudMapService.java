@@ -301,6 +301,26 @@ public class CloudMapService implements StoredResourceArns {
         namespaceStore.put(ns.getId(), ns);
     }
 
+    /**
+     * Puts back what an update overwrote: the description, the SOA time to live the namespace held, null for none of
+     * its own, and the one its zone's SOA record had, null for a record the update left alone.
+     */
+    public synchronized void restoreNamespace(String id, String description, Long soaTtl, Long zoneSoaTtl,
+                                              String region) {
+        Namespace ns = requireNamespace(id, region);
+        if (zoneSoaTtl != null) {
+            updateSoaTtl(ns, zoneSoaTtl);
+        }
+        ns.setSoaTtl(soaTtl);
+        ns.setDescription(description);
+        namespaceStore.put(ns.getId(), ns);
+    }
+
+    /** The time to live of the SOA record in a DNS namespace's zone, empty when the zone or its record is gone. */
+    public Optional<Long> zoneSoaTtl(String id, String region) {
+        return zoneSoa(requireNamespace(id, region)).map(ResourceRecordSet::getTtl);
+    }
+
     private static void applySoaTtl(Namespace ns, Integer soaTtl) {
         if (soaTtl != null) {
             checkSoaTtl(soaTtl);
@@ -338,23 +358,27 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     private void updateSoaTtl(Namespace ns, long ttl) {
+        zoneSoa(ns).ifPresent(record -> {
+            ResourceRecordSet soa = new ResourceRecordSet(record);
+            soa.setTtl(ttl);
+            route53Service.changeResourceRecordSets(ns.getHostedZoneId(),
+                    List.of(Map.of("action", "UPSERT", "rrs", soa)),
+                    "Updated by Cloud Map namespace " + ns.getId());
+        });
+    }
+
+    private Optional<ResourceRecordSet> zoneSoa(Namespace ns) {
         try {
-            route53Service.listResourceRecordSets(ns.getHostedZoneId(), ns.getName(), "SOA", 1).stream()
+            return route53Service.listResourceRecordSets(ns.getHostedZoneId(), ns.getName(), "SOA", 1).stream()
                     .filter(record -> "SOA".equals(record.getType()))
-                    .findFirst()
-                    .ifPresent(record -> {
-                        ResourceRecordSet soa = new ResourceRecordSet(record);
-                        soa.setTtl(ttl);
-                        route53Service.changeResourceRecordSets(ns.getHostedZoneId(),
-                                List.of(Map.of("action", "UPSERT", "rrs", soa)),
-                                "Updated by Cloud Map namespace " + ns.getId());
-                    });
+                    .findFirst();
         } catch (AwsException e) {
             if (!"NoSuchHostedZone".equals(e.getErrorCode())) {
                 throw e;
             }
             LOG.debugv("Hosted zone {0} of Cloud Map namespace {1} was already deleted",
                     ns.getHostedZoneId(), ns.getId());
+            return Optional.empty();
         }
     }
 
@@ -1497,9 +1521,13 @@ public class CloudMapService implements StoredResourceArns {
         return sb.toString();
     }
 
-    /** Creates the Route 53 zone behind a DNS namespace (private when a VPC association is given). */
+    /**
+     * Creates the Route 53 zone behind a DNS namespace (private when a VPC association is given). Its SOA record has
+     * the time to live the namespace reports.
+     */
     private String createZone(Namespace ns, VpcAssociation vpc) {
-        return route53Service.createHostedZone(ns.getName(), "cloudmap-" + ns.getId(),
-                "Created by Cloud Map namespace " + ns.getId(), vpc).zone().getId();
+        return route53Service.createHostedZoneWithSoaTtl(ns.getName(), "cloudmap-" + ns.getId(),
+                "Created by Cloud Map namespace " + ns.getId(), vpc,
+                ns.getSoaTtl() == null ? Namespace.DEFAULT_SOA_TTL : ns.getSoaTtl()).zone().getId();
     }
 }

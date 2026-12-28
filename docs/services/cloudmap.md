@@ -22,6 +22,8 @@ and report its id as `HostedZoneId`, so `route53 get-hosted-zone` and
 `aws_route53_record` against it work. `DeleteNamespace` deletes the zone with the
 namespace; if you added records of your own to the zone, the delete fails with
 `HostedZoneNotEmpty` and the namespace is kept. HTTP namespaces have no zone.
+The zone's SOA record has the TTL the create request gives in
+`Properties.DnsProperties.SOA`, or 15 without one, as `GetNamespace` reports it.
 
 A namespace or a service can be named by its id or its ARN wherever a request takes one,
 except in the `NAMESPACE_ID` and `SERVICE_ID` filters, which compare ids.
@@ -285,6 +287,5 @@ print(found["Instances"])
 - Route 53 record sets managed by Cloud Map. A namespace's hosted zone exists, but instances are answered from Cloud Map state rather than written into it as records.
 - Route 53 health checks backing `HealthCheckConfig` (custom health status is stored, not actively probed).
 - `AWS_EC2_INSTANCE_ID` on `RegisterInstance`. It is stored as given and does not fill in `AWS_INSTANCE_IPV4`.
-- The SOA record of a new hosted zone. A namespace reports the TTL its create request gave in `Properties.DnsProperties.SOA`, or 15 without one, but the record in the zone gets its TTL from an update only.
 
 - Cross-region namespace and service discovery. A DNS query carries no region, so a name resolves through whichever namespace copy holds instances.
