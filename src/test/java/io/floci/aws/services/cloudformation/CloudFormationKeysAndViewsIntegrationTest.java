@@ -188,6 +188,29 @@ class CloudFormationKeysAndViewsIntegrationTest {
         assertNotEquals(baseline, callIn(() -> explorer.getIndex(REGION)).arn());
     }
 
+    /** Its Region can have another index by then, which stays with its views. */
+    @Test
+    void anIndexDeletedOutsideItsStackIsGoneForTheStack() {
+        String region = Region.EU_WEST_3.id();
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.EU_WEST_3)) {
+            String arn = output(CfnStackWaits.createStack(cfn, stack, stackOf("AWS::ResourceExplorer2::Index", null,
+                    "\"Type\": \"LOCAL\"", ""), "CREATE_COMPLETE"), "Ref");
+            String[] later = RequestScopes.callAs(ACCOUNT, region, () -> {
+                explorer.deleteIndex(arn);
+                return new String[] {explorer.createIndex(region, Map.of()).arn(),
+                        explorer.createView(region, stack, null, null, null, Map.of()).viewArn()};
+            });
+
+            CfnStackWaits.deleteStack(cfn, stack);
+
+            RequestScopes.runAs(ACCOUNT, region, () -> {
+                assertEquals(later[0], explorer.getIndex(region).arn());
+                assertEquals(later[1], explorer.getView(later[1]).viewArn());
+            });
+        }
+    }
+
     @Test
     void aViewFollowsTheTemplate() {
         String view = """
