@@ -539,14 +539,11 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             update.setCapacityProviderStrategy(capacityProviderStrategy);
             update.setServiceRegistries(serviceRegistries);
             // A removed platform version is LATEST; a value the template never declared leaves the stored one alone.
-            // Dropped EnableExecuteCommand, PropagateTags and HealthCheckGracePeriodSeconds keep the stored value
-            // (see below, measured on AWS).
             update.setPlatformVersion(platformVersion != null ? platformVersion
                     : dropped.contains("PlatformVersion") ? EcsService.PLATFORM_VERSION_LATEST : null);
-            // A removed EnableECSManagedTags and a removed AvailabilityZoneRebalancing keep the stored value, as AWS
-            // defaults an update that does not name them to the service's existing one; a dropped service connect
-            // configuration or placement is not touched either, and only an explicit empty list clears a placement.
-            update.setEnableECSManagedTags(enableManagedTags);
+            // A removed AvailabilityZoneRebalancing keeps the stored value, as AWS defaults an update that does not
+            // name it to the service's existing one; a dropped service connect configuration or placement is not
+            // touched either, and only an explicit empty list clears a placement.
             update.setAvailabilityZoneRebalancing(zoneRebalancing);
             update.setServiceConnectConfiguration(serviceConnect);
             update.setUnparsed(storedMembers);
