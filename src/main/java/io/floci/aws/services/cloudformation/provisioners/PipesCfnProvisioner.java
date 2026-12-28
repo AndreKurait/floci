@@ -15,8 +15,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -133,9 +131,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
                     : pipesService.updatePipe(name, target, roleArn, description, desiredState,
                             enrichment, sourceParameters, targetParameters, enrichmentParameters, settings,
                             ctx.region());
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(pipe, tags, ctx.region());
-            }
+            MovedTags.move(r, tags, ctx, pipe.getArn(), this::tagCalls);
             return pipe;
         } catch (RuntimeException updateFailure) {
             if (ctx.mayUndo(r)) {
@@ -198,8 +194,6 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         snapshot.set("enrichmentParameters", existingPipe.getEnrichmentParameters());
         snapshot.put("kmsKeyIdentifier", existingPipe.getKmsKeyIdentifier());
         snapshot.set("logConfiguration", existingPipe.getLogConfiguration());
-        snapshot.set("tags", objectMapper.valueToTree(
-                existingPipe.getTags() == null ? Map.of() : existingPipe.getTags()));
         r.getAttributes().put(CfnRollback.PIPE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 
@@ -331,8 +325,8 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Puts the pipe back to the configuration the snapshot holds and spends the snapshot. Tags go
-     * through the same reconciliation the update uses.
+     * Puts the pipe back to the configuration the snapshot holds, with the tags the update moved, and spends the
+     * snapshot.
      *
      * <p>The snapshot holds the whole configuration, so a property the pipe did not carry is
      * cleared: restorePipe writes every property as the snapshot has it, and what the failed update
@@ -341,7 +335,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
     private void restoreSnapshottedPipe(StackResource resource, JsonNode snapshot) {
         String region = JsonNodes.asText(snapshot.get("region"));
         String desiredState = snapshotText(snapshot, "desiredState");
-        Pipe restored = pipesService.restorePipe(resource.getPhysicalId(),
+        pipesService.restorePipe(resource.getPhysicalId(),
                 snapshotText(snapshot, "target"),
                 snapshotText(snapshot, "roleArn"),
                 snapshotText(snapshot, "description"),
@@ -353,10 +347,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
                 new PipeSettings(snapshotText(snapshot, "kmsKeyIdentifier"),
                         snapshotValue(snapshot, "logConfiguration")),
                 region);
-        Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(
-                tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileTags(restored, tags, region);
+        MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(CfnRollback.PIPE_UPDATE_SNAPSHOT_ATTR);
     }
 
@@ -551,19 +542,10 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         return ctx.engine().resolveNode(props.get(name));
     }
 
-    /**
-     * UpdatePipe carries no Tags (only CreatePipe does), so on the update path the template's tags
-     * are driven to their desired state through TagResource and UntagResource, keyed by the pipe's
-     * ARN. A key the template dropped is untagged rather than left over.
-     */
-    private void reconcileTags(Pipe pipe, Map<String, String> desired, String region) {
-        List<String> stale = ProvisionContext.staleTagKeys(
-                pipesService.listTags(region, pipe.getArn()), desired);
-        if (!stale.isEmpty()) {
-            pipesService.untagResource(region, pipe.getArn(), stale);
-        }
-        if (!desired.isEmpty()) {
-            pipesService.tagResource(region, pipe.getArn(), desired);
-        }
+    /** UpdatePipe carries no Tags (only CreatePipe does), so an update moves them with calls of their own. */
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> pipesService.listTags(region, arn),
+                keys -> pipesService.untagResource(region, arn, keys),
+                tags -> pipesService.tagResource(region, arn, tags));
     }
 }
