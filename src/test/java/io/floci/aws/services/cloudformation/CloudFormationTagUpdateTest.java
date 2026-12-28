@@ -69,8 +69,11 @@ class CloudFormationTagUpdateTest {
      */
     private static final Pattern MADE_WITH = Pattern.compile("(cloudfront-distributions|ec2-vpc-peering-connections|"
             + "ssoadmin-(instances|applications|application-update-overrides|permission-sets)) .* tags .*");
-    /** The tags of ssoadmin after a change. Its records keep the first ones, so a resource is counted by its record. */
-    private static final String CHANGED_TAGS = "ssoadmin-resource-tag-overrides";
+    /**
+     * What ssoadmin keeps of a resource once it is changed, beside the record it was made with. The resource is counted
+     * by that record, and one less where the change lost the tags.
+     */
+    private static final Pattern CHANGED = Pattern.compile("ssoadmin-(resource-tag|application-update)-overrides");
     /** What a resource remembers of the request that made it, to tell a retry from another request. */
     private static final Pattern OF_REQUEST = Pattern.compile("request(Tags|Parameters)|creation(Tags|Parameters)|"
             + "createRequest");
@@ -419,7 +422,7 @@ class CloudFormationTagUpdateTest {
                 continue;
             }
             int inStore = text.split(Pattern.quote(SYSTEM_TAG), -1).length - 1;
-            systemTags += CHANGED_TAGS.equals(store) ? 0 : inStore;
+            systemTags += CHANGED.matcher(store).matches() ? inStore - MAPPER.readTree(text).size() : inStore;
             own = own || inStore > 0 && hasOwn(MAPPER.readTree(text), "tags" + value.substring(1));
             if (values.matcher(text).find()) {
                 collect(MAPPER.readTree(text), store, values, held);
