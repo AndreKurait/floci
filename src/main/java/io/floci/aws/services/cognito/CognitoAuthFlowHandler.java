@@ -2675,10 +2675,41 @@ final class CognitoAuthFlowHandler {
         return roles.size() == 1 ? roles.get(0) : null;
     }
 
+    /** The user a sign-in migrates, or null when there is none: a sign-in does not say why. */
     private CognitoUser tryUserMigration(UserPool pool, UserPoolClient client, String username, String password,
                                           Map<String, String> validationData, Map<String, String> clientMetadata,
                                           String triggerSource) {
-        if (resolveTriggerArn(pool, "UserMigration") == null) return null;
+        try {
+            return migrateUser(pool, client, username, password, validationData, clientMetadata, triggerSource);
+        } catch (AwsException e) {
+            LOG.debugv("No user migrated at sign-in: {0}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * The user the pool's UserMigration trigger finds for a ForgotPassword with a username the pool does not
+     * hold. The function gets no password, so the user has none until the reset is confirmed.
+     *
+     * @return the user, now in the pool, or null when the pool has no such trigger or it names no attributes
+     * @throws AwsException as {@link #migrateUser}
+     */
+    CognitoUser migrateUserForForgotPassword(UserPool pool, UserPoolClient client, String username,
+                                             Map<String, String> clientMetadata) {
+        return migrateUser(pool, client, username, null, null, clientMetadata, "UserMigration_ForgotPassword");
+    }
+
+    /**
+     * Creates the user the pool's UserMigration trigger answers, if any.
+     *
+     * @throws AwsException UserNotFoundException, in AWS's words, when the function raises, may not be invoked
+     *         or answers a user the pool cannot hold
+     */
+    private CognitoUser migrateUser(UserPool pool, UserPoolClient client, String username, String password,
+                                    Map<String, String> validationData, Map<String, String> clientMetadata,
+                                    String triggerSource) {
+        String functionArn = resolveTriggerArn(pool, "UserMigration");
+        if (triggers == null || functionArn == null) return null;
 
         Map<String, Object> req = new HashMap<>();
         if (password != null) req.put("password", password);
@@ -2698,34 +2729,41 @@ final class CognitoAuthFlowHandler {
         event.put("request", req);
         event.put("response", new HashMap<>());
 
+        String functionError;
         try {
             byte[] payload = MAPPER.writeValueAsBytes(event);
             InvokeResult result = triggers.invoke(pool, "UserMigration", regionForPool(pool),
-                    resolveTriggerArn(pool, "UserMigration"), payload, InvocationType.RequestResponse);
-            if (result.getFunctionError() != null) {
-                LOG.warnv("UserMigration trigger errored: {0}", result.getFunctionError());
-                return null;
+                    functionArn, payload, InvocationType.RequestResponse);
+            if (result.getFunctionError() == null) {
+                return createMigratedUser(pool, username, password, result.getPayload());
             }
-            if (result.getPayload() == null || result.getPayload().length == 0) return null;
-
-            Map<String, Object> parsed = MAPPER.readValue(result.getPayload(), new TypeReference<>() {});
-            Object responseObj = parsed.get("response");
-            if (!(responseObj instanceof Map<?, ?> response)) return null;
-            Object attrsObj = response.get("userAttributes");
-            if (!(attrsObj instanceof Map<?, ?> attrs) || attrs.isEmpty()) return null;
-
-            Map<String, String> typedAttrs = new HashMap<>();
-            attrs.forEach((k, v) -> {
-                if (v != null) typedAttrs.put(String.valueOf(k), String.valueOf(v));
-            });
-            String finalStatus = response.get("finalUserStatus") instanceof String s ? s : "CONFIRMED";
-
-            service.adminCreateMigratedUser(pool.getId(), username, password, typedAttrs, finalStatus);
-            return service.adminGetUser(pool.getId(), username);
+            LOG.warnv("UserMigration trigger errored: {0}", result.getFunctionError());
+            functionError = lambdaFunctionErrorMessage(result);
         } catch (Exception e) {
             LOG.warnv(e, "UserMigration trigger invocation failed");
-            return null;
+            throw CognitoErrors.userNotMigrated(client.getClientId());
         }
+        throw CognitoErrors.userMigrationFailed(functionError);
+    }
+
+    /** Creates the user a UserMigration function answered in {@code payload}, or none when it names no attributes. */
+    private CognitoUser createMigratedUser(UserPool pool, String username, String password, byte[] payload) {
+        if (payload == null || payload.length == 0) return null;
+
+        Map<String, Object> parsed = MAPPER.readValue(payload, new TypeReference<>() {});
+        Object responseObj = parsed.get("response");
+        if (!(responseObj instanceof Map<?, ?> response)) return null;
+        Object attrsObj = response.get("userAttributes");
+        if (!(attrsObj instanceof Map<?, ?> attrs) || attrs.isEmpty()) return null;
+
+        Map<String, String> typedAttrs = new HashMap<>();
+        attrs.forEach((k, v) -> {
+            if (v != null) typedAttrs.put(String.valueOf(k), String.valueOf(v));
+        });
+        String finalStatus = response.get("finalUserStatus") instanceof String s ? s : "CONFIRMED";
+
+        service.adminCreateMigratedUser(pool.getId(), username, password, typedAttrs, finalStatus);
+        return service.adminGetUser(pool.getId(), username);
     }
 
     /**

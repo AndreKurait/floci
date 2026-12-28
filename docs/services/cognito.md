@@ -33,7 +33,18 @@ account in `aws:SourceAccount`, as
 [AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-working-with-lambda-triggers.html#important-lambda-considerations).
 A function without that is not invoked: the request fails with `UnexpectedLambdaException` and the message
 `<Trigger> invocation failed due to error AccessDeniedException.`, as on AWS, and what it stored before the trigger
-stays, such as a confirmed user or a changed email. A `UserMigration` that may not be invoked finds no user.
+stays, such as a confirmed user or a changed email. A `UserMigration` that may not be invoked migrates no user.
+
+`ForgotPassword` for a username the pool does not hold invokes the pool's `UserMigration` trigger with
+`UserMigration_ForgotPassword`, as
+[AWS does](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-migrate-user.html). The function
+gets the `ClientMetadata` and no password. The user it answers is created without a password, `CONFIRMED` when the
+answer names no `finalUserStatus`, and gets the reset code. Without such a user the request fails with
+`UserNotFoundException`: with `UserMigration failed with error <errorMessage>.` when the function raises, and with
+`Exception migrating user in app client <ClientId>` when it may not be invoked, as AWS answers both, or when its answer
+cannot be read or stored. An answer without `userAttributes` leaves the username unknown. Where the app client's
+`PreventUserExistenceErrors` is `ENABLED`, each of these gets the simulated `CodeDeliveryDetails` of an
+[unknown username](#supported-authflow-values).
 
 Sign-in by a disabled user fails with `NotAuthorizedException` (`User is disabled.`), as on AWS.
 

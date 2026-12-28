@@ -5742,10 +5742,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         try {
             user = adminGetUserForClient(client.getUserPoolId(), username);
         } catch (AwsException e) {
-            if (blankToNull(username) == null || !CognitoErrors.hidesUnknownUser(client, e)) {
+            if (blankToNull(username) == null || !"UserNotFoundException".equals(e.getErrorCode())) {
                 throw e;
             }
-            user = null;
+            user = migratedForPasswordReset(pool, client, username, clientMetadata, e);
         }
         if (user == null) {
             deliveryTarget = simulatedPasswordResetDeliveryTarget(pool, username);
@@ -5759,6 +5759,27 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         response.put("DeliveryMedium", deliveryTarget.deliveryMedium());
         response.put("Destination", deliveryTarget.destination());
         return response;
+    }
+
+    /**
+     * The user the pool's UserMigration trigger finds for a username the pool does not hold, or null when there
+     * is none and the client's PreventUserExistenceErrors hides that.
+     */
+    private CognitoUser migratedForPasswordReset(UserPool pool, UserPoolClient client, String username,
+            Map<String, String> clientMetadata, AwsException notInThePool) {
+        AwsException refusal = notInThePool;
+        try {
+            CognitoUser migrated = authFlowHandler.migrateUserForForgotPassword(pool, client, username, clientMetadata);
+            if (migrated != null) {
+                return migrated;
+            }
+        } catch (AwsException e) {
+            refusal = e;
+        }
+        if (CognitoErrors.hidesUnknownUser(client, refusal)) {
+            return null;
+        }
+        throw refusal;
     }
 
     /**
