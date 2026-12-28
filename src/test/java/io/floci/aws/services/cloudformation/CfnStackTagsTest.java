@@ -219,6 +219,24 @@ class CfnStackTagsTest {
     }
 
     @Test
+    void aSecondFailedUpdateForgetsNothingThatTheFirstAdded() {
+        StackResource resource = resource(TOPIC);
+        CfnStackTags.remember(resource, TEAM);
+
+        CfnStackTags.tried(resource, Map.of("Team", "red", "Zone", "a", "Stage", "one"));
+        CfnStackTags.tried(resource, Map.of("Stage", "two"));
+
+        assertEquals(TEAM, CfnStackTags.given(resource));
+        // The second one was to take the tag that was given, so its undo has to give it again.
+        assertEquals(Map.of("Zone", "a", "Stage", "two"), CfnStackTags.attempted(resource));
+        assertEquals(Map.of("Team", "blue", "Zone", "a", "Stage", "two"), CfnStackTags.held(TOPIC, resource));
+
+        CfnStackTags.tried(resource, TEAM);
+
+        assertEquals(Map.of("Team", "blue", "Zone", "a", "Stage", "two"), CfnStackTags.held(TOPIC, resource));
+    }
+
+    @Test
     void aResourceThatOnlyGetsTagsWhenItIsMadeHasNoneOfAFailedUpdate() {
         StackResource resource = resource(KEY_PAIR);
         CfnStackTags.remember(resource, TEAM);
