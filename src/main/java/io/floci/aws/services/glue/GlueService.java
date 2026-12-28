@@ -69,6 +69,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -581,6 +582,13 @@ public class GlueService {
 
     private static boolean isIn(String databaseName, String storedDatabaseName) {
         return storedDatabaseName == null || normalizeName(databaseName).equals(normalizeName(storedDatabaseName));
+    }
+
+    /** Refuses a GetTables AttributesToGet without {@code NAME}, for Glue and for Athena, which relays the refusal. */
+    public static void requireNameAttribute(Collection<String> attributesToGet) {
+        if (!attributesToGet.contains("NAME")) {
+            throw GlueErrors.attributesToGetWithoutName();
+        }
     }
 
     public List<Table> getTables(String databaseName) {
