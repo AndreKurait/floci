@@ -51,6 +51,7 @@ import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.codeartifact.CodeArtifactController;
 import io.floci.aws.services.codeartifact.CodeArtifactMavenController;
 import io.floci.aws.services.codeartifact.CodeArtifactPypiController;
+import io.floci.aws.services.codebuild.CodeBuildWebhookController;
 import io.floci.aws.services.codegurureviewer.CodeGuruReviewerController;
 import io.floci.aws.services.cognito.CognitoOAuthController;
 import io.floci.aws.services.cognito.CognitoWellKnownController;
@@ -598,7 +599,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "codebuild", storageMode(config.storage().services().codebuild().mode(), config.storage().mode()),
                         config.storage().services().codebuild().flushIntervalMs(), null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON, ServiceProtocol.CBOR),
-                        Set.of("CodeBuild_20161006."), Set.of("codebuild"), Set.of(), Set.of()),
+                        Set.of("CodeBuild_20161006."), Set.of("codebuild"), Set.of(),
+                        Set.of(CodeBuildWebhookController.class)),
                 descriptor("batch", "batch", config.services().batch().enabled(), true,
                         "batch", storageMode(config.storage().services().batch().mode(), config.storage().mode()),
                         config.storage().services().batch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,

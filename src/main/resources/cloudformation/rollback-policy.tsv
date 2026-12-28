@@ -2,6 +2,8 @@ AWS::Amplify::App	own
 AWS::Amplify::Branch	own
 AWS::Amplify::Domain	own
 AWS::Amplify::Webhook	own
+AWS::AmplifyGen3::App	own
+AWS::AmplifyGen3::Environment	own
 AWS::AmplifyUIBuilder::Component	own
 AWS::AmplifyUIBuilder::Form	own
 AWS::AmplifyUIBuilder::Theme	own
@@ -148,7 +150,7 @@ AWS::CodeArtifact::PackageGroup	own
 AWS::CodeArtifact::Repository	own
 AWS::CodeBuild::Project	own
 AWS::CodeBuild::ReportGroup	own
-AWS::CodeBuild::SourceCredential	own
+AWS::CodeBuild::SourceCredential	replay
 AWS::CodeDeploy::Application	own
 AWS::CodeDeploy::DeploymentConfig	own
 AWS::CodeDeploy::DeploymentGroup	own

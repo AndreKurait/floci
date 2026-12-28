@@ -1104,6 +1104,209 @@
         ]
       }
     },
+    "AWS::AmplifyGen3::App": {
+      "identifier": [
+        "AppArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateApp",
+            "call": "amplifygen3:CreateApp",
+            "members": {
+              "AppName": "AppName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:DeleteBackendFromApp",
+            "call": "amplifygen3:DeleteBackendFromApp",
+            "members": {
+              "AppName": "AppArn"
+            }
+          },
+          {
+            "action": "amplifygen3:DeleteEnvironmentVariables",
+            "call": "amplifygen3:DeleteEnvironmentVariables",
+            "members": {
+              "AppName": "AppName"
+            }
+          },
+          {
+            "action": "amplifygen3:PutEnvironmentVariables",
+            "call": "amplifygen3:PutEnvironmentVariables",
+            "members": {
+              "AppName": "AppName"
+            }
+          },
+          {
+            "action": "amplifygen3:UpdateApp",
+            "call": "amplifygen3:UpdateApp",
+            "members": {
+              "AppName": "AppArn"
+            }
+          },
+          {
+            "action": "amplifygen3:UpdateEnvironment",
+            "call": "amplifygen3:UpdateEnvironment",
+            "members": {
+              "AppName": "AppName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteApp",
+            "call": "amplifygen3:DeleteApp",
+            "members": {
+              "AppName": "AppArn"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "AppArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "AppArn"
+            }
+          }
+        ]
+      },
+      "writes": {
+        "amplifygen3:UpdateApp": [
+          "AppName",
+          "Backend",
+          "SourceConfig",
+          "Web"
+        ]
+      }
+    },
+    "AWS::AmplifyGen3::Environment": {
+      "identifier": [
+        "EnvironmentArn"
+      ],
+      "needs": {
+        "create": [
+          {
+            "action": "amplifygen3:CreateEnvironment",
+            "call": "amplifygen3:CreateEnvironment",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            },
+            "requestTags": true
+          }
+        ],
+        "update": [
+          {
+            "action": "amplifygen3:DeleteEnvironmentVariables",
+            "call": "amplifygen3:DeleteEnvironmentVariables",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          },
+          {
+            "action": "amplifygen3:PutEnvironmentVariables",
+            "call": "amplifygen3:PutEnvironmentVariables",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          },
+          {
+            "action": "amplifygen3:UpdateEnvironment",
+            "call": "amplifygen3:UpdateEnvironment",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          }
+        ],
+        "delete": [
+          {
+            "action": "amplifygen3:DeleteEnvironment",
+            "call": "amplifygen3:DeleteEnvironment",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          }
+        ],
+        "tag": [
+          {
+            "action": "amplifygen3:TagResource",
+            "call": "amplifygen3:TagResource",
+            "members": {
+              "resourceArn": "EnvironmentArn"
+            }
+          }
+        ],
+        "untag": [
+          {
+            "action": "amplifygen3:UntagResource",
+            "call": "amplifygen3:UntagResource",
+            "members": {
+              "resourceArn": "EnvironmentArn"
+            }
+          }
+        ]
+      },
+      "takes": {
+        "amplifygen3:DeleteEnvironmentVariables": [
+          "AppName",
+          "EnvironmentName"
+        ]
+      },
+      "drops": {
+        "amplifygen3:DeleteEnvironmentVariables": [
+          "EnvironmentVariables"
+        ]
+      },
+      "writes": {
+        "amplifygen3:PutEnvironmentVariables": [
+          "AppName",
+          "EnvironmentName",
+          "EnvironmentVariables"
+        ],
+        "amplifygen3:UpdateEnvironment": [
+          "AppName",
+          "Backend",
+          "EnvironmentName",
+          "EnvironmentRoleArn",
+          "EnvironmentRolePermissionMode",
+          "GradualRolloutConfig",
+          "NetworkConfig",
+          "SourceConfig",
+          "WafLogConfigs",
+          "Web"
+        ]
+      },
+      "creating": {
+        "EnvironmentVariables": [
+          {
+            "action": "amplifygen3:PutEnvironmentVariables",
+            "call": "amplifygen3:PutEnvironmentVariables",
+            "members": {
+              "AppName": "AppName",
+              "EnvironmentName": "EnvironmentName"
+            }
+          }
+        ]
+      }
+    },
     "AWS::AmplifyUIBuilder::Component": {
       "identifier": [
         "AppId",

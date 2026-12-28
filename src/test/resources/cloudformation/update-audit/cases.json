@@ -3369,5 +3369,19 @@
     "fixed": {"AppId": {"Fn::GetAtt": ["App", "AppId"]}, "EnvironmentName": "staging"},
     "a": {"Name": "Light", "Values": [{"Key": "font", "Value": {"Value": "Inter"}}], "Tags": {"kept": "1", "changed": "old", "dropped": "x"}},
     "b": {"Name": "Dark", "Values": [{"Key": "font", "Value": {"Value": "Arial"}}, {"Key": "colors", "Value": {"Children": [{"Key": "primary", "Value": {"Value": "red"}}]}}], "Overrides": [{"Key": "font", "Value": {"Value": "Serif"}}], "Tags": {"kept": "1", "changed": "new", "added": "y"}}
+  },
+  "AmplifyGen3App": {
+    "type": "AWS::AmplifyGen3::App",
+    "fixed": {"AppName": "{S}"},
+    "a": {"Web": {"BuildConfig": {"InstallCommand": "npm ci", "BuildCommand": "npm run one", "OutputDirectory": "one"}}, "ProductionEnvironment": {"EnvironmentRoleArn": "@{RoleAArn}", "EnvironmentRolePermissionMode": "SCOPED", "GradualRolloutConfig": {"PresetConfig": {"Preset": "ALL_AT_ONCE"}}, "Web": {"SkewProtectionConfig": {"Status": "ENABLED", "CookieMaxAgeSeconds": 600}}, "EnvironmentVariables": [{"Key": "A", "Value": "1", "Type": "PLAINTEXT"}, {"Key": "B", "Value": "2", "Type": "PLAINTEXT"}]}, "PreviewEnvironment": {"EnvironmentRoleArn": "@{RoleBArn}", "EnvironmentRolePermissionMode": "FULL", "GradualRolloutConfig": {"PresetConfig": {"Preset": "CANARY_10_PERCENT_5_MINUTES"}}, "Web": {"SkewProtectionConfig": {"Status": "DISABLED", "CookieMaxAgeSeconds": 1200}}, "EnvironmentVariables": [{"Key": "A", "Value": "3", "Type": "PLAINTEXT"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"Web": {"BuildConfig": {"InstallCommand": "npm install", "BuildCommand": "npm run two", "OutputDirectory": "two"}}, "Backend": {"MigrationsDirectory": "two"}, "ProductionEnvironment": {"EnvironmentRoleArn": "@{RoleBArn}", "EnvironmentRolePermissionMode": "FULL", "GradualRolloutConfig": {"PresetConfig": {"Preset": "CANARY_10_PERCENT_5_MINUTES"}}, "Web": {"SkewProtectionConfig": {"Status": "DISABLED", "CookieMaxAgeSeconds": 1200}}, "EnvironmentVariables": [{"Key": "A", "Value": "3", "Type": "PLAINTEXT"}]}, "PreviewEnvironment": {"EnvironmentRoleArn": "@{RoleAArn}", "EnvironmentRolePermissionMode": "SCOPED", "GradualRolloutConfig": {"PresetConfig": {"Preset": "ALL_AT_ONCE"}}, "Web": {"SkewProtectionConfig": {"Status": "ENABLED", "CookieMaxAgeSeconds": 600}}, "EnvironmentVariables": [{"Key": "A", "Value": "1", "Type": "PLAINTEXT"}, {"Key": "B", "Value": "2", "Type": "PLAINTEXT"}]}, "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
+  },
+  "AmplifyGen3Environment": {
+    "type": "AWS::AmplifyGen3::Environment",
+    "extra": {"App": {"Type": "AWS::AmplifyGen3::App", "Properties": {"AppName": "app-{S}", "ProductionEnvironment": {"EnvironmentRoleArn": "@{RoleAArn}"}, "PreviewEnvironment": {"EnvironmentRoleArn": "@{RoleAArn}"}}}},
+    "dependsOn": ["App"],
+    "fixed": {"AppName": "app-{S}", "EnvironmentName": "qa"},
+    "a": {"EnvironmentRoleArn": "@{RoleAArn}", "EnvironmentRolePermissionMode": "SCOPED", "GradualRolloutConfig": {"PresetConfig": {"Preset": "ALL_AT_ONCE"}}, "Web": {"SkewProtectionConfig": {"Status": "ENABLED", "CookieMaxAgeSeconds": 600}}, "EnvironmentVariables": [{"Key": "A", "Value": "1", "Type": "PLAINTEXT"}, {"Key": "B", "Value": "2", "Type": "PLAINTEXT"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "old"}, {"Key": "dropped", "Value": "x"}]},
+    "b": {"EnvironmentRoleArn": "@{RoleBArn}", "EnvironmentRolePermissionMode": "FULL", "GradualRolloutConfig": {"PresetConfig": {"Preset": "CANARY_10_PERCENT_5_MINUTES"}}, "Web": {"SkewProtectionConfig": {"Status": "DISABLED", "CookieMaxAgeSeconds": 1200}}, "EnvironmentVariables": [{"Key": "A", "Value": "3", "Type": "PLAINTEXT"}], "Tags": [{"Key": "kept", "Value": "1"}, {"Key": "changed", "Value": "new"}, {"Key": "added", "Value": "y"}]}
   }
 }

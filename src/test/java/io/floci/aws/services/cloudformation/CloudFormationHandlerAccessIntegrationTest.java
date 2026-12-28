@@ -563,7 +563,7 @@ class CloudFormationHandlerAccessIntegrationTest {
     @CsvSource(delimiter = '|', textBlock = """
             AWS::CertificateManager::Certificate | acm:RequestCertificate | acm:Export | ENABLED | DISABLED | "DomainName": "%s.example.com", "CertificateExport": "VALUE"
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.privilegedMode | true | false | "Name": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox", "PrivilegedMode": "VALUE"}
-            AWS::CodeBuild::Project | codebuild:CreateWebhook | codebuild:scopeConfiguration.scope | GITHUB_GLOBAL | GITHUB_ORGANIZATION | "Name": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox"}, "Triggers": {"Webhook": true, "ScopeConfiguration": {"Name": "a", "Scope": "VALUE"}}
+            AWS::CodeBuild::Project | codebuild:CreateWebhook | codebuild:scopeConfiguration.scope | GITHUB_GLOBAL | GITHUB_ORGANIZATION | "Name": "%s", "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"}, "Source": {"Type": "GITHUB", "Location": "https://github.com/acme/app", "Auth": {"Type": "CODECONNECTIONS", "Resource": "arn:aws:codeconnections:us-east-1:000000000000:connection/build"}, "BuildSpec": "version: 0.2"}, "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL", "Image": "busybox"}, "Triggers": {"Webhook": true, "ScopeConfiguration": {"Name": "a", "Scope": "VALUE"}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | true | false | "Name": "%s", "Type": "TEST", "ExportConfig": {"ExportConfigType": "S3", "S3Destination": {"Bucket": "reports", "EncryptionDisabled": "VALUE"}}
             AWS::ECS::Cluster | ecs:CreateCluster | ecs:capacity-provider | FARGATE_SPOT | FARGATE | "ClusterName": "%s", "CapacityProviders": ["FARGATE", "FARGATE_SPOT"], "DefaultCapacityProviderStrategy": [{"CapacityProvider": "VALUE"}]
             AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | true | false | "Family": "%s", "ContainerDefinitions": [{"Name": "a", "Image": "busybox", "Memory": 64}, {"Name": "b", "Image": "busybox", "Memory": 64, "Privileged": "VALUE"}]
@@ -621,7 +621,9 @@ class CloudFormationHandlerAccessIntegrationTest {
         return """
                 {"Resources": {"Set": {"Type": "AWS::CodeBuild::Project", "Properties": {"Name": "%s",
                  "ServiceRole": "arn:aws:iam::000000000000:role/build", "Artifacts": {"Type": "NO_ARTIFACTS"},
-                 "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"},
+                 "Source": {"Type": "GITHUB", "Location": "https://github.com/acme/app", "BuildSpec": "version: 0.2",
+                  "Auth": {"Type": "CODECONNECTIONS",
+                   "Resource": "arn:aws:codeconnections:us-east-1:000000000000:connection/build"}},
                  "Environment": {"Type": "LINUX_CONTAINER", "ComputeType": "BUILD_GENERAL1_SMALL",
                   "Image": "busybox"}%s}}}}""".formatted(stack, triggers);
     }

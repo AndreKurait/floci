@@ -74,6 +74,11 @@ class CfnRoleRequestsTest {
      */
     private static final String SAMPLES = """
             AWS::APS::Scraper | {"RoleConfiguration":{"SourceRoleArn":"@a","TargetRoleArn":"@b"}} | a>aps
+            AWS::Amplify::App | {"IAMServiceRole":"@a","ComputeRoleArn":"@b"} | a>amplify b>amplify
+            AWS::Amplify::Branch | {"ComputeRoleArn":"@a"} | a>amplify
+            AWS::Amplify::Domain | {"AutoSubDomainIAMRole":"@a"} | a>amplify
+            AWS::AmplifyGen3::App | {"ProductionEnvironment":{"EnvironmentRoleArn":"@a"},"PreviewEnvironment":{"EnvironmentRoleArn":"@b"}} | a>amplifygen3 b>amplifygen3
+            AWS::AmplifyGen3::Environment | {"EnvironmentRoleArn":"@a"} | a>amplifygen3
             AWS::ApiGateway::Account | {"CloudWatchRoleArn":"@a"} | a>apigateway
             AWS::ApiGateway::Authorizer | {"AuthorizerCredentials":"@a"} | a>apigateway
             AWS::ApiGateway::Method | {"Integration":{"Type":"AWS","Credentials":"@a"}} | a>apigateway
@@ -179,6 +184,7 @@ class CfnRoleRequestsTest {
             AWS::RedshiftServerless::Namespace | {"DefaultIamRoleArn":"@a","IamRoles":["@a","@b"]} | a>redshift-serverless b>redshift-serverless
             AWS::RolesAnywhere::Profile | {"RoleArns":["@a","@b"]} | a>rolesanywhere b>rolesanywhere
             AWS::S3::Bucket | {"ReplicationConfiguration":{"Role":"@a"},"MetadataConfiguration":{"AnnotationTableConfiguration":{"ConfigurationState":"ENABLED","Role":"@b"}}} | a>s3 b>metadata.s3
+            AWS::S3Tables::TableBucket | {"ReplicationConfiguration":{"Role":"@a","Rules":[]}} | a>replication.s3tables
             AWS::SES::ConfigurationSetEventDestination | {"EventDestination":{"KinesisFirehoseDestination":{"IAMRoleARN":"@a"}}} | a>ses
             AWS::SES::ReceiptRule | {"Rule":{"Actions":[{"S3Action":{"IamRoleArn":"@a"}},{"ConnectAction":{"IAMRoleARN":"@b"}}]}} | a>ses b>ses
             AWS::SNS::Subscription | {"SubscriptionRoleArn":"@a"} | a>sns
@@ -191,6 +197,7 @@ class CfnRoleRequestsTest {
             AWS::SageMaker::NotebookInstance | {"RoleArn":"@a"} | a>sagemaker
             AWS::SageMaker::UserProfile | {"UserSettings":{"ExecutionRole":"@a"}} | a>sagemaker
             AWS::Scheduler::Schedule | {"Target":{"RoleArn":"@a"}} | a>scheduler
+            AWS::SecretsManager::RotationSchedule | {"ExternalSecretRotationRoleArn":"@a"} | a>secretsmanager
             AWS::ServiceCatalog::LaunchRoleConstraint | {"RoleArn":"@a"} | a>servicecatalog
             AWS::ServiceCatalog::ServiceAction | {"Definition":[{"Key":"Name","Value":"AWS-RestartEC2Instance"},{"Key":"AssumeRole","Value":"@a"}]} | a>servicecatalog
             AWS::StepFunctions::StateMachine | {"RoleArn":"@a"} | a>states
