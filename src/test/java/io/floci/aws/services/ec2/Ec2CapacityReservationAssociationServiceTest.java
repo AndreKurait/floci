@@ -165,25 +165,22 @@ class Ec2CapacityReservationAssociationServiceTest {
         }
     }
 
+    /** A retry it can't be compared with is refused, so it reserves no capacity twice. */
     @Test
-    void priorScheduledRawSnapshotReplaysAfterActivation() {
+    void aReservationStoredWithoutItsCreationParametersRefusesARetry() {
         try (Fixture fixture = new Fixture("memory", directory)) {
             Instant now = Instant.parse("2026-10-01T00:00:00Z");
             Instant start = now.plus(Duration.ofDays(7));
             doReturn(now).when(fixture.service).capacityReservationNow();
             CapacityReservation scheduled = fixture.scheduleWithTags(start, List.of(new Tag("Name", "original")));
-            CapacityReservation stored = fixture.store.get(REGION + "::" + scheduled.getCapacityReservationId()).orElseThrow();
+            String key = REGION + "::" + scheduled.getCapacityReservationId();
+            CapacityReservation stored = fixture.store.get(key).orElseThrow();
             stored.setCreationParameters(Map.of());
-            fixture.store.put(REGION + "::" + scheduled.getCapacityReservationId(), stored);
-            fixture.service.createTags(REGION, List.of(scheduled.getCapacityReservationId()),
-                    List.of(new Tag("Name", "updated")));
-            doReturn(start).when(fixture.service).capacityReservationNow();
-            CapacityReservation replay = fixture.scheduleWithTags(start, List.of(new Tag("Name", "original")));
-            assertEquals(scheduled.getCapacityReservationId(), replay.getCapacityReservationId());
-            assertEquals("active", replay.getState());
-            assertEquals("updated", replay.getTags().getFirst().getValue());
+            fixture.store.put(key, stored);
+
             assertEquals("IdempotentParameterMismatch", assertThrows(AwsException.class,
-                    () -> fixture.scheduleWithTags(start, List.of(new Tag("Name", "changed")))).getErrorCode());
+                    () -> fixture.scheduleWithTags(start, List.of(new Tag("Name", "original")))).getErrorCode());
+            assertEquals(1, fixture.service.describeCapacityReservations(REGION, List.of(), Map.of()).size());
         }
     }
 
