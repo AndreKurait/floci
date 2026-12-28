@@ -1,6 +1,3 @@
-AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.capacityRebalance	rollback, continued rollback, next operation	the undo writes the default where the template had no value
-AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.desiredCapacityType	rollback, continued rollback, next operation	the undo writes the default where the template had no value
-AWS::AutoScaling::AutoScalingGroup	autoscaling-groups.maxInstanceLifetime	rollback, continued rollback, next operation	the undo writes 0 where the template had no value
 AWS::Batch::ComputeEnvironment	batch-compute-environments.unmanagedvCpus = 4	continued rollback	the value of the update stays where the template had none
 AWS::DynamoDB::Table	dynamodb-tables.contributorInsights	rollback, continued rollback, next operation	the time of the last change stays where there never were contributor insights
 AWS::DynamoDB::Table	dynamodb-tables.onDemandMax	rollback, continued rollback, next operation	the undo writes -1 where there was no maximum

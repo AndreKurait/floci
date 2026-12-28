@@ -967,6 +967,29 @@ class AutoScalingGroupCfnProvisionerTest {
     }
 
     @Test
+    void aRollbackLeavesTheSettingsUnsetThatTheGroupDidNotHave() {
+        AutoScalingGroup stored = group("my-asg");
+        when(autoScaling.describeAutoScalingGroups(eq(REGION), eq(List.of("my-asg")))).thenReturn(List.of(stored));
+        StackResource r = resource(GROUP, "Asg", "my-asg");
+        provisioner.provision(r, mapper.createObjectNode()
+                .put("AutoScalingGroupName", "my-asg")
+                .put("MinSize", 1)
+                .put("DesiredCapacityType", "vcpu")
+                .put("CapacityRebalance", true)
+                .put("MaxInstanceLifetime", 86400), ctx("my-asg"));
+        stored.setDesiredCapacityType("vcpu");
+        stored.setCapacityRebalance(true);
+        stored.setMaxInstanceLifetime(86400);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertNull(stored.getDesiredCapacityType());
+        assertNull(stored.getCapacityRebalance());
+        assertNull(stored.getMaxInstanceLifetime());
+        verify(autoScaling).saveAutoScalingGroupIfPresent(stored);
+    }
+
+    @Test
     void aRollbackThatFailsSaysWhyAndCanBeTriedAgain() {
         when(autoScaling.describeAutoScalingGroups(eq(REGION), eq(List.of("my-asg"))))
                 .thenReturn(List.of(group("my-asg")));
