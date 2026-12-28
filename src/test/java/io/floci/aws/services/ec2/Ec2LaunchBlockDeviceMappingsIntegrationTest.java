@@ -186,7 +186,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         assertEquals("gp2", gp2.getString("DescribeVolumesResponse.volumeSet.item.volumeType"));
         assertEquals("12", gp2.getString("DescribeVolumesResponse.volumeSet.item.size"));
         assertEquals("true", gp2.getString("DescribeVolumesResponse.volumeSet.item.encrypted"));
-        assertEquals("", gp2.getString("DescribeVolumesResponse.volumeSet.item.iops"));
+        assertEquals("100", gp2.getString("DescribeVolumesResponse.volumeSet.item.iops"));
         assertEquals("", gp2.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
     }
 
@@ -397,6 +397,33 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                 volume.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
     }
 
+    /** A launch refuses an Adaptive volume CreateVolume would refuse, rather than keep what was asked. */
+    @ParameterizedTest(name = "{0} {1} {2}")
+    @CsvSource(nullValues = "-", value = {
+        "io2a, -,     -,    InvalidParameterCombination",
+        "io2a, 10001, -,    InvalidParameterValue",
+        "gp3a, 5001,  -,    InvalidParameterValue",
+        "gp3a, 3000,  751,  InvalidParameterValue",
+    })
+    void aLaunchRefusesAnAdaptiveVolumeCreateVolumeRefuses(String volumeType, String iops, String throughput,
+                                                           String code) {
+        String account = account();
+        List<String> params = new ArrayList<>(List.of(
+                "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
+                "BlockDeviceMapping.1.Ebs.VolumeType", volumeType));
+        if (iops != null) {
+            params.addAll(List.of("BlockDeviceMapping.1.Ebs.Iops", iops));
+        }
+        if (throughput != null) {
+            params.addAll(List.of("BlockDeviceMapping.1.Ebs.Throughput", throughput));
+        }
+
+        refused(account, "ami-0abcdef1234567890", params.toArray(String[]::new))
+                .body("Response.Errors.Error.Code", equalTo(code));
+        assertNothingLaunched(account);
+    }
+
     /**
      * A launch gives gp3 and gp3a mappings asking under 3000 IOPS or 125 MiB/s, or naming neither, 3000 IOPS and
      * 125 MiB/s, as CreateVolume does (measured with a real RunInstances on 1 GiB mappings).
@@ -578,7 +605,11 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     /**
      * Rows measured with dry-run launches on AWS, each from the request's own mapping and from a launch template's:
      * the type must be one AWS knows, in lower case; io2 needs Iops, and gp2 refuses it, as does a mapping naming no
-     * type (measured from the request alone); the IOPS range is not checked at launch.
+     * type (measured from the request alone).
+     *
+     * <p>The last two rows are the edge of Floci's own check: a dry run on AWS doesn't check the IOPS range (measured
+     * with 5001), and what its launch then answers isn't measured. Floci's launch makes no volume that CreateVolume
+     * refuses, and its dry run answers as that launch does.
      */
     @ParameterizedTest(name = "{0} Iops {1}")
     @CsvSource(nullValues = "-", value = {
@@ -589,7 +620,8 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         "gp2,     300,  InvalidParameterCombination, The parameter iops is not supported for gp2 volumes.",
         "-,       300,  InvalidParameterCombination, The parameter iops is not supported for standard volumes.",
         "gp3a,    -,    DryRunOperation,             -",
-        "gp3,     5001, DryRunOperation,             -"
+        "gp3,     5000, DryRunOperation,             -",
+        "gp3,     5001, InvalidParameterValue,       Iops is outside the supported range for gp3"
     })
     void aLaunchRefusesTheMappingsAwsRefusesFromTheRequestAndFromATemplate(String volumeType, String iops,
                                                                           String code, String message) {

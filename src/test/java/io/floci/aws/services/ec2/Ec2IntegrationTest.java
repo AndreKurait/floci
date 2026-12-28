@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -15,6 +16,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ram.RamClient;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -63,6 +66,9 @@ class Ec2IntegrationTest {
     /** A second account, which reaches the default account's IPAM pools by id. */
     private static final String WORKLOAD_AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=000000000002/20260205/us-east-1/ec2/aws4_request";
+    /** An account no other class uses, for a read that must find nothing else. */
+    private static final String ISOLATED_AUTH_HEADER =
+            "AWS4-HMAC-SHA256 Credential=731000000210/20260205/us-east-1/ec2/aws4_request";
     private static final String IAM_AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/iam/aws4_request";
     private static final String PROFILE_BY_ARN = "my-app-role";
@@ -932,7 +938,7 @@ class Ec2IntegrationTest {
             .statusCode(200)
             .contentType("application/xml")
             .body("DescribeImagesResponse.imagesSet.item.size()", equalTo(1))
-            .body("DescribeImagesResponse.imagesSet.item.imageId", equalTo("ami-amazonlinux2023-arm64"))
+            .body("DescribeImagesResponse.imagesSet.item.imageId", equalTo("ami-0abcdef1234567894"))
             .body("DescribeImagesResponse.imagesSet.item.architecture", equalTo("arm64"))
             .body("DescribeImagesResponse.imagesSet.item.name",
                     equalTo("al2023-ami-2023.0.20230315.0-kernel-6.1-arm64"));
@@ -1090,6 +1096,10 @@ class Ec2IntegrationTest {
             .formParam("BlockDeviceMapping.1.Ebs.SnapshotId", "snap-1234567890abcdef0")
             .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "8")
             .formParam("BlockDeviceMapping.1.Ebs.VolumeType", "gp3")
+            .formParam("TagSpecification.1.ResourceType", "image")
+            .formParam("TagSpecification.1.Tag.1.Key", "Build")
+            .formParam("TagSpecification.1.Tag.1.Value", "example")
+            .formParam("TagSpecification.1.Tag.2.Key", "empty-value")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -1101,8 +1111,11 @@ class Ec2IntegrationTest {
 
         given()
             .formParam("Action", "DescribeImages")
+            .formParam("Owner.1", "self")
             .formParam("Filter.1.Name", "name")
             .formParam("Filter.1.Value.1", imageName)
+            .formParam("Filter.2.Name", "tag:Build")
+            .formParam("Filter.2.Value.1", "example")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -1110,6 +1123,10 @@ class Ec2IntegrationTest {
             .statusCode(200)
             .contentType("application/xml")
             .body("DescribeImagesResponse.imagesSet.item.imageId", equalTo(registeredImageId))
+            .body("DescribeImagesResponse.imagesSet.item.tagSet.item.find { it.key == 'Build' }.value",
+                    equalTo("example"))
+            .body("DescribeImagesResponse.imagesSet.item.tagSet.item.find { it.key == 'empty-value' }.value",
+                    equalTo(""))
             .body("DescribeImagesResponse.imagesSet.item.blockDeviceMapping.item.ebs.snapshotId",
                     equalTo("snap-1234567890abcdef0"));
     }
@@ -1265,7 +1282,7 @@ class Ec2IntegrationTest {
             .body("DescribeInstanceTypesResponse.instanceTypeSet.item.instanceStorageInfo.totalSizeInGB",
                     everyItem(equalTo("118")))
             .body("DescribeInstanceTypesResponse.instanceTypeSet.item.networkInfo.encryptionInTransitSupported",
-                    everyItem(equalTo("false")))
+                    containsInAnyOrder("false", "true", "true"))
             .body("DescribeInstanceTypesResponse.instanceTypeSet.item.networkInfo.defaultNetworkCardIndex",
                     everyItem(equalTo("0")))
             .body("DescribeInstanceTypesResponse.instanceTypeSet.item.networkInfo.ipv4AddressesPerInterface",
@@ -1756,7 +1773,7 @@ class Ec2IntegrationTest {
     void describeNatGatewaysInitiallyEmpty() {
         given()
             .formParam("Action", "DescribeNatGateways")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -3019,6 +3036,7 @@ class Ec2IntegrationTest {
             .formParam("LaunchTemplate.Version", "$Default")
             .formParam("ImageId", "ami-sample-override")
             .formParam("InstanceType", "c7g.large")
+            .formParam("SubnetId", subnetId)
             .formParam("MinCount", "1")
             .formParam("MaxCount", "1")
             .formParam("TagSpecification.1.ResourceType", "instance")
@@ -3042,17 +3060,21 @@ class Ec2IntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200);
-            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> given()
-                    .formParam("Action", "DescribeInstances")
-                    .formParam("InstanceId.1", launchedInstanceId)
-                    .header("Authorization", AUTH_HEADER)
-                    .post("/").then().statusCode(200)
-                    .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name",
-                            equalTo("terminated")));
+            await().atMost(Duration.ofSeconds(10))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .untilAsserted(() -> given()
+                            .formParam("Action", "DescribeInstances")
+                            .formParam("InstanceId.1", launchedInstanceId)
+                            .header("Authorization", AUTH_HEADER)
+                            .post("/").then().statusCode(200)
+                            .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name",
+                                    equalTo("terminated")));
         });
         launched.response().then()
             .body("RunInstancesResponse.instancesSet.item.imageId", equalTo("ami-sample-override"))
             .body("RunInstancesResponse.instancesSet.item.instanceType", equalTo("c7g.large"))
+            .body("RunInstancesResponse.instancesSet.item.vpcId", equalTo(vpcId))
+            .body("RunInstancesResponse.instancesSet.item.subnetId", equalTo(subnetId))
             .body("RunInstancesResponse.instancesSet.item.keyName", equalTo("test-key"))
             .body("RunInstancesResponse.instancesSet.item.iamInstanceProfile.arn",
                     equalTo("arn:aws:iam::000000000000:instance-profile/sample-profile-v2"))
@@ -3138,8 +3160,11 @@ class Ec2IntegrationTest {
     @Test
     @Order(52)
     void describeVpnGatewaysReturnsEmptySet() {
+        // Another class's gateway in this account stays described as deleted, as on AWS.
         given()
             .formParam("Action", "DescribeVpnGateways")
+            .formParam("Filter.1.Name", "state")
+            .formParam("Filter.1.Value.1", "available")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -4332,6 +4357,9 @@ class Ec2IntegrationTest {
             .formParam("Action", "DescribeNetworkInterfaces")
             .formParam("Filter.1.Name", "status")
             .formParam("Filter.1.Value.1", "available")
+            // The interface is in use. Other classes leave available ones in the account.
+            .formParam("Filter.2.Name", "network-interface-id")
+            .formParam("Filter.2.Value.1", networkInterfaceId)
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
@@ -4642,7 +4670,10 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("DescribeVolumesResponse.volumeSet.item.status", equalTo("available"));
+            // Other classes leave volumes too: assert the filter, not a count.
+            .body("DescribeVolumesResponse.volumeSet.item.findAll { it.status != 'available' }.size()", equalTo(0))
+            .body("DescribeVolumesResponse.volumeSet.item.findAll { it.volumeId == '" + volumeId + "' }.size()",
+                    equalTo(1));
     }
 
     @Test
@@ -5429,7 +5460,7 @@ class Ec2IntegrationTest {
         String matching = given()
             .formParam("Action", "CreateVpc")
             .formParam("CidrBlock", "172.16.0.0/16")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -5439,7 +5470,7 @@ class Ec2IntegrationTest {
         String other = given()
             .formParam("Action", "CreateVpc")
             .formParam("CidrBlock", "10.9.0.0/16")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -5453,7 +5484,7 @@ class Ec2IntegrationTest {
             .formParam("Action", "DescribeVpcs")
             .formParam("Filter.1.Name", "cidr-block")
             .formParam("Filter.1.Value.1", "172.16.0.0/16")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -5467,7 +5498,7 @@ class Ec2IntegrationTest {
             .formParam("Action", "DescribeVpcs")
             .formParam("Filter.1.Name", "cidr-block")
             .formParam("Filter.1.Value.1", "203.0.113.0/24")
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/")
         .then()
@@ -5477,13 +5508,13 @@ class Ec2IntegrationTest {
         given()
             .formParam("Action", "DeleteVpc")
             .formParam("VpcId", matching)
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/");
         given()
             .formParam("Action", "DeleteVpc")
             .formParam("VpcId", other)
-            .header("Authorization", AUTH_HEADER)
+            .header("Authorization", ISOLATED_AUTH_HEADER)
         .when()
             .post("/");
     }
@@ -6034,25 +6065,27 @@ class Ec2IntegrationTest {
         .then().statusCode(200)
             .extract().path("CreateRouteTableResponse.routeTable.routeTableId");
 
-        given()
-            .formParam("Action", "CreateRoute")
-            .formParam("RouteTableId", rt)
-            .formParam("DestinationCidrBlock", "0.0.0.0/0")
-            .formParam("NatGatewayId", "nat-0123456789abcdef0")
-            .header("Authorization", AUTH_HEADER)
-        .when().post("/")
-        .then().statusCode(200)
-            .body("CreateRouteResponse.return", equalTo("true"));
+        try (NatGatewayFixture nat = new NatGatewayFixture(AUTH_HEADER, vpc, "10.38.0.0/24")) {
+            given()
+                .formParam("Action", "CreateRoute")
+                .formParam("RouteTableId", rt)
+                .formParam("DestinationCidrBlock", "0.0.0.0/0")
+                .formParam("NatGatewayId", nat.id())
+                .header("Authorization", AUTH_HEADER)
+            .when().post("/")
+            .then().statusCode(200)
+                .body("CreateRouteResponse.return", equalTo("true"));
 
-        given()
-            .formParam("Action", "DescribeRouteTables")
-            .formParam("RouteTableId.1", rt)
-            .header("Authorization", AUTH_HEADER)
-        .when().post("/")
-        .then()
-            .statusCode(200)
-            .body("DescribeRouteTablesResponse.routeTableSet.item.routeSet.item.natGatewayId",
-                    equalTo("nat-0123456789abcdef0"));
+            given()
+                .formParam("Action", "DescribeRouteTables")
+                .formParam("RouteTableId.1", rt)
+                .header("Authorization", AUTH_HEADER)
+            .when().post("/")
+            .then()
+                .statusCode(200)
+                .body("DescribeRouteTablesResponse.routeTableSet.item.routeSet.item.natGatewayId",
+                        equalTo(nat.id()));
+        }
     }
 
     @Test
@@ -6488,13 +6521,14 @@ class Ec2IntegrationTest {
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200).extract().path("DescribeIpamsResponse.ipamSet.item.privateDefaultScopeId");
-        String poolId = given()
+        XmlPath pool = given()
             .formParam("Action", "CreateIpamPool")
             .formParam("IpamScopeId", scopeId)
             .formParam("AddressFamily", "ipv4")
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
-        .then().statusCode(200).extract().path("CreateIpamPoolResponse.ipamPool.ipamPoolId");
+        .then().statusCode(200).extract().xmlPath();
+        String poolId = pool.getString("CreateIpamPoolResponse.ipamPool.ipamPoolId");
         given()
             .formParam("Action", "ProvisionIpamPoolCidr")
             .formParam("IpamPoolId", poolId)
@@ -6502,6 +6536,7 @@ class Ec2IntegrationTest {
             .header("Authorization", AUTH_HEADER)
         .when().post("/")
         .then().statusCode(200);
+        shareWithTheSecondAccount(pool.getString("CreateIpamPoolResponse.ipamPool.ipamPoolArn"));
 
         String released = allocateTaggedFromSharedPool(poolId);
         given()
@@ -6537,6 +6572,23 @@ class Ec2IntegrationTest {
         .when().post("/")
         .then().statusCode(200);
         assertNoTagsInEitherAccount(heldByThePool);
+    }
+
+    private void shareWithTheSecondAccount(String resourceArn) {
+        try (RamClient owner = AwsTestClients.create(RamClient.builder(), "000000000000", Region.US_EAST_1);
+                RamClient second = AwsTestClients.create(RamClient.builder(), "000000000002", Region.US_EAST_1)) {
+            String share = owner.createResourceShare(request -> request.name("pool-" + UUID.randomUUID())
+                    .principals("000000000002").resourceArns(resourceArn).allowExternalPrincipals(true))
+                    .resourceShare().resourceShareArn();
+            cleanup.register(() -> {
+                try (RamClient ram = AwsTestClients.create(RamClient.builder(), "000000000000", Region.US_EAST_1)) {
+                    ram.deleteResourceShare(request -> request.resourceShareArn(share));
+                }
+            });
+            String invitation = second.getResourceShareInvitations(request -> request.resourceShareArns(share))
+                    .resourceShareInvitations().getFirst().resourceShareInvitationArn();
+            second.acceptResourceShareInvitation(request -> request.resourceShareInvitationArn(invitation));
+        }
     }
 
     /** The second account allocates from the default account's pool and tags the allocation in its own account. */
