@@ -28,6 +28,7 @@ import org.mockito.ArgumentCaptor;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
@@ -41,6 +42,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -168,6 +170,36 @@ class AthenaForwardAccessTest {
         verify(duck, never()).query(anyString(), any(), eq(ACCOUNT));
         verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
                 eq(List.of("data/events/")), eq(List.of("athena-results/" + id + ".csv")), any());
+        verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
+    }
+
+    /** The write of the table and the DESCRIBE before it are the caller's, whose permission on the file is checked. */
+    @Test
+    void aDuckDbWorkGroupsTableIsWrittenAsTheCallersForwardAccessSessionAndNeverAsTheAccount() {
+        service.createWorkGroup(AthenaSidecarQueryRunner.workGroupRequest("duck", "DuckDB"), REGION);
+        when(glue.getTable("default", "copied")).thenThrow(new AwsException("EntityNotFoundException", "none", 400));
+        List<String> checked = new CopyOnWriteArrayList<>();
+        when(enforcement.serviceRequestCheck(eq("athena.amazonaws.com"), any())).thenReturn((action, resource) -> {
+            checked.add(action + " " + resource);
+            return Optional.empty();
+        });
+        when(duck.query(eq("DESCRIBE FROM events"), anyString(), eq(SESSION.accessKeyId()),
+                eq(SESSION.secretAccessKey()), eq(SESSION.sessionToken()))).thenReturn(
+                        List.of(Map.of("column_name", "id", "column_type", "INTEGER")));
+        when(duck.query(startsWith("COPY"), anyString(), eq(SESSION.accessKeyId()), eq(SESSION.secretAccessKey()),
+                eq(SESSION.sessionToken()), eq(List.of("COPY")))).thenReturn(List.of(Map.of("Count", 1)));
+
+        String id = service.startQueryExecution("CREATE TABLE copied AS FROM events", "duck", null,
+                new ResultConfiguration("s3://athena-results/"));
+        awaitState(id, QueryExecutionState.SUCCEEDED);
+
+        verify(duck).query(startsWith("COPY"), anyString(), eq(SESSION.accessKeyId()), eq(SESSION.secretAccessKey()),
+                eq(SESSION.sessionToken()), eq(List.of("COPY")));
+        verify(duck, never()).query(anyString(), any(), eq(ACCOUNT));
+        verify(duck, never()).query(anyString(), any(), eq(ACCOUNT), any());
+        assertEquals(List.of("s3:PutObject arn:aws:s3:::athena-results/tables/" + id + "/" + id + ".parquet"), checked);
+        verify(enforcement).forwardAccessSession(eq(ACCOUNT), eq(CALLER), eq("athena.amazonaws.com"),
+                eq(List.of("data/events/")), eq(List.of("athena-results/tables/" + id + "/")), any());
         verify(enforcement, times(1)).endForwardAccessSession(ACCOUNT, SESSION.accessKeyId());
     }
 
