@@ -2500,7 +2500,7 @@ class AutoScalingServiceTest {
     }
 
     @Test
-    void setInstanceHealthAcceptsShouldRespectGracePeriodFlag() {
+    void setInstanceHealthMarksAMemberOfAGroupWithoutAGracePeriod() {
         AsgInstance instance = new AsgInstance();
         instance.setInstanceId("i-health");
         instance.setLifecycleState("InService");
