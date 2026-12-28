@@ -13,7 +13,9 @@ import io.floci.aws.services.amazonmq.model.ConfigurationState.Scope;
 import io.floci.aws.services.amazonmq.model.MqConfiguration;
 import io.floci.aws.services.amazonmq.model.MqConfiguration.Revision;
 import io.floci.aws.services.amazonmq.model.MqEngine;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -33,6 +35,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AmazonMqConfigurationStorageTest {
 
@@ -129,6 +132,42 @@ class AmazonMqConfigurationStorageTest {
                 shutdown(reopened);
             }
         }
+    }
+
+    /** A record in the old form that can't be read keeps only its own account and Region from their configurations. */
+    @Test
+    void anOldRecordThatCannotBeReadStaysAndStopsNobodyElse() {
+        StorageBackend<String, JsonNode> backend = open("persistent", TYPE);
+        AccountAwareStorageBackend<JsonNode> accounts = new AccountAwareStorageBackend<>(backend, null, ACCOUNT);
+        Instant created = Instant.parse("2026-11-13T10:11:12Z");
+        String id = "c-" + new UUID(0, 1);
+        Scope china = new Scope("aws-cn", ACCOUNT, "cn-north-1");
+        accounts.putAllAtomicallyForAccount(ACCOUNT, Map.of(china.key(), record(china, id, created)));
+        Scope home = new Scope("aws", OTHER_ACCOUNT, "us-east-1");
+        accounts.putAllAtomicallyForAccount(OTHER_ACCOUNT, Map.of(home.key(), record(home, id, created)));
+        JsonNode damaged = StorageJson.mapper().createObjectNode().put("scope", "damaged");
+        accounts.putAllAtomicallyForAccount(ACCOUNT, Map.of("aws/us-east-1", damaged));
+
+        for (int start = 0; start < 2; start++) {
+            assertEquals(id, service(backend, "cn-north-1").describe(id).id());
+            AmazonMqConfigurationService service = service(backend, "us-east-1");
+            String theirs = "arn:aws:mq:us-east-1:" + OTHER_ACCOUNT + ":configuration:" + id;
+            assertEquals(Map.of("team", "ops"), service.storedTags(theirs));
+            assertEquals(1, service.getResources().size());
+
+            String own = theirs.replace(OTHER_ACCOUNT, ACCOUNT);
+            for (Executable asked : List.<Executable>of(() -> service.describe(id), () -> service.list(5, null),
+                    () -> create(service, "new"), () -> service.storedTags(own))) {
+                assertTrue(assertThrows(IllegalStateException.class, asked).getMessage().contains("aws/us-east-1"));
+            }
+            assertEquals(damaged, accounts.getForAccount(ACCOUNT, "aws/us-east-1").orElseThrow());
+        }
+    }
+
+    private static JsonNode record(Scope scope, String id, Instant created) {
+        return StorageJson.mapper().valueToTree(new ConfigurationState(scope, Map.of(id, old(scope, id, "orders",
+                created, Map.of("team", "ops"), List.of(new ConfigurationState.Revision(1, created, "", null)))),
+                Map.of()));
     }
 
     @Test
