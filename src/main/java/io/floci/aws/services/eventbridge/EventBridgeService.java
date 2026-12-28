@@ -1062,22 +1062,24 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         requireNotManaged(rule);
         List<Target> existing = new ArrayList<>(targetStore.get(key).orElse(new ArrayList<>()));
         for (Target newTarget : newTargets) {
-            EcsParameters ecs = newTarget.getEcsParameters();
-            if (ecs != null) {
-                ecs.applyDefaults();
-            }
-            if (newTarget.getRoleArn() == null && isCrossAccountEventBus(newTarget.getArn(), rule)) {
-                existing.stream()
-                        .filter(t -> t.getId().equals(newTarget.getId()) && newTarget.getArn().equals(t.getArn()))
-                        .findFirst()
-                        .ifPresent(t -> newTarget.setRoleArn(t.getRoleArn()));
-            }
+            applyKeptValues(newTarget, rule, existing);
             existing.removeIf(t -> t.getId().equals(newTarget.getId()));
             existing.add(newTarget);
         }
         targetStore.put(key, existing);
         LOG.infov("Put {0} targets on rule {1}", newTargets.size(), ruleName);
         return 0;
+    }
+
+    /** Gives {@code target} what {@code rule}, which has the targets {@code existing}, stores where it is left out. */
+    public void applyKeptValues(Target target, Rule rule, List<Target> existing) {
+        if (target.getEcsParameters() != null) {
+            target.getEcsParameters().applyDefaults();
+        }
+        if (target.getRoleArn() == null && isCrossAccountEventBus(target.getArn(), rule)) {
+            existing.stream().filter(t -> t.getId().equals(target.getId()) && target.getArn().equals(t.getArn()))
+                    .findFirst().ifPresent(t -> target.setRoleArn(t.getRoleArn()));
+        }
     }
 
     private boolean isCrossAccountEventBus(String targetArn, Rule rule) {

@@ -701,9 +701,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private void requireTargets(StackResource r, Rule rule, String busName, List<Target> desired,
                                 ProvisionContext ctx) {
         String name = rule.getName();
-        Map<String, Target> held = eventBridgeService.listTargetsByRule(name, busName, ctx.region()).stream()
-                .collect(Collectors.toMap(Target::getId, target -> target));
-        desired.stream().map(Target::getEcsParameters).filter(Objects::nonNull).forEach(EcsParameters::applyDefaults);
+        List<Target> existing = eventBridgeService.listTargetsByRule(name, busName, ctx.region());
+        Map<String, Target> held = existing.stream().collect(Collectors.toMap(Target::getId, target -> target));
+        desired.forEach(target -> eventBridgeService.applyKeptValues(target, rule, existing));
         List<Target> given = desired.stream().filter(target -> !MAPPER.valueToTree(target)
                 .equals(MAPPER.valueToTree(held.get(target.getId())))).toList();
         if (!given.isEmpty()) {
@@ -711,6 +711,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             List<String> added = given.stream().map(Target::getId).filter(id -> !held.containsKey(id)).toList();
             if (!added.isEmpty()) {
                 ctx.undoneBy(r, REMOVE_TARGETS, removing(name, busName, added));
+            }
+            List<Target> changed = given.stream().map(target -> held.get(target.getId())).filter(Objects::nonNull)
+                    .toList();
+            if (!changed.isEmpty()) {
+                ctx.undoneBy(r, PUT_TARGETS, putting(name, busName, changed));
             }
         }
         List<String> stale = staleTargets(name, busName, desired, ctx.region());
