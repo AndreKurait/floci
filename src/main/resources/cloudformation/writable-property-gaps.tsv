@@ -165,17 +165,9 @@ AWS::NetworkFirewall::Firewall	NatGatewayCreateMappings	accepted and ignored: Fl
 AWS::NetworkFirewall::Firewall	ProxySettings	accepted and ignored: Floci has no proxy mode firewalls
 AWS::NetworkFirewall::Firewall	TransparentFilteringNatScope	accepted and ignored: Floci has no proxy mode firewalls
 AWS::NetworkFirewall::Firewall	VpcEndpoint	accepted and ignored: Floci has no proxy mode firewalls
-AWS::OpenSearchService::Domain	AIMLOptions	accepted and ignored
-AWS::OpenSearchService::Domain	AcceptedWarnings	accepted and ignored
-AWS::OpenSearchService::Domain	AutomatedSnapshotPauseOptions	accepted and ignored
-AWS::OpenSearchService::Domain	CognitoOptions	accepted and ignored
-AWS::OpenSearchService::Domain	DeploymentStrategyOptions	accepted and ignored
-AWS::OpenSearchService::Domain	EngineMode	accepted and ignored
-AWS::OpenSearchService::Domain	IdentityCenterOptions	accepted and ignored
-AWS::OpenSearchService::Domain	LogPublishingOptions	accepted and ignored
-AWS::OpenSearchService::Domain	SkipShardMigrationWait	accepted and ignored
-AWS::OpenSearchService::Domain	SnapshotOptions	accepted and ignored
-AWS::OpenSearchService::Domain	UseCase	accepted and ignored
+AWS::OpenSearchService::Domain	AcceptedWarnings	accepted and ignored: Floci gives no warnings to accept
+AWS::OpenSearchService::Domain	IdentityCenterOptions	accepted and ignored: a domain takes no sign-in through IAM Identity Center
+AWS::OpenSearchService::Domain	SkipShardMigrationWait	accepted and ignored: a domain is one node, whose update moves no shards
 AWS::RAM::ResourceShare	PermissionTemplateParameters	accepted and ignored: Floci has no permission templates
 AWS::RAM::ResourceShare	ResourceShareConfiguration	accepted and ignored: Floci keeps no share of an account that leaves its organization
 AWS::RAM::ResourceShare	Sources	accepted and ignored: Floci shares nothing with service principals

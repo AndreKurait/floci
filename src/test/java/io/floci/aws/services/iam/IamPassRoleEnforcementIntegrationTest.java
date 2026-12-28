@@ -1009,16 +1009,16 @@ class IamPassRoleEnforcementIntegrationTest {
         // The Service Reference passes CreateElasticsearchDomain's role to OpenSearch Service alone. Its SAML master
         // backend role is the identity provider's group the master user is mapped to, so no role is passed for it,
         // even one written as a role's ARN.
-        String role = role("es-cognito");
+        String role = roleTrusting("opensearchservice.amazonaws.com", "es-cognito");
         String backend = role("es-saml-backend");
         User user = user("passrole-es");
         String name = "passrole-es-" + suffix();
         String domain = """
                 {"DomainName":"%s","ElasticsearchVersion":"7.10",
-                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
-                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"},
+                 "CognitoOptions":%s,
                  "AdvancedSecurityOptions":{"Enabled":true,"InternalUserDatabaseEnabled":false,
-                  "SAMLOptions":{"Enabled":true,"MasterBackendRole":"%s"}}}""".formatted(name, role, backend);
+                  "SAMLOptions":{"Enabled":true,"MasterBackendRole":"%s"}}}"""
+                .formatted(name, cognitoOptions(name, role), backend);
         String create = allow("es:CreateElasticsearchDomain", "*");
 
         user.policy(create);
@@ -1035,13 +1035,10 @@ class IamPassRoleEnforcementIntegrationTest {
         // The Service Reference lists the opensearch client's CreateDomain in an opensearch document of its own, while
         // the client signs as es: the request is authorized as es:CreateDomain, and its role passed to OpenSearch
         // Service.
-        String role = role("os-cognito");
+        String role = roleTrusting("opensearchservice.amazonaws.com", "os-cognito");
         User user = user("passrole-os");
         String name = "passrole-os-" + suffix();
-        String domain = """
-                {"DomainName":"%s",
-                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
-                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"}}""".formatted(name, role);
+        String domain = "{\"DomainName\":\"" + name + "\",\"CognitoOptions\":" + cognitoOptions(name, role) + "}";
         String create = allow("es:CreateDomain", "*");
 
         user.policy(create);
@@ -1051,6 +1048,30 @@ class IamPassRoleEnforcementIntegrationTest {
         user.policy(create + "," + passRole(role, "es.amazonaws.com"));
         user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then().statusCode(200);
         cleanup.register(() -> admin("es").delete("/2021-01-01/opensearch/domain/" + name));
+    }
+
+    /** Cognito authentication of a domain with a user pool, whose hosted UI has a domain, and an identity pool. */
+    private String cognitoOptions(String name, String role) {
+        String userPools = "AWSCognitoIdentityProviderService.";
+        String userPool = cognito("cognito-idp", userPools + "CreateUserPool", "{\"PoolName\":\"" + name + "\"}")
+                .statusCode(200).extract().path("UserPool.Id");
+        cleanup.register(() -> cognito("cognito-idp", userPools + "DeleteUserPool",
+                "{\"UserPoolId\":\"" + userPool + "\"}"));
+        String userPoolDomain = "{\"UserPoolId\":\"" + userPool + "\",\"Domain\":\"" + name + "\"}";
+        cognito("cognito-idp", userPools + "CreateUserPoolDomain", userPoolDomain).statusCode(200);
+        cleanup.register(() -> cognito("cognito-idp", userPools + "DeleteUserPoolDomain", userPoolDomain));
+        String identityPool = cognito("cognito-identity", "AWSCognitoIdentityService.CreateIdentityPool",
+                "{\"IdentityPoolName\":\"" + name + "\",\"AllowUnauthenticatedIdentities\":false}")
+                .statusCode(200).extract().path("IdentityPoolId");
+        cleanup.register(() -> cognito("cognito-identity", "AWSCognitoIdentityService.DeleteIdentityPool",
+                "{\"IdentityPoolId\":\"" + identityPool + "\"}"));
+        return "{\"Enabled\":true,\"UserPoolId\":\"" + userPool + "\",\"IdentityPoolId\":\"" + identityPool
+                + "\",\"RoleArn\":\"" + role + "\"}";
+    }
+
+    private static ValidatableResponse cognito(String service, String target, String body) {
+        return admin(service).header("X-Amz-Target", target).contentType("application/x-amz-json-1.1").body(body)
+                .post("/").then();
     }
 
     @Test

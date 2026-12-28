@@ -182,9 +182,11 @@ class CfnSchemaCoverageTest {
                     "HealthyThresholdCount", "Matcher", "UnhealthyThresholdCount")),
             Map.entry("OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location")),
             Map.entry("ctx.resolvePolicyDocument(", Set.of("PolicyDocument")),
-            Map.entry("OpenSearchRequests.domainOptions(", Set.of("AdvancedOptions", "AdvancedSecurityOptions",
-                    "DomainEndpointOptions", "EncryptionAtRestOptions", "IPAddressType",
-                    "NodeToNodeEncryptionOptions", "OffPeakWindowOptions", "SoftwareUpdateOptions", "VPCOptions")));
+            Map.entry("OpenSearchRequests.domainOptions(", Set.of("AIMLOptions", "AdvancedOptions",
+                    "AdvancedSecurityOptions", "AutomatedSnapshotPauseOptions", "CognitoOptions",
+                    "DeploymentStrategyOptions", "DomainEndpointOptions", "EncryptionAtRestOptions", "EngineMode",
+                    "IPAddressType", "LogPublishingOptions", "NodeToNodeEncryptionOptions", "OffPeakWindowOptions",
+                    "SnapshotOptions", "SoftwareUpdateOptions", "UseCase", "VPCOptions")));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry

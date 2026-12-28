@@ -37,6 +37,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -700,7 +701,7 @@ public class OpenSearchController {
         }
         node.set("ClusterConfig", toClusterConfigNode(domain.getClusterConfig()));
         node.set("EBSOptions", toEbsOptionsNode(domain.getEbsOptions()));
-        node.putObject("CognitoOptions").put("Enabled", false);
+        OpenSearchSettings.reported(domain, Instant.now()).forEach(node::set);
         if (domain.getVpcOptions() != null) {
             node.set("VPCOptions", toVpcOptionsNode(domain.getVpcOptions()));
         }
@@ -764,6 +765,11 @@ public class OpenSearchController {
             section.set("Options", toDomainEndpointOptionsNode(domain.getDomainEndpointOptions()));
             section.set("Status", configStatusNode(epochSeconds));
         }
+        OpenSearchSettings.reported(domain, Instant.now()).forEach((name, value) -> {
+            ObjectNode section = domainConfig.putObject(name);
+            section.set("Options", value);
+            section.set("Status", configStatusNode(epochSeconds));
+        });
         ObjectNode advanced = domainConfig.putObject("AdvancedOptions");
         advanced.set("Options", toAdvancedOptionsNode(domain));
         advanced.set("Status", configStatusNode(epochSeconds));

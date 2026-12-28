@@ -168,6 +168,7 @@ class CfnRoleRequestsTest {
             AWS::Logs::SubscriptionFilter | {"RoleArn":"@a"} | a>logs
             AWS::MWAA::Environment | {"ExecutionRoleArn":"@a"} | a>airflow
             AWS::Neptune::DBCluster | {"AssociatedRoles":[{"RoleArn":"@a"}]} | a>rds
+            AWS::OpenSearchService::Domain | {"CognitoOptions":{"RoleArn":"@a"}} | a>es
             AWS::Pipes::Pipe | {"RoleArn":"@a"} | a>pipes
             AWS::RDS::DBCluster | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"}]} | a>rds b>rds c>rds
             AWS::RDS::DBInstance | {"MonitoringRoleArn":"@a","DomainIAMRoleName":"b","AssociatedRoles":[{"RoleArn":"@c"},{"RoleArn":"@d"}]} | a>rds b>rds c>rds d>rds
