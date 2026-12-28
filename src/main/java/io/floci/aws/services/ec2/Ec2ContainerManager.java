@@ -2130,6 +2130,10 @@ public class Ec2ContainerManager {
         this.controlNetwork = controlNetwork;
     }
 
+    /** With the hand-built constructors nobody checks. */
+    @Inject
+    Ec2InstanceStatusChecks statusChecks = new Ec2InstanceStatusChecks();
+
     @Inject
     void ownUsage(Ec2OwnUsage ownUsage) {
         this.ownUsage = ownUsage;
@@ -3747,6 +3751,17 @@ public class Ec2ContainerManager {
         return isRunningOrThrow(probeContainer(containerId), containerId);
     }
 
+    /** Whether the container is paused now, but not for a capture. False, too, where Docker does not say. */
+    boolean isPaused(String containerId) {
+        try {
+            return Boolean.TRUE.equals(dockerClient.inspectContainerCmd(containerId).exec().getState().getPaused())
+                    && !statusChecks.isCaptured(containerId);
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not see whether EC2 container {0} is paused: {1}", containerId, e.getMessage());
+            return false;
+        }
+    }
+
     static boolean isRunningOrThrow(ContainerLiveness liveness, String identifier) {
         if (liveness == ContainerLiveness.UNKNOWN) {
             throw new IllegalStateException("Cannot determine EC2 container liveness: " + identifier);
@@ -5225,14 +5240,12 @@ public class Ec2ContainerManager {
             if (freezeAttempted) {
                 freezeGuest(containerId, instance.getInstanceId());
             }
-            // Committing a running container is what AWS does for CreateImage without
-            // NoReboot; docker quiesces nothing either way, so the semantics match closely
-            // enough. The container is left running -- CreateImage does not terminate its
-            // source instance.
-            String imageId = dockerClient.commitCmd(containerId)
+            // Docker pauses the container while it commits it, so nothing writes meanwhile, and lets it
+            // go on afterwards. AWS reboots the instance for CreateImage, unless NoReboot is set.
+            String imageId = statusChecks.capturing(containerId, () -> dockerClient.commitCmd(containerId)
                     .withRepository(tag.contains(":") ? tag.substring(0, tag.indexOf(':')) : tag)
                     .withTag(tag.contains(":") ? tag.substring(tag.indexOf(':') + 1) : "latest")
-                    .exec();
+                    .exec());
             LOG.infov("Captured EC2 instance {0} as Docker image {1} ({2})",
                     instance.getInstanceId(), tag, imageId);
             return tag;

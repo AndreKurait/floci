@@ -16,6 +16,8 @@ public class AsgInstance {
     // Pending | Pending:Wait | Pending:Proceed | InService | EnteringStandby | Standby | Terminating | Terminated | Detached
     private String lifecycleState;
     private String healthStatus;     // Healthy | Unhealthy
+    /** What made the instance unhealthy, as its termination says it; null if its owner did, with SetInstanceHealth. */
+    private String unhealthyCause;
     private String launchConfigurationName;
     private String launchTemplateId;
     private String launchTemplateName;
@@ -49,6 +51,9 @@ public class AsgInstance {
 
     public String getHealthStatus() { return healthStatus; }
     public void setHealthStatus(String v) { this.healthStatus = v; }
+
+    public String getUnhealthyCause() { return unhealthyCause; }
+    public void setUnhealthyCause(String v) { this.unhealthyCause = v; }
 
     public String getLaunchConfigurationName() { return launchConfigurationName; }
     public void setLaunchConfigurationName(String v) { this.launchConfigurationName = v; }
