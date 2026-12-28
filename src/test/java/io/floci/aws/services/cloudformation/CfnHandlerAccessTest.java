@@ -1429,6 +1429,19 @@ class CfnHandlerAccessTest {
         assertDoesNotThrow(() -> create(deny, type, properties.formatted("false")));
     }
 
+    /** The key of a control plane configuration says that the request has one, whatever it sets. */
+    @ParameterizedTest
+    @CsvSource({"kubeApiServerConfig, KubeApiServerConfig", "kubeSchedulerConfig, KubeSchedulerConfig",
+            "kubeControllerManagerConfig, KubeControllerManagerConfig"})
+    void aConfigurationIsCheckedAsPresentWhereTheTemplateHasOne(String key, String property) {
+        String deny = statement("Allow", "eks:CreateCluster") + """
+                ,{"Effect":"Deny","Action":"eks:CreateCluster","Resource":"*",
+                 "Condition":{"Bool":{"eks:%s":"true"}}}""".formatted(key);
+        assertRefused(() -> create(deny, "AWS::EKS::Cluster",
+                "{\"Name\": \"c\", \"" + property + "\": {\"A\": \"b\"}}"));
+        assertDoesNotThrow(() -> create(deny, "AWS::EKS::Cluster", "{\"Name\": \"c\"}"));
+    }
+
     /** A schema does not say which of the actions a change makes, so a role that may make one is let through. */
     @Test
     void anUpdateNeedsOneOfTheActionsItsHandlerMayNeed() {

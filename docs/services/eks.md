@@ -14,6 +14,7 @@ With IAM enforcement enabled, `CreateCluster` evaluates `eks:authenticationMode`
 where the request carries that control plane configuration.
 The generated metadata also maps those keys for `UpdateClusterConfig`, except the
 create-only bootstrap flag. Its extraction is covered by resolver tests, not an SDK update lifecycle.
+A stack's `AWS::EKS::Cluster` is checked with the same keys.
 The action-to-key mappings come from AWS's Service Reference and the request paths from
 botocore. Omitted attributes remain absent from the IAM context; stored cluster settings
 and service defaults do not supply missing request conditions. Generic request-tag

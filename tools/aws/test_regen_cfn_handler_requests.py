@@ -212,6 +212,19 @@ def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups(
         **network, "SubnetMappings": "SubnetMappings"}
 
 
+def test_a_key_of_a_members_presence_is_given_by_that_member():
+    keys = {"members": {"test:Create": {"test:Config": ["*()"], "test:Part": ["Held.*()"], "test:Size": ["Size"]}},
+            "memberValues": {"test:Create": {"test:Config": {"Config": "true"}, "test:Part": {"One": "true"}}}}
+    assert r.condition_reads(keys) == {
+        "test:Create": {"test:Config": ["Config"], "test:Part": ["Held.*()"], "test:Size": ["Size"]}}
+    needs = json.loads(r.OUTPUT.read_text())["types"]["AWS::EKS::Cluster"]["needs"]
+    configurations = {"kubeApiServerConfig": "KubeApiServerConfig", "kubeSchedulerConfig": "KubeSchedulerConfig",
+                      "kubeControllerManagerConfig": "KubeControllerManagerConfig"}
+    assert configurations.items() <= needs["create"][0]["conditions"].items()
+    update = next(need for need in needs["update"] if need["action"] == "eks:UpdateClusterConfig")
+    assert configurations.items() <= update["changed"].items()
+
+
 def test_a_create_gives_the_member_naming_the_source_whose_value_a_key_takes_where_its_own_member_is_left_out():
     keys = {"members": {"test:Restore": {"test:Engine": ["Engine"], "test:Size": ["Size"]}, "test:Create": {}},
             "sourceMembers": {"test:Restore": {"test:Engine": {"member": "Engine", "sources": ["Copy", "SourceId"]}}}}

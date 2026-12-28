@@ -243,6 +243,29 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** A stack gives a cluster an API server configuration, when it makes it or later, only as its caller may. */
+    @Test
+    void aClusterGetsAnApiServerConfigurationOnlyFromWhoMayGiveOne() {
+        Map<String, String> maker = caller(STACKS_ONLY, allow("eks:*", "iam:PassRole"), """
+                {"Effect": "Deny", "Action": ["eks:CreateCluster", "eks:UpdateClusterConfig"], "Resource": "*",
+                 "Condition": {"Bool": {"eks:kubeApiServerConfig": "true"}}}""");
+        String configured = cluster(", \"KubeApiServerConfig\": {\"EventTtl\": \"20m\"}");
+        assertCreateRefused(maker, configured, "eks:CreateCluster", ":cluster/" + suffix);
+        deleteStack(root);
+
+        deploy("CreateStack", maker, cluster(""), "CREATE_COMPLETE");
+        deploy("UpdateStack", maker, configured, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: eks:UpdateClusterConfig"));
+        deploy("UpdateStack", root, configured, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String cluster(String more) {
+        return resource("AWS::EKS::Cluster", "\"Name\": \"" + suffix + "\", \"Version\": \"1.33\", \"RoleArn\": "
+                + "\"arn:aws:iam::" + account + ":role/eks\"" + more);
+    }
+
     /** An instance's tags are keys of Systems Manager's for the association, and one it does not have is absent. */
     @Test
     void anAssociationIsMadeOnlyOnAnInstanceWithTheTagItsMakerIsAllowed() {

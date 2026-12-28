@@ -173,7 +173,8 @@ request of a create for a property that the one making the resource does not tak
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
 and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
-restore), each a member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
+restore), and the one whose presence is a key's value (`kubeApiServerConfig`, by `eks:kubeApiServerConfig`), each a
+member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
 structure is given where the property's schema has it by its own name, letter case aside, at its own place:
 `accessConfig.authenticationMode`, by `AccessConfig/AuthenticationMode`. A list of structures is given as a whole where
 its members are named as the request's, as `SubnetMappings`, each with its `SubnetId`, and else entry by entry:
@@ -1470,11 +1471,20 @@ def given(members: dict[str, str], properties: list[str], single: bool) -> dict[
     return found if len(found) == len(members) else None
 
 
+# The path of a key read from the names of the request's own members.
+OWN_NAMES = "*()"
+
+
 def condition_reads(condition_keys: dict) -> dict[str, dict[str, list[str]]]:
     """The members each call's request gives each condition key: those read for it, and those naming the source whose
-    value it takes where they are left out (`sourceMembers`): `Engine`, and the `SourceDbiResourceId` of a restore."""
+    value it takes where they are left out (`sourceMembers`): `Engine`, and the `SourceDbiResourceId` of a restore. A
+    key read from the names the request itself has (`*()`) is given by the one that is its value (`memberValues`):
+    `eks:kubeApiServerConfig`, by `kubeApiServerConfig`."""
     sources = condition_keys.get("sourceMembers", {})
-    return {call: {key: [*paths, *sources.get(call, {}).get(key, {}).get("sources", ())] for key, paths in keys.items()}
+    values = condition_keys.get("memberValues", {})
+    return {call: {key: [*(name for path in paths
+                           for name in (values.get(call, {}).get(key, ()) if path == OWN_NAMES else (path,))),
+                         *sources.get(call, {}).get(key, {}).get("sources", ())] for key, paths in keys.items()}
             for call, keys in condition_keys["members"].items()}
 
 
