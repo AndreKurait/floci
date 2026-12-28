@@ -3,7 +3,6 @@ package io.floci.aws.services.aps;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConditionSpelling;
@@ -12,9 +11,11 @@ import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.aps.ApsWorkspaceKeys.Access;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
-import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
+import io.floci.aws.services.iam.IamAuthorizedActions.Forwarded;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.kms.CallerKeyRequests;
 import io.floci.aws.services.kms.KmsJsonHandler;
@@ -49,87 +50,102 @@ import static org.mockito.Mockito.when;
 
 /**
  * The requests AMP makes to AWS KMS for a workspace's customer managed key: decided as the caller in the order the
- * generated table gives them, from AMP's endpoint in the request's Region, then the key itself; and the grant made as
- * AMP once they pass; then what AMP can do with the workspace's data as the key and that grant stand.
+ * generated table gives them, for the workspace, then the key itself; and the grant made as AMP once they pass; then
+ * what AMP can do with the workspace's data as the key and that grant stand.
  */
 class ApsWorkspaceKeysTest {
 
     private static final String REGION = "eu-west-1";
     private static final String KEY = "arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String WORKSPACE = "arn:aws:aps:eu-west-1:111122223333:workspace/ws-1";
     private static final String AUTHORIZATION = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261223/eu-west-1/aps/"
             + "aws4_request, SignedHeaders=host, Signature=0";
     private static final String VIA = "aps.eu-west-1.amazonaws.com";
 
-    private final IamEnforcementFilter iam = mock(IamEnforcementFilter.class);
+    private final ForwardedRequestAuthorizer forwarded = mock(ForwardedRequestAuthorizer.class);
     private final KmsService kms = mock(KmsService.class);
     private final KmsJsonHandler handler = mock(KmsJsonHandler.class);
     private final CortexAdminClient cortex = mock(CortexAdminClient.class);
     private final ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
     private final IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
-    private final ApsWorkspaceKeys keys = new ApsWorkspaceKeys(new CallerKeyRequests(iam, kms, handler), kms, cortex,
-            serviceCalls, conditions);
+    private final ApsWorkspaceKeys keys = new ApsWorkspaceKeys(new CallerKeyRequests(forwarded, kms, handler), kms,
+            cortex, serviceCalls, conditions);
 
     @Test
     void aRequestNamingNoKeyAsksNothingOfKms() {
-        keys.authorize("CreateWorkspace", null, REGION, AUTHORIZATION);
-        keys.make("CreateWorkspace", null, REGION);
-        verifyNoInteractions(iam, kms, handler);
+        keys.authorize("CreateWorkspace", null, WORKSPACE, AUTHORIZATION);
+        keys.make("CreateWorkspace", null, WORKSPACE);
+        verifyNoInteractions(forwarded, kms, handler);
     }
 
     @Test
-    void eachRequestIsDecidedAsTheCallerFromAmpsEndpointInTheRequestsRegionThenTheKey() {
-        when(iam.enforces()).thenReturn(true);
-        when(iam.forwardedRefusal(anyString(), any(), anyString(), anyString(), anyString(), any()))
-                .thenReturn(Optional.empty());
+    void eachRequestIsDecidedAsTheCallerForTheWorkspaceThenTheKey() {
+        decided(new Decision.Allowed());
         when(kms.dataKeyRefusal(KEY, "111122223333", REGION)).thenReturn(Optional.empty());
 
-        keys.authorize("CreateWorkspace", KEY, REGION, AUTHORIZATION);
+        keys.authorize("CreateWorkspace", KEY, WORKSPACE, AUTHORIZATION);
 
-        ArgumentCaptor<IamAuthorizedActions.Forwarded> uses =
-                ArgumentCaptor.forClass(IamAuthorizedActions.Forwarded.class);
-        ArgumentCaptor<JsonNode> requests = ArgumentCaptor.forClass(JsonNode.class);
-        verify(iam, times(2)).forwardedRefusal(eq(AUTHORIZATION), uses.capture(), eq(KEY), eq("111122223333"),
-                eq(REGION), requests.capture());
+        ArgumentCaptor<List<Forwarded>> uses = ArgumentCaptor.captor();
+        InOrder order = inOrder(forwarded, kms);
+        order.verify(forwarded).decide(eq(Caller.signer(AUTHORIZATION)), uses.capture(), eq(KEY), eq(WORKSPACE), eq(Map.of()));
+        order.verify(kms).dataKeyRefusal(KEY, "111122223333", REGION);
         assertEquals(List.of("kms:DescribeKey", "kms:CreateGrant"),
-                uses.getAllValues().stream().map(IamAuthorizedActions.Forwarded::action).toList());
-        assertEquals(KEY, requests.getAllValues().get(0).path("KeyId").asString());
-        JsonNode grant = requests.getAllValues().get(1);
-        assertEquals(KEY, grant.path("KeyId").asString());
+                uses.getValue().stream().map(Forwarded::action).toList());
+        JsonNode grant = uses.getValue().getLast().request(WORKSPACE, Map.of());
         assertEquals(VIA, grant.path("GranteePrincipal").asString());
         assertEquals(VIA, grant.path("RetiringPrincipal").asString());
-        verify(kms).dataKeyRefusal(KEY, "111122223333", REGION);
     }
 
     @Test
-    void aRequestTheCallerIsRefusedIsAnsweredWithKmsWordsAndTheRestAreNotAsked() {
-        when(iam.enforces()).thenReturn(true);
-        when(iam.forwardedRefusal(anyString(), any(), anyString(), anyString(), anyString(), any()))
-                .thenReturn(Optional.of("User: u is not authorized to perform: kms:DescribeKey"));
+    void aRequestTheCallerIsRefusedIsAnsweredWithKmsWords() {
+        decided(new Decision.Refused("User: u is not authorized to perform: kms:DescribeKey"));
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> keys.authorize("CreateWorkspace", KEY, REGION, AUTHORIZATION));
+                () -> keys.authorize("CreateWorkspace", KEY, WORKSPACE, AUTHORIZATION));
 
         assertEquals("AccessDeniedException", refused.getErrorCode());
         assertEquals(403, refused.getHttpStatus());
         assertEquals("User: u is not authorized to perform: kms:DescribeKey", refused.getMessage());
-        verify(iam, times(1)).forwardedRefusal(anyString(), any(), anyString(), anyString(), anyString(), any());
-        verify(kms, never()).dataKeyRefusal(anyString(), anyString(), anyString());
+        verifyNoInteractions(kms);
     }
 
     @Test
-    void aRequestNamingNoCredentialHasTheKeyAloneChecked() {
-        when(iam.enforces()).thenReturn(true);
+    void aRequestNamingNoCredentialIsAskedOfTheCheckAsOneNamingNobody() {
+        when(forwarded.decide(eq(Caller.signer(null)), any(), eq(KEY), eq(WORKSPACE), eq(Map.of())))
+                .thenReturn(new Decision.Refused("The request names no caller."));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> keys.authorize("CreateWorkspace", KEY, WORKSPACE, null));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        verifyNoInteractions(kms);
+    }
+
+    @Test
+    void aKeyKmsHoldsNothingUnderIsRefusedThoughNothingWasDecided() {
+        decided(new Decision.NoSuchKey(KEY));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> keys.authorize("CreateWorkspace", KEY, WORKSPACE, AUTHORIZATION));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertTrue(refused.getMessage().startsWith("Key '" + KEY + "' does not exist"), refused.getMessage());
+    }
+
+    @Test
+    void aKeyKmsDoesNotUseIsAValidationError() {
+        decided(new Decision.Allowed());
         when(kms.dataKeyRefusal(KEY, "111122223333", REGION)).thenReturn(Optional.of(new KmsService.KeyRefusal(
                 "Disabled", new AwsException("DisabledException", KEY + " is disabled.", 400))));
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> keys.authorize("CreateWorkspace", KEY, REGION, null));
+                () -> keys.authorize("CreateWorkspace", KEY, WORKSPACE, AUTHORIZATION));
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals(400, refused.getHttpStatus());
         assertTrue(refused.getMessage().startsWith(KEY + " is disabled. (Service: Kms, Status Code: 400"),
                 refused.getMessage());
-        verify(iam, never()).forwardedRefusal(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -139,7 +155,7 @@ class ApsWorkspaceKeysTest {
         when(handler.handle(eq("DescribeKey"), any(), any())).thenReturn(described);
         when(handler.handle(eq("CreateGrant"), any(), any())).thenReturn(granted);
 
-        ApsWorkspaceKeys.Grants grants = keys.make("CreateWorkspace", KEY, REGION);
+        ApsWorkspaceKeys.Grants grants = keys.make("CreateWorkspace", KEY, WORKSPACE);
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         InOrder order = inOrder(handler);
@@ -190,8 +206,10 @@ class ApsWorkspaceKeysTest {
         when(kms.dataKeyRefusal(KEY, "111122223333", REGION)).thenReturn(Optional.empty());
         when(conditions.jsonRequestConditions(anyString(), any(), eq(REGION), eq("111122223333"))).thenReturn(context);
         when(serviceCalls.enforces()).thenReturn(true);
-        when(serviceCalls.authorize("aps", "kms:GenerateDataKey", KEY, null, null, context)).thenReturn(Decision.ALLOW);
-        when(serviceCalls.authorize("aps", "kms:Decrypt", KEY, null, null, context)).thenReturn(Decision.DENY);
+        when(serviceCalls.authorize("aps", "kms:GenerateDataKey", KEY, null, null, context))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(serviceCalls.authorize("aps", "kms:Decrypt", KEY, null, null, context))
+                .thenReturn(IamPolicyEvaluator.Decision.DENY);
 
         assertEquals(Access.UNUSABLE, keys.access(workspace(KEY, List.of("grant-1"))));
         assertEquals(ApsWorkspaceKeys.UNREADABLE_TENANT,
@@ -202,7 +220,8 @@ class ApsWorkspaceKeysTest {
         sent.getAllValues().forEach(request ->
                 assertEquals(workspace, request.path("EncryptionContext").path("aws:aps:arn").asString()));
 
-        when(serviceCalls.authorize("aps", "kms:Decrypt", KEY, null, null, context)).thenReturn(Decision.ALLOW);
+        when(serviceCalls.authorize("aps", "kms:Decrypt", KEY, null, null, context))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         assertEquals(Access.USABLE, keys.access(workspace(KEY, List.of("grant-1"))));
         verifyNoInteractions(cortex);
     }
@@ -235,7 +254,7 @@ class ApsWorkspaceKeysTest {
                 mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class), spellings,
                 mock(Instance.class), new RequestContext(), new RegionResolver(REGION, "111122223333"),
                 mock(EmulatorConfig.class), null, mock(ResolvedServiceCatalog.class));
-        ApsWorkspaceKeys deciding = new ApsWorkspaceKeys(new CallerKeyRequests(iam, kms, handler), kms, cortex,
+        ApsWorkspaceKeys deciding = new ApsWorkspaceKeys(new CallerKeyRequests(forwarded, kms, handler), kms, cortex,
                 new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers),
                 resolver);
         when(kms.findNamedGrant(null, "grant-1", REGION)).thenReturn(Optional.of(grant("grant-1")));
@@ -303,12 +322,16 @@ class ApsWorkspaceKeysTest {
                 .thenThrow(new AwsException("NotFoundException", "Invalid arn us-west-2", 400));
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> keys.make("CreateWorkspace", elsewhere, REGION));
+                () -> keys.make("CreateWorkspace", elsewhere, WORKSPACE));
 
         assertEquals("ValidationException", refused.getErrorCode());
         assertTrue(refused.getMessage().startsWith("Invalid arn us-west-2"), refused.getMessage());
         verify(handler, never()).handle(eq("CreateGrant"), any(), any());
         verify(kms, never()).retireGrant(any(), any(), any(), any());
+    }
+
+    private void decided(Decision decision) {
+        when(forwarded.decide(any(), any(), eq(KEY), eq(WORKSPACE), eq(Map.of()))).thenReturn(decision);
     }
 
     private static PrometheusWorkspace workspace(String key, List<String> grants) {

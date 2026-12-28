@@ -3,10 +3,12 @@ package io.floci.aws.services.account;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.time.Instant;
 
 import static io.floci.aws.services.account.AccountNameRequests.accountNameRequest;
@@ -23,6 +26,7 @@ import static io.floci.aws.services.account.AlternateContactRequests.alternateCo
 import static io.floci.aws.services.account.ContactInformationRequests.contactInformationRequest;
 import static io.floci.aws.services.account.ContactInformationRequests.contactOf;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -40,6 +44,8 @@ class AccountOrganizationsContextIntegrationTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String LISTED_REGIONS = "DescribeRegionsResponse.regionInfo.item.regionName";
 
+    @Inject
+    MutableClock clock;
     private static String delegatedAdministrator;
     private static String member;
 
@@ -150,16 +156,23 @@ class AccountOrganizationsContextIntegrationTest {
     void aRegionEnabledForAMemberIsListedByItsDescribeRegions() {
         String request = "{\"AccountId\":\"" + member + "\",\"RegionName\":\"ap-east-1\"}";
         account(MANAGEMENT, "/enableRegion", request).statusCode(200).body(equalTo(""));
-        account(member, "/getRegionOptStatus", "{\"RegionName\":\"ap-east-1\"}").statusCode(200)
-                .body("RegionName", equalTo("ap-east-1")).body("RegionOptStatus", equalTo("ENABLED"));
+        await().untilAsserted(() -> {
+            clock.advance(Duration.ofSeconds(1));
+            account(member, "/getRegionOptStatus", "{\"RegionName\":\"ap-east-1\"}")
+                    .statusCode(200).body("RegionName", equalTo("ap-east-1"))
+                    .body("RegionOptStatus", equalTo("ENABLED"));
+        });
         describeRegions(member).body(regionStatus("ap-east-1"), equalTo("opted-in"));
         describeRegions(MANAGEMENT).body(LISTED_REGIONS, not(hasItem("ap-east-1")));
 
         account(MANAGEMENT, "/disableRegion", request).statusCode(200);
         describeRegions(member).body(LISTED_REGIONS, not(hasItem("ap-east-1")));
-        account(member, "/listRegions", "{\"RegionOptStatusContains\":[\"DISABLED\"]}").statusCode(200)
-                .body("Regions.RegionName", hasItem("ap-east-1"))
-                .body("Regions.RegionName", not(hasItem("us-east-1")));
+        await().untilAsserted(() -> {
+            clock.advance(Duration.ofSeconds(1));
+            account(member, "/listRegions", "{\"RegionOptStatusContains\":[\"DISABLED\"]}")
+                    .statusCode(200).body("Regions.RegionName", hasItem("ap-east-1"))
+                    .body("Regions.RegionName", not(hasItem("us-east-1")));
+        });
     }
 
     @Test

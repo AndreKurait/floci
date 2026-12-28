@@ -10,11 +10,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,6 +73,47 @@ class DynamoDbConditionKeysTest {
         assertTrue(body.at("/Parameters/0").has("N"));
     }
 
+    // Conditions compared with conditions, each level written out twice when evaluated: three levels are small,
+    // fourteen are past what a statement may expand to.
+    private static String comparedConditions(int levels) {
+        String condition = "(a = 1)";
+        for (int level = 0; level < levels; level++) {
+            condition = "(" + condition + " = (b" + level + " = 1))";
+        }
+        return "SELECT PK FROM FgacTable WHERE PK = 'x' AND " + condition;
+    }
+
+    private DynamoDbConditionKeys.Result partiqlSelectKeys(String statement) {
+        JsonNode body = mapper.createObjectNode().put("Statement", statement).set("Parameters", json("[]"));
+        return DynamoDbConditionKeys.extract("dynamodb:PartiQLSelect", body, table);
+    }
+
+    @Test
+    void partiqlAttributesIncludeTheLeavesOfConditionsComparedWithConditions() {
+        DynamoDbConditionKeys.Result result = partiqlSelectKeys(comparedConditions(3));
+
+        assertEquals(Set.of("PK", "a", "b0", "b1", "b2"), new HashSet<>(result.attributes()));
+        assertNull(result.select());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {14, 25})
+    void partiqlAttributesLeaveOutAStatementWhoseConditionsExpandPastTheLimit(int levels) {
+        DynamoDbConditionKeys.Result result = partiqlSelectKeys(comparedConditions(levels));
+
+        assertTrue(result.attributes().isEmpty());
+        assertNull(result.select());
+    }
+
+    @Test
+    void partiqlAttributesLeaveOutAStatementNestedTooDeeply() {
+        DynamoDbConditionKeys.Result result = partiqlSelectKeys(
+                "SELECT PK FROM FgacTable WHERE " + "(".repeat(2_000) + "PK = 'x'" + ")".repeat(2_000));
+
+        assertTrue(result.attributes().isEmpty());
+        assertNull(result.select());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "GetItem | {} | ALL_ATTRIBUTES",
@@ -94,6 +138,19 @@ class DynamoDbConditionKeysTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
+            "{} | ALL_ATTRIBUTES",
+            "{\"Count\":false} | ALL_ATTRIBUTES",
+            "{\"AttributesToGet\":[\"PK\"]} | SPECIFIC_ATTRIBUTES",
+            "{\"Count\":true} | COUNT",
+            "{\"Count\":true,\"AttributesToGet\":[\"PK\"]} | COUNT",
+            "{\"Select\":\"COUNT\",\"ProjectionExpression\":\"PK\",\"IndexName\":\"ignored\"} | ALL_ATTRIBUTES"
+    })
+    void legacySelectionUsesOnlyMembersForwardedByTheAdapter(String body, String expected) {
+        assertEquals(expected, DynamoDbConditionKeys.extractLegacy("dynamodb:Query", json(body), table).select());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
             "Query | {\"ProjectionExpression\":\"\"} | ALL_ATTRIBUTES",
             "Scan | {\"ProjectionExpression\":\"   \"} | ALL_ATTRIBUTES",
             "Query | {\"AttributesToGet\":[]} | ALL_ATTRIBUTES",
@@ -108,6 +165,17 @@ class DynamoDbConditionKeysTest {
     })
     void emptyProjectionMembersRetainTheDefaultSelection(String action, String body, String expected) {
         assertEquals(expected, DynamoDbConditionKeys.extract("dynamodb:" + action, json(body), table).select());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"AttributesToGet\":[]} | ALL_ATTRIBUTES",
+            "{\"AttributesToGet\":null} | ALL_ATTRIBUTES",
+            "{\"AttributesToGet\":[\"PK\"]} | SPECIFIC_ATTRIBUTES",
+            "{\"Count\":true,\"AttributesToGet\":[]} | COUNT"
+    })
+    void legacyEmptyProjectionDoesNotClaimSpecificAttributes(String body, String expected) {
+        assertEquals(expected, DynamoDbConditionKeys.extractLegacy("dynamodb:Query", json(body), table).select());
     }
 
     @BeforeEach
@@ -127,14 +195,33 @@ class DynamoDbConditionKeysTest {
         }
     }
 
+    @Test
+    void legacyPartitionValuesRemainExplicitWhenTableMetadataIsUnavailable() {
+        DynamoDbConditionKeys.Result query = DynamoDbConditionKeys.extractLegacy("dynamodb:Query",
+                json("{\"TableName\":\"missing\",\"HashKeyValue\":{\"S\":\"USER_bob\"}}"), null);
+        assertEquals(List.of("USER_bob"), query.leadingKeys());
+        assertTrue(query.attributes().isEmpty());
+        DynamoDbConditionKeys.Result deletes = DynamoDbConditionKeys.extractLegacy("dynamodb:BatchWriteItem",
+                json("""
+                        {"RequestItems":{"missing":[{"DeleteRequest":{"Key":{
+                          "HashKeyElement":{"S":"USER_bob"},"RangeKeyElement":{"S":"profile"}}}}]}}
+                        """), null);
+        assertEquals(List.of("USER_bob"), deletes.leadingKeys());
+        assertTrue(deletes.attributes().isEmpty());
+    }
+
     /**
-     * A 2011-12-05 request gives no keys: no generated table reads its members, so a policy's {@code Null} guard holds
-     * it out where a 2012-08-10 request carrying the same members is read.
+     * A 2011-12-05 request has no {@code ReturnConsumedCapacity}: one sending it gives no
+     * {@code dynamodb:ReturnConsumedCapacity}, while the same 2012-08-10 request gives it.
      */
     @Test
-    void aLegacyRequestGivesNoKeys() {
-        assertTrue(DynamoDbConditionKeys.legacy().conditionKeys().isEmpty());
-        String query = "{\"TableName\":\"missing\",\"ReturnConsumedCapacity\":\"INDEXES\"}";
+    void aLegacyRequestGivesNoRequestValues() {
+        String query = "{\"TableName\":\"missing\",\"HashKeyValue\":{\"S\":\"USER_bob\"},"
+                + "\"ReturnConsumedCapacity\":\"INDEXES\"}";
+        assertTrue(DynamoDbConditionKeys.extractLegacy("dynamodb:Query", json(query), null).requestValues().isEmpty());
+        assertFalse(DynamoDbConditionKeys.extractLegacy("dynamodb:BatchWriteItem",
+                json("{\"RequestItems\":{},\"ReturnConsumedCapacity\":\"INDEXES\"}"), null).conditionKeys()
+                .containsKey("dynamodb:ReturnConsumedCapacity"));
         assertEquals(List.of("INDEXES"), DynamoDbConditionKeys.extract("dynamodb:Query", json(query), null)
                 .conditionKeys().get("dynamodb:ReturnConsumedCapacity"));
     }
@@ -378,10 +465,12 @@ class DynamoDbConditionKeysTest {
         assertTrue(result.attributes().contains("nickname"), result.attributes().toString());
     }
 
-    @Test
-    void queryAgainstGsiResolvesGsiPartitionKeyAsLeadingKey() {
+    // An index named by a number is the one of that name.
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {"EmailGSI,\"EmailGSI\"", "1234567890,1234567890"})
+    void queryAgainstGsiResolvesGsiPartitionKeyAsLeadingKey(String indexName, String sent) {
         GlobalSecondaryIndex gsi = new GlobalSecondaryIndex();
-        gsi.setIndexName("EmailGSI");
+        gsi.setIndexName(indexName);
         gsi.setKeySchema(List.of(
                 new KeySchemaElement("GSI_PK", "HASH"),
                 new KeySchemaElement("GSI_SK", "RANGE")));
@@ -391,9 +480,9 @@ class DynamoDbConditionKeysTest {
                 "dynamodb:Query",
                 json("""
                     {"TableName":"FgacTable",
-                     "IndexName":"EmailGSI",
+                     "IndexName":%s,
                      "KeyConditionExpression":"GSI_PK = :email",
-                     "ExpressionAttributeValues":{":email":{"S":"alice@example.com"}}}"""),
+                     "ExpressionAttributeValues":{":email":{"S":"alice@example.com"}}}""".formatted(sent)),
                 table);
 
         assertEquals(List.of("alice@example.com"), result.leadingKeys());
@@ -688,7 +777,10 @@ class DynamoDbConditionKeysTest {
         assertNull(DynamoDbConditionKeys.requestTable("dynamodb:PartiQLSelect", json("{\"TableName\":\"Other\"}")));
         assertEquals("FgacTable", DynamoDbConditionKeys.requestTable("dynamodb:GetItem",
                 json("{\"TableName\":\" FgacTable \",\"Statement\":\"SELECT * FROM Other\"}")));
+        assertEquals("1234567890", DynamoDbConditionKeys.requestTable("dynamodb:GetItem",
+                json("{\"TableName\":1234567890}")));
         assertNull(DynamoDbConditionKeys.requestTable("dynamodb:GetItem", json("{\"TableName\":\" \"}")));
+        assertNull(DynamoDbConditionKeys.requestTable("dynamodb:GetItem", json("{\"TableName\":null}")));
     }
 
     /** One key whose partition has no text leaves the batch's partitions unknown, so it gives none. */

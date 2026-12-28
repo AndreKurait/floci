@@ -17,6 +17,8 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -88,6 +90,26 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
               "Outputs":{"ApiId":{"Value":{"Ref":"Api"}}}
             }
             """;
+    /** The API's name with the properties a test declares after it, then any extra resources. */
+    private static final String SETTINGS_TEMPLATE = """
+            {
+              "Resources": {
+                "Api": {"Type":"AWS::ApiGateway::RestApi", "Properties":{"Name":"cfn-restapi-settings"%s}}%s
+              },
+              "Outputs":{"ApiId":{"Value":{"Ref":"Api"}}}
+            }
+            """;
+    private static final String FIRST_SETTINGS = """
+            ,"ApiKeySourceType":"AUTHORIZER", "MinimumCompressionSize":1024, "Version":"2024-01",
+             "DisableExecuteApiEndpoint":true, "BinaryMediaTypes":["image/png","application/octet-stream"],
+             "SecurityPolicy":"TLS_1_2", "EndpointAccessMode":"BASIC",
+             "Tags":[{"Key":"team","Value":"edge"},{"Key":"stage","Value":"dev"}]""";
+    private static final String SECOND_SETTINGS = """
+            ,"ApiKeySourceType":"HEADER", "MinimumCompressionSize":2048, "Version":"2024-02",
+             "DisableExecuteApiEndpoint":false, "BinaryMediaTypes":["image/jpeg","application/octet-stream"],
+             "SecurityPolicy":"SecurityPolicy_TLS13_1_3_2025_09", "EndpointAccessMode":"STRICT",
+             "Tags":[{"Key":"team","Value":"core"}]""";
+
     /** Fails after the API has been patched: its parent does not exist. */
     private static final String FAILING_RESOURCE = """
             ,
@@ -184,6 +206,11 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
             String apiId = createWithDocumentAndPolicy(stack);
 
             stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(DOCUMENT_WITH_POLICY, FAILING_RESOURCE));
+            outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE");
+            assertPolicyNames(apiId, "111122223333");
+
+            stackAction(stack, "UpdateStack", API_AND_ITEMS_TEMPLATE.formatted(
+                    DOCUMENT_WITH_POLICY.replace("\"version\":\"1\"", "\"version\":\"2\""), FAILING_RESOURCE));
             outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_FAILED");
             assertPolicyNames(apiId, "111122223333");
         } finally {
@@ -301,6 +328,80 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
     }
 
     @Test
+    void settingsBinaryMediaTypesAndTagsAreCreatedUpdatedAndLeftWhenDropped() {
+        String stack = "apigw-cfn-restapi-settings-it";
+        try {
+            stackAction(stack, "CreateStack", SETTINGS_TEMPLATE.formatted(FIRST_SETTINGS, ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("apiKeySource", equalTo("AUTHORIZER"))
+                    .body("minimumCompressionSize", equalTo(1024))
+                    .body("version", equalTo("2024-01"))
+                    .body("disableExecuteApiEndpoint", equalTo(true))
+                    .body("binaryMediaTypes", containsInAnyOrder("image/png", "application/octet-stream"))
+                    .body("securityPolicy", equalTo("TLS_1_2"))
+                    .body("endpointAccessMode", equalTo("BASIC"))
+                    .body("tags.team", equalTo("edge"))
+                    .body("tags.stage", equalTo("dev"));
+
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(SECOND_SETTINGS, ""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("apiKeySource", equalTo("HEADER"))
+                    .body("minimumCompressionSize", equalTo(2048))
+                    .body("version", equalTo("2024-02"))
+                    .body("disableExecuteApiEndpoint", equalTo(false))
+                    .body("binaryMediaTypes", containsInAnyOrder("image/jpeg", "application/octet-stream"))
+                    .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_3_2025_09"))
+                    .body("endpointAccessMode", equalTo("STRICT"))
+                    .body("tags.team", equalTo("core"))
+                    .body("tags", not(hasKey("stage")));
+
+            // The version, security policy and endpoint access mode the template no longer declares stay as they are.
+            // The binary types, API key source and compression size go back to their defaults.
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted("", ""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("$", not(hasKey("minimumCompressionSize")))
+                    .body("version", equalTo("2024-02"))
+                    .body("securityPolicy", equalTo("SecurityPolicy_TLS13_1_3_2025_09"))
+                    .body("endpointAccessMode", equalTo("STRICT"))
+                    .body("apiKeySource", equalTo("HEADER"))
+                    .body("binaryMediaTypes", nullValue());
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
+    void failedUpdatePutsTheApiSettingsBinaryMediaTypesAndTagsBack() {
+        String stack = "apigw-cfn-restapi-settings-rollback-it";
+        try {
+            stackAction(stack, "CreateStack", SETTINGS_TEMPLATE.formatted(FIRST_SETTINGS, ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(SECOND_SETTINGS, """
+                    ,
+                        "Broken": {"Type":"AWS::ApiGateway::Resource", "Properties":{
+                          "RestApiId":{"Ref":"Api"}, "ParentId":"missing0", "PathPart":"broken"}}"""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_ROLLBACK_COMPLETE").get("ApiId"));
+
+            given().when().get("/restapis/" + apiId).then().statusCode(200)
+                    .body("apiKeySource", equalTo("AUTHORIZER"))
+                    .body("minimumCompressionSize", equalTo(1024))
+                    .body("version", equalTo("2024-01"))
+                    .body("disableExecuteApiEndpoint", equalTo(true))
+                    .body("binaryMediaTypes", containsInAnyOrder("image/png", "application/octet-stream"))
+                    .body("securityPolicy", equalTo("TLS_1_2"))
+                    .body("endpointAccessMode", equalTo("BASIC"))
+                    .body("tags.team", equalTo("edge"))
+                    .body("tags.stage", equalTo("dev"));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
     void updateWithMoreThanOneEndpointTypeIsRejected() {
         String stack = "apigw-cfn-restapi-types-it";
         try {
@@ -317,6 +418,98 @@ class ApiGatewayRestApiCfnUpdateIntegrationTest {
         } finally {
             deleteStack(stack);
         }
+    }
+
+    @Test
+    void failedCreateAndStackDeleteRemoveOnlyTheApiCreatedForTheRejectedImport() {
+        String stack = "apigw-cfn-restapi-import-failure-it";
+        String foreignId = given().contentType("application/json")
+                .body("{\"name\":\"cfn-restapi-import-failure\",\"description\":\"outside the stack\"}")
+                .when().post("/restapis").then().statusCode(201).extract().path("id");
+        String failedApiId = null;
+        boolean stackDeleted = false;
+        try {
+            stackAction(stack, "CreateStack", """
+                    {"Resources":{"Api":{"Type":"AWS::ApiGateway::RestApi","Properties":{
+                      "Name":"cfn-restapi-import-failure","Body":{
+                        "openapi":"3.0.1","info":{"title":"invalid import","version":"1"},
+                        "components":{"securitySchemes":{
+                          "iam":{"type":"apiKey","name":"Authorization","in":"header",
+                            "x-amazon-apigateway-authtype":"awsSigv4"},
+                          "custom":{"type":"apiKey","name":"Authorization","in":"header",
+                            "x-amazon-apigateway-authorizer":{"type":"request","authorizerUri":"unused"}}}},
+                        "paths":{"/items":{"get":{"security":[{"iam":[]},{"custom":[]}],
+                          "responses":{"200":{"description":"ok"}}}}}
+                      }}}}}
+                    """);
+            assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+            String resources = given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "DescribeStackResources").formParam("StackName", stack)
+                    .when().post("/").then().statusCode(200).extract().asString();
+            failedApiId = XmlParser.extractGroups(resources, "member").stream()
+                    .filter(resource -> "Api".equals(resource.get("LogicalResourceId")))
+                    .findFirst().orElseThrow().get("PhysicalResourceId");
+            given().when().get("/restapis/" + foreignId).then().statusCode(200)
+                    .body("description", equalTo("outside the stack"));
+
+            deleteStack(stack);
+            stackDeleted = true;
+            given().contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "DescribeStacks").formParam("StackName", stack)
+                    .when().post("/").then().statusCode(400);
+            given().when().get("/restapis/" + failedApiId).then().statusCode(404);
+            given().when().get("/restapis/" + foreignId).then().statusCode(200)
+                    .body("description", equalTo("outside the stack"));
+        } finally {
+            try {
+                if (!stackDeleted) {
+                    deleteStack(stack);
+                }
+            } finally {
+                if (failedApiId != null) {
+                    given().when().delete("/restapis/" + failedApiId);
+                }
+                given().when().delete("/restapis/" + foreignId);
+            }
+        }
+    }
+
+    @Test
+    void parametersSayHowTheBodyIsImported() {
+        String stack = "apigw-cfn-restapi-parameters-it";
+        String body = """
+                ,"Body":{"swagger":"2.0","info":{"title":"parameters","version":"1"},"basePath":"/a/b",
+                  "paths":{"/e":{"get":{"responses":{"200":{"description":"ok"}}}}},
+                  "x-amazon-apigateway-documentation":{"documentationParts":[
+                    {"location":{"type":"API"},"properties":{"description":"documented"}}]}}%s""";
+        String parameters = ",\"Parameters\":{\"basepath\":\"%s\",\"endpointConfigurationTypes\":\"%s\"%s}";
+        try {
+            stackAction(stack, "CreateStack", SETTINGS_TEMPLATE.formatted(body.formatted(
+                    parameters.formatted("prepend", "EDGE", ",\"ignore\":\"documentation\"")), ""));
+            String apiId = outputsOnceStatusIs(stack, "CREATE_COMPLETE").get("ApiId");
+            assertPaths(apiId, "/", "/a", "/a/b", "/a/b/e");
+            assertTypeAndDocumentation(apiId, "EDGE", 0);
+
+            // An update imports the definition again, which leaves the endpoint type as it is.
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(body.formatted(
+                    parameters.formatted("split", "REGIONAL", "")), ""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
+            assertPaths(apiId, "/", "/b", "/b/e");
+            assertTypeAndDocumentation(apiId, "EDGE", 1);
+
+            stackAction(stack, "UpdateStack", SETTINGS_TEMPLATE.formatted(body.formatted(""), ""));
+            assertEquals(apiId, outputsOnceStatusIs(stack, "UPDATE_COMPLETE").get("ApiId"));
+            assertPaths(apiId, "/", "/e");
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    private static void assertTypeAndDocumentation(String apiId, String type, int parts) {
+        given().when().get("/restapis/" + apiId).then().statusCode(200)
+                .body("endpointConfiguration.types", contains(type));
+        given().when().get("/restapis/" + apiId + "/documentation/parts").then().statusCode(200)
+                .body("item.size()", equalTo(parts));
     }
 
     private static void assertPaths(String apiId, String... paths) {

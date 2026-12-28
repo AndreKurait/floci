@@ -92,8 +92,8 @@ class DynamoDbS3InputReaderTest {
                 }));
         List<S3Object> decided = new ArrayList<>();
 
-        AwsException refused = assertThrows(AwsException.class, () -> new DynamoDbS3InputReader(s3)
-                .open("bucket", "data.json", false, snapshot -> {
+        AwsException refused = assertThrows(AwsException.class, () -> new DynamoDbS3InputReader(s3,
+                DynamoDbCallerAccess.Caller.UNCHECKED).open("bucket", "data.json", false, snapshot -> {
                     decided.add(snapshot);
                     throw new AwsException("AccessDenied", "not authorized to perform: kms:Decrypt", 403);
                 }));

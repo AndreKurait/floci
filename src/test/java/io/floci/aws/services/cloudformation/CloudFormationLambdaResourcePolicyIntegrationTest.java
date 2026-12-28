@@ -12,6 +12,8 @@ import io.restassured.parsing.Parser;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,6 +27,7 @@ import static io.restassured.config.EncoderConfig.encoderConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -549,10 +552,9 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
     }
 
     /**
-     * Floci runs no CloudFormation pre-deployment validation, so it behaves as AWS with
-     * {@code DisableValidation=True}: a literal {@code ResourceArn} whose target already has a policy overwrites it,
-     * and deleting the stack leaves no policy (measured on AWS: V1, V4). With validation on, AWS refuses this
-     * create as {@code NAME_CONFLICT_VALIDATION} before provisioning (measured on AWS: B4, B5, V3, V6).
+     * With {@code DisableValidation=True}, a literal {@code ResourceArn} whose target already has a policy overwrites
+     * it, and deleting the stack leaves no policy (measured on AWS: V1, V4). With validation on, this create is
+     * refused as {@code NAME_CONFLICT_VALIDATION} before provisioning (measured on AWS: B4, B5, V3, V6).
      */
     @Test
     void aLiteralResourceArnOverwritesAnExistingPolicyAsAwsDoesWithValidationOff() throws Exception {
@@ -565,8 +567,12 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
         try {
             addPreExistingGrant(fnName);
-            deploy("CreateStack", policyStack, "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + "}}",
-                    "CREATE_COMPLETE");
+            String template = "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + "}}";
+            deploy("CreateStack", policyStack, template, "ROLLBACK_COMPLETE");
+            assertEquals(List.of("PreExisting"), policySids(fnName, null));
+            CfnStackWaits.deleteStack(policyStack, CFN_AUTH);
+
+            deployUnvalidated("CreateStack", policyStack, template, "CREATE_COMPLETE");
             assertEquals(List.of("TakenOver"), policySids(fnName, null));
 
             CfnStackWaits.deleteStack(policyStack, CFN_AUTH);
@@ -593,12 +599,52 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
         try {
             addPreExistingGrant(fnName);
-            deploy("CreateStack", policyStack, "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + ", " + broken + "}}",
-                    "ROLLBACK_COMPLETE");
+            deployUnvalidated("CreateStack", policyStack, "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + ", "
+                    + broken + "}}", "ROLLBACK_COMPLETE");
             assertEquals(List.of("PreExisting"), policySids(fnName, null));
         } finally {
             CfnStackWaits.deleteStack(policyStack, CFN_AUTH);
             CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
+        }
+    }
+
+    /** The nested stack is complete by then, and still part of the create or the update that made it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"CreateStack", "UpdateStack"})
+    void theRollbackOfAStackPutsBackThePolicyItsNestedStackOverwrote(String action) throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String baseStack = "cfn-lambda-rp-nbase-" + suffix;
+        String root = "cfn-lambda-rp-nroot-" + suffix;
+        String fnName = "rp-nested-fn-" + suffix;
+        String bucket = "rp-nested-" + suffix;
+        String nested = "\"Nested\": {\"Type\": \"AWS::CloudFormation::Stack\", \"Properties\": {\"TemplateURL\": "
+                + "\"http://localhost/" + bucket + "/nested.json\"}}";
+        String first = "\"First\": {\"Type\": \"AWS::SQS::Queue\"}";
+
+        deploy("CreateStack", baseStack, "{\"Resources\": {" + roleAndFunction(fnName) + "}}", "CREATE_COMPLETE");
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().contentType("application/json").body("{\"Resources\": {" + nestedTakeOver(fnName) + "}}")
+                .when().put("/" + bucket + "/nested.json").then().statusCode(200);
+        try {
+            addPreExistingGrant(fnName);
+            if ("UpdateStack".equals(action)) {
+                deploy("CreateStack", root, "{\"Resources\": {" + first + "}}", "CREATE_COMPLETE");
+            }
+            deploy(action, root, "{\"Resources\": {" + first + ", " + nested + ", " + broken(suffix, "Nested") + "}}",
+                    "CreateStack".equals(action) ? "ROLLBACK_COMPLETE" : "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(List.of("PreExisting"), policySids(fnName, null));
+
+            // Once the root is done, the policy is the nested stack's own and goes with it.
+            CfnStackWaits.deleteStack(root, CFN_AUTH);
+            deploy("CreateStack", root, "{\"Resources\": {" + first + ", " + nested + "}}", "CREATE_COMPLETE");
+            assertEquals(List.of("TakenOver"), policySids(fnName, null));
+            CfnStackWaits.deleteStack(root, CFN_AUTH);
+            given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
+        } finally {
+            CfnStackWaits.deleteStack(root, CFN_AUTH);
+            CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
+            given().when().delete("/" + bucket + "/nested.json");
+            given().when().delete("/" + bucket);
         }
     }
 
@@ -608,23 +654,37 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
      */
     @Test
     void deletingAKeptFailedCreateDoesNotRestoreWhatItsNestedStackOverwrote() throws Exception {
-        assertFailedCreateLeavesNoPolicyOnceDeleted("DisableRollback", "true");
+        assertPolicyOnceTheFailedCreateIsDeleted("DisableRollback", "true", List.of());
     }
 
-    /** {@code OnFailure=DELETE} deletes the failed create rather than rolling it back (not measured on AWS). */
+    /**
+     * {@code OnFailure=DELETE} deletes what the create made as its rollback does, so the policy it wrote over is back
+     * (not measured on AWS).
+     */
     @Test
-    void aFailedCreateDeletedByOnFailureDoesNotRestoreWhatItsNestedStackOverwrote() throws Exception {
-        assertFailedCreateLeavesNoPolicyOnceDeleted("OnFailure", "DELETE");
+    void aFailedCreateDeletedByOnFailurePutsBackWhatItsNestedStackOverwrote() throws Exception {
+        assertPolicyOnceTheFailedCreateIsDeleted("OnFailure", "DELETE", List.of("PreExisting"));
     }
 
-    private static void assertFailedCreateLeavesNoPolicyOnceDeleted(String parameter, String value) throws Exception {
+    /**
+     * The policy of a nested stack over the one {@code fnName} has. A nested stack is validated as well, which refuses
+     * a literal ARN whose function has a policy, so its template gives the ARN through a resource.
+     */
+    private static String nestedTakeOver(String fnName) {
+        return "\"Source\": {\"Type\": \"AWS::SSM::Parameter\", \"Properties\": {\"Type\": \"String\", \"Value\": "
+                + "\"arn:aws:lambda:us-east-1:000000000000:function:" + fnName + "\"}}, "
+                + takeOver("{\"Fn::GetAtt\": [\"Source\", \"Value\"]}");
+    }
+
+    /** {@code sids} are the statements the function then has, none for no policy. */
+    private static void assertPolicyOnceTheFailedCreateIsDeleted(String parameter, String value, List<String> sids)
+            throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String baseStack = "cfn-lambda-rp-keptbase-" + suffix;
         String parentStack = "cfn-lambda-rp-kept-" + suffix;
         String bucket = "cfn-lambda-rp-kept-" + suffix;
         String fnName = "rp-kept-fn-" + suffix;
-        String fnArn = "arn:aws:lambda:us-east-1:000000000000:function:" + fnName;
-        String child = "{\"Resources\": {" + takeOver("\"" + fnArn + "\"") + ", " + broken(suffix, "TakeOver") + "}}";
+        String child = "{\"Resources\": {" + nestedTakeOver(fnName) + ", " + broken(suffix, "TakeOver") + "}}";
         String parent = "{\"Resources\": {\"Child\": {\"Type\": \"AWS::CloudFormation::Stack\", \"Properties\": "
                 + "{\"TemplateURL\": \"" + NestedTemplates.host(bucket, child) + "\"}}}}";
 
@@ -641,9 +701,14 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
                 CfnStackWaits.awaitStackDeleted(parentStack, CFN_AUTH);
             } else {
                 CfnStackWaits.awaitStatus(parentStack, "CREATE_FAILED", CFN_AUTH);
+                assertEquals(List.of("TakenOver"), policySids(fnName, null));
                 CfnStackWaits.deleteStack(parentStack, CFN_AUTH);
             }
-            given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
+            if (sids.isEmpty()) {
+                given().when().get("/2015-03-31/functions/" + fnName + "/policy").then().statusCode(404);
+            } else {
+                assertEquals(sids, policySids(fnName, null));
+            }
         } finally {
             CfnStackWaits.deleteStack(parentStack, CFN_AUTH);
             CfnStackWaits.deleteStack(baseStack, CFN_AUTH);
@@ -665,8 +730,13 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
         deploy("CreateStack", stackName, "{\"Resources\": {" + roleAndFunction(fnName) + ", " + GRANT + "}}",
                 "CREATE_COMPLETE");
         try {
-            deploy("UpdateStack", stackName, "{\"Resources\": {" + roleAndFunction(fnName) + ", " + GRANT + ", "
-                    + takeOver("\"" + fnArn + "\"") + "}}", "UPDATE_COMPLETE");
+            String template = "{\"Resources\": {" + roleAndFunction(fnName) + ", " + GRANT + ", "
+                    + takeOver("\"" + fnArn + "\"") + "}}";
+            deploy("UpdateStack", stackName, template, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(1, policySids(fnName, null).size());
+            assertNotEquals(List.of("TakenOver"), policySids(fnName, null));
+
+            deployUnvalidated("UpdateStack", stackName, template, "UPDATE_COMPLETE");
             assertEquals(List.of("TakenOver"), policySids(fnName, null));
         } finally {
             CfnStackWaits.deleteStack(stackName, CFN_AUTH);
@@ -1091,7 +1161,7 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
      * from reading the target's current policy first. Deviation from AWS (docs/services/cloudformation.md): AWS refuses
      * both earlier, in property validation against the registry schema's pattern: before provisioning, creating
      * nothing ({@code check_deploy_lambda_resource_policy_dotted_resource_arn_rejected}; measured on AWS: REP6), and,
-     * with {@code DisableValidation}, as the resource's failure (REP6+DV). Floci runs no such validation, so Lambda's
+     * with {@code DisableValidation}, as the resource's failure (REP6+DV). Floci does not check patterns, so Lambda's
      * refusal is the resource's reason. All end {@code ROLLBACK_COMPLETE}.
      */
     @Test
@@ -1252,6 +1322,10 @@ class CloudFormationLambdaResourcePolicyIntegrationTest {
 
     private static void deploy(String action, String stackName, String template, String expectedStatus) {
         CfnRequests.deploy(action, stackName, template, CFN_AUTH, expectedStatus, "CAPABILITY_IAM");
+    }
+
+    private static void deployUnvalidated(String action, String stackName, String template, String expectedStatus) {
+        CfnRequests.deployUnvalidated(action, stackName, template, CFN_AUTH, expectedStatus, "CAPABILITY_IAM");
     }
 
     private static List<String> policyServices(String fnName) throws Exception {

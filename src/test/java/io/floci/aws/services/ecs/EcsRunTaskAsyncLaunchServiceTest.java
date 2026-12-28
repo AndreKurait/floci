@@ -223,6 +223,7 @@ class EcsRunTaskAsyncLaunchServiceTest {
     void theExecAgentIsPendingUntilTheTaskRuns() {
         EcsService service = newService(true);
         registerTaskDefinition(service, "exec");
+        service.registerContainerInstance(null, null, null, REGION);
         RunTaskRequest request = new RunTaskRequest();
         request.setTaskDefinition("exec");
         request.setEnableExecuteCommand(true);
@@ -451,10 +452,12 @@ class EcsRunTaskAsyncLaunchServiceTest {
     void aFailedClusterSaveStillLandsTheTaskStopped() throws Exception {
         releaseStart.countDown();
         AtomicBoolean savesFail = new AtomicBoolean();
+        AtomicBoolean saveFailed = new AtomicBoolean();
         InMemoryStorage<String, EcsCluster> clusters = new InMemoryStorage<>() {
             @Override
             public void put(String key, EcsCluster cluster) {
                 if (savesFail.get()) {
+                    saveFailed.set(true);
                     throw new IllegalStateException("the disk is full");
                 }
                 super.put(key, cluster);
@@ -470,8 +473,9 @@ class EcsRunTaskAsyncLaunchServiceTest {
         launches.remove().run();
         savesFail.set(true);
 
-        assertThrows(IllegalStateException.class, () -> service.stopTask(null, task.getTaskArn(), null, REGION));
+        service.stopTask(null, task.getTaskArn(), null, REGION);
 
+        assertTrue(saveFailed.get(), "the cluster was not saved");
         assertEquals("STOPPED", task.getLastStatus());
         assertEquals(List.of("STOPPED"), containerStatuses(task));
         assertEquals(0, runningTasksCount(service));
@@ -494,8 +498,10 @@ class EcsRunTaskAsyncLaunchServiceTest {
         assertTrue(mover.join(LAUNCH_BUDGET), "the task's move never finished");
     }
 
+    /** With launches and stops on the service's own threads, which Docker mode's fixture does not use by itself. */
     private EcsService newService(boolean mockMode) {
-        return built(serviceBuilder(mockMode));
+        return built(serviceBuilder(mockMode)
+                .taskExecutors(EcsService.newTaskLauncher(), EcsService.newTaskStopper()));
     }
 
     /** With launches that wait in {@code launches} until the test runs them. */

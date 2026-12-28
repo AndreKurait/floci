@@ -36,7 +36,8 @@ class CloudFormationRecreatedRoleTest {
 
     private final IamService iam =
             spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", DOCUMENT));
-    private final CloudFormationService cfn = CloudFormationServiceFixture.create(new IamRoleCfnProvisioner(iam));
+    private final CloudFormationService cfn = CloudFormationServiceFixture.create(
+            new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(iam)));
 
     @Test
     void stackDeleteDeletesTheRoleTheStackCreated() throws Exception {

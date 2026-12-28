@@ -47,10 +47,12 @@ import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.pre
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.toDistribution;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.toHost;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.uploadDistribution;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.viewerSignedDistribution;
 import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.withTamperedSignature;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -439,19 +441,50 @@ class CloudFrontS3PresignedServingTest {
 
     @Test
     void viewerAuthorizationHeaderNamesTheServiceOfTheOrigin() throws Exception {
-        String bucket = bucket("viewersigned");
+        // CloudFront passes the header on and evaluates none, so a viewer signs it for the origin and not for CloudFront.
+        String bucket = bucket("viewerscope");
         Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
         s3Service.putObject(bucket, "page.html", "page".getBytes(StandardCharsets.UTF_8), "text/html", Map.of());
-        URI viewed = URI.create("http://" + distribution.getDomainName() + "/page.html");
+        URI page = URI.create("http://" + distribution.getDomainName() + "/page.html");
 
-        given()
-            .header("Host", distribution.getDomainName())
-            .headers(AwsRequestSigner.signedAs("test", "test", "s3").headersFor("GET", viewed, Map.of(), new byte[0]))
-        .when()
-            .get("/page.html")
-        .then()
-            .statusCode(200)
-            .body(equalTo("page"));
+        for (String origin : List.of("s3", "lambda", "execute-api")) {
+            for (Map.Entry<String, Integer> answer : Map.of("test", 200, "not-the-secret", 403).entrySet()) {
+                boolean served = answer.getValue() == 200;
+                given()
+                    .headers(AwsRequestSigner.signedAs("test", answer.getKey(), origin)
+                            .headersFor("GET", page, Map.of(), new byte[0]))
+                    .header("Host", distribution.getDomainName())
+                .when()
+                    .get("/page.html")
+                .then()
+                    .statusCode(answer.getValue())
+                    .body(served ? equalTo("page") : not(equalTo("page")));
+            }
+        }
+    }
+
+    @Test
+    void s3TakesAViewersSignaturePassedOnToItOnlyWhenItIsMadeForS3() throws Exception {
+        String bucket = bucket("viewersigned");
+        Distribution distribution = viewerSignedDistribution(cloudFrontService, s3Service, bucket);
+        s3Service.putObject(bucket, "page.html", "page".getBytes(StandardCharsets.UTF_8), "text/html", Map.of());
+        URI page = URI.create("http://" + distribution.getDomainName() + "/page.html");
+
+        for (String service : List.of("s3", "lambda", "execute-api")) {
+            boolean forS3 = "s3".equals(service);
+            given()
+                .headers(AwsRequestSigner.signedAs("test", "test", service)
+                        .headersFor("GET", page, Map.of(), new byte[0]))
+                .header("Host", distribution.getDomainName())
+            .when()
+                .get("/page.html")
+            .then()
+                .statusCode(forS3 ? 200 : 400)
+                .body(forS3 ? equalTo("page") : containsString("incorrect service \"" + service
+                        + "\". This endpoint belongs to \"s3\"."));
+        }
+        given().header("Host", distribution.getDomainName()).header("Authorization", "Basic dmlld2VyOnB3")
+                .when().get("/page.html").then().statusCode(200).body(equalTo("page"));
     }
 
     @Test

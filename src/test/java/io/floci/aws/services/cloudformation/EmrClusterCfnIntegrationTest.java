@@ -75,6 +75,45 @@ class EmrClusterCfnIntegrationTest {
     }
 
     @Test
+    void additionalInfoGivenAsAnObjectIsAcceptedAndAnotherOneReplacesTheCluster() {
+        Stack created = stack.create(additionalInfoTemplate("development"));
+        String id = output(created, "Ref");
+        describe(id).body("Cluster.Status.State", equalTo("WAITING"));
+
+        Stack replaced = stack.update(additionalInfoTemplate("production"), "UPDATE_COMPLETE");
+        String replacement = output(replaced, "Ref");
+        assertNotEquals(id, replacement);
+        describe(replacement).body("Cluster.Status.State", equalTo("WAITING"));
+        describe(id).body("Cluster.Status.State", equalTo("TERMINATED"));
+    }
+
+    private static String additionalInfoTemplate(String clusterType) {
+        return """
+            {
+              "Resources": {
+                "Cluster": {
+                  "Type": "AWS::EMR::Cluster",
+                  "Properties": {
+                    "Name": "etl-info",
+                    "ReleaseLabel": "emr-7.5.0",
+                    "JobFlowRole": "EMR_EC2_DefaultRole",
+                    "ServiceRole": "EMR_DefaultRole",
+                    "AdditionalInfo": {"clusterType": "%s"},
+                    "Instances": {
+                      "KeepJobFlowAliveWhenNoSteps": true,
+                      "MasterInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"}
+                    }
+                  }
+                }
+              },
+              "Outputs": {
+                "Ref": {"Value": {"Ref": "Cluster"}}
+              }
+            }
+            """.formatted(clusterType);
+    }
+
+    @Test
     void aClusterWhoseKerberosAttributesItsSecurityConfigurationCannotUseFailsTheCreateAndLeavesNoCluster() {
         String securityConfiguration = stack.name() + "-kerberos";
         String withoutAttributes = stack.name() + "-without";

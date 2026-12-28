@@ -10,7 +10,6 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
@@ -38,11 +37,30 @@ public final class CloudFormationServiceFixture {
     /** A service whose stacks are served by {@code provisioners} alone, through the real dispatcher and registry. */
     public static CloudFormationService create(CfnResourceProvisioner... provisioners) {
         return create(new CfnResourceDispatcher(JacksonConfig.jsonMapper(),
-                new CloudFormationResourceRegistry(List.of(provisioners)), null, null));
+                new CloudFormationResourceRegistry(List.of(provisioners)), null, null,
+                CfnResourceAccesses.unchecked()));
     }
 
     public static CloudFormationService create(CfnResourceDispatcher dispatcher) {
         return create(dispatcher, mock(S3Service.class), Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT));
+    }
+
+    /** A service whose templates read secrets and parameters through {@code reads}. */
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, CfnReadAccess reads) {
+        return create(dispatcher, mock(S3Service.class), Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT), null,
+                mock(GetStackOutputRoleAuthorizer.class), 1, new WaitConditionSignals(), reads);
+    }
+
+    /** A service that creates up to {@code maxConcurrentResources} of a stack's resources at once. */
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, int maxConcurrentResources,
+            WaitConditionSignals waitConditionSignals) {
+        return create(dispatcher, mock(S3Service.class), maxConcurrentResources, waitConditionSignals);
+    }
+
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service,
+            int maxConcurrentResources, WaitConditionSignals waitConditionSignals) {
+        return create(dispatcher, s3Service, Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT), null,
+                mock(GetStackOutputRoleAuthorizer.class), maxConcurrentResources, waitConditionSignals);
     }
 
     public static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
@@ -52,15 +70,40 @@ public final class CloudFormationServiceFixture {
 
     static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
             StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher) {
+        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher,
+                mock(GetStackOutputRoleAuthorizer.class));
+    }
+
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
+            StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher,
+            GetStackOutputRoleAuthorizer stackOutputRoles) {
+        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher, stackOutputRoles, 1,
+                new WaitConditionSignals());
+    }
+
+    private static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
+            StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher,
+            GetStackOutputRoleAuthorizer stackOutputRoles, int maxConcurrentResources,
+            WaitConditionSignals waitConditionSignals) {
+        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher, stackOutputRoles,
+                maxConcurrentResources, waitConditionSignals, null);
+    }
+
+    private static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
+            StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher,
+            GetStackOutputRoleAuthorizer stackOutputRoles, int maxConcurrentResources,
+            WaitConditionSignals waitConditionSignals, CfnReadAccess reads) {
         ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
+        when(config.services().cloudformation().maxConcurrentResources()).thenReturn(maxConcurrentResources);
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
-        return new CloudFormationService(dispatcher, s3Service, mock(SsmService.class),
-                mock(GetStackOutputRoleAuthorizer.class), new CfnDynamicReferences(null, null, objectMapper),
+        return new CloudFormationService(dispatcher, CfnResourceAccesses.uncheckedDocuments(s3Service),
+                mock(CfnReadAccess.class),
+                stackOutputRoles, new CfnDynamicReferences(reads, objectMapper),
                 objectMapper, config, regionResolver, clock, storageFactory, eventPublisher,
-                new WaitConditionSignals());
+                waitConditionSignals);
     }
 
     /** Runs {@code template} as a change set of {@code type}, CREATE or UPDATE, and waits until the operation ends. */

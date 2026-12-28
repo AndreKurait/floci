@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
@@ -18,12 +20,12 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -67,7 +69,9 @@ class DynamoDbThroughputCfnProvisionerTest {
             + "\"WarmThroughput\":{\"WriteUnitsPerSecond\":4000}}]}";
     private static final String CAPACITY_AND_WARM = "{\"TableName\":\"orders\","
             + "\"ProvisionedThroughput\":{\"ReadCapacityUnits\":3,\"WriteCapacityUnits\":3},"
-            + "\"WarmThroughput\":{\"ReadUnitsPerSecond\":3,\"WriteUnitsPerSecond\":3}}";
+            + "\"WarmThroughput\":{\"ReadUnitsPerSecond\":3,\"WriteUnitsPerSecond\":3},"
+            + "\"GlobalSecondaryIndexes\":[{\"IndexName\":\"gix1\","
+            + "\"ProvisionedThroughput\":{\"ReadCapacityUnits\":2,\"WriteCapacityUnits\":2}}]}";
     private static final String ON_DEMAND_WARM = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
             + "\"WarmThroughput\":{\"ReadUnitsPerSecond\":12000,\"WriteUnitsPerSecond\":4000}}";
     private static final String ON_DEMAND_CAPACITY = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
@@ -103,7 +107,8 @@ class DynamoDbThroughputCfnProvisionerTest {
     private final NativeDynamoDbBackend backend =
             new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")),
+            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), backend,
+            mock(ApplicationAutoScalingService.class), null, CfnResourceAccesses.unchecked(),
             mock(CreatedServiceLinkedRoles.class));
 
     private ProvisionContext ctx() {
@@ -112,10 +117,6 @@ class DynamoDbThroughputCfnProvisionerTest {
 
     private ProvisionContext updateCtx(String priorProperties) throws Exception {
         return ProvisionContexts.update(REGION, "000000000000", "my-stack", TABLE_NAME, priorProperties);
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private StackResource resource(String type) {
@@ -303,8 +304,10 @@ class DynamoDbThroughputCfnProvisionerTest {
     void aCreateThatFindsAnExistingTableDoesNotChangeItsThroughput() throws Exception {
         existingTable(table(9, 9, false));
 
-        provisioner.provision(resource("AWS::DynamoDB::Table"), props(RAISED), ctx());
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::DynamoDB::Table"), props(RAISED), ctx()));
 
+        assertEquals("AlreadyExists", refused.getErrorCode());
         verify(tableService, never()).updateThroughput(anyString(), any(), anyString());
     }
 
@@ -399,7 +402,7 @@ class DynamoDbThroughputCfnProvisionerTest {
     }
 
     @Test
-    void aGlobalTableIgnoresTheThroughputProperties() throws Exception {
+    void aGlobalTableDoesNotReadTheThroughputPropertiesOfATable() throws Exception {
         when(dynamoDb.createTable(anyString(), anyList(), anyList(), any(), any(), anyList(), anyList(),
                 anyString())).thenReturn(table(5, 5, false));
         when(dynamoDb.describeTable(TABLE_NAME, REGION)).thenReturn(table(5, 5, false));
@@ -436,12 +439,25 @@ class DynamoDbThroughputCfnProvisionerTest {
     void updateOfAnOnDemandTableLeavesCapacityAlone() throws Exception {
         existingTable(table(0, 0, true));
 
-        provisioner.provision(existingResource(), props(ON_DEMAND_WARM),
+        provisioner.provision(existingResource(), props("""
+                        {"TableName":"orders","BillingMode":"PAY_PER_REQUEST",
+                         "WarmThroughput":{"ReadUnitsPerSecond":24000,"WriteUnitsPerSecond":8000}}
+                        """),
                 updateCtx("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"));
 
         ThroughputChange change = updatedThroughput();
         assertNull(change.table().capacity());
-        assertEquals(new WarmUnits(12000L, 4000L), change.table().warm());
+        assertEquals(new WarmUnits(24000L, 8000L), change.table().warm());
+    }
+
+    @Test
+    void updateOfAnOnDemandTableAtItsDefaultWarmThroughputMakesNoCall() throws Exception {
+        existingTable(table(0, 0, true));
+
+        provisioner.provision(existingResource(), props(ON_DEMAND_WARM),
+                updateCtx("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"));
+
+        verify(tableService, never()).updateThroughput(anyString(), any(), anyString());
     }
 
     @Test

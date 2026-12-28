@@ -306,6 +306,8 @@ class AcmCertificateSearchTest {
 
         assertNotEquals(body, service.getCertificate(arn, REGION).getCertificateBody());
         assertEquals(List.of(), arns(metadataFilter("\"Exported\":true")));
+        assertEquals(List.of(arn), arns(metadataFilter("\"RenewalStatus\":\"SUCCESS\"")));
+        assertEquals(List.of(arn), arns(metadataFilter("\"RenewalEligibility\":\"ELIGIBLE\"")));
     }
 
     @Test

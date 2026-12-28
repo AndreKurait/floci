@@ -4,6 +4,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
@@ -13,10 +14,20 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.Matchers.*;
+import static org.hamcrest.Matchers.anEmptyMap;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -168,13 +179,19 @@ class AppConfigIntegrationTest {
 
     @Test @Order(11)
     void repeatedPollWithSameVersionReturnsEmptyPayload() {
+        String storedContentType = given()
+                .when().get("/applications/" + appId + "/configurationprofiles/" + profileId
+                        + "/hostedconfigurationversions/1")
+                .then().statusCode(200)
+                .header("Content-Type", startsWith("application/json"))
+                .extract().header("Content-Type");
         unchangedConfigToken = given()
                 .queryParam("configuration_token", nextConfigToken)
                 .when().get("/configuration")
                 .then()
                 .statusCode(200)
-                .header("Content-Type", equalTo("application/octet-stream"))
-                .header("Version-Label", equalTo(""))
+                .header("Content-Type", equalTo(storedContentType))
+                .header("Version-Label", nullValue())
                 .header("Next-Poll-Configuration-Token", notNullValue())
                 .header("Next-Poll-Configuration-Token", not(equalTo(nextConfigToken)))
                 .header("Next-Poll-Interval-In-Seconds", equalTo("15"))
@@ -254,7 +271,7 @@ class AppConfigIntegrationTest {
                 .when().get("/configuration")
                 .then()
                 .statusCode(200)
-                .header("Version-Label", equalTo(""))
+                .header("Version-Label", nullValue())
                 .body(equalTo(""));
     }
 
@@ -279,12 +296,17 @@ class AppConfigIntegrationTest {
                 .header("Next-Poll-Interval-In-Seconds", equalTo("60"))
                 .extract().header("Next-Poll-Configuration-Token");
 
+        // The session requires 60 s between polls, so the token the poll handed back is refused until then.
         given()
                 .queryParam("configuration_token", immediateNextToken)
                 .when().get("/configuration")
                 .then()
-                .statusCode(200)
-                .header("Next-Poll-Configuration-Token", notNullValue());
+                .statusCode(400)
+                .header("Next-Poll-Configuration-Token", nullValue())
+                .body("__type", equalTo("BadRequestException"))
+                .body("message", equalTo("Request too early"))
+                .body("Reason", equalTo("InvalidParameters"))
+                .body("Details.InvalidParameters.ConfigurationToken.Problem", equalTo("PollIntervalNotSatisfied"));
     }
 
     @Test @Order(34)
@@ -405,7 +427,9 @@ class AppConfigIntegrationTest {
                 .body("Items[0].State", equalTo("BAKING"))
                 .body("Items[0].PercentageComplete", equalTo(100.0f))
                 .body("Items[0].ConfigurationName", equalTo("test-profile"))
-                .body("Items[0].Type", equalTo("AWS.Freeform"))
+                // A summary's Type is the deployment type (USER or MANAGED), not the profile type:
+                // AWS lists a deployment a user started as USER (measured on AWS).
+                .body("Items[0].Type", equalTo("USER"))
                 .extract().path("NextToken");
     }
 
@@ -478,6 +502,215 @@ class AppConfigIntegrationTest {
                 .body("__type", equalTo("ResourceNotFoundException"));
     }
 
+    /** The environment above has three deployments by now; a new one of the same application starts at 1. */
+    @Test @Order(42)
+    void deploymentNumbersCountFromOneInEachEnvironment() {
+        String otherEnvId = given()
+                .contentType(ContentType.JSON)
+                .body("{\"Name\": \"numbered-env\"}")
+                .when().post("/applications/" + appId + "/environments")
+                .then().statusCode(201)
+                .extract().path("Id");
+        String deployments = "/applications/" + appId + "/environments/" + otherEnvId + "/deployments";
+        try {
+            for (int number = 1; number <= 2; number++) {
+                given()
+                        .when().get(deployments + "/" + number)
+                        .then().statusCode(404)
+                        .body("__type", equalTo("ResourceNotFoundException"));
+                given()
+                        .contentType(ContentType.JSON)
+                        .body("{\"ConfigurationProfileId\": \"" + profileId + "\", \"ConfigurationVersion\": \"1\", "
+                                + "\"DeploymentStrategyId\": \"" + strategyId + "\"}")
+                        .when().post(deployments)
+                        .then().statusCode(201)
+                        .body("DeploymentNumber", equalTo(number));
+                given()
+                        .when().get(deployments + "/" + number)
+                        .then().statusCode(200)
+                        .body("EnvironmentId", equalTo(otherEnvId));
+            }
+            given()
+                    .when().get(deployments)
+                    .then().statusCode(200)
+                    .body("Items.DeploymentNumber", equalTo(List.of(2, 1)));
+        } finally {
+            given()
+                    .when().delete("/applications/" + appId + "/environments/" + otherEnvId)
+                    .then().statusCode(204);
+        }
+    }
+
+    /** AWS names the deployment also when the application or the environment is what is missing. */
+    @Test @Order(42)
+    void aMissingDeploymentIsNamedWithItsApplicationAndEnvironment() {
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", envId}, {appId, envId}}) {
+            String path = "/applications/" + ids[0] + "/environments/" + ids[1] + "/deployments/99";
+            String message = "Deployment with Application Id " + ids[0] + ", Environment Id " + ids[1]
+                    + ", and deploymentNumber 99 could not be found for account 000000000000.";
+            given()
+                    .when().get(path)
+                    .then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo(message));
+            given()
+                    .when().delete(path)
+                    .then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo(message));
+        }
+    }
+
+    /** The application is named only where the request is about it, or is what a create or a deployment starts from. */
+    @Test @Order(42)
+    void aMissingResourceIsNamedAsAwsNamesIt() {
+        String noApplication = "Application with Id zzzzzzz could not be found for account 000000000000.";
+        for (String route : List.of("GET ", "PATCH ", "DELETE ", "GET /environments", "POST /environments",
+                "GET /configurationprofiles", "POST /configurationprofiles",
+                "POST /environments/" + envId + "/deployments",
+                "POST /configurationprofiles/" + profileId + "/hostedconfigurationversions")) {
+            assertNotFound(route, "zzzzzzz", noApplication);
+        }
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", envId}}) {
+            String environment = "Environment with Application Id " + ids[0] + " and Environment Id " + ids[1]
+                    + " could not be found for account 000000000000.";
+            String path = "/environments/" + ids[1];
+            for (String route : List.of("GET " + path, "PATCH " + path, "DELETE " + path,
+                    "GET " + path + "/deployments")) {
+                assertNotFound(route, ids[0], environment);
+            }
+        }
+        assertNotFound("POST /environments/zzzzzzz/deployments", appId, "Environment with Application Id " + appId
+                + " and Environment Id zzzzzzz could not be found for account 000000000000.");
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", profileId}}) {
+            String profile = "Configuration Profile with Application Id " + ids[0] + " and Configuration Profile Id "
+                    + ids[1] + " could not be found for account 000000000000.";
+            String path = "/configurationprofiles/" + ids[1];
+            for (String route : List.of("GET " + path, "PATCH " + path, "DELETE " + path,
+                    "POST " + path + "/validators?configuration_version=1",
+                    "GET " + path + "/hostedconfigurationversions")) {
+                assertNotFound(route, ids[0], profile);
+            }
+        }
+        for (String[] ids : new String[][] {{appId, "zzzzzzz"}, {"zzzzzzz", profileId}, {appId, profileId}}) {
+            for (String method : List.of("GET", "DELETE")) {
+                assertNotFound(method + " /configurationprofiles/" + ids[1] + "/hostedconfigurationversions/99",
+                        ids[0], "Hosted Configuration Version with Application Id " + ids[0]
+                                + ", Configuration Profile Id " + ids[1]
+                                + ", and Version 99 could not be found for account 000000000000");
+            }
+        }
+    }
+
+    @Test @Order(42)
+    void aMissingDeploymentStrategyIsNamedAsAwsNamesIt() {
+        for (String route : List.of("GET /deploymentstrategies/", "PATCH /deploymentstrategies/",
+                "DELETE /deployementstrategies/")) {
+            String[] methodAndPath = route.split(" ");
+            RequestSpecification request = given();
+            if ("PATCH".equals(methodAndPath[0])) {
+                request.contentType(ContentType.JSON).body("{}");
+            }
+            request.when().request(methodAndPath[0], methodAndPath[1] + "zzzzzzz")
+                    .then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo("DeploymentStrategy with Id zzzzzzz could not be found."));
+        }
+    }
+
+    @Test @Order(42)
+    void aDeploymentOfAMissingProfileOrVersionNamesIt() {
+        String deployments = "/applications/" + appId + "/environments/" + envId + "/deployments";
+        String profileName = given()
+                .when().get("/applications/" + appId + "/configurationprofiles/" + profileId)
+                .then().statusCode(200)
+                .extract().path("Name");
+        Map<String, String> missing = Map.of(
+                "zzzzzzz 1", "Configuration Profile with Application Id " + appId
+                        + " and Configuration Profile Id zzzzzzz could not be found for account 000000000000.",
+                profileId + " 77", "Could not find configuration " + profileName + " with version number 77",
+                profileId + " autumn", "Could not find configuration " + profileName + " with version label autumn");
+        missing.forEach((selected, message) -> {
+            String[] profileAndVersion = selected.split(" ");
+            given()
+                    .contentType(ContentType.JSON)
+                    .body(Map.of("ConfigurationProfileId", profileAndVersion[0],
+                            "ConfigurationVersion", profileAndVersion[1], "DeploymentStrategyId", strategyId))
+                    .when().post(deployments)
+                    .then().statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", equalTo(message));
+        });
+    }
+
+    /** {@code route} is a method and what follows the application's path. */
+    private static void assertNotFound(String route, String application, String message) {
+        String[] methodAndPath = route.split(" ", 2);
+        RequestSpecification request = given();
+        if ("POST".equals(methodAndPath[0]) || "PATCH".equals(methodAndPath[0])) {
+            request.contentType(ContentType.JSON).body(Map.of("Name", "missing", "LocationUri", "hosted",
+                    "ConfigurationProfileId", profileId, "ConfigurationVersion", "1",
+                    "DeploymentStrategyId", strategyId));
+        }
+        request.when().request(methodAndPath[0], "/applications/" + application + methodAndPath[1])
+                .then().statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo(message));
+    }
+
+    /** AWS answers an identifier past its maximum before it looks anything up; one at its maximum is not found. */
+    @Test @Order(42)
+    void anIdentifierPastItsMaximumLengthIsRefused() {
+        String application = "/applications/{app}";
+        String environment = application + "/environments/{env}";
+        String profile = application + "/configurationprofiles/{profile}";
+        for (String route : List.of("GET " + application, "PATCH " + application, "DELETE " + application,
+                "GET " + application + "/environments", "POST " + application + "/environments",
+                "GET " + environment, "PATCH " + environment, "DELETE " + environment,
+                "GET " + environment + "/deployments", "POST " + environment + "/deployments",
+                "GET " + environment + "/deployments/1", "DELETE " + environment + "/deployments/1",
+                "GET " + application + "/configurationprofiles", "POST " + application + "/configurationprofiles",
+                "GET " + profile, "PATCH " + profile, "DELETE " + profile,
+                "POST " + profile + "/validators?configuration_version=1",
+                "GET " + profile + "/hostedconfigurationversions", "POST " + profile + "/hostedconfigurationversions",
+                "GET " + profile + "/hostedconfigurationversions/1",
+                "DELETE " + profile + "/hostedconfigurationversions/1")) {
+            String longApplication = tooLong("applicationId", 64);
+            requestWithIds(route, 65, 7, 7).statusCode(400)
+                    .body("__type", equalTo("BadRequestException"))
+                    .body("message", equalTo("1 validation error detected: " + longApplication));
+            requestWithIds(route, 64, 64, 128).statusCode(404)
+                    .body("__type", equalTo("ResourceNotFoundException"));
+            if (route.contains("{env}") || route.contains("{profile}")) {
+                String longMember = route.contains("{env}")
+                        ? tooLong("environmentId", 64) : tooLong("configurationProfileId", 128);
+                requestWithIds(route, 7, 65, 129).statusCode(400)
+                        .body("message", equalTo("1 validation error detected: " + longMember));
+                requestWithIds(route, 65, 65, 129).statusCode(400)
+                        .body("message", equalTo("2 validation errors detected: " + longMember + "; "
+                                + longApplication));
+            }
+        }
+    }
+
+    private static String tooLong(String member, int max) {
+        return "Value '" + "z".repeat(max + 1) + "' at '" + member
+                + "' failed to satisfy constraint: Member must have length less than or equal to " + max;
+    }
+
+    private static ValidatableResponse requestWithIds(String route, int application, int environment, int profile) {
+        String[] methodAndPath = route.split(" ");
+        String path = methodAndPath[1].replace("{app}", "z".repeat(application))
+                .replace("{env}", "z".repeat(environment)).replace("{profile}", "z".repeat(profile));
+        RequestSpecification request = given();
+        if ("POST".equals(methodAndPath[0]) || "PATCH".equals(methodAndPath[0])) {
+            request.contentType(ContentType.JSON).body("{\"Name\": \"long-ids\", \"LocationUri\": \"hosted\", "
+                    + "\"ConfigurationProfileId\": \"abcd123\", \"ConfigurationVersion\": \"1\", "
+                    + "\"DeploymentStrategyId\": \"AppConfig.AllAtOnce\"}");
+        }
+        return request.when().request(methodAndPath[0], path).then();
+    }
+
     // ──────────────────────────── Application tagging ────────────────────────────
 
     @Test @Order(17)
@@ -532,7 +765,7 @@ class AppConfigIntegrationTest {
                 .body("Tags.team", equalTo("platform"));
     }
 
-    // ──────────────────────────── Tags on untagged environment and deployment ARNs ────────────────────────────
+    // ──────────────────────────── Tags on newly created child resources ────────────────────────────
 
     @Test @Order(22)
     void listTagsForEnvironmentArnReturnsEmpty() {
@@ -554,13 +787,8 @@ class AppConfigIntegrationTest {
                 .body("Tags", anEmptyMap());
     }
 
-    // ──────────── Tags on top-level (non-application-nested) resource ARNs ────────────
-    // deploymentstrategy/extension/extensionassociation are real, taggable AppConfig resource
-    // types per the API. Unlike environment/deployment above, their ARNs don't nest under
-    // application/..., so they need their own top-level branch in AppConfigTagHandler#parseArn.
-    // Regression coverage for that ARN-shape acceptance, so only 200-not-400 is asserted here. Floci
-    // does not implement extensions, so their tags are accepted and not stored; deployment strategy
-    // tags are stored (aDeploymentStrategyKeepsItsTags).
+    // ──────────── Tags on top-level resource ARNs ────────────
+    // These top-level resource ARNs have no application component.
 
     @Test @Order(24)
     void listTagsForDeploymentStrategyArnIsAcceptedNotRejected() {
@@ -730,12 +958,14 @@ class AppConfigIntegrationTest {
                 .then()
                 .statusCode(404);
 
-        // Deleting an already-deleted (or never-existing) strategy is idempotent, matching
-        // DeleteApplication's existing convention - not an error.
+        // AWS refuses the second delete.
         given()
                 .when().delete("/deployementstrategies/" + throwawayStrategyId)
                 .then()
-                .statusCode(204);
+                .statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("DeploymentStrategy with Id " + throwawayStrategyId
+                        + " could not be found."));
     }
 
     @Test @Order(32)
@@ -920,16 +1150,11 @@ class AppConfigIntegrationTest {
     }
 
     @Test @Order(47)
-    void startConfigurationSessionSkipsResourcesWithoutAName() {
+    void startConfigurationSessionSkipsAnEnvironmentWithoutAName() {
         given()
                 .contentType(ContentType.JSON)
                 .body("{}")
                 .when().post("/applications/" + appId + "/environments")
-                .then().statusCode(201);
-        given()
-                .contentType(ContentType.JSON)
-                .body("{}")
-                .when().post("/applications")
                 .then().statusCode(201);
 
         given()

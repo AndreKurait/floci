@@ -354,7 +354,7 @@ class CloudFrontServiceTest {
     }
 
     /**
-     * IAM's tag lookup, which the key value store service answers for the namespace, reads the tags CloudFront holds
+     * IAM's tag lookup, which the key value store service answers, reads the tags CloudFront holds
      * under the whole ARN where its tag handlers keep them, in the account the request runs in, from the store this
      * service writes them to; the ARN's account does not move the read, since CloudFront ARNs name the default one.
      */
@@ -574,7 +574,7 @@ class CloudFrontServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void findByHostIgnoresADistributionOfAnotherAccount() {
+    void findByHostFindsAnotherAccountWithoutExposingItsManagementRead() {
         CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
         Distribution dist = service.createDistribution(distribution(true, List.of()), Map.of());
         AccountAwareStorageBackend<Distribution> distributions =
@@ -582,7 +582,8 @@ class CloudFrontServiceTest {
         distributions.deleteForAccount("000000000000", dist.getId());
         distributions.putForAccount("111122223333", dist.getId(), dist);
 
-        assertNull(service.findByHost(dist.getDomainName()));
+        assertEquals(dist.getId(), service.findByHost(dist.getDomainName()).getId());
+        assertThrows(AwsException.class, () -> service.getDistribution(dist.getId()));
     }
 
     @Test

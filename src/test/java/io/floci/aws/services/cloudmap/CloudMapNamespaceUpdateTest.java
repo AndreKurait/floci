@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -32,7 +33,7 @@ class CloudMapNamespaceUpdateTest {
         Route53Service route53 = mock(Route53Service.class);
         HostedZone zone = new HostedZone();
         zone.setId("Z1");
-        when(route53.createHostedZone(any(), any(), any(), any()))
+        when(route53.createHostedZoneWithSoaTtl(any(), any(), any(), any(), anyLong()))
                 .thenReturn(new Route53Service.CreateZoneResult(zone, null));
         ResourceRecordSet soa = new ResourceRecordSet();
         soa.setType("SOA");

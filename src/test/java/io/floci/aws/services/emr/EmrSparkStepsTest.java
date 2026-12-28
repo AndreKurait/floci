@@ -61,15 +61,49 @@ class EmrSparkStepsTest {
         cluster.setLogUri("s3://cluster-logs/");
 
         cluster.setReleaseLabel("emr-7.11.0");
-        assertEquals("s3://step-logs/j-1/steps/s-1/", EmrSparkSteps.logFolder(cluster, step));
-        assertEquals("s3://step-logs/j-1/containers/", EmrSparkSteps.containerLogFolder(cluster, step));
+        assertEquals("s3://step-logs/j-1/steps/s-1/", EmrSparkSteps.logFolder(cluster, step).uri());
+        assertEquals("s3://step-logs/j-1/containers/", EmrSparkSteps.containerLogFolder(cluster, step).uri());
         cluster.setReleaseLabel("emr-spark-8.0.0");
-        assertEquals("s3://step-logs/j-1/steps/s-1/", EmrSparkSteps.logFolder(cluster, step));
+        assertEquals("s3://step-logs/j-1/steps/s-1/", EmrSparkSteps.logFolder(cluster, step).uri());
         cluster.setReleaseLabel("emr-7.10.0");
-        assertEquals("s3://cluster-logs/j-1/steps/s-1/", EmrSparkSteps.logFolder(cluster, step));
+        assertEquals("s3://cluster-logs/j-1/steps/s-1/", EmrSparkSteps.logFolder(cluster, step).uri());
         cluster.setReleaseLabel("emr-7.11.0");
         cluster.setLogUri(null);
         assertNull(EmrSparkSteps.logFolder(cluster, step));
+    }
+
+    /**
+     * "This attribute is only available with Amazon EMR releases 5.30.0 and later, excluding Amazon EMR 6.0.0" (API
+     * reference, RunJobFlow, {@code LogEncryptionKmsKeyId}); a step's own destination has its own key.
+     */
+    @Test
+    void logsAreEncryptedWithTheKeyOfTheirDestination() {
+        EmrStep step = step("command-runner.jar", null, "true");
+        step.setId("s-1");
+        EmrCluster cluster = new EmrCluster();
+        cluster.setId("j-1");
+        cluster.setLogUri("s3://cluster-logs/");
+        cluster.setLogEncryptionKmsKeyId("cluster-key");
+
+        cluster.setReleaseLabel("emr-7.11.0");
+        assertEquals("cluster-key", EmrSparkSteps.logFolder(cluster, step).kmsKeyId());
+        assertEquals("cluster-key", EmrSparkSteps.containerLogFolder(cluster, step).kmsKeyId());
+        assertEquals("cluster-key", EmrSparkSteps.nodeLogFolder(cluster).kmsKeyId());
+        step.setLogUri("s3://step-logs/");
+        assertNull(EmrSparkSteps.logFolder(cluster, step).kmsKeyId());
+        step.setEncryptionKeyArn("step-key");
+        assertEquals("step-key", EmrSparkSteps.logFolder(cluster, step).kmsKeyId());
+        assertEquals("step-key", EmrSparkSteps.containerLogFolder(cluster, step).kmsKeyId());
+
+        // Before a step could have its own destination, its logs went with the cluster's.
+        for (String release : List.of("emr-7.10.0", "emr-6.1.0", "emr-5.30.0")) {
+            cluster.setReleaseLabel(release);
+            assertEquals("cluster-key", EmrSparkSteps.logFolder(cluster, step).kmsKeyId(), release);
+        }
+        for (String release : List.of("emr-6.0.0", "emr-5.29.0")) {
+            cluster.setReleaseLabel(release);
+            assertNull(EmrSparkSteps.logFolder(cluster, step).kmsKeyId(), release);
+        }
     }
 
     /** A node removed while steps run puts its containers' logs where those steps' container logs go. */
@@ -88,12 +122,12 @@ class EmrSparkStepsTest {
         plain.setState("PENDING");
         cluster.setSteps(new ArrayList<>(List.of(own, plain)));
 
-        assertEquals("s3://step-logs/j-1/containers/", EmrSparkSteps.nodeLogFolder(cluster));
+        assertEquals("s3://step-logs/j-1/containers/", EmrSparkSteps.nodeLogFolder(cluster).uri());
         plain.setState("RUNNING");
-        assertEquals("s3://cluster-logs/j-1/containers/", EmrSparkSteps.nodeLogFolder(cluster));
+        assertEquals("s3://cluster-logs/j-1/containers/", EmrSparkSteps.nodeLogFolder(cluster).uri());
         own.setState("COMPLETED");
         plain.setState("COMPLETED");
-        assertEquals("s3://cluster-logs/j-1/containers/", EmrSparkSteps.nodeLogFolder(cluster));
+        assertEquals("s3://cluster-logs/j-1/containers/", EmrSparkSteps.nodeLogFolder(cluster).uri());
     }
 
     @Test

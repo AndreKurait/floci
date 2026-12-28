@@ -1,6 +1,9 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
@@ -14,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
 import tools.jackson.core.type.TypeReference;
@@ -21,20 +25,26 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import javax.xml.XMLConstants;
+import javax.xml.namespace.NamespaceContext;
 import javax.xml.xpath.XPath;
 import javax.xml.xpath.XPathFactory;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CloudWatchMetricMathAlarmTest {
 
     private static final String REGION = "us-east-1";
     private static final String ALARM_NAME = "metric-math-round-trip";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final String XML_ALARM = "/DescribeAlarmsResponse/DescribeAlarmsResult/MetricAlarms/member";
+    private static final String XML_ALARM = "/cw:DescribeAlarmsResponse/cw:DescribeAlarmsResult/cw:MetricAlarms/cw:member";
 
     private CloudWatchMetricsJsonHandler jsonHandler;
     private CloudWatchMetricsQueryHandler queryHandler;
@@ -45,7 +55,7 @@ class CloudWatchMetricMathAlarmTest {
     }
 
     private void initialize(StorageBackend<String, Alarm> alarmStore) {
-        RegionResolver resolver = new RegionResolver(REGION, "000000000000");
+        RegionResolver resolver = new RegionResolver(REGION, "123456789012");
         CloudWatchMetricsService service = new CloudWatchMetricsService(new InMemoryStorage<>(), alarmStore, resolver);
         CloudWatchDashboardsService dashboards = new CloudWatchDashboardsService(new InMemoryStorage<>(), resolver);
         jsonHandler = new CloudWatchMetricsJsonHandler(service, dashboards, null, MAPPER, null, null, null);
@@ -58,6 +68,17 @@ class CloudWatchMetricMathAlarmTest {
         ObjectNode request = metricMathRequest();
         put(request, queryProtocol);
         assertMetricMathAlarm(request);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"false | FILL(errors, 0) + FILL(requests, 0)", "true | FILL(errors, 0) + FILL(requests, 0)",
+            "false | MAX([FILL(errors, 0), requests])", "true | MAX([FILL(errors, 0), requests])"})
+    void functionsAreAcceptedAndRoundTripThroughBothProtocols(boolean queryProtocol, String expression) throws Exception {
+        ObjectNode request = metricMathRequest();
+        ((ObjectNode) request.path("Metrics").get(0)).put("Expression", expression);
+        put(request, queryProtocol);
+        assertMetricMathAlarm(request);
+        assertEquals(expression, JsonNodes.asText(describeJson().path("Metrics").get(0).path("Expression")));
     }
 
     @ParameterizedTest
@@ -102,6 +123,48 @@ class CloudWatchMetricMathAlarmTest {
         assertSingleMetricAlarm(60);
     }
 
+    /** The alarm of the user guide's page on alarms based on anomaly detection. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAlarmComparesItsMetricWithAnAnomalyDetectionBand(boolean queryProtocol) throws Exception {
+        ObjectNode request = bandRequest();
+        put(request, queryProtocol);
+
+        JsonNode alarm = describeJson();
+        assertEquals(request.path("Metrics"), alarm.path("Metrics"));
+        assertEquals("ad1", alarm.path("ThresholdMetricId").asString());
+        assertEquals("INSUFFICIENT_DATA", alarm.path("StateValue").asString());
+        assertFalse(alarm.has("Threshold"), "an alarm based on an anomaly detection model has no threshold");
+        assertEquals("0", cloudWatchXPath().evaluate("count(" + XML_ALARM + "/cw:Threshold)", describeXml()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ComparisonOperator,GreaterThanThreshold", "ThresholdMetricId,m1", "ThresholdMetricId,"})
+    void anAlarmOnABandNeedsItsOperatorAndTheBandsId(String member, String value) throws Exception {
+        ObjectNode request = bandRequest();
+        if (value == null) {
+            request.remove(member);
+        } else {
+            request.put(member, value);
+        }
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> jsonHandler.handle("PutMetricAlarm", request, REGION));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+    }
+
+    private static ObjectNode bandRequest() {
+        return (ObjectNode) MAPPER.readTree("""
+                {"AlarmName":"metric-math-round-trip","EvaluationPeriods":1,"ThresholdMetricId":"ad1",
+                 "ComparisonOperator":"LessThanLowerOrGreaterThanUpperThreshold","Metrics":[
+                  {"Id":"m1","MetricStat":{"Metric":{"Namespace":"AWS/EC2","MetricName":"CPUUtilization",
+                    "Dimensions":[{"Name":"InstanceId","Value":"instance-id"}]},"Period":300,"Stat":"Average"},
+                   "ReturnData":true},
+                  {"Id":"ad1","Expression":"ANOMALY_DETECTION_BAND(m1, 2)","ReturnData":true}
+                 ]}
+                """);
+    }
+
     private void put(ObjectNode request, boolean queryProtocol) {
         if (queryProtocol) {
             assertEquals(200, queryHandler.handle("PutMetricAlarm", CloudWatchTestRequests.toQuery(request), REGION).getStatus());
@@ -122,51 +185,74 @@ class CloudWatchMetricMathAlarmTest {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("AlarmNames.member.1", ALARM_NAME);
         String xml = (String) queryHandler.handle("DescribeAlarms", params, REGION).getEntity();
-        return XmlParser.parseDocument(xml);
+        Document document = XmlParser.parseDocument(xml);
+        assertEquals(AwsNamespaces.CW, document.getDocumentElement().getNamespaceURI());
+        return document;
+    }
+
+    private static XPath cloudWatchXPath() {
+        XPath xpath = XPathFactory.newInstance().newXPath();
+        xpath.setNamespaceContext(new NamespaceContext() {
+            @Override
+            public String getNamespaceURI(String prefix) {
+                return "cw".equals(prefix) ? AwsNamespaces.CW : XMLConstants.NULL_NS_URI;
+            }
+
+            @Override
+            public String getPrefix(String namespaceURI) {
+                return AwsNamespaces.CW.equals(namespaceURI) ? "cw" : null;
+            }
+
+            @Override
+            public Iterator<String> getPrefixes(String namespaceURI) {
+                return AwsNamespaces.CW.equals(namespaceURI) ? List.of("cw").iterator() : Collections.emptyIterator();
+            }
+        });
+        return xpath;
     }
 
     private void assertMetricMathAlarm(ObjectNode request) throws Exception {
         JsonNode alarm = describeJson();
         assertEquals(request.path("Metrics"), alarm.path("Metrics"));
         Document document = describeXml();
-        XPath xpath = XPathFactory.newInstance().newXPath();
+        XPath xpath = cloudWatchXPath();
         for (String field : new String[]{"Period", "MetricName", "Namespace", "Statistic", "ExtendedStatistic",
                 "Unit", "Dimensions"}) {
             assertFalse(alarm.has(field), "metric-math JSON must not contain " + field);
-            assertEquals("0", xpath.evaluate("count(" + XML_ALARM + "/" + field + ")", document),
+            assertEquals("0", xpath.evaluate("count(" + XML_ALARM + "/cw:" + field + ")", document),
                     "metric-math XML must not contain " + field);
         }
-        assertEquals("3", xpath.evaluate("count(" + XML_ALARM + "/Metrics/member)", document));
-        assertEquals("5", xpath.evaluate(XML_ALARM + "/Threshold", document).replace(".0", ""));
-        assertEquals("2", xpath.evaluate(XML_ALARM + "/EvaluationPeriods", document));
-        assertEquals(5.0, alarm.path("Threshold").asDouble());
-        assertEquals(2, alarm.path("EvaluationPeriods").asInt());
-        assertXmlMatchesJson(request.path("Metrics"), XML_ALARM + "/Metrics", document, xpath);
+        assertEquals("3", xpath.evaluate("count(" + XML_ALARM + "/cw:Metrics/cw:member)", document));
+        assertEquals("5", xpath.evaluate(XML_ALARM + "/cw:Threshold", document).replace(".0", ""));
+        assertEquals("2", xpath.evaluate(XML_ALARM + "/cw:EvaluationPeriods", document));
+        assertEquals(5.0, JsonNodes.asDouble(alarm.path("Threshold"), 0.0));
+        assertEquals(2, JsonNodes.asInt(alarm.path("EvaluationPeriods"), 0));
+        assertXmlMatchesJson(request.path("Metrics"), XML_ALARM + "/cw:Metrics", document, xpath);
     }
 
     private void assertSingleMetricAlarm(int period) throws Exception {
         JsonNode alarm = describeJson();
-        assertEquals(period, alarm.path("Period").asInt());
+        assertEquals(period, JsonNodes.asInt(alarm.path("Period"), 0));
         assertEquals("AWS/ApiGateway", alarm.path("Namespace").asString());
         assertEquals("5xx", alarm.path("MetricName").asString());
         assertEquals("Sum", alarm.path("Statistic").asString());
         assertFalse(alarm.has("Metrics"));
         Document document = describeXml();
-        XPath xpath = XPathFactory.newInstance().newXPath();
-        assertEquals(Integer.toString(period), xpath.evaluate(XML_ALARM + "/Period", document));
-        assertEquals("0", xpath.evaluate("count(" + XML_ALARM + "/Metrics)", document));
+        XPath xpath = cloudWatchXPath();
+        assertEquals(Integer.toString(period), xpath.evaluate(XML_ALARM + "/cw:Period", document));
+        assertEquals("0", xpath.evaluate("count(" + XML_ALARM + "/cw:Metrics)", document));
     }
 
     private static void assertXmlMatchesJson(JsonNode value, String path, Document document, XPath xpath)
             throws Exception {
         if (value.isArray()) {
-            assertEquals(Integer.toString(value.size()), xpath.evaluate("count(" + path + "/member)", document));
+            assertEquals(Integer.toString(value.size()), xpath.evaluate("count(" + path + "/cw:member)", document));
             for (int index = 0; index < value.size(); index++) {
-                assertXmlMatchesJson(value.get(index), path + "/member[" + (index + 1) + "]", document, xpath);
+                assertXmlMatchesJson(value.get(index), path + "/cw:member[" + (index + 1) + "]", document, xpath);
             }
         } else if (value.isObject()) {
             for (Map.Entry<String, JsonNode> field : value.properties()) {
-                assertXmlMatchesJson(field.getValue(), path + "/" + field.getKey(), document, xpath);
+                assertXmlMatchesJson(field.getValue(), path + "/cw:" + field.getKey(), document, xpath);
             }
         } else {
             assertEquals(value.asString(), xpath.evaluate(path, document), path);

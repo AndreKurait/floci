@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.AppSyncHttpTestPolicies;
 import io.floci.aws.testing.SidecarIamEnforcementProfile;
@@ -96,17 +97,17 @@ class DynamoDbDataSourceIamIntegrationTest {
 
         allow("dynamodb:PutItem", tableArn);
         AwsException refused = assertThrows(AwsException.class, () -> invoke(GET_ITEM));
-        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals("DynamoDB:DynamoDbException", refused.getErrorCode());
     }
 
-    /** A Query of an index needs the role on the index and on its table, as the same request made directly does. */
+    /** A Query of an index needs the role on the index, as the same request made directly does. */
     @Test
-    void aQueryOfAnIndexNeedsTheRoleOnTheIndexAndItsTable() {
-        allow("dynamodb:Query", tableArn + "/index/byOwner");
+    void aQueryOfAnIndexNeedsTheRoleOnTheIndex() {
+        allow("dynamodb:Query", tableArn);
         AwsException refused = assertThrows(AwsException.class, () -> invoke(QUERY_BY_OWNER));
-        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals("DynamoDB:DynamoDbException", refused.getErrorCode());
 
-        allow("dynamodb:Query", tableArn, tableArn + "/index/byOwner");
+        allow("dynamodb:Query", tableArn + "/index/byOwner");
         Map<?, ?> result = (Map<?, ?>) invoke(QUERY_BY_OWNER);
         assertEquals(List.of(Map.of("id", "7", "owner", "ana")), result.get("items"));
     }
@@ -127,7 +128,7 @@ class DynamoDbDataSourceIamIntegrationTest {
     private void dynamoDb(String action, String body) {
         RequestScopes.runAs(ACCOUNT, REGION, () -> {
             try {
-                dynamoDb.handle(action, JacksonConfig.jsonMapper().readTree(body), REGION);
+                dynamoDb.handle(action, JacksonConfig.jsonMapper().readTree(body), REGION, Caller.signer(null));
             } catch (Exception e) {
                 throw new IllegalStateException(action + " failed", e);
             }

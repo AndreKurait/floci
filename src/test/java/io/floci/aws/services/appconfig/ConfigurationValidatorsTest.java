@@ -3,10 +3,14 @@ package io.floci.aws.services.appconfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -14,6 +18,7 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 
@@ -36,13 +41,24 @@ class ConfigurationValidatorsTest {
     private static final String BOOLEAN_FLAG =
             "{\"type\": \"object\", \"properties\": {\"enabled\": {\"type\": \"boolean\"}}}";
 
-    private final AppConfigService service = new AppConfigService(new InMemoryStorageFactory(ACCOUNT),
-            new RegionResolver("us-east-1", ACCOUNT));
+    private final RegionResolver regions = new RegionResolver("us-east-1", ACCOUNT);
     private final LambdaService lambda = mock(LambdaService.class);
-    private final ConfigurationValidators validators =
-            new ConfigurationValidators(service, lambda, JacksonConfig.jsonMapper());
+    private final ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
+    private final AppConfigLambdaValidator functions = new AppConfigLambdaValidator(lambda, authorizer, regions);
+    private final AppConfigService service = new AppConfigService(new InMemoryStorageFactory(ACCOUNT), regions,
+            Clock.systemUTC(), null, null, functions);
     private final String app = service.createApplication(Map.of("Name", "orders")).getId();
     private final String environment = service.createEnvironment(app, Map.of("Name", "Beta")).getId();
+
+    @BeforeEach
+    void theFunctionPolicyAllowsAppConfig() {
+        when(authorizer.authorize(any(), any(), any(), any(), any())).thenReturn(Decision.ALLOW);
+    }
+
+    @AfterEach
+    void stopTheInvocations() {
+        functions.shutdown();
+    }
 
     @Test
     void aSchemaRefusesAWrongTypeInAwsWords() {
@@ -122,13 +138,13 @@ class ConfigurationValidatorsTest {
         Map<String, Object> request = Map.of("ConfigurationProfileId", profile, "ConfigurationVersion", version,
                 "DeploymentStrategyId", "AppConfig.AllAtOnce");
 
-        assertThrows(AwsException.class, () -> validators.startDeployment(app, environment, request));
+        assertThrows(AwsException.class, () -> service.startDeployment(app, environment, request));
         assertTrue(service.listDeployments(app, environment, 50, null).items().isEmpty());
 
         String checked = profile("LAMBDA", FUNCTION);
         Map<String, Object> unknownStrategy = Map.of("ConfigurationProfileId", checked,
                 "ConfigurationVersion", version(checked, "17"), "DeploymentStrategyId", "abcd123");
-        assertThrows(AwsException.class, () -> validators.startDeployment(app, environment, unknownStrategy));
+        assertThrows(AwsException.class, () -> service.startDeployment(app, environment, unknownStrategy));
         verify(lambda, never()).invokeArn(any(), any(), any());
     }
 
@@ -140,10 +156,8 @@ class ConfigurationValidatorsTest {
 
     @Test
     void aFunctionNamedByNoArnRefuses() {
-        String profile = profile("LAMBDA", "not-an-arn");
-        when(lambda.invokeArn(any(), any(), any())).thenThrow(new IllegalArgumentException("Invalid ARN: not-an-arn"));
-
-        assertTrue(refusal(profile, "17").contains("not-an-arn"));
+        assertTrue(refusal(profile("LAMBDA", "not-an-arn"), "17").contains("must name a Lambda function ARN"));
+        verify(lambda, never()).invokeArn(any(), any(), any());
     }
 
     @Test
@@ -154,17 +168,17 @@ class ConfigurationValidatorsTest {
         InvokeResult accepted = new InvokeResult(200, null, "null".getBytes(StandardCharsets.UTF_8), null, "1");
         when(lambda.invokeArn(any(), any(), any()))
                 .thenAnswer(call -> {
-                    service.updateConfigurationProfile(app, profile, JacksonConfig.jsonMapper().readTree(
-                            "{\"Validators\": [{\"Type\": \"JSON_SCHEMA\", \"Content\": \"{}\"}]}"));
+                    service.updateConfigurationProfile(app, profile,
+                            Map.of("Validators", List.of(Map.of("Type", "JSON_SCHEMA", "Content", "{}"))));
                     return accepted;
                 });
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> validators.startDeployment(app, environment, request));
+                () -> service.startDeployment(app, environment, request));
 
         assertEquals("ConflictException", refused.getErrorCode());
         assertTrue(service.listDeployments(app, environment, 50, null).items().isEmpty());
-        assertEquals("1", validators.startDeployment(app, environment, request).getConfigurationVersion());
+        assertEquals("1", service.startDeployment(app, environment, request).getConfigurationVersion());
     }
 
     @Test
@@ -172,19 +186,19 @@ class ConfigurationValidatorsTest {
         String profile = profile("LAMBDA", FUNCTION);
         String label = "stable";
         service.createHostedConfigurationVersion(app, profile, "17".getBytes(StandardCharsets.UTF_8),
-                "application/json", null, null, label);
+                "application/json", null, label, null);
         Map<String, Object> request = Map.of("ConfigurationProfileId", profile, "ConfigurationVersion", label,
                 "DeploymentStrategyId", "AppConfig.AllAtOnce");
         when(lambda.invokeArn(any(), any(), any()))
                 .thenAnswer(call -> {
                     service.deleteHostedConfigurationVersion(app, profile, 1);
                     service.createHostedConfigurationVersion(app, profile, "18".getBytes(StandardCharsets.UTF_8),
-                            "application/json", null, null, label);
+                            "application/json", null, label, null);
                     return new InvokeResult(200, null, "null".getBytes(StandardCharsets.UTF_8), null, "1");
                 });
 
         assertEquals("ConflictException", assertThrows(AwsException.class,
-                () -> validators.startDeployment(app, environment, request)).getErrorCode());
+                () -> service.startDeployment(app, environment, request)).getErrorCode());
     }
 
     private String profile(String type, String content) {
@@ -198,7 +212,7 @@ class ConfigurationValidatorsTest {
     }
 
     private void validate(String profile, String content) {
-        validators.validateConfiguration(app, profile, version(profile, content));
+        service.validateConfiguration(app, profile, version(profile, content));
     }
 
     private String refusal(String profile, String content) {

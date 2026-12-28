@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -87,7 +88,10 @@ class CloudFormationSsmRollbackIntegrationTest {
         CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack);
         assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
         assertEquals("before", value(original));
-        assertEquals(Map.of("team", "old", "dropped", "restore", "external", "keep"), tags(original));
+        Map<String, String> expected = new LinkedHashMap<>(
+                Map.of("team", "old", "dropped", "restore", "external", "keep"));
+        expected.putAll(stackTags(stack, "Parameter"));
+        assertEquals(expected, tags(original));
         Map<String, Object> described = describe(original);
         assertEquals("set outside the stack", described.get("Description"));
         assertEquals("^[a-z]+$", described.get("AllowedPattern"));
@@ -313,39 +317,6 @@ class CloudFormationSsmRollbackIntegrationTest {
     }
 
     @Test
-    void continueUpdateRollbackRetriesAReplacementDeleteThatFailed() throws Exception {
-        String stack = unique("ssm-retry-delete");
-        String original = "/" + stack;
-        String target = original + "-new";
-        deploy("CreateStack", stack, template(false, new Param("Parameter", original, "before")));
-        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
-        failDeleting(target);
-        try {
-            deploy("UpdateStack", stack, template(true, new Param("Parameter", target, "after")));
-
-            CfnStackWaits.StackState failed = CfnStackWaits.awaitTerminal(stack);
-            assertEquals("UPDATE_ROLLBACK_FAILED", failed.status(), failed.reason());
-            assertEquals(original, physicalIds(stack).get("Parameter"));
-            assertEquals("after", value(target));
-        } finally {
-            Mockito.doCallRealMethod().when(ssmService).deleteParameter(eq(target), anyString());
-        }
-
-        CfnStackWaits.continueUpdateRollback(stack, null);
-
-        CfnStackWaits.StackState retried = CfnStackWaits.awaitTerminal(stack);
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", retried.status(), retried.reason());
-        assertMissing(target);
-        assertEquals("before", value(original));
-        deleteStack(stack);
-        assertMissing(original);
-    }
-
-    /**
-     * A skipped resource keeps the state the failed update left it in, and the next update starts
-     * from that state: it neither fails over the skipped rollback nor rolls back to before it.
-     */
-    @Test
     void aSkippedRestoreDoesNotHoldBackTheNextUpdate() throws Exception {
         String stack = unique("ssm-skip-restore");
         String name = "/" + stack;
@@ -374,7 +345,7 @@ class CloudFormationSsmRollbackIntegrationTest {
     }
 
     @Test
-    void aSkippedReplacementDeleteIsLeftToTheNextCommittedUpdate() throws Exception {
+    void aReplacementDeleteThatFailedIsLeftToTheNextCommittedUpdate() throws Exception {
         String stack = unique("ssm-skip-delete");
         String original = "/" + stack;
         String target = original + "-new";
@@ -383,10 +354,7 @@ class CloudFormationSsmRollbackIntegrationTest {
         failDeleting(target);
         try {
             deploy("UpdateStack", stack, template(true, new Param("Parameter", target, "two")));
-            assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack).status());
-            CfnStackWaits.continueUpdateRollback(stack, null, "Parameter");
-            CfnStackWaits.StackState skipped = CfnStackWaits.awaitTerminal(stack);
-            assertEquals("UPDATE_ROLLBACK_COMPLETE", skipped.status(), skipped.reason());
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
         } finally {
             Mockito.doCallRealMethod().when(ssmService).deleteParameter(eq(target), anyString());
         }
@@ -404,7 +372,7 @@ class CloudFormationSsmRollbackIntegrationTest {
     }
 
     @Test
-    void deleteStackAfterAFailedRenameRollbackDeletesBothParameters() throws Exception {
+    void deleteStackAfterARenameRollbackThatLeftTheNewParameterDeletesBoth() throws Exception {
         String stack = unique("ssm-delete-failed");
         String original = "/" + stack;
         String target = original + "-new";
@@ -413,7 +381,9 @@ class CloudFormationSsmRollbackIntegrationTest {
         failDeleting(target);
         try {
             deploy("UpdateStack", stack, template(true, new Param("Parameter", target, "after")));
-            assertEquals("UPDATE_ROLLBACK_FAILED", CfnStackWaits.awaitTerminal(stack).status());
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+            assertEquals(original, physicalIds(stack).get("Parameter"));
+            assertEquals("after", value(target));
         } finally {
             Mockito.doCallRealMethod().when(ssmService).deleteParameter(eq(target), anyString());
         }
@@ -613,6 +583,14 @@ class CloudFormationSsmRollbackIntegrationTest {
         return XmlParser.extractPairs(body, "Outputs", "OutputKey", "OutputValue");
     }
 
+    /** The tags CloudFormation gives the resource {@code logicalId} of the stack. */
+    private static Map<String, String> stackTags(String stack, String logicalId) {
+        String body = cfn("DescribeStacks", stack).post("/").then().statusCode(200).extract().asString();
+        return Map.of("aws:cloudformation:stack-name", stack,
+                "aws:cloudformation:stack-id", XmlParser.extractFirst(body, "StackId", ""),
+                "aws:cloudformation:logical-id", logicalId);
+    }
+
     private static Map<String, String> physicalIds(String stack) {
         String body = cfn("DescribeStackResources", stack).post("/").then().statusCode(200).extract().asString();
         return XmlParser.extractPairs(body, "StackResources", "LogicalResourceId", "PhysicalResourceId");
@@ -674,9 +652,5 @@ class CloudFormationSsmRollbackIntegrationTest {
         Response response = ssm("GetParameter", Map.of("Name", name));
         assertEquals(400, response.statusCode(), response.asString());
         assertTrue(response.asString().contains("ParameterNotFound"), response.asString());
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + Long.toString(System.nanoTime(), 36);
     }
 }

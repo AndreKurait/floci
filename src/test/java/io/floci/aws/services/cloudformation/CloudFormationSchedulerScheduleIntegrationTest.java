@@ -13,6 +13,8 @@ import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
@@ -52,7 +54,16 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 @QuarkusTest
+@TestProfile(CloudFormationSchedulerScheduleIntegrationTest.Profile.class)
 class CloudFormationSchedulerScheduleIntegrationTest {
+
+    public static class Profile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            // This class injects CRUD failures into a spy; background reads must not consume its pending stubs.
+            return Map.of("floci.services.scheduler.invocation-enabled", "false");
+        }
+    }
 
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=test/20261001/us-east-1/cloudformation/aws4_request";
     private static final String TEMPLATE = """
@@ -290,8 +301,8 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertAll(
                     () -> assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason()),
                     () -> given().urlEncodingEnabled(false).get(tagsPath).then().statusCode(200)
-                            .body("Tags", containsInAnyOrder(Map.of("Key", "a", "Value", "1"),
-                                    Map.of("Key", "b", "Value", "2"))));
+                            .body("Tags.findAll { !it.Key.startsWith('aws:') }", containsInAnyOrder(
+                                    Map.of("Key", "a", "Value", "1"), Map.of("Key", "b", "Value", "2"))));
         } finally {
             deleteStack(stack);
         }
@@ -548,23 +559,22 @@ class CloudFormationSchedulerScheduleIntegrationTest {
 
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(FAILURE, queue),
                 Map.of("Name", replacementName, "Payload", "first-failed"));
-        outputs(stack, "UPDATE_ROLLBACK_FAILED");
+        outputs(stack, "UPDATE_ROLLBACK_COMPLETE");
+        cloudFormationRequest(stack, "DescribeStackEvents", null, Map.of()).post("/").then().body(
+                "**.findAll { it.ResourceStatus == 'DELETE_FAILED' }.PhysicalResourceId", equalTo(replacementName));
         Instant firstCreation = scheduler.getSchedule(replacementName, "default", "us-east-1").getCreationDate();
         doCallRealMethod().when(scheduler).deleteSchedule(replacementName, "default", "us-east-1");
         given().delete("/schedules/" + replacementName).then().statusCode(200);
         doThrow(new AwsException("InternalServerException", "replacement deletion still unavailable", 500))
                 .when(scheduler).deleteSchedule(replacementName, "default", "us-east-1");
-        // With its delete still failing, the rollback finishes only by skipping the schedule, which
-        // keeps the replacement owed when the next update recreates it at the same address.
-        CfnStackWaits.continueUpdateRollback(stack, AUTH, "Schedule");
-        outputs(stack, "UPDATE_ROLLBACK_COMPLETE");
 
+        // The replacement is still owed when the next update recreates it at the same address.
         // Change both resources so the engine actually retries the replacement and its failing dependent.
         String repeatedFailure = FAILURE.replace("\"SecretString\":\"explicit\"",
                 "\"SecretString\":\"explicit-second\"");
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(repeatedFailure, queue),
                 Map.of("Name", replacementName, "Payload", "second-failed"));
-        outputs(stack, "UPDATE_ROLLBACK_FAILED");
+        outputs(stack, "UPDATE_ROLLBACK_COMPLETE");
         assertFalse(firstCreation.equals(scheduler.getSchedule(replacementName, "default", "us-east-1").getCreationDate()));
         StackResource resource = scheduleResource(stack);
         assertEquals(originalName, resource.getPhysicalId());
@@ -715,7 +725,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         doThrow(new AwsException("InternalServerException", "orphan deletion unavailable", 500))
                 .when(scheduler).deleteSchedule(name, group, "us-east-1");
         doCallRealMethod().doThrow(new AwsException("InternalServerException", "original restore unavailable", 500))
-                .when(scheduler).updateSchedule(argThat(request -> name.equals(request.getName())
+                .when(scheduler).updateScheduleWithoutRoleCheck(argThat(request -> name.equals(request.getName())
                         && "default".equals(request.getGroupName())
                         && "rate(5 minutes)".equals(request.getScheduleExpression())), eq("us-east-1"));
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(FAILURE, queue),
@@ -732,7 +742,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertEquals("out-of-band", request.getTarget().getInput());
             pausedRecreatedDestination.set(true);
             return invocation.callRealMethod();
-        }).when(scheduler).updateSchedule(argThat(request -> name.equals(request.getName())
+        }).when(scheduler).updateScheduleWithoutRoleCheck(argThat(request -> name.equals(request.getName())
                 && group.equals(request.getGroupName())), eq("us-east-1"));
 
         try {
@@ -1081,7 +1091,7 @@ class CloudFormationSchedulerScheduleIntegrationTest {
         cloudFormation(stack, "CreateStack", externalQueueTemplate("", queue), Map.of("Name", name));
         outputs(stack, "CREATE_COMPLETE");
         doThrow(new AwsException("InternalServerException", "original restore unavailable", 500))
-                .when(scheduler).updateSchedule(argThat(request -> name.equals(request.getName())
+                .when(scheduler).updateScheduleWithoutRoleCheck(argThat(request -> name.equals(request.getName())
                         && "rate(5 minutes)".equals(request.getScheduleExpression())), eq("us-east-1"));
         cloudFormation(stack, "UpdateStack", externalQueueTemplate(FAILURE, queue),
                 Map.of("Name", name, "Expression", "rate(10 minutes)", "Payload", "changed"));
@@ -1092,8 +1102,9 @@ class CloudFormationSchedulerScheduleIntegrationTest {
     }
 
     private void allowOriginalRestore(String name) {
-        doCallRealMethod().when(scheduler).updateSchedule(argThat(request -> name.equals(request.getName())
-                && "rate(5 minutes)".equals(request.getScheduleExpression())), eq("us-east-1"));
+        doCallRealMethod().when(scheduler).updateScheduleWithoutRoleCheck(
+                argThat(request -> name.equals(request.getName())
+                        && "rate(5 minutes)".equals(request.getScheduleExpression())), eq("us-east-1"));
     }
 
     private StackResource scheduleResource(String stack) {

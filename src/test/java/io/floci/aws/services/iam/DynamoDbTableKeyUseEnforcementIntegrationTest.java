@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
@@ -45,9 +46,10 @@ import static io.floci.aws.testing.DynamoDbEnforcementFixtures.CONTRIBUTOR_INSIG
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.THROUGH_DYNAMODB;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.admin;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.createsServiceLinkedRole;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.selecting;
+import static io.floci.aws.testing.DynamoDbEnforcementFixtures.selectingWithout;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.startBulkPutItems;
 import static io.floci.aws.testing.DynamoDbEnforcementFixtures.tableArn;
-import static io.floci.aws.testing.DynamoDbEnforcementFixtures.throughDynamoDb;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -251,35 +253,24 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
         }
     }
 
-    @Test
-    void creatingATableUnderACustomerManagedKeyNeedsDescribeKeyOnTheKeyThroughDynamoDb() {
+    @ParameterizedTest
+    @FieldSource("io.floci.aws.testing.DynamoDbEnforcementFixtures#KEY_SELECTION")
+    void creatingATableUnderACustomerManagedKeyNeedsEachPermissionOnTheKeyThroughDynamoDb(String missing) {
         String key = key();
         String table = EnforcementFixtures.uniqueName("key-use");
-        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)));
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
+                + selectingWithout(missing, key));
         try (DynamoDbClient creating = user.client()) {
-            DynamoDbEnforcementFixtures.assertDenied(user, "kms:DescribeKey", key,
+            DynamoDbEnforcementFixtures.assertDenied(user, missing, key,
                     () -> create(creating, table, underKey(key)));
         }
     }
 
     @Test
-    void creatingATableAllowedToDescribeItsKeyStillNeedsCreateGrantOnTheKeyThroughDynamoDb() {
+    void creatingATableAllowedEachPermissionThroughDynamoDbPutsItUnderTheKey() {
         String key = key();
         String table = EnforcementFixtures.uniqueName("key-use");
-        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
-                + throughDynamoDb(key, "kms:DescribeKey"));
-        try (DynamoDbClient creating = user.client()) {
-            DynamoDbEnforcementFixtures.assertDenied(user, "kms:CreateGrant", key,
-                    () -> create(creating, table, underKey(key)));
-        }
-    }
-
-    @Test
-    void creatingATableAllowedDescribeKeyAndCreateGrantThroughDynamoDbPutsItUnderTheKey() {
-        String key = key();
-        String table = EnforcementFixtures.uniqueName("key-use");
-        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
-                + throughDynamoDb(key, "kms:DescribeKey", "kms:CreateGrant"));
+        User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + "," + selecting(key));
         try (DynamoDbClient creating = user.client()) {
             assertEquals(key, create(creating, table, underKey(key)).sseDescription().kmsMasterKeyArn());
         }
@@ -303,7 +294,7 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
         String key = key();
         String table = EnforcementFixtures.uniqueName("key-use");
         User user = userWith(statement("Allow", "dynamodb:CreateTable", tableArn(table)) + ","
-                + throughDynamoDb(key, "kms:DescribeKey") + "," + grantFor(key, principal, constraint));
+                + selectingWithout("kms:CreateGrant", key) + "," + grantFor(key, principal, constraint));
         try (DynamoDbClient creating = user.client()) {
             if (allowed) {
                 assertEquals(key, create(creating, table, underKey(key)).sseDescription().kmsMasterKeyArn());
@@ -370,7 +361,7 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
         String key = key();
         String table = table(null);
         User user = userWith(statement("Allow", "dynamodb:UpdateTable", tableArn(table)) + ","
-                + throughDynamoDb(key, "kms:DescribeKey"));
+                + selectingWithout("kms:CreateGrant", key));
         try (DynamoDbClient updating = user.client()) {
             DynamoDbEnforcementFixtures.assertDenied(user, "kms:CreateGrant", key,
                     () -> updating.updateTable(r -> r.tableName(table).sseSpecification(underKey(key))));
@@ -378,16 +369,16 @@ class DynamoDbTableKeyUseEnforcementIntegrationTest {
     }
 
     @Test
-    void importingATableUnderACustomerManagedKeyNeedsDescribeKeyAndCreateGrantOnTheKeyThroughDynamoDb() {
+    void importingATableUnderACustomerManagedKeyNeedsThePermissionsOnTheKeyThroughDynamoDb() {
         String key = key();
         String table = EnforcementFixtures.uniqueName("key-use");
         String importing = statement("Allow", "dynamodb:ImportTable", tableArn(table));
-        User user = userWith(importing);
+        User user = userWith(importing + "," + selectingWithout("kms:DescribeKey", key));
         try (DynamoDbClient client = user.client()) {
             DynamoDbEnforcementFixtures.assertDenied(user, "kms:DescribeKey", key,
                     () -> importTable(client, table, key));
         }
-        User allowed = userWith(importing + "," + throughDynamoDb(key, "kms:DescribeKey", "kms:CreateGrant"));
+        User allowed = userWith(importing + "," + selecting(key));
         try (DynamoDbClient client = allowed.client()) {
             assertEquals(tableArn(table), importTable(client, table, key).tableArn());
         }

@@ -7,8 +7,10 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
+import io.floci.aws.services.ecr.model.RepositoryCreationTemplate.ExclusionFilter;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.ssm.SsmService;
@@ -35,8 +37,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -97,7 +103,7 @@ class LeafCfnProvisionerTest {
             key.setKeyId("k-123");
             key.setArn("arn:aws:kms:us-east-1:000000000000:key/k-123");
             when(kms.createKey(eq("a key"), eq(null), eq(null),
-                    eq(null), any(), eq(REGION))).thenReturn(key);
+                    eq(null), any(), eq(null), eq(false), eq(REGION), any())).thenReturn(key);
 
             StackResource r = resource("Key", "AWS::KMS::Key");
             provisioner.provision(r, props("""
@@ -115,7 +121,8 @@ class LeafCfnProvisionerTest {
             KmsKey key = new KmsKey();
             key.setKeyId("k-1");
             ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
-            when(kms.createKey(any(), eq(null), eq(null), any(), tags.capture(), anyString())).thenReturn(key);
+            when(kms.createKey(any(), eq(null), eq(null), any(), tags.capture(), any(), anyBoolean(), anyString(),
+                    any())).thenReturn(key);
 
             provisioner.provision(resource("Key", "AWS::KMS::Key"), props("""
                     {"Tags": [{"Key": "team", "Value": "core"}]}
@@ -130,7 +137,7 @@ class LeafCfnProvisionerTest {
             key.setKeyId("k-real");
             key.setArn("arn:aws:kms:us-east-1:000000000000:key/k-real");
             when(kms.createKey(eq(null), eq("SIGN_VERIFY"), eq("ECC_NIST_P256"),
-                    eq(null), any(), eq(REGION))).thenReturn(key);
+                    eq(null), any(), eq(null), eq(false), eq(REGION), any())).thenReturn(key);
 
             StackResource r = resource("Key", "AWS::KMS::Key");
             r.setPhysicalId("Key-1a2b3c4d");
@@ -149,10 +156,27 @@ class LeafCfnProvisionerTest {
         }
 
         @Test
+        void originAndMultiRegionReachTheServiceThroughTheLongOverload() {
+            KmsKey key = new KmsKey();
+            key.setKeyId("k-external");
+            when(kms.createKey(eq("imported"), eq(null), eq(null), eq(null), any(), eq("EXTERNAL"), eq(true),
+                    eq(REGION), any())).thenReturn(key);
+
+            provisioner.provision(resource("Key", "AWS::KMS::Key"), props("""
+                    {"Description": "imported", "Origin": "EXTERNAL", "MultiRegion": true}
+                    """), ctx);
+
+            verify(kms).createKey(eq("imported"), eq(null), eq(null), eq(null), any(), eq("EXTERNAL"), eq(true),
+                    eq(REGION), any());
+            verify(kms, never()).createKey(any(), any(), any(), any(), any(), anyString());
+        }
+
+        @Test
         void theRotationPeriodReachesTheService() {
             KmsKey key = new KmsKey();
             key.setKeyId("k-1");
-            when(kms.createKey(eq(null), eq(null), eq(null), eq(null), any(), eq(REGION))).thenReturn(key);
+            when(kms.createKey(eq(null), eq(null), eq(null), eq(null), any(), eq(null), eq(false), eq(REGION), any()))
+                    .thenReturn(key);
 
             provisioner.provision(resource("Key", "AWS::KMS::Key"),
                     props("{\"EnableKeyRotation\": true, \"RotationPeriodInDays\": 180}"), ctx);
@@ -176,26 +200,28 @@ class LeafCfnProvisionerTest {
         void explicitBlankKeySpecReachesTheService() {
             KmsKey key = new KmsKey();
             key.setKeyId("k-blank-spec");
-            when(kms.createKey(eq(null), eq(null), eq(""), eq(null), any(), eq(REGION)))
+            when(kms.createKey(eq(null), eq(null), eq(""), eq(null), any(), eq(null), eq(false), eq(REGION), any()))
                     .thenReturn(key);
 
             provisioner.provision(resource("Key", "AWS::KMS::Key"),
                     props("{\"KeySpec\":\"\"}"), ctx);
 
-            verify(kms).createKey(eq(null), eq(null), eq(""), eq(null), any(), eq(REGION));
+            verify(kms).createKey(eq(null), eq(null), eq(""), eq(null), any(), eq(null), eq(false), eq(REGION),
+                    any());
         }
 
         @Test
         void explicitBlankKeyUsageReachesTheService() {
             KmsKey key = new KmsKey();
             key.setKeyId("k-blank-usage");
-            when(kms.createKey(eq(null), eq(""), eq(null), eq(null), any(), eq(REGION)))
+            when(kms.createKey(eq(null), eq(""), eq(null), eq(null), any(), eq(null), eq(false), eq(REGION), any()))
                     .thenReturn(key);
 
             provisioner.provision(resource("Key", "AWS::KMS::Key"),
                     props("{\"KeyUsage\":\"\"}"), ctx);
 
-            verify(kms).createKey(eq(null), eq(""), eq(null), eq(null), any(), eq(REGION));
+            verify(kms).createKey(eq(null), eq(""), eq(null), eq(null), any(), eq(null), eq(false), eq(REGION),
+                    any());
         }
 
         @Test
@@ -300,8 +326,8 @@ class LeafCfnProvisionerTest {
                     """), ctx);
 
             // A create never overwrites: a parameter already under that name is not the stack's.
-            verify(ssm).putParameter("/app/db", "secret", "String", null, false, Map.of(), null, null, null, null, null,
-                    null, REGION);
+            verify(ssm).putParameter("/app/db", "secret", "String", null, false, Map.of(), null, null, null, null,
+                    null, null, REGION);
             assertEquals("/app/db", r.getPhysicalId());
             assertEquals(Map.of("Name", "/app/db", "Type", "String", "Value", "secret",
                     "Arn", "arn:aws:ssm:us-east-1:000000000000:parameter/app/db"), r.getAttributes());
@@ -327,8 +353,8 @@ class LeafCfnProvisionerTest {
             assertTrue(r.getPhysicalId().startsWith("my-stack-Param-"),
                     "generated names stay stack-scoped: " + r.getPhysicalId());
             // Absent Value and Type fall back rather than reaching the service as null.
-            verify(ssm).putParameter(anyString(), eq(""), eq("String"), eq(null), eq(false), eq(Map.of()), eq(null),
-                    eq(null), eq(null), eq(null), eq(null), eq(null), eq(REGION));
+            verify(ssm).putParameter(anyString(), eq(""), eq("String"), eq(null), eq(false), eq(Map.of()),
+                    eq(null), eq(null), eq(null), eq(null), eq(null), eq(null), eq(REGION));
         }
 
         @Test
@@ -383,7 +409,7 @@ class LeafCfnProvisionerTest {
                     """), ctx);
 
             assertEquals("app", r.getPhysicalId());
-            // aws-ecr-repository.json readOnlyProperties
+            // aws-ecr-repository.json readOnlyProperties; without EmptyOnDelete no hidden flag is recorded
             assertEquals(Map.of("Arn", "arn:aws:ecr:us-east-1:000000000000:repository/app",
                     "RepositoryUri", "localhost/app"), getAttAttributes(r));
         }
@@ -541,6 +567,192 @@ class LeafCfnProvisionerTest {
         }
 
         @Test
+        void imageScanningConfigurationTheUpdateDropsGoesBackToNoScanOnPush() throws Exception {
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", List.of(), REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+            when(ecr.putImageScanningConfiguration("app", null, false, REGION))
+                    .thenReturn(repo("arn:updated", "uri:updated"));
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props("""
+                    {"RepositoryName": "app"}
+                    """), ProvisionContexts.update(REGION, "000000000000", "my-stack", "app", """
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": true}}
+                    """));
+
+            verify(ecr).putImageScanningConfiguration("app", null, false, REGION);
+            assertEquals("arn:updated", r.getAttributes().get("Arn"));
+        }
+
+        @Test
+        void imageScanningConfigurationNobodyDeclaredSurvivesAnUpdate() throws Exception {
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", List.of(), REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+
+            provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
+                    {"RepositoryName": "app"}
+                    """), ProvisionContexts.update(REGION, "000000000000", "my-stack", "app", """
+                    {"RepositoryName": "app"}
+                    """));
+
+            verify(ecr, never()).putImageScanningConfiguration(anyString(), any(), anyBoolean(), anyString());
+        }
+
+        @Test
+        void imageScanningConfigurationTheUpdateKeepsDeclaringStillApplies() throws Exception {
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", List.of(), REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+            when(ecr.putImageScanningConfiguration("app", null, true, REGION))
+                    .thenReturn(repo("arn:updated", "uri:updated"));
+
+            provisioner.provision(resource("Repo", "AWS::ECR::Repository"), props("""
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": true}}
+                    """), ProvisionContexts.update(REGION, "000000000000", "my-stack", "app", """
+                    {"RepositoryName": "app", "ImageScanningConfiguration": {"ScanOnPush": false}}
+                    """));
+
+            verify(ecr).putImageScanningConfiguration("app", null, true, REGION);
+            verify(ecr, never()).putImageScanningConfiguration("app", null, false, REGION);
+        }
+
+        private static final String EXCLUSION_PROPS = """
+                {"RepositoryName": "app", "ImageTagMutability": "IMMUTABLE_WITH_EXCLUSION",
+                 "ImageTagMutabilityExclusionFilters": [
+                   {"ImageTagMutabilityExclusionFilterType": "WILDCARD",
+                    "ImageTagMutabilityExclusionFilterValue": "latest*"},
+                   {"ImageTagMutabilityExclusionFilterType": "WILDCARD",
+                    "ImageTagMutabilityExclusionFilterValue": "dev-*"}]}
+                """;
+        private static final List<ExclusionFilter> FILTERS =
+                List.of(new ExclusionFilter("WILDCARD", "latest*"),
+                        new ExclusionFilter("WILDCARD", "dev-*"));
+
+        @Test
+        void imageTagMutabilityExclusionFiltersReachCreateRepository() {
+            when(ecr.createRepository(eq("app"), eq(null), eq("IMMUTABLE_WITH_EXCLUSION"), eq(FILTERS), any(),
+                    any(), any(), any(), eq(REGION))).thenReturn(repo("arn:app", "uri:app"));
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props(EXCLUSION_PROPS), ctx);
+
+            verify(ecr).createRepository(eq("app"), eq(null), eq("IMMUTABLE_WITH_EXCLUSION"), eq(FILTERS), any(),
+                    any(), any(), any(), eq(REGION));
+            assertEquals("arn:app", r.getAttributes().get("Arn"));
+        }
+
+        @Test
+        void imageTagMutabilityExclusionFiltersReachPutImageTagMutabilityOnUpdate() {
+            when(ecr.putImageTagMutability("app", null, "IMMUTABLE_WITH_EXCLUSION", FILTERS, REGION))
+                    .thenReturn(repo("arn:existing", "uri:existing"));
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props(EXCLUSION_PROPS),
+                    new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
+
+            verify(ecr).putImageTagMutability("app", null, "IMMUTABLE_WITH_EXCLUSION", FILTERS, REGION);
+            assertEquals("arn:existing", r.getAttributes().get("Arn"));
+        }
+
+        @Test
+        void rollbackPutsBackTheModeAndTheFiltersTheUpdateChanged() {
+            Repository before = repo("arn:app", "uri:app");
+            before.setImageTagMutability("IMMUTABLE_WITH_EXCLUSION");
+            before.setImageTagMutabilityExclusionFilters(FILTERS);
+            Repository after = repo("arn:app", "uri:app");
+            after.setImageTagMutability("MUTABLE");
+            when(ecr.describeRepositories(any(), any(), anyString()))
+                    .thenReturn(List.of(before)).thenReturn(List.of(after));
+            when(ecr.putImageTagMutability("app", null, "MUTABLE", List.of(), REGION)).thenReturn(after);
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props("""
+                    {"RepositoryName": "app", "ImageTagMutability": "MUTABLE"}
+                    """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
+            assertTrue(provisioner.rollbackUpdate(r));
+
+            verify(ecr).putImageTagMutability("app", null, "IMMUTABLE_WITH_EXCLUSION", FILTERS, REGION);
+        }
+
+        @Test
+        void rollbackLeavesAnUnchangedExclusionModeAlone() {
+            Repository same = repo("arn:app", "uri:app");
+            same.setImageTagMutability("IMMUTABLE_WITH_EXCLUSION");
+            same.setImageTagMutabilityExclusionFilters(FILTERS);
+            when(ecr.describeRepositories(any(), any(), anyString())).thenReturn(List.of(same));
+            when(ecr.putImageTagMutability("app", null, "IMMUTABLE_WITH_EXCLUSION", FILTERS, REGION))
+                    .thenReturn(same);
+
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            provisioner.provision(r, props(EXCLUSION_PROPS),
+                    new ProvisionContext(engine, REGION, "000000000000", "my-stack", "app"));
+            assertTrue(provisioner.rollbackUpdate(r));
+
+            verify(ecr, times(1)).putImageTagMutability(anyString(), any(), anyString(), any(), anyString());
+        }
+
+        @Test
+        void aStackDeleteEmptiesTheRepositoryOnlyWhenEmptyOnDeleteSaysSo() {
+            for (String declared : new String[] {"", ", \"EmptyOnDelete\": true", ", \"EmptyOnDelete\": \"true\"",
+                    ", \"EmptyOnDelete\": false"}) {
+                boolean empty = declared.contains("true");
+                EcrService service = mock(EcrService.class);
+                EcrCfnProvisioner each = new EcrCfnProvisioner(service);
+                when(service.createRepository(eq("app"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                        .thenReturn(repo("arn:app", "uri:app"));
+                StackResource r = resource("Repo", "AWS::ECR::Repository");
+                each.provision(r, props("{\"RepositoryName\": \"app\"" + declared + "}"), ctx);
+
+                each.delete(r, REGION);
+
+                verify(service).deleteRepository("app", null, empty, REGION);
+            }
+        }
+
+        @Test
+        void aReplacedRepositoryIsCleanedUpWithItsImagesOnlyWhenEmptyOnDeleteSaysSo() {
+            for (boolean emptyOnDelete : new boolean[] {true, false}) {
+                EcrService service = mock(EcrService.class);
+                EcrCfnProvisioner each = new EcrCfnProvisioner(service);
+                when(service.createRepository(eq("new"), any(), any(), any(), any(), any(), any(), any(), eq(REGION)))
+                        .thenReturn(repo("arn:new", "uri:new"));
+                StackResource r = resource("Repo", "AWS::ECR::Repository");
+                r.setPhysicalId("old");
+                r.getAttributes().put("Arn", "arn:old");
+                r.getAttributes().put("RepositoryUri", "uri:old");
+                // A rename replaces the repository: the prior physical id is not the one the template names now.
+                each.provision(r, props("{\"RepositoryName\": \"new\", \"EmptyOnDelete\": " + emptyOnDelete + "}"),
+                        new ProvisionContext(engine, REGION, "000000000000", "my-stack", "old"));
+
+                each.completeUpdate(r);
+
+                verify(service).deleteRepository("old", null, emptyOnDelete, REGION);
+            }
+        }
+
+        @Test
+        void aStackDeleteOfARepositoryHoldingImagesFailsAsEcrDoesAndIgnoresAMissingOne() {
+            StackResource r = resource("Repo", "AWS::ECR::Repository");
+            r.setPhysicalId("app");
+            when(ecr.deleteRepository("app", null, false, REGION)).thenThrow(new AwsException(
+                    "RepositoryNotEmptyException", "The repository with name 'app' in registry with id "
+                            + "'000000000000' cannot be deleted because it still contains images", 400));
+
+            AwsException failure = assertThrows(AwsException.class, () -> provisioner.delete(r, REGION));
+            assertEquals("RepositoryNotEmptyException", failure.getErrorCode());
+
+            // doThrow: stubbing with when(...) would call the mock, which still throws the first exception
+            doThrow(new AwsException("RepositoryNotFoundException", "gone", 400))
+                    .when(ecr).deleteRepository("app", null, false, REGION);
+            provisioner.delete(r, REGION);
+        }
+
+        @Test
+        void deleteForcesRemovalSoANonEmptyRepositoryStillGoes() {
+            provisioner.delete("AWS::ECR::Repository", "app", REGION);
+            verify(ecr).deleteRepository("app", null, true, REGION);
+        }
+
+        @Test
         void deleteRefusesANonEmptyRepositoryUnlessEmptyOnDeleteWasSet() {
             StackResource declared = resource("Repo", "AWS::ECR::Repository");
             declared.setPhysicalId("app");
@@ -578,7 +790,8 @@ class LeafCfnProvisionerTest {
 
         @Test
         void refIsTheStreamNameAndGetAttExposesArn() {
-            when(firehose.createDeliveryStream(eq("s"), any(), any())).thenReturn("arn:stream");
+            when(firehose.createDeliveryStream(eq(REGION), eq("s"), any(), nullable(RedshiftDestination.class),
+                    any(), any(), any())).thenReturn("arn:stream");
 
             StackResource r = resource("Stream", "AWS::KinesisFirehose::DeliveryStream");
             provisioner.provision(r, props("""
@@ -593,7 +806,8 @@ class LeafCfnProvisionerTest {
         void bufferingHintsFallBackToTheAwsDefaults() {
             ArgumentCaptor<DeliveryStreamDescription.S3Destination> s3 =
                     ArgumentCaptor.forClass(DeliveryStreamDescription.S3Destination.class);
-            when(firehose.createDeliveryStream(anyString(), s3.capture(), any())).thenReturn("arn");
+            when(firehose.createDeliveryStream(eq(REGION), anyString(), s3.capture(),
+                    nullable(RedshiftDestination.class), any(), any(), any())).thenReturn("arn");
 
             provisioner.provision(resource("Stream", "AWS::KinesisFirehose::DeliveryStream"), props("""
                     {
@@ -614,7 +828,8 @@ class LeafCfnProvisionerTest {
         void blankDestinationFieldsBecomeNullRatherThanEmptyStrings() {
             ArgumentCaptor<DeliveryStreamDescription.S3Destination> s3 =
                     ArgumentCaptor.forClass(DeliveryStreamDescription.S3Destination.class);
-            when(firehose.createDeliveryStream(anyString(), s3.capture(), any())).thenReturn("arn");
+            when(firehose.createDeliveryStream(eq(REGION), anyString(), s3.capture(),
+                    nullable(RedshiftDestination.class), any(), any(), any())).thenReturn("arn");
 
             provisioner.provision(resource("Stream", "AWS::KinesisFirehose::DeliveryStream"), props("""
                     {"DeliveryStreamName": "s", "S3DestinationConfiguration": {"Prefix": ""}}
@@ -627,7 +842,8 @@ class LeafCfnProvisionerTest {
         void processingLoggingRoleAndErrorPrefixReachTheStream() {
             ArgumentCaptor<DeliveryStreamDescription.S3Destination> s3 =
                     ArgumentCaptor.forClass(DeliveryStreamDescription.S3Destination.class);
-            when(firehose.createDeliveryStream(anyString(), s3.capture(), any())).thenReturn("arn");
+            when(firehose.createDeliveryStream(eq(REGION), anyString(), s3.capture(),
+                    nullable(RedshiftDestination.class), any(), any(), any())).thenReturn("arn");
 
             provisioner.provision(resource("Stream", "AWS::KinesisFirehose::DeliveryStream"), props("""
                     {
@@ -662,7 +878,8 @@ class LeafCfnProvisionerTest {
         void theLegacyDestinationCarriesLoggingButNoProcessor() {
             ArgumentCaptor<DeliveryStreamDescription.S3Destination> s3 =
                     ArgumentCaptor.forClass(DeliveryStreamDescription.S3Destination.class);
-            when(firehose.createDeliveryStream(anyString(), s3.capture(), any())).thenReturn("arn");
+            when(firehose.createDeliveryStream(eq(REGION), anyString(), s3.capture(),
+                    nullable(RedshiftDestination.class), any(), any(), any())).thenReturn("arn");
 
             provisioner.provision(resource("Stream", "AWS::KinesisFirehose::DeliveryStream"), props("""
                     {
@@ -728,7 +945,8 @@ class LeafCfnProvisionerTest {
                     }
                     """), ctx));
             assertEquals("ValidationException", error.getErrorCode());
-            verify(firehose, never()).createDeliveryStream(anyString(), any(), any());
+            verify(firehose, never()).createDeliveryStream(any(), any(), any(), nullable(RedshiftDestination.class), any(),
+                    any(), any());
         }
 
         @Test
@@ -751,6 +969,18 @@ class LeafCfnProvisionerTest {
             assertTrue(r.getPhysicalId().startsWith("cdk-metadata-"), r.getPhysicalId());
             // The stub arm would have added a fake Arn here; the real type has no attributes.
             assertTrue(r.getAttributes().isEmpty(), "CDK::Metadata exposes no Fn::GetAtt attributes");
+        }
+
+        @Test
+        void anAnalyticsUpdatePreservesThePriorPhysicalId() {
+            StackResource r = resource("CDKMetadata", "AWS::CDK::Metadata");
+            ProvisionContext update = new ProvisionContext(engine, REGION, "000000000000",
+                    "my-stack", "cdk-metadata-existing");
+
+            provisioner.provision(r, props("{\"Analytics\":\"updated\"}"), update);
+
+            assertEquals("cdk-metadata-existing", r.getPhysicalId());
+            assertTrue(r.getAttributes().isEmpty());
         }
     }
 }

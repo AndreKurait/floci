@@ -1,13 +1,14 @@
 package io.floci.aws.services.apigateway;
 
-import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2ServiceFixture;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -24,9 +25,12 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
+import static io.floci.aws.testing.AllowingAuthorizers.allowing;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -52,6 +56,7 @@ class HttpApiAuthorizerCacheTest {
     private final ApiGatewayV2Service apis =
             ApiGatewayV2ServiceFixture.service(new InMemoryStorageFactory(ACCOUNT), REGION, ACCOUNT);
     private final LambdaService lambda = mock(LambdaService.class);
+    private final ServiceRoleCallAuthorizer roles = allowing(ServiceRoleCallAuthorizer.class);
     private String apiId;
     private ApiGatewayExecuteController controller;
 
@@ -62,11 +67,13 @@ class HttpApiAuthorizerCacheTest {
         when(lambda.invokeTarget(eq(REGION), contains("backend"), any(byte[].class),
                 eq(InvocationType.RequestResponse))).thenReturn(result("{\"statusCode\":200,\"body\":\"ok\"}", null));
         ApiGatewayExecuteRouteContext routeContext = new ApiGatewayExecuteRouteContext(
-                mock(CurrentVertxRequest.class), new ProxyPeerAddresses());
+                mock(CurrentVertxRequest.class));
         routeContext.routeToHttpApi(REGION);
         controller = new ApiGatewayExecuteController(null, null, apis, lambda, new RegionResolver(REGION, ACCOUNT),
                 mapper, null, null, null, null, null, routeContext, null, new RequestContext(), null, null,
-                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)), null, new HttpProxyInvoker());
+                new AuthorizerPolicyEvaluator(new IamPolicyEvaluator(mapper)), allowServiceCalls(),
+                roles, null, null, new HttpProxyInvoker(), Clock.systemUTC(),
+                allowing(ApiGatewayIntegrationAuthorizer.class), mock(ExecuteApiResourcePolicy.class));
     }
 
     @Test
@@ -111,8 +118,8 @@ class HttpApiAuthorizerCacheTest {
     }
 
     private static HttpApiAuthorizerKey key(String api, String identity) {
-        return new HttpApiAuthorizerKey(new StageScope(ACCOUNT, REGION, api, STAGE), "auth", FUNCTION, "2.0", true,
-                List.of("$request.header.Authorization"), 300, List.of(identity));
+        return new HttpApiAuthorizerKey(new StageScope(ACCOUNT, REGION, api, STAGE), "auth", FUNCTION, null, "2.0",
+                true, List.of("$request.header.Authorization"), 300, List.of(identity));
     }
 
     @Test
@@ -158,6 +165,28 @@ class HttpApiAuthorizerCacheTest {
     }
 
     @Test
+    void aResultIsNotKeptForOtherCredentials() {
+        String authorizerId = guard(300, true, List.of("$request.header.Authorization"));
+        authorizerReturns(ALLOW);
+        String allowed = "arn:aws:iam::000000000000:role/allowed";
+        String refused = "arn:aws:iam::000000000000:role/refused";
+        when(roles.authorizeWithoutSourceContext(eq("apigateway"), eq(refused), eq("lambda:InvokeFunction"),
+                contains("authorizer"), eq(ACCOUNT), any())).thenReturn(Decision.DENY);
+
+        assertEquals(200, call("/items", "alpha"));
+        apis.updateAuthorizer(REGION, apiId, authorizerId, Map.of("authorizerCredentialsArn", allowed));
+        assertEquals(200, call("/items", "alpha"));
+        verifyAuthorizerCalls(2);
+
+        apis.updateAuthorizer(REGION, apiId, authorizerId, Map.of("authorizerCredentialsArn", refused));
+        assertEquals(500, call("/items", "alpha"), "the role may not invoke the function");
+
+        apis.updateAuthorizer(REGION, apiId, authorizerId, Map.of("authorizerCredentialsArn", allowed));
+        assertEquals(200, call("/items", "alpha"));
+        verifyAuthorizerCalls(2);
+    }
+
+    @Test
     void aFailedAuthorizerIsAskedAgain() {
         guard(300, true, List.of("$request.header.Authorization"));
         when(lambda.invokeTarget(eq(REGION), contains("authorizer"), any(byte[].class),
@@ -184,8 +213,8 @@ class HttpApiAuthorizerCacheTest {
         verifyAuthorizerCalls(2);
     }
 
-    /** Puts one Lambda authorizer in front of GET /items and GET /other. */
-    private void guard(int ttlSeconds, boolean simpleResponses, List<String> identitySources) {
+    /** Puts one Lambda authorizer in front of GET /items and GET /other, and gives its ID. */
+    private String guard(int ttlSeconds, boolean simpleResponses, List<String> identitySources) {
         String authorizerId = apis.createAuthorizer(REGION, apiId, Map.of("name", "guard",
                 "authorizerType", "REQUEST", "authorizerUri", FUNCTION + "authorizer",
                 "authorizerPayloadFormatVersion", "2.0", "enableSimpleResponses", simpleResponses,
@@ -196,6 +225,7 @@ class HttpApiAuthorizerCacheTest {
             apis.createRoute(REGION, apiId, Map.of("routeKey", "GET " + path, "authorizationType", "CUSTOM",
                     "authorizerId", authorizerId, "target", "integrations/" + integrationId));
         }
+        return authorizerId;
     }
 
     private void authorizerReturns(String payload) {

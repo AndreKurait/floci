@@ -1,5 +1,7 @@
 package io.floci.aws.lifecycle;
 
+import io.floci.aws.core.common.dns.EmbeddedDnsShutdown;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.config.ConfigMapping;
 import jakarta.enterprise.inject.Any;
@@ -7,6 +9,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.enterprise.inject.spi.InjectionPoint;
+import jakarta.enterprise.inject.spi.ObserverMethod;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import org.junit.jupiter.api.Test;
@@ -15,11 +18,13 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.Function;
 import java.util.stream.StreamSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Checks the lifecycle hooks CDI really discovers, which {@code EmulatorLifecycleTest} cannot: it hands the
@@ -55,10 +60,12 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Amazon MQ runtime",
                 "CloudWatch metric key index",
                 "CodeArtifact root package groups",
+                "CodeDeploy interrupted deployments",
                 "DMS replication tasks",
                 "DocumentDB runtime",
                 "DynamoDB Streams pollers",
                 "DynamoDB backend",
+                "EC2 VPC networks",
                 "EC2 metadata server",
                 "ECS runtime",
                 "ECS task-role credentials server",
@@ -70,6 +77,8 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Kinesis Analytics runtime",
                 "Kinesis pollers",
                 "Lambda durable executions",
+                "Lambda kept layer versions",
+                "Logs export recovery",
                 "MSK broker relays",
                 "MSK runtime",
                 "MWAA runtime",
@@ -83,6 +92,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS runtime",
                 "Redshift zero-ETL consumer",
                 "S3 key paths",
+                "S3 replication",
                 "S3 version history",
                 "SQS pollers",
                 "SageMaker runtime",
@@ -107,6 +117,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Flink",
                 "Floci UI",
                 "Kinesis poller",
+                "Logs export worker",
                 "MemoryDB container",
                 "MemoryDB proxy",
                 "Neptune container",
@@ -119,14 +130,28 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RabbitMQ",
                 "Redshift zero-ETL consumer",
                 "S3 Vectors server access logs",
-                "S3 server access logs")),
+                "S3 replication",
+                "S3 server access logs",
+                "Step Functions execution logs")),
                 names(shutdownHooks, ShutdownHook::shutdownHookName));
     }
 
     @Test
     void discoversEveryPostHttpHookAndBannerContributor() {
-        assertEquals(List.of("EKS clusters"), names(httpStartedHooks, HttpStartedHook::httpStartedHookName));
+        assertEquals(List.of("CloudFormation stacks", "EKS clusters"),
+                names(httpStartedHooks, HttpStartedHook::httpStartedHookName));
         assertEquals(List.of("IAM enforcement"), names(bannerContributors, BannerContributor::bannerContributorName));
+    }
+
+    /** Containers ask for names until the lifecycle has stopped them. */
+    @Test
+    void theDnsListenersCloseAfterTheContainersHaveStopped() {
+        List<Class<?>> stopping = new ArrayList<>();
+        beanManager.resolveObserverMethods(new ShutdownEvent()).stream()
+                .sorted(Comparator.comparingInt(ObserverMethod::getPriority))
+                .forEach(observer -> stopping.add(observer.getBeanClass()));
+
+        assertTrue(stopping.indexOf(EmbeddedDnsShutdown.class) > stopping.indexOf(EmulatorLifecycle.class));
     }
 
     /**

@@ -45,6 +45,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SesCfnProvisionerTest {
@@ -334,7 +335,7 @@ class SesCfnProvisionerTest {
 
         verify(ses).deleteIdentity("example.com", "us-east-1");
         assertNull(resource.getPhysicalId());
-        assertTrue(resource.getAttributes().isEmpty());
+        assertEquals(Map.of(CfnRollback.ROLLBACK_DELETED_ATTR, "true"), resource.getAttributes());
     }
 
     @Test
@@ -441,6 +442,51 @@ class SesCfnProvisionerTest {
     void deleteDelegatesToSes() {
         provisioner.delete("AWS::SES::EmailIdentity", "example.com", "us-east-1");
         verify(ses).deleteIdentity("example.com", "us-east-1");
+    }
+
+    @Test
+    void aPendingRollbackIsFinishedOnlyByWhoMay() throws Exception {
+        StackResource resource = resource();
+        resource.setPhysicalId("example.com");
+        resource.getAttributes().put("__FlociSesUpdateSnapshot", "{\"managedTags\":\"[]\"}");
+
+        ProvisionContexts.assertEarlierUndoIsAskedFor(provisioner, resource,
+                props("{\"EmailIdentity\": \"example.com\"}"), context("example.com"));
+
+        verifyNoInteractions(ses);
+    }
+
+    /** Its own update succeeded and the rollback of that was skipped, so nothing is still to be undone. */
+    @Test
+    void theUpdateAfterASkippedRollbackLeavesWhatThatLeft() throws Exception {
+        Identity identity = domain("example.com");
+        when(identities.getIdentityVerificationAttributes("example.com", "us-east-1")).thenReturn(identity);
+        StackResource resource = resource();
+        resource.setPhysicalId("example.com");
+        provisioner.provision(resource, props("""
+                {"EmailIdentity": "example.com", "FeedbackAttributes": {"EmailForwardingEnabled": false}}
+                """), context("example.com"));
+        ProvisionContext next = ProvisionContexts.afterASkippedRollback(context("example.com"));
+
+        provisioner.provision(resource, props("{\"EmailIdentity\": \"example.com\"}"), next);
+
+        verify(identities, never()).save(any(), anyString());
+    }
+
+    @Test
+    void anUndoThatFailedIsStillOwed() throws Exception {
+        Identity identity = domain("example.com");
+        when(identities.getIdentityVerificationAttributes("example.com", "us-east-1")).thenReturn(identity);
+        StackResource resource = resource();
+        resource.setPhysicalId("example.com");
+        provisioner.provision(resource, props("{\"EmailIdentity\": \"example.com\"}"), context("example.com"));
+        assertFalse(CfnHandlerWork.owesUndo(resource));
+        doThrow(new AwsException("ServiceUnavailableException", "temporary restore failure", 503))
+                .when(identities).save(any(), anyString());
+
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
+
+        assertTrue(CfnHandlerWork.owesUndo(resource));
     }
 
     @Test

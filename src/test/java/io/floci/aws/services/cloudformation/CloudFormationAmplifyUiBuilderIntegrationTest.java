@@ -55,7 +55,8 @@ class CloudFormationAmplifyUiBuilderIntegrationTest {
             environment = "/app/" + outputs.get("AppId") + "/environment/staging";
             String theme = environment + "/themes/" + outputs.get("ThemeId");
             uiBuilder().get(theme).then().statusCode(200).body("createdAt", equalTo(outputs.get("ThemeCreatedAt")))
-                    .body("values[0].value.value", equalTo("Inter"));
+                    .body("values[0].value.value", equalTo("Inter"))
+                    .body("tags.'aws:cloudformation:stack-name'", equalTo(stack));
             uiBuilder().get(environment + "/forms").then().statusCode(200).body("entities[0].name", equalTo("Contact"));
 
             deploy("UpdateStack", stack, TEMPLATE.formatted("Arial", "contact"), "UPDATE_ROLLBACK_COMPLETE");

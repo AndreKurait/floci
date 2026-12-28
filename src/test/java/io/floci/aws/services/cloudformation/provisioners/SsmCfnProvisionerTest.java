@@ -32,16 +32,19 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * The SSM parameter CFN provisioner in isolation. A create carries the template's tags in a put
- * that never overwrites; an update in place removes only the keys the previous template had,
+ * The SSM parameter CFN provisioner in isolation. A create carries the template's tags, and those of
+ * its stack, in a put that never overwrites; an update in place removes only the keys the previous template had,
  * keeping tags added outside the template; and a failed stack update puts back what an update in
  * place or a rename changed.
  */
@@ -52,6 +55,10 @@ class SsmCfnProvisionerTest {
     private static final String RENAMED = NAME + "-new";
     private static final String TEMPLATE_TAG_KEYS_ATTR = "FlociSsmTemplateTagKeys";
     private static final String ARN = "arn:aws:ssm:us-east-1:000000000000:parameter/app/param";
+    private static final String STACK_ID = "arn:aws:cloudformation:us-east-1:000000000000:stack/my-stack/1234";
+    private static final String STACK_NAME_TAG = "aws:cloudformation:stack-name";
+    private static final String STACK_ID_TAG = "aws:cloudformation:stack-id";
+    private static final String LOGICAL_ID_TAG = "aws:cloudformation:logical-id";
 
     private final SsmService ssm = mock(SsmService.class);
     private final SsmCfnProvisioner provisioner = new SsmCfnProvisioner(ssm);
@@ -66,6 +73,12 @@ class SsmCfnProvisionerTest {
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, REGION, "000000000000", "my-stack");
+    }
+
+    /** The context of a resource that a stack with the id {@link #STACK_ID} holds. */
+    private static ProvisionContext inAStack(ProvisionContext ctx) {
+        when(ctx.engine().stackId()).thenReturn(STACK_ID);
+        return ctx;
     }
 
     /** An update of the parameter the stack holds as {@link #NAME}, which SSM holds as {@code prior}. */
@@ -145,6 +158,31 @@ class SsmCfnProvisionerTest {
     }
 
     @Test
+    void aCreateInAStackCarriesTheTagsOfTheStackAndRecordsOnlyTheTemplateKeys() {
+        StackResource r = parameter(null, null);
+
+        provisioner.provision(r, props("team", "a"), inAStack(ctx()));
+
+        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of("team", "a", STACK_NAME_TAG, "my-stack",
+                STACK_ID_TAG, STACK_ID, LOGICAL_ID_TAG, "MyParameter"),
+                null, null, null, null, null, null, REGION);
+        assertEquals("team", r.getAttributes().get(TEMPLATE_TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void anUpdateInAStackWritesTheTagsOfTheStackBesideTheTemplateTags() {
+        StackResource r = parameter(NAME, "team");
+
+        provisioner.provision(r, props("team", "b"), inAStack(updateCtx()));
+
+        verify(ssm).addTagsToResource(NAME, Map.of("team", "b"), REGION);
+        verify(ssm).addTagsToResource(NAME, Map.of(STACK_NAME_TAG, "my-stack", STACK_ID_TAG, STACK_ID,
+                LOGICAL_ID_TAG, "MyParameter"), REGION);
+        verify(ssm, never()).removeTagsFromResource(anyString(), any(), anyString());
+        assertEquals("team", r.getAttributes().get(TEMPLATE_TAG_KEYS_ATTR));
+    }
+
+    @Test
     void aCreateCarriesTheTemplateTagsInAPutThatDoesNotOverwrite() {
         StackResource r = parameter(null, null);
 
@@ -219,6 +257,63 @@ class SsmCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(ssm).restoreParameter(NAME, "old", "String", null, null, null, null, null, REGION);
+    }
+
+    @Test
+    void theDescriptionIsStoredOnACreateAndOnAnUpdate() {
+        provisioner.provision(parameter(null, null), props().put("Description", "first"), ctx());
+        provisioner.provision(parameter(NAME, null), props().put("Description", "second"), updateCtx());
+
+        verify(ssm).putParameter(NAME, "v", "String", "first", false, Map.of(),
+                null, null, null, null, null, null, REGION);
+        verify(ssm).putParameter(NAME, "v", "String", "second", true, null,
+                null, null, null, null, null, null, REGION);
+    }
+
+    @Test
+    void theAllowedPatternTierPoliciesAndDataTypeAreSentOnACreateAndOnAnUpdate() {
+        ObjectNode props = props()
+                .put("AllowedPattern", "^v$")
+                .put("Tier", "Advanced")
+                .put("DataType", "json")
+                .put("Policies", "[{\"Type\":\"NoChangeNotification\"}]");
+        List<JsonNode> policies = List.of(mapper.createObjectNode().put("Type", "NoChangeNotification"));
+
+        provisioner.provision(parameter(null, null), props, ctx());
+        provisioner.provision(parameter(NAME, null), props, updateCtx());
+
+        verify(ssm).putParameter(NAME, "v", "String", null, false, Map.of(),
+                null, "^v$", "Advanced", policies, "json", null, REGION);
+        verify(ssm).putParameter(NAME, "v", "String", null, true, null,
+                null, "^v$", "Advanced", policies, "json", null, REGION);
+    }
+
+    @Test
+    void policiesThatAreNotAnArrayFailTheResourceBeforeAnythingIsWritten() {
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(parameter(null, null), props().put("Policies", "{}"), ctx()));
+
+        assertEquals("ValidationException", failure.getErrorCode());
+        verifyNoInteractions(ssm);
+    }
+
+    /**
+     * An overwrite without policies keeps the stored ones, so when the previous template declared
+     * the data type and the policies, the restore has to clear what the update added.
+     */
+    @Test
+    void rollingBackAnUpdateThatAddedPoliciesAndADataTypeClearsThem() {
+        StackResource r = parameter(NAME, null);
+        provisioner.provision(r, props().put("DataType", "json").put("Policies", "[{\"Type\":\"Expiration\"}]"),
+                updateCtx(stored("old", Map.of()), props().put("DataType", "text").put("Policies", "[]")));
+        Parameter updated = stored("v", Map.of());
+        updated.setDataType("json");
+        updated.setPolicies(List.of(mapper.createObjectNode().put("Type", "Expiration")));
+        when(ssm.getParameter(NAME, REGION)).thenReturn(updated);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ssm).restoreParameter(NAME, "old", "String", null, null, null, List.of(), "text", REGION);
     }
 
     @Test
@@ -546,5 +641,79 @@ class SsmCfnProvisionerTest {
 
         assertFalse(provisioner.rollbackUpdate(r));
         assertEquals(Set.of("Name", "Type", "Value", "Arn"), r.getAttributes().keySet());
+    }
+
+    /**
+     * A tag write that fails after the in-place overwrite has already changed the parameter must
+     * leave what the rollback needs, so the stack can still put the parameter back.
+     */
+    @Test
+    void aTagWriteThatFailsAfterTheOverwriteLeavesTheSnapshotForTheRollback() {
+        StackResource r = parameter(NAME, "team");
+        doThrow(new AwsException("AccessDeniedException", "denied", 400))
+                .when(ssm).addTagsToResource(NAME, Map.of("team", "new"), REGION);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props("team", "new"), updateCtx()));
+
+        assertTrue(provisioner.retainsFailedUpdateState(r));
+        afterTheUpdate(Map.of("team", "a"));
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ssm).restoreParameter(eq(NAME), eq("old"), eq("String"), any(), any(), any(), any(), any(),
+                eq(REGION));
+        assertEquals("old", r.getAttributes().get("Value"));
+        assertFalse(provisioner.retainsFailedUpdateState(r));
+    }
+
+    /**
+     * A rollback that cannot delete the replacement it created names the prior parameter again but
+     * keeps the replacement owed, so the stack delete removes it instead of orphaning it.
+     */
+    @Test
+    void aRollbackWhoseReplacementDeleteFailsKeepsTheReplacementOwedForTheStackDelete() {
+        StackResource r = parameter(NAME, null);
+        provisioner.provision(r, props().put("Name", RENAMED), updateCtx());
+        doThrow(new AwsException("AccessDeniedException", "denied", 400)).when(ssm).deleteParameter(RENAMED, REGION);
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals(NAME, r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals(RENAMED, provisioner.updateCleanupPhysicalId(r));
+        doNothing().when(ssm).deleteParameter(RENAMED, REGION);
+
+        UpdateCleanupResult cleanup = provisioner.completeDeleteCleanup(r);
+        provisioner.delete(r, REGION);
+
+        assertTrue(cleanup.complete());
+        verify(ssm, times(2)).deleteParameter(RENAMED, REGION);
+        verify(ssm).deleteParameter(NAME, REGION);
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    /** A displaced parameter whose delete failed stays owed, so the next attempt can still remove it. */
+    @Test
+    void aDisplacedParameterThatCannotBeDeletedStaysOwedForTheNextAttempt() {
+        StackResource r = parameter(NAME, null);
+        provisioner.provision(r, props().put("Name", RENAMED), updateCtx());
+        doThrow(new AwsException("AccessDeniedException", "denied", 400)).when(ssm).deleteParameter(NAME, REGION);
+
+        UpdateCleanupResult failed = provisioner.completeUpdate(r);
+        provisioner.clearUpdate(r);
+
+        assertTrue(failed.applicable());
+        assertFalse(failed.complete());
+        assertEquals(NAME, failed.previousPhysicalId());
+        assertEquals(1, failed.attempts());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        assertEquals(NAME, provisioner.updateCleanupPhysicalId(r));
+        assertEquals(RENAMED, r.getPhysicalId());
+
+        doNothing().when(ssm).deleteParameter(NAME, REGION);
+        UpdateCleanupResult retried = provisioner.completeUpdate(r);
+        provisioner.clearUpdate(r);
+
+        assertTrue(retried.complete());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        assertNull(provisioner.updateCleanupPhysicalId(r));
     }
 }

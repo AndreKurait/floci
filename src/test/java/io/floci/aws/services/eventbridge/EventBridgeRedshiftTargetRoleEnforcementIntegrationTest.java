@@ -6,6 +6,7 @@ import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -29,8 +30,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * With IAM enforcement on, an EventBridge Redshift target runs only when its role trusts
- * events.amazonaws.com and may call the Data API and authenticate to the cluster.
+ * With IAM enforcement on, an EventBridge Redshift target runs only when its role trusts events.amazonaws.com and may
+ * call the Data API. Whether it may also sign in to the cluster is the Data API's to check
+ * ({@code RedshiftDataCredentialsIamIntegrationTest}).
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -43,10 +45,9 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
     private static final String LAMBDA_TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
             "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
-    private static final String DATA_API_AND_CREDENTIALS = """
+    private static final String DATA_API = """
             {"Version":"2012-10-17","Statement":[
-              {"Effect":"Allow","Action":"redshift-data:ExecuteStatement","Resource":"%s"},
-              {"Effect":"Allow","Action":"redshift:GetClusterCredentials","Resource":"*"}]}""".formatted(CLUSTER_ARN);
+              {"Effect":"Allow","Action":"redshift-data:ExecuteStatement","Resource":"%s"}]}""".formatted(CLUSTER_ARN);
 
     @Inject
     EventBridgeInvoker invoker;
@@ -62,14 +63,15 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        clearInvocations(redshiftDataService);
-        when(redshiftDataService.executeStatement(any(), any(), any()))
-                .thenReturn(JsonNodeFactory.instance.objectNode());
+        redshiftDataService = StubbedMocks.install(RedshiftDataService.class, mock -> {
+            when(mock.executeStatement(any(), any(), any(String.class)))
+                    .thenReturn(JsonNodeFactory.instance.objectNode());
+        });
     }
 
     @Test
     void roleThatTrustsEventBridgeAndHoldsThePermissionsRunsTheStatement() {
-        String roleArn = role("events-redshift-allowed", EVENTS_TRUST, DATA_API_AND_CREDENTIALS);
+        String roleArn = role("events-redshift-allowed", EVENTS_TRUST, DATA_API);
 
         invoker.invokeTarget(target(roleArn), "{\"id\":\"event-1\"}", "us-east-1");
 
@@ -78,49 +80,28 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
 
     @Test
     void roleThatDoesNotTrustEventBridgeIsRefused() {
-        String roleArn = role("events-redshift-untrusted", LAMBDA_TRUST, DATA_API_AND_CREDENTIALS);
+        String roleArn = role("events-redshift-untrusted", LAMBDA_TRUST, DATA_API);
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target(roleArn), "{\"id\":\"event-1\"}", "us-east-1"));
 
         assertEquals("FAILED_TO_ASSUME_ROLE", failure.getErrorCode());
         assertTrue(failure.getMessage().contains("does not trust events.amazonaws.com"), failure.getMessage());
-        verify(redshiftDataService, never()).executeStatement(any(), any(), any());
+        verify(redshiftDataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
     @Test
-    void roleWithoutTheCredentialsPermissionIsRefused() {
-        String roleArn = role("events-redshift-no-credentials", EVENTS_TRUST, """
+    void roleWithoutTheDataApiPermissionIsRefused() {
+        String roleArn = role("events-redshift-no-data-api", EVENTS_TRUST, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                "Action":"redshift-data:ExecuteStatement","Resource":"*"}]}""");
+                "Action":"redshift:GetClusterCredentials","Resource":"*"}]}""");
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> invoker.invokeTarget(target(roleArn), "{\"id\":\"event-1\"}", "us-east-1"));
 
         assertEquals(403, failure.getHttpStatus());
-        assertTrue(failure.getMessage().contains("redshift:GetClusterCredentials"), failure.getMessage());
-        verify(redshiftDataService, never()).executeStatement(any(), any(), any());
-    }
-
-    /** The Data API: "When connecting to a cluster as an IAM identity, specify the cluster identifier and the database". */
-    @Test
-    void aTargetNamingNoUserNeedsTheCredentialsOfAnIamIdentity() {
-        String asUser = role("events-redshift-as-user", EVENTS_TRUST, DATA_API_AND_CREDENTIALS);
-        Target target = target(asUser);
-        target.getRedshiftDataParameters().setDbUser(null);
-
-        AwsException failure = assertThrows(AwsException.class,
-                () -> invoker.invokeTarget(target, "{\"id\":\"event-1\"}", "us-east-1"));
-
-        assertEquals(403, failure.getHttpStatus());
-        assertTrue(failure.getMessage().contains("redshift:GetClusterCredentialsWithIAM"), failure.getMessage());
-        verify(redshiftDataService, never()).executeStatement(any(), any(), any());
-
-        String asIdentity = role("events-redshift-as-identity", EVENTS_TRUST, DATA_API_AND_CREDENTIALS.replace(
-                "redshift:GetClusterCredentials", "redshift:GetClusterCredentialsWithIAM"));
-        target.setRoleArn(asIdentity);
-        invoker.invokeTarget(target, "{\"id\":\"event-1\"}", "us-east-1");
-        verify(redshiftDataService).executeStatement(any(JsonNode.class), eq("us-east-1"), eq(asIdentity));
+        assertTrue(failure.getMessage().contains("redshift-data:ExecuteStatement"), failure.getMessage());
+        verify(redshiftDataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -130,7 +111,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                 "Principal":{"Service":"events.amazonaws.com"},"Action":"sts:AssumeRole",
                 "Condition":{"ArnEquals":{"aws:SourceArn":"%s"}}}]}""".formatted(ruleArn),
-                DATA_API_AND_CREDENTIALS);
+                DATA_API);
         Target target = target(roleArn);
 
         dispatcher.dispatch(ruleArn, target, "{\"id\":\"event-1\"}", "us-east-1", () -> List.of(target));
@@ -139,7 +120,7 @@ class EventBridgeRedshiftTargetRoleEnforcementIntegrationTest {
         clearInvocations(redshiftDataService);
         dispatcher.dispatch("arn:aws:events:us-east-1:" + ACCOUNT + ":rule/other", target,
                 "{\"id\":\"event-2\"}", "us-east-1", () -> List.of(target));
-        verify(redshiftDataService, never()).executeStatement(any(), any(), any());
+        verify(redshiftDataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
     private String role(String name, String trust, String policy) {

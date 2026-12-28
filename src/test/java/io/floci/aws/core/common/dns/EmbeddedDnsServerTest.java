@@ -3,9 +3,10 @@ package io.floci.aws.core.common.dns;
 import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ParallelLocks;
-import io.floci.core.dns.DnsQuery;
 import io.floci.core.dns.DnsRecord;
 import io.floci.core.dns.DnsTarget;
+import io.vertx.core.Vertx;
+import io.vertx.core.WorkerExecutor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -16,6 +17,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 
@@ -126,6 +129,51 @@ class EmbeddedDnsServerTest {
     @Test
     void resolveEc2PrivateDnsName_rejectsInvalidOctets() {
         assertTrue(dns.resolveEc2PrivateDnsName("ip-172-16-128-300.ec2.internal").isEmpty());
+    }
+
+    // ── EC2 public DNS names ─────────────────────────────────────────────────
+
+    @Test
+    void resolveEc2PublicDnsName_decodesTheNamesEc2Gives() {
+        assertEquals("172.16.5.5", dns.resolveEc2PublicDnsName("ec2-172-16-5-5.compute-1.amazonaws.com").orElseThrow());
+        assertEquals("172.16.5.5", dns.resolveEc2PublicDnsName(
+                "ec2-172-16-5-5.eu-west-1.compute.amazonaws.com").orElseThrow());
+        assertEquals("54.222.0.9", dns.resolveEc2PublicDnsName(
+                "ec2-54-222-0-9.cn-north-1.compute.amazonaws.com.cn").orElseThrow());
+        assertEquals("54.222.0.9", dns.resolveEc2PublicDnsName(
+                "EC2-54-222-0-9.CN-NORTH-1.COMPUTE.AMAZONAWS.COM.CN").orElseThrow());
+        assertEquals("10.42.32.17", dns.resolveEc2PublicDnsName(
+                "EC2-10-42-32-17.COMPUTE-1.AMAZONAWS.COM").orElseThrow());
+    }
+
+    @Test
+    void resolveEc2PublicDnsName_rejectsNamesEc2DoesNotGive() {
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-300.compute-1.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.eu-west-1.compute.amazonaws.com.cn").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.cn-north-1.compute.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.invalid.compute.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.my-cd-1.compute.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.eu-team-2.compute.amazonaws.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.compute-1.example.com").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName("ec2-172-16-5-5.compute-1.amazonaws.com.evil.example").isEmpty());
+        assertTrue(dns.resolveEc2PublicDnsName(null).isEmpty());
+    }
+
+    @Test
+    void resolveARecord_answersEc2PublicDnsNameWithItsAddress() {
+        assertEquals(List.of("172.16.5.5"), dns.resolveARecord("ec2-172-16-5-5.compute-1.amazonaws.com", "172.16.4.0"));
+        assertEquals(List.of("172.16.5.5"), dns.resolveARecord(
+                "ec2-172-16-5-5.us-west-2.compute.amazonaws.com", "172.16.4.0"));
+    }
+
+    @Test
+    void resolveARecord_answersEc2PublicDnsNameAheadOfAwsEndpointSpoofing() {
+        EmbeddedDnsServer spoofing = new EmbeddedDnsServer(List.of(), true);
+        assertEquals(List.of("172.16.5.5"),
+                spoofing.resolveARecord("ec2-172-16-5-5.compute-1.amazonaws.com", "172.19.0.2"));
+        assertEquals(Optional.of("172.16.5.5"),
+                spoofing.emulatorAddress("ec2-172-16-5-5.compute-1.amazonaws.com", null));
+        assertEquals(List.of("172.19.0.2"), spoofing.resolveARecord("ec2.us-east-1.amazonaws.com", "172.19.0.2"));
     }
 
     @Test
@@ -366,6 +414,67 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    void planQueryBlocksANameAheadOfARuleForItButNotTheEmulatorsOwnNames() {
+        EmbeddedDnsServer dns = withRules(List.of(), blocking((name, type) -> Optional.of(DnsAnswer.nxDomain())),
+                clientVpc("vpc-a"));
+
+        assertEquals(DnsAnswer.nxDomain(), dns.planQuery("db.corp.internal", CLIENT, MY_IP, 1).answer().orElseThrow());
+        assertEquals(DnsAnswer.nxDomain(),
+                dns.planQuery("sqs.us-east-1.amazonaws.com", CLIENT, MY_IP, 1).answer().orElseThrow());
+        assertEquals(List.of(MY_IP),
+                dns.planQuery("api.localhost.floci.io", CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53)),
+                withRules(List.of(), blocking((name, type) -> Optional.empty()), clientVpc("vpc-a"))
+                        .planQuery("db.corp.internal", CLIENT, MY_IP, 1).ruleTargets());
+        assertEquals(EmbeddedDnsServer.QueryPlan.UPSTREAM,
+                dns.planQuery("db.corp.internal", "192.0.2.1", MY_IP, 1), "a client outside every VPC");
+    }
+
+    @Test
+    void planQueryFailsAQueryWhoseFirewallFails() {
+        EmbeddedDnsServer dns = withRules(List.of(), blocking((name, type) -> {
+            throw new IllegalStateException("unreadable");
+        }), clientVpc("vpc-a"));
+
+        assertEquals(DnsAnswer.SERVER_FAILURE,
+                dns.planQuery("db.corp.internal", CLIENT, MY_IP, 1).answer().orElseThrow().responseCode());
+    }
+
+    @Test
+    void anUnreadableQueryFailsWhereNothingTellsWhetherThereIsAFirewall() {
+        DnsForwardingRuleSource unreadable = new DnsForwardingRuleSource() {
+            @Override
+            public List<DnsForwardingRule> rulesFor(String accountId, String region, String vpcId) {
+                return List.of();
+            }
+
+            @Override
+            public boolean hasFirewall(String accountId, String region, String vpcId) {
+                throw new IllegalStateException("unreadable");
+            }
+        };
+        EmbeddedDnsServer dns = withRules(List.of(), unreadable, clientVpc("vpc-a"));
+
+        assertEquals(DnsAnswer.SERVER_FAILURE,
+                dns.answerToUnreadable(CLIENT).orElseThrow().responseCode());
+        assertEquals(Optional.empty(), dns.answerToUnreadable("192.0.2.1"), "a client outside every VPC");
+    }
+
+    private static DnsForwardingRuleSource blocking(BiFunction<String, Integer, Optional<DnsAnswer>> firewall) {
+        return new DnsForwardingRuleSource() {
+            @Override
+            public List<DnsForwardingRule> rulesFor(String accountId, String region, String vpcId) {
+                return List.of(forward("corp.internal", "10.1.0.53"));
+            }
+
+            @Override
+            public Optional<DnsAnswer> blocked(String accountId, String region, String vpcId, String name, int type) {
+                return firewall.apply(name, type);
+            }
+        };
+    }
+
+    @Test
     void planQuery_appliesTheMoreSpecificOfTwoMatchingRules() {
         EmbeddedDnsServer dns = withRules(List.of(),
                 rules("vpc-a", forward("corp.internal", "10.1.0.53"),
@@ -502,6 +611,10 @@ class EmbeddedDnsServerTest {
                             dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
                     assertEquals(DnsAnswer.noData(), dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
                     assertEquals(text, dns.planQuery(name, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
+                    assertEquals(List.of(MY_IP),
+                            dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow().addresses(), what);
+                    assertEquals(DnsAnswer.noData(), dns.resolveOwnedName(name, 28, MY_IP, null).orElseThrow(), what);
+                    assertEquals(text, dns.resolveOwnedName(name, 16, MY_IP, null).orElseThrow(), what);
                     assertEquals(held, dns.planQuery(name, CLIENT, MY_IP, 1, false).answer().orElseThrow(), what);
                 }
                 assertEquals(held, dns.planQuery("plain.example.test", CLIENT, MY_IP, 1).answer().orElseThrow(), zone);
@@ -530,10 +643,10 @@ class EmbeddedDnsServerTest {
                 String what = own + " " + sources.indexOf(rds);
 
                 assertEquals(own, dns.planQuery(endpoint, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
+                assertEquals(own, dns.resolveOwnedName(endpoint, 1, MY_IP, null).orElseThrow(), what);
                 assertEquals(DnsAnswer.noData(), dns.planQuery(endpoint, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
                 assertEquals(zoneText, dns.planQuery(endpoint, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
-                assertEquals(List.of(MY_IP),
-                        dns.planQuery("db2." + zoneName, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
+                assertEquals(zoneAddress, dns.planQuery("db2." + zoneName, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
             }
         }
     }
@@ -558,6 +671,41 @@ class EmbeddedDnsServerTest {
             assertEquals(nodes, dns.planQuery(balancer, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
             assertEquals(DnsAnswer.noData(), dns.planQuery(balancer, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
         }
+    }
+
+    @Test
+    void planQuery_answersANameUnderAnAwsSuffixAsItsPublicZoneDoesUnlessTheNameIsAnAwsEndpoints() {
+        String zoneName = "eu-west-1.example.amazonaws.com";
+        DnsAnswer noIpv6 = fromZone(zoneName, DnsAnswer.noData());
+        for (DnsAnswer held : List.of(fromZone(zoneName, answer("198.51.100.1", "198.51.100.2")), noIpv6,
+                fromZone(zoneName, DnsAnswer.nxDomain()), DnsAnswer.refused())) {
+            EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), List.of(publicZone(
+                    (name, type) -> type == 1 ? held : noIpv6)));
+            // A zone that cannot answer the name does not take it from Floci.
+            DnsAnswer expected = held.responseCode() == DnsAnswer.REFUSED ? answer(MY_IP) : held;
+            for (String name : List.of("app." + zoneName, "App.EU-West-1.Example.AmazonAWS.com")) {
+                assertEquals(expected, dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow(), name);
+                assertEquals(expected, dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow(), name);
+                assertEquals(noIpv6, dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow(), name);
+            }
+            for (String name : List.of("sts.eu-west-1.amazonaws.com", "bucket.s3.eu-west-1.amazonaws.com")) {
+                assertEquals(List.of(MY_IP),
+                        dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), name);
+                assertEquals(List.of(MY_IP), dns.resolveOwnedName(name, 1, MY_IP, null).orElseThrow().addresses(), name);
+            }
+        }
+    }
+
+    @Test
+    void planQuery_keepsAnInstancesOwnNameFromARuleForABroaderDomain() {
+        String instance = "i-0123456789abcdef0.eu-west-1.compute.internal";
+        EmbeddedDnsServer dns = withRules(List.of(source(instance, List.of("10.0.0.7"))),
+                rules("vpc-a", forward(".", "10.9.9.9"), forward("compute.internal", "10.9.9.8")), clientVpc("vpc-a"));
+
+        assertEquals(List.of("10.0.0.7"),
+                dns.planQuery(instance, CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
+        assertEquals("10.9.9.8", dns.planQuery("i-0fedcba9876543210.eu-west-1.compute.internal", CLIENT, MY_IP, 1)
+                .ruleTargets().getFirst().address());
     }
 
     @Test
@@ -761,9 +909,11 @@ class EmbeddedDnsServerTest {
         assertTrue(dns.matchesSuffix("my-bucket.s3.us-east-1.localhost.localstack.cloud"));
     }
 
-    private static byte[] reply(byte[] packet, DnsAnswer answer) {
-        DnsQuery query = DnsQuery.parse(packet).orElseThrow();
-        return EmbeddedDnsServer.response(answer, query).encode(query);
+    private byte[] reply(byte[] query, DnsAnswer answer) {
+        short txId = ByteBuffer.wrap(query).getShort(0);
+        return answer.isEmpty()
+                ? dns.buildEmptyResponse(query, txId, 12, query.length, answer.responseCode())
+                : dns.buildAResponse(query, txId, 12, query.length, answer);
     }
 
     // ── response ──────────────────────────────────────────────────────────────
@@ -823,5 +973,30 @@ class EmbeddedDnsServerTest {
         assertEquals((byte) 19, resp.get());
         assertEquals((byte) 0, resp.get());
         assertEquals((byte) 42, resp.get());
+    }
+
+    // ── forwarding ────────────────────────────────────────────────────────────
+
+    @Test
+    void submitForward_slowForwardDoesNotBlockTheNextOneOnTheSameContext() throws Exception {
+        // Catches: forwards submitted from one event-loop context run one at a time, so a single
+        // unresponsive upstream stalls every other query's forwarding until it times out.
+        Vertx vertx = Vertx.vertx();
+        WorkerExecutor pool = vertx.createSharedWorkerExecutor("dns-forward-test", 2);
+        CountDownLatch releaseSlow = new CountDownLatch(1);
+        CountDownLatch fastDone = new CountDownLatch(1);
+        try {
+            vertx.getOrCreateContext().runOnContext(v -> {
+                EmbeddedDnsServer.submitForward(pool, () -> releaseSlow.await(10, TimeUnit.SECONDS));
+                EmbeddedDnsServer.submitForward(pool, () -> {
+                    fastDone.countDown();
+                    return null;
+                });
+            });
+            assertTrue(fastDone.await(5, TimeUnit.SECONDS));
+        } finally {
+            releaseSlow.countDown();
+            vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
     }
 }

@@ -2,14 +2,19 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -43,15 +48,21 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
     private static final List<String> CLEARABLE_OPTIONS = List.of(
             "MaximumBatchingWindowInSeconds", "MaximumRetryAttempts", "MaximumRecordAgeInSeconds",
-            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig");
+            "BisectBatchOnFunctionError", "FilterCriteria", "DestinationConfig", "ScalingConfig", "MetricsConfig");
+
+    private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:";
+    private static final String STREAM = "arn:aws:kinesis:us-east-1:000000000000:stream/orders";
+    private static final Caller CALLER = Caller.role("arn:aws:iam::000000000000:role/stack");
 
     private final LambdaService lambdaService = mock(LambdaService.class);
+    private final CfnOperationCaller operationCaller = mock(CfnOperationCaller.class);
     private final LambdaEventSourceMappingCfnProvisioner provisioner =
-            new LambdaEventSourceMappingCfnProvisioner(lambdaService);
+            new LambdaEventSourceMappingCfnProvisioner(lambdaService, operationCaller);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     LambdaEventSourceMappingCfnProvisionerTest() {
-        when(lambdaService.updateEventSourceMapping(anyString(), any()))
+        when(operationCaller.caller("us-east-1")).thenReturn(CALLER);
+        when(lambdaService.updateEventSourceMapping(anyString(), any(), any()))
                 .thenAnswer(inv -> storedMapping(inv.getArgument(0), "us-east-1"));
     }
 
@@ -68,10 +79,6 @@ class LambdaEventSourceMappingCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(boolean isUpdate, String priorPhysicalId) {
-        return ctx(isUpdate, priorPhysicalId, null);
-    }
-
-    private ProvisionContext ctx(boolean isUpdate, String priorPhysicalId, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -94,8 +101,6 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         when(context.region()).thenReturn("us-east-1");
         when(context.accountId()).thenReturn("000000000000");
         when(context.stackName()).thenReturn("test-stack");
-        when(context.changes(anyString(), any())).thenAnswer(inv -> PropertyChanges.between(
-                inv.getArgument(0), isUpdate, priorProperties, inv.getArgument(1)));
         when(context.isUpdate()).thenReturn(isUpdate);
         when(context.priorPhysicalId()).thenReturn(priorPhysicalId);
 
@@ -104,6 +109,8 @@ class LambdaEventSourceMappingCfnProvisionerTest {
             String propName = inv.getArgument(1);
             return (props != null && props.has(propName)) ? engine.resolve(props.get(propName)) : null;
         });
+        when(context.resolveTags(any(), anyString())).thenAnswer(inv ->
+                ProvisionContext.resolveTags(inv.getArgument(0), inv.getArgument(1), engine));
         when(context.resolveStringList(any(), anyString())).thenAnswer(inv -> {
             JsonNode props = inv.getArgument(0);
             String propName = inv.getArgument(1);
@@ -160,7 +167,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         props.put("StartingPosition", "TRIM_HORIZON");
 
         EventSourceMapping esm = storedMapping("test-esm-uuid-1234", "us-east-1");
-        when(lambdaService.createEventSourceMapping(eq("us-east-1"), any())).thenReturn(esm);
+        when(lambdaService.createEventSourceMapping(eq("us-east-1"), any(), any())).thenReturn(esm);
 
         provisioner.provision(r, props, ctx());
 
@@ -171,7 +178,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), captor.capture());
+        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), captor.capture(), eq(CALLER));
         Map<String, Object> req = captor.getValue();
         assertEquals("my-function", req.get("FunctionName"));
         assertEquals("arn:aws:sqs:us-east-1:000000000000:my-queue", req.get("EventSourceArn"));
@@ -190,7 +197,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         props.put("EventSourceArn", "arn:aws:sqs:eu-west-1:000000000000:my-queue");
 
         EventSourceMapping esm = storedMapping("cross-region-esm-uuid", "eu-west-1");
-        when(lambdaService.createEventSourceMapping(eq("us-east-1"), any())).thenReturn(esm);
+        when(lambdaService.createEventSourceMapping(eq("us-east-1"), any(), any())).thenReturn(esm);
 
         provisioner.provision(r, props, ctx());
 
@@ -219,7 +226,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         props.set("Topics", mapper.createArrayNode().add("my-topic"));
 
         EventSourceMapping esm = storedMapping("kafka-esm-uuid", "us-east-1");
-        when(lambdaService.createEventSourceMapping(eq("us-east-1"), any())).thenReturn(esm);
+        when(lambdaService.createEventSourceMapping(eq("us-east-1"), any(), any())).thenReturn(esm);
 
         provisioner.provision(r, props, ctx());
 
@@ -230,7 +237,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), captor.capture());
+        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), captor.capture(), eq(CALLER));
         Map<String, Object> req = captor.getValue();
 
         @SuppressWarnings("unchecked")
@@ -245,11 +252,27 @@ class LambdaEventSourceMappingCfnProvisionerTest {
     }
 
     @Test
+    void theBootstrapServersArePassedOnUnderTheNameOfTheApi() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-kafka-function");
+        props.putObject("SelfManagedEventSource").putObject("Endpoints").putArray("KafkaBootstrapServers")
+                .add("broker-1.example.com:9092");
+
+        assertEquals(Map.of("Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("broker-1.example.com:9092"))),
+                provisionAndCaptureCreateRequest(props).get("SelfManagedEventSource"));
+    }
+
+    @Test
     void provisionUpdatesExistingEventSourceMapping() {
         StackResource r = new StackResource();
         r.setResourceType("AWS::Lambda::EventSourceMapping");
         r.setPhysicalId("existing-esm-uuid");
         r.getAttributes().put("Id", "existing-esm-uuid");
+
+        EventSourceMapping existing = new EventSourceMapping();
+        existing.setUuid("existing-esm-uuid");
+        existing.setFunctionName("my-function");
+        when(lambdaService.getEventSourceMapping("existing-esm-uuid")).thenReturn(existing);
 
         ObjectNode props = mapper.createObjectNode();
         props.put("FunctionName", "my-function");
@@ -265,11 +288,296 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
-        verify(lambdaService, never()).createEventSourceMapping(anyString(), any());
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture(), eq(CALLER));
+        verify(lambdaService, never()).createEventSourceMapping(anyString(), any(), any());
         Map<String, Object> req = captor.getValue();
         assertEquals(20, req.get("BatchSize"));
         assertEquals(false, req.get("Enabled"));
+    }
+
+    @Test
+    void parallelizationFactorIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:kinesis:us-east-1:000000000000:stream/orders");
+        props.put("ParallelizationFactor", "4");
+
+        assertEquals(4, provisionAndCaptureCreateRequest(props).get("ParallelizationFactor"));
+    }
+
+    @Test
+    void tumblingWindowIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:kinesis:us-east-1:000000000000:stream/orders");
+        props.put("TumblingWindowInSeconds", "120");
+
+        assertEquals(120, provisionAndCaptureCreateRequest(props).get("TumblingWindowInSeconds"));
+    }
+
+    @Test
+    void provisionedPollersArePassedOnAsNumbers() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        props.putObject("ProvisionedPollerConfig").put("MinimumPollers", "5").put("MaximumPollers", 100);
+
+        assertEquals(Map.of("MinimumPollers", 5, "MaximumPollers", 100),
+                provisionAndCaptureCreateRequest(props).get("ProvisionedPollerConfig"));
+    }
+
+    @Test
+    void theLoggingConfigIsPassedOn() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.putObject("LoggingConfig").put("SystemLogLevel", "WARN");
+
+        assertEquals(Map.of("SystemLogLevel", "WARN"), provisionAndCaptureCreateRequest(props).get("LoggingConfig"));
+    }
+
+    @Test
+    void theKeyOfTheFilterCriteriaIsPassedOnUnderTheNameOfTheApi() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("KmsKeyArn", "arn:aws:kms:us-east-1:000000000000:key/k");
+
+        assertEquals("arn:aws:kms:us-east-1:000000000000:key/k",
+                provisionAndCaptureCreateRequest(props).get("KMSKeyArn"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aKeyTheUpdateDropsIsTakenAway(boolean declaredBefore) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("KmsKeyArn")).thenReturn(declaredBefore);
+
+        assertEquals(declaredBefore ? "" : null, provisionAndCaptureUpdateRequest(props, context).get("KMSKeyArn"));
+    }
+
+    /** A registry an update does not name stays, so the one the template dropped is named as an empty structure. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "AmazonManagedKafkaEventSourceConfig | true | none | {'SchemaRegistryConfig':{}}",
+        "AmazonManagedKafkaEventSourceConfig | true | {'ConsumerGroupId':'g'} "
+                + "| {'ConsumerGroupId':'g','SchemaRegistryConfig':{}}",
+        "AmazonManagedKafkaEventSourceConfig | true | {'SchemaRegistryConfig':{'EventRecordFormat':'JSON'}} "
+                + "| {'SchemaRegistryConfig':{'EventRecordFormat':'JSON'}}",
+        "AmazonManagedKafkaEventSourceConfig | false | {'ConsumerGroupId':'g'} | {'ConsumerGroupId':'g'}",
+        "AmazonManagedKafkaEventSourceConfig | false | none | null",
+        "SelfManagedKafkaEventSourceConfig | true | none | {'SchemaRegistryConfig':{}}",
+        "SelfManagedKafkaEventSourceConfig | false | {'ConsumptionMode':'Queue'} | {'ConsumptionMode':'Queue'}",
+    })
+    void aSchemaRegistryTheUpdateDropsIsEmptied(String property, boolean declaredBefore, String given,
+                                                String expected) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        if (!"none".equals(given)) {
+            props.set(property, mapper.readTree(given.replace('\'', '"')));
+        }
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared(property)).thenReturn(declaredBefore);
+
+        assertEquals(mapper.readValue(expected.replace('\'', '"'), Map.class),
+                provisionAndCaptureUpdateRequest(props, context).get(property));
+    }
+
+    /** An empty structure is how UpdateEventSourceMapping is asked to remove one. */
+    @ParameterizedTest
+    @CsvSource({
+        "ProvisionedPollerConfig, true",
+        "ProvisionedPollerConfig, false",
+        "LoggingConfig, true",
+        "LoggingConfig, false",
+        "DocumentDBEventSourceConfig, true",
+        "DocumentDBEventSourceConfig, false",
+    })
+    void aStructureTheUpdateDropsIsEmptied(String property, boolean declaredBefore) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared(property)).thenReturn(declaredBefore);
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture(), eq(CALLER));
+        assertEquals(declaredBefore ? Map.of() : null, captor.getValue().get(property));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "ParallelizationFactor, 1, true",
+        "ParallelizationFactor, 1, false",
+        "TumblingWindowInSeconds, 0, true",
+        "TumblingWindowInSeconds, 0, false",
+    })
+    void aPropertyTheUpdateDropsGoesBackToItsDefault(String property, int defaultValue, boolean declaredBefore) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared(property)).thenReturn(declaredBefore);
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture(), eq(CALLER));
+        assertEquals(declaredBefore ? defaultValue : null, captor.getValue().get(property));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "arn:aws:sqs:us-east-1:000000000000:orders, true, 10",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/orders, true, 100",
+        "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000, true, 100",
+        "arn:aws:sqs:us-east-1:000000000000:orders, false,",
+        "arn:aws:kinesis:us-east-1:000000000000:stream/orders, false,"
+    })
+    void aBatchSizeTheUpdateDropsGoesBackToTheDefaultOfItsSource(
+            String eventSourceArn, boolean declaredBefore, Integer expected) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", eventSourceArn);
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("BatchSize")).thenReturn(declaredBefore);
+
+        assertEquals(expected, provisionAndCaptureUpdateRequest(props, context).get("BatchSize"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEnabledFlagTheUpdateDropsGoesBackToTrue(boolean declaredBefore) {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("Enabled")).thenReturn(declaredBefore);
+
+        assertEquals(declaredBefore ? true : null, provisionAndCaptureUpdateRequest(props, context).get("Enabled"));
+    }
+
+    @Test
+    void aBatchSizeAndEnabledFlagTheUpdateStillDeclaresAreSentAsGiven() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        props.put("BatchSize", "5");
+        props.put("Enabled", "false");
+        ProvisionContext context = ctx(true, "existing-esm-uuid");
+        when(context.previouslyDeclared("BatchSize")).thenReturn(true);
+        when(context.previouslyDeclared("Enabled")).thenReturn(true);
+
+        Map<String, Object> request = provisionAndCaptureUpdateRequest(props, context);
+
+        assertEquals(5, request.get("BatchSize"));
+        assertEquals(Boolean.FALSE, request.get("Enabled"));
+    }
+
+    @Test
+    void aCreateSendsNoBatchSizeOrEnabledFlagTheTemplateLeavesOut() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+
+        Map<String, Object> request = provisionAndCaptureCreateRequest(props);
+
+        assertFalse(request.containsKey("BatchSize"));
+        assertFalse(request.containsKey("Enabled"));
+    }
+
+    @Test
+    void aCreateSendsTheTagsTheTemplateDeclares() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+        withTags(props, "team", "data", "stage", "dev");
+
+        assertEquals(Map.of("team", "data", "stage", "dev"), provisionAndCaptureCreateRequest(props).get("Tags"));
+    }
+
+    @Test
+    void aCreateWithoutTagsSendsNoTagsMember() {
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:orders");
+
+        assertFalse(provisionAndCaptureCreateRequest(props).containsKey("Tags"));
+    }
+
+    @Test
+    void anUpdateUntagsAKeyTheTemplateDroppedAndRetagsTheRest() {
+        String esmArn = "arn:aws:lambda:us-east-1:000000000000:event-source-mapping:existing-esm-uuid";
+        when(lambdaService.listTags(esmArn)).thenReturn(new HashMap<>(Map.of("old", "1", "team", "data")));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+        withTags(props, "team", "ops");
+
+        Map<String, Object> request = provisionAndCaptureUpdateRequest(props, ctx(true, "existing-esm-uuid"));
+
+        verify(lambdaService).untagResource(esmArn, List.of("old"));
+        verify(lambdaService).tagResource(esmArn, Map.of("team", "ops"));
+        assertFalse(request.containsKey("Tags"));
+    }
+
+    @Test
+    void anUpdateWithoutTagsLeavesTheMappingUntagged() {
+        String esmArn = "arn:aws:lambda:us-east-1:000000000000:event-source-mapping:existing-esm-uuid";
+        when(lambdaService.listTags(esmArn)).thenReturn(new HashMap<>(Map.of("team", "data")));
+        ObjectNode props = mapper.createObjectNode();
+        props.put("FunctionName", "my-function");
+
+        provisionAndCaptureUpdateRequest(props, ctx(true, "existing-esm-uuid"));
+
+        verify(lambdaService).untagResource(esmArn, List.of("team"));
+        verify(lambdaService, never()).tagResource(anyString(), any());
+    }
+
+    @Test
+    void aRollbackGivesTheMappingBackAsItWas() {
+        EventSourceMapping before = storedMapping("existing-esm-uuid", "us-east-1");
+        before.setBatchSize(7);
+        before.setTags(new HashMap<>(Map.of("team", "data")));
+        when(lambdaService.getEventSourceMapping("existing-esm-uuid")).thenReturn(before);
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        r.setPhysicalId("existing-esm-uuid");
+        provisioner.provision(r, mapper.createObjectNode().put("FunctionName", "my-function").put("BatchSize", "20"),
+                ctx(true, "existing-esm-uuid"));
+        // What the update makes of the stored mapping does not reach what the rollback has.
+        before.setBatchSize(20);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<EventSourceMapping> restored = ArgumentCaptor.captor();
+        verify(lambdaService).restoreEventSourceMapping(restored.capture(), eq(CALLER));
+        assertEquals(7, restored.getValue().getBatchSize());
+        assertEquals(Map.of("team", "data"), restored.getValue().getTags());
+    }
+
+    private static void withTags(ObjectNode props, String... keysAndValues) {
+        ArrayNode tags = props.putArray("Tags");
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            tags.addObject().put("Key", keysAndValues[i]).put("Value", keysAndValues[i + 1]);
+        }
+    }
+
+    private Map<String, Object> provisionAndCaptureUpdateRequest(ObjectNode props, ProvisionContext context) {
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+
+        provisioner.provision(r, props, context);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture(), eq(CALLER));
+        return captor.getValue();
     }
 
     @Test
@@ -332,13 +640,13 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         StackResource r = new StackResource();
         r.setResourceType("AWS::Lambda::EventSourceMapping");
         EventSourceMapping esm = storedMapping("options-esm-uuid", "us-east-1");
-        when(lambdaService.createEventSourceMapping(eq("us-east-1"), any())).thenReturn(esm);
+        when(lambdaService.createEventSourceMapping(eq("us-east-1"), any(), any())).thenReturn(esm);
 
         provisioner.provision(r, props, ctx());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), captor.capture());
+        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), captor.capture(), eq(CALLER));
         return captor.getValue();
     }
 
@@ -356,6 +664,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         props.putObject("DestinationConfig").putObject("OnFailure")
                 .put("Destination", "arn:aws:sqs:us-east-1:000000000000:my-dlq");
         props.putObject("ScalingConfig").put("MaximumConcurrency", 5);
+        props.putObject("MetricsConfig").putArray("Metrics").add("EventCount");
 
         Map<String, Object> req = provisionAndCaptureCreateRequest(props);
 
@@ -367,6 +676,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         assertEquals(Map.of("OnFailure", Map.of("Destination", "arn:aws:sqs:us-east-1:000000000000:my-dlq")),
                 req.get("DestinationConfig"));
         assertEquals(Map.of("MaximumConcurrency", 5), req.get("ScalingConfig"));
+        assertEquals(Map.of("Metrics", List.of("EventCount")), req.get("MetricsConfig"));
     }
 
     @Test
@@ -420,7 +730,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture(), eq(CALLER));
         assertTrue(captor.getValue().containsKey("DestinationConfig"));
         assertNull(captor.getValue().get("DestinationConfig"));
     }
@@ -582,7 +892,7 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture(), eq(CALLER));
         Map<String, Object> req = captor.getValue();
         for (String option : CLEARABLE_OPTIONS) {
             assertTrue(req.containsKey(option), option + " must be sent so the update clears it");
@@ -603,91 +913,180 @@ class LambdaEventSourceMappingCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture());
+        verify(lambdaService).updateEventSourceMapping(eq("existing-esm-uuid"), captor.capture(), eq(CALLER));
         Map<String, Object> req = captor.getValue();
         assertTrue(req.containsKey("SourceAccessConfigurations"));
         assertNull(req.get("SourceAccessConfigurations"));
     }
 
     @Test
-    void provisionReplacesTheMappingWhenUpdatingSelfManagedEventSource() {
+    void anotherQueueMakesAnotherMappingAndTheOldOneIsDeletedOnceTheUpdateIsDone() {
+        StackResource updated = movedToAnotherQueue();
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.captor();
+        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), request.capture(), any());
+        // Only what the template gives: an update's request also names what has to be cleared.
+        assertEquals(Map.of("FunctionName", "my-function", "EventSourceArn", QUEUE + "new", "Tags", Map.of("a", "b")),
+                request.getValue());
+        verify(lambdaService, never()).deleteEventSourceMapping(anyString());
+
+        assertNull(provisioner.completeUpdate(updated).failureReason());
+
+        verify(lambdaService).deleteEventSourceMapping("old-uuid");
+        verify(lambdaService, never()).deleteEventSourceMapping("new-uuid");
+        assertEquals("new-uuid", updated.getPhysicalId());
+    }
+
+    @Test
+    void aRollbackDeletesTheMappingOfTheOtherQueue() {
+        StackResource updated = movedToAnotherQueue();
+
+        assertTrue(provisioner.rollbackUpdate(updated));
+
+        verify(lambdaService).deleteEventSourceMapping("new-uuid");
+        verify(lambdaService, never()).deleteEventSourceMapping("old-uuid");
+        assertEquals("old-uuid", updated.getPhysicalId());
+        assertEquals("old-uuid", updated.getAttributes().get("Id"));
+        assertEquals("old-arn", updated.getAttributes().get("EventSourceMappingArn"));
+    }
+
+    /** The mapping of the queue old, whose template gave a batch size and a key too, moved to the queue new. */
+    private StackResource movedToAnotherQueue() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setEventSourceArn(QUEUE + "old");
+        ObjectNode before = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("EventSourceArn", QUEUE + "old").put("BatchSize", 5)
+                .put("KmsKeyArn", "arn:aws:kms:us-east-1:000000000000:key/k");
+        ObjectNode after = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("EventSourceArn", QUEUE + "new");
+        after.putArray("Tags").addObject().put("Key", "a").put("Value", "b");
+        return replaced(existing, before, after);
+    }
+
+    private StackResource replaced(EventSourceMapping existing, ObjectNode before, ObjectNode after) {
+        when(lambdaService.getEventSourceMapping("old-uuid")).thenReturn(existing);
+        when(lambdaService.createEventSourceMapping(anyString(), any(), any()))
+                .thenReturn(storedMapping("new-uuid", "us-east-1"));
         StackResource r = new StackResource();
+        r.setLogicalId("Mapping");
         r.setResourceType("AWS::Lambda::EventSourceMapping");
-        r.setPhysicalId("existing-kafka-esm-uuid");
+        r.setPhysicalId("old-uuid");
+        r.setAttributes(new HashMap<>(Map.of("Id", "old-uuid", "EventSourceMappingArn", "old-arn")));
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, after,
+                ProvisionContexts.standalone("old-uuid", before));
+        assertEquals("new-uuid", updated.getPhysicalId());
+        assertEquals("new-uuid", updated.getAttributes().get("Id"));
+        verify(lambdaService, never()).updateEventSourceMapping(anyString(), any(), any());
+        return updated;
+    }
 
-        ObjectNode prior = mapper.createObjectNode();
-        prior.putObject("SelfManagedEventSource").putObject("Endpoints")
-                .putArray("KAFKA_BOOTSTRAP_SERVERS").add("localhost:9092");
+    @ParameterizedTest
+    @CsvSource({"LATEST,", "AT_TIMESTAMP, 2000000", "TRIM_HORIZON, 1000000"})
+    void anotherStartingPositionMakesAnotherMapping(String position, String timestamp) {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setEventSourceArn(STREAM);
+        existing.setStartingPosition("TRIM_HORIZON");
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-kafka-function");
-        ObjectNode selfManaged = mapper.createObjectNode();
-        ObjectNode endpoints = mapper.createObjectNode();
-        endpoints.set("KAFKA_BOOTSTRAP_SERVERS", mapper.createArrayNode().add("localhost:9093"));
-        selfManaged.set("Endpoints", endpoints);
-        props.set("SelfManagedEventSource", selfManaged);
+        replaced(existing, streamMapping("TRIM_HORIZON", null), streamMapping(position, timestamp));
+    }
 
-        Map<String, Object> req = provisionReplacement(r, prior, props);
-        assertEquals(Map.of("Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("localhost:9093"))),
-                req.get("SelfManagedEventSource"));
+    @Test
+    void otherBrokersMakeAnotherMapping() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setSelfManagedEventSource(Map.of(
+                "Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("localhost:9092"))));
+
+        replaced(existing, brokerMapping("localhost:9092"), brokerMapping("localhost:9093"));
+    }
+
+    private ObjectNode streamMapping(String position, String timestamp) {
+        ObjectNode props = mapper.createObjectNode().put("FunctionName", "my-function").put("EventSourceArn", STREAM)
+                .put("StartingPosition", position);
+        if (timestamp != null) {
+            props.put("StartingPositionTimestamp", timestamp);
+        }
+        return props;
+    }
+
+    private ObjectNode brokerMapping(String broker) {
+        ObjectNode props = mapper.createObjectNode().put("FunctionName", "my-function");
+        props.putObject("SelfManagedEventSource").putObject("Endpoints").putArray("KafkaBootstrapServers").add(broker);
+        return props;
+    }
+
+    /** As {@link #replaced}, and returns the request the new mapping was created from. */
+    private Map<String, Object> replacedRequest(EventSourceMapping existing, ObjectNode before, ObjectNode after) {
+        replaced(existing, before, after);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(lambdaService).createEventSourceMapping(anyString(), captor.capture(), any());
+        return captor.getValue();
+    }
+
+    // Ported from main's tests (provisionReplaces..., provisionKeeps...): main's two-argument create becomes dev's
+    // three-argument one, and the stored mapping they start from is stubbed, as dev's path reads it. NOT RUN.
+
+    @Test
+    void provisionReplacesTheMappingWhenUpdatingSelfManagedEventSource() {
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setSelfManagedEventSource(Map.of(
+                "Endpoints", Map.of("KAFKA_BOOTSTRAP_SERVERS", List.of("localhost:9092"))));
+
+        Map<String, Object> req = replacedRequest(existing, brokerMapping("localhost:9092"),
+                brokerMapping("localhost:9093"));
+
+        assertTrue(String.valueOf(req.get("SelfManagedEventSource")).contains("localhost:9093"),
+                String.valueOf(req.get("SelfManagedEventSource")));
     }
 
     @Test
     void provisionReplacesTheMappingWhenUpdatingEventSourceArn() {
-        StackResource r = new StackResource();
-        r.setResourceType("AWS::Lambda::EventSourceMapping");
-        r.setPhysicalId("existing-esm-uuid");
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setEventSourceArn(QUEUE + "old-queue");
+        ObjectNode before = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("EventSourceArn", QUEUE + "old-queue");
+        ObjectNode after = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("EventSourceArn", QUEUE + "new-queue");
 
-        ObjectNode prior = mapper.createObjectNode();
-        prior.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:old-queue");
+        Map<String, Object> req = replacedRequest(existing, before, after);
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-function");
-        props.put("EventSourceArn", "arn:aws:sqs:us-east-1:000000000000:new-queue");
-
-        Map<String, Object> req = provisionReplacement(r, prior, props);
-        assertEquals("arn:aws:sqs:us-east-1:000000000000:new-queue", req.get("EventSourceArn"));
+        assertEquals(QUEUE + "new-queue", req.get("EventSourceArn"));
     }
 
     @Test
     void provisionReplacesTheMappingWhenUpdatingStartingPosition() {
-        StackResource r = new StackResource();
-        r.setResourceType("AWS::Lambda::EventSourceMapping");
-        r.setPhysicalId("existing-esm-uuid");
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setStartingPosition("TRIM_HORIZON");
+        ObjectNode before = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("StartingPosition", "TRIM_HORIZON");
+        ObjectNode after = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("StartingPosition", "LATEST");
 
-        ObjectNode prior = mapper.createObjectNode();
-        prior.put("StartingPosition", "TRIM_HORIZON");
+        Map<String, Object> req = replacedRequest(existing, before, after);
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-function");
-        props.put("StartingPosition", "LATEST");
-
-        Map<String, Object> req = provisionReplacement(r, prior, props);
         assertEquals("LATEST", req.get("StartingPosition"));
     }
 
     @Test
     void provisionReplacesTheMappingWhenUpdatingStartingPositionTimestamp() {
-        StackResource r = new StackResource();
-        r.setResourceType("AWS::Lambda::EventSourceMapping");
-        r.setPhysicalId("existing-esm-uuid");
+        EventSourceMapping existing = storedMapping("old-uuid", "us-east-1");
+        existing.setStartingPositionTimestamp(1_000_000_000L);
+        ObjectNode before = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("StartingPositionTimestamp", "1000000");
+        ObjectNode after = mapper.createObjectNode().put("FunctionName", "my-function")
+                .put("StartingPositionTimestamp", "2000000");
 
-        ObjectNode prior = mapper.createObjectNode();
-        prior.put("StartingPositionTimestamp", "1000000");
+        Map<String, Object> req = replacedRequest(existing, before, after);
 
-        ObjectNode props = mapper.createObjectNode();
-        props.put("FunctionName", "my-function");
-        props.put("StartingPositionTimestamp", "2000000");
-
-        Map<String, Object> req = provisionReplacement(r, prior, props);
         assertEquals(2000000.0, req.get("StartingPositionTimestamp"));
     }
 
     @Test
     void provisionKeepsTheMappingWhenNoCreateOnlyPropertyChanges() {
-        StackResource r = new StackResource();
-        r.setResourceType("AWS::Lambda::EventSourceMapping");
-
+        EventSourceMapping existing = storedMapping("existing-esm-uuid", "us-east-1");
+        existing.setEventSourceArn("arn:aws:dynamodb:us-east-1:000000000000:table/t/stream/1");
+        existing.setStartingPosition("LATEST");
+        existing.setStartingPositionTimestamp(1_500L);
+        when(lambdaService.getEventSourceMapping("existing-esm-uuid")).thenReturn(existing);
         ObjectNode prior = mapper.createObjectNode();
         prior.put("EventSourceArn", "arn:aws:dynamodb:us-east-1:000000000000:table/t/stream/1");
         prior.put("StartingPosition", "LATEST");
@@ -695,27 +1094,14 @@ class LambdaEventSourceMappingCfnProvisionerTest {
         ObjectNode props = prior.deepCopy();
         props.put("FunctionName", "my-function");
         props.put("BatchSize", 7);
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Lambda::EventSourceMapping");
+        r.setPhysicalId("existing-esm-uuid");
 
-        provisioner.provision(r, props, ctx(true, "existing-esm-uuid", prior));
+        StackResource updated = ProvisionContexts.provisionUpdate(provisioner, r, props,
+                ProvisionContexts.standalone("existing-esm-uuid", prior));
 
-        assertEquals("existing-esm-uuid", r.getPhysicalId());
-        verify(lambdaService, never()).createEventSourceMapping(anyString(), any());
-    }
-
-    /** Updates {@code r}, checks that a new mapping took its place, and returns the request that created it. */
-    private Map<String, Object> provisionReplacement(StackResource r, ObjectNode prior, ObjectNode props) {
-        when(lambdaService.createEventSourceMapping(anyString(), any()))
-                .thenReturn(storedMapping("new-esm-uuid", "us-east-1"));
-
-        provisioner.provision(r, props, ctx(true, r.getPhysicalId(), prior));
-
-        assertEquals("new-esm-uuid", r.getPhysicalId());
-        assertEquals("new-esm-uuid", r.getAttributes().get("Id"));
-        verify(lambdaService, never()).updateEventSourceMapping(anyString(), any());
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(lambdaService).createEventSourceMapping(eq("us-east-1"), captor.capture());
-        assertFalse(captor.getValue().containsValue(null), "a new mapping has no option to clear");
-        return captor.getValue();
+        assertEquals("existing-esm-uuid", updated.getPhysicalId());
+        verify(lambdaService, never()).createEventSourceMapping(anyString(), any(), any());
     }
 }

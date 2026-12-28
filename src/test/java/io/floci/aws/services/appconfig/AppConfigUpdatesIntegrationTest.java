@@ -172,7 +172,7 @@ class AppConfigUpdatesIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"[]", "\"text\"", "{\"Name\":"})
+    @ValueSource(strings = {"null", "[]", "1", "true", "\"text\"", "{", "{\"Name\":"})
     void aBodyThatIsNotAnObjectIsRefused(String body) {
         given().contentType(ContentType.JSON).body(body).when().patch(environmentPath())
                 .then().statusCode(400).body("__type", equalTo("BadRequestException"));

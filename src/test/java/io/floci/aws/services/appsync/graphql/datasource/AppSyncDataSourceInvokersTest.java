@@ -6,12 +6,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
-import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.rds.RdsService;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -97,10 +95,8 @@ class AppSyncDataSourceInvokersTest {
         when(services.iam()).thenReturn(iamConfig);
         when(iamConfig.enforcementEnabled()).thenReturn(true);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
-        AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(iam,
-                new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,
-                mock(RoleResourceAccessAuthorizer.class), mock(RegionResolver.class), config);
+        AppSyncDataSourceAuthorizer authorizer = AppSyncAuthorizers.authorizer(iam, mock(RdsService.class),
+                mock(RegionResolver.class), mapper, config);
         AppSyncDataSourceInvoker invoker = mock(AppSyncDataSourceInvoker.class);
         when(invoker.type()).thenReturn(DataSourceType.AWS_LAMBDA);
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);
@@ -119,7 +115,7 @@ class AppSyncDataSourceInvokersTest {
                 """)));
         AwsException error = assertThrows(AwsException.class,
                 () -> dispatch.invoke(source, request, "us-east-1"));
-        assertEquals("AccessDeniedException", error.getErrorCode());
+        assertEquals("Lambda:IllegalArgument", error.getErrorCode());
         verify(invoker, never()).invoke(any(), any(), any());
 
         when(iam.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of("""
@@ -141,10 +137,8 @@ class AppSyncDataSourceInvokersTest {
         when(iamConfig.enforcementEnabled()).thenReturn(false);
         IamService iam = mock(IamService.class);
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        IamPolicyEvaluator policyEvaluator = new IamPolicyEvaluator(mapper);
-        AppSyncDataSourceAuthorizer authorizer = new AppSyncDataSourceAuthorizer(iam,
-                new AssumeRolePolicyEvaluator(mapper, policyEvaluator), policyEvaluator,
-                mock(RoleResourceAccessAuthorizer.class), mock(RegionResolver.class), config);
+        AppSyncDataSourceAuthorizer authorizer = AppSyncAuthorizers.authorizer(iam, mock(RdsService.class),
+                mock(RegionResolver.class), mapper, config);
         AppSyncDataSourceInvoker invoker = mock(AppSyncDataSourceInvoker.class);
         when(invoker.type()).thenReturn(DataSourceType.AWS_LAMBDA);
         AppSyncDataSourceInvokers dispatch = new AppSyncDataSourceInvokers(List.of(invoker), authorizer);

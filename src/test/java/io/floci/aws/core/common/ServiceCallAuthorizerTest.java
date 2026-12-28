@@ -4,8 +4,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.lambda.LambdaLayerPolicyService;
+import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
+import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.testing.KmsKeyFixtures;
+import io.floci.aws.testutil.LogCapture;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,21 +51,25 @@ class ServiceCallAuthorizerTest {
     private EmulatorConfig.IamServiceConfig iamConfig;
     private final List<ResourcePolicyProvider> providers = new ArrayList<>();
     private final List<String> scopesAsked = new ArrayList<>();
+    private final EmulatorConfig config = mock(EmulatorConfig.class);
+    @SuppressWarnings("unchecked")
+    private final Instance<ResourcePolicyProvider> instance = mock(Instance.class);
     private ServiceCallAuthorizer authorizer;
 
     @BeforeEach
     void setUp() {
-        EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         iamConfig = mock(EmulatorConfig.IamServiceConfig.class);
         when(config.services()).thenReturn(services);
         when(services.iam()).thenReturn(iamConfig);
         when(iamConfig.enforcementEnabled()).thenReturn(true);
-        @SuppressWarnings("unchecked")
-        Instance<ResourcePolicyProvider> instance = mock(Instance.class);
         when(instance.isUnsatisfied()).thenAnswer(invocation -> providers.isEmpty());
         when(instance.iterator()).thenAnswer(invocation -> providers.iterator());
-        authorizer = new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), instance);
+        authorizer = authorizer();
+    }
+
+    private ServiceCallAuthorizer authorizer() {
+        return new ServiceCallAuthorizer(config, new IamPolicyEvaluator(JacksonConfig.jsonMapper()), instance);
     }
 
     private void topicPolicy(String policy) {
@@ -128,6 +136,7 @@ class ServiceCallAuthorizerTest {
     @Test
     void theKeysTheTargetAddsReachThePolicy() {
         String object = "arn:aws:s3:::code/app.zip";
+        String function = "arn:aws:lambda:us-east-1:" + OWNER + ":function:handler:1";
         String policy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                   "Principal":{"Service":"lambda.amazonaws.com"},"Action":"s3:GetObjectVersion","Resource":"%s",
@@ -135,11 +144,47 @@ class ServiceCallAuthorizerTest {
         providers.add((scope, arn) -> object.equals(arn)
                 ? List.of(new ResourcePolicyProvider.ResourcePolicy(policy, OWNER)) : List.of());
 
-        assertEquals(Decision.ALLOW, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER,
+        assertEquals(Decision.ALLOW, authorizer.authorize("lambda", "s3:GetObjectVersion", object, function, OWNER,
                 S3ObjectActions.versionConditions("s3:GetObjectVersion", "v2")));
-        assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER,
+        assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, function, OWNER,
                 S3ObjectActions.versionConditions("s3:GetObjectVersion", "v1")));
-        assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER));
+        assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, function, OWNER));
+    }
+
+    private static final String ALLOW_ONLY_OVER_TLS = """
+            {"Version":"2012-10-17","Statement":[{
+              "Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},"Action":"sns:Publish",
+              "Resource":"%s","Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}""".formatted(TOPIC);
+
+    private static final String DENY_PLAIN_TRANSPORT = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Principal":{"Service":"ses.amazonaws.com"},"Action":"sns:Publish","Resource":"%s"},
+              {"Effect":"Deny","Principal":"*","Action":"sns:Publish","Resource":"%s",
+               "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}""".formatted(TOPIC, TOPIC);
+
+    @Test
+    void anAllowOnSecureTransportAdmitsAServicesOwnCall() {
+        topicPolicy(ALLOW_ONLY_OVER_TLS);
+
+        assertEquals(Decision.ALLOW, sesPublish(CONFIG_SET, OWNER));
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseAServicesOwnCall() {
+        topicPolicy(DENY_PLAIN_TRANSPORT);
+
+        assertEquals(Decision.ALLOW, sesPublish(CONFIG_SET, OWNER));
+    }
+
+    @Test
+    void aRequestSentWithoutTlsIsRefusedWhateverTheServiceDefaultsTo() {
+        Map<String, List<String>> plain = Map.of("aws:SecureTransport", List.of("false"));
+
+        topicPolicy(ALLOW_ONLY_OVER_TLS);
+        assertEquals(Decision.DENY, authorizer.authorize("ses", "sns:Publish", TOPIC, CONFIG_SET, OWNER, plain));
+        providers.clear();
+        topicPolicy(DENY_PLAIN_TRANSPORT);
+        assertEquals(Decision.DENY, authorizer.authorize("ses", "sns:Publish", TOPIC, CONFIG_SET, OWNER, plain));
     }
 
     @Test
@@ -204,10 +249,14 @@ class ServiceCallAuthorizerTest {
     void aBucketPolicyGrantingTheElbAccountAdmitsItOnly() {
         bucketPolicy("{\"AWS\":\"" + ELB_ACCOUNT + "\"}");
 
+        assertEquals(List.of(), LogCapture.formattedFromThisThread(ServiceCallAuthorizer.class, () -> {
+            assertEquals(Decision.DENY, authorizer.decide("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY,
+                    LOAD_BALANCER, OWNER, Map.of()));
+            assertEquals(Decision.DENY, authorizer.authorizeAccount("arn:aws:iam::033677994240:root", "s3:PutObject",
+                    LOG_KEY, LOAD_BALANCER, OWNER));
+        }), "another principal may still be let in");
         assertEquals(Decision.ALLOW,
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
-        assertEquals(Decision.DENY, authorizer.authorizeAccount("arn:aws:iam::033677994240:root", "s3:PutObject",
-                LOG_KEY, LOAD_BALANCER, OWNER));
         assertEquals(Decision.DENY,
                 authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY, LOAD_BALANCER,
                         OWNER));
@@ -225,11 +274,141 @@ class ServiceCallAuthorizerTest {
     }
 
     @Test
+    void anAccountCallIsSentOverTls() {
+        String allowedOverTls = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:PutObject",
+                   "Resource":"arn:aws:s3:::logs/AWSLogs/%s/*","Condition":{"Bool":{"aws:SecureTransport":"true"}}},
+                  {"Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::logs/AWSLogs/%s/*",
+                   "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}"""
+                .formatted(ELB_ACCOUNT, OWNER, OWNER);
+        providers.add((scope, arn) -> arn.startsWith("arn:aws:s3:::logs/")
+                ? List.of(new ResourcePolicyProvider.ResourcePolicy(allowedOverTls, OWNER)) : List.of());
+
+        assertEquals(Decision.ALLOW,
+                authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
+    }
+
+    /**
+     * The logs bucket in {@code region}, or in one not known when null, its policy the {@code statements}, and an
+     * authorizer for it: one keeps the providers it has asked, which are fixed while Floci runs.
+     */
+    private void logsBucket(String region, String... statements) {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+        providers.clear();
+        providers.add(new ResourcePolicyProvider() {
+            @Override
+            public List<ResourcePolicy> getResourcePolicies(String scope, String arn) {
+                return arn.startsWith("arn:aws:s3:::logs/") ? List.of(new ResourcePolicy(policy, OWNER)) : List.of();
+            }
+
+            @Override
+            public String resourceRegion(String scope, String arn) {
+                return region;
+            }
+        });
+        authorizer = authorizer();
+    }
+
+    private static String logStatement(String effect, String principal, String region) {
+        return """
+                {"Effect":"%s","Principal":%s,"Action":"s3:PutObject","Resource":"arn:aws:s3:::logs/*"%s}"""
+                .formatted(effect, principal, region == null ? ""
+                        : ",\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":\"" + region + "\"}}");
+    }
+
+    /** What Elastic Load Balancing may write to the logs bucket: as its log delivery service, or as its account. */
+    private List<Decision> logWrites(String sourceArn) {
+        return List.of(authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY, sourceArn,
+                        OWNER),
+                authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, sourceArn, OWNER));
+    }
+
+    private static final String LOG_WRITERS =
+            "{\"Service\":\"logdelivery.elasticloadbalancing.amazonaws.com\",\"AWS\":\"" + ELB_ACCOUNT + "\"}";
+    private static final List<Decision> ALLOWED = List.of(Decision.ALLOW, Decision.ALLOW);
+    private static final List<Decision> DENIED = List.of(Decision.DENY, Decision.DENY);
+
+    @Test
+    void aBucketPolicyDeniesTheRegionAServiceWritesIn() {
+        String allow = logStatement("Allow", LOG_WRITERS, null);
+
+        logsBucket(null, allow, logStatement("Deny", "\"*\"", "us-east-1"));
+        assertEquals(DENIED, logWrites(LOAD_BALANCER));
+        logsBucket("eu-west-1", allow, logStatement("Deny", "\"*\"", "eu-west-1"));
+        assertEquals(DENIED, logWrites(LOAD_BALANCER));
+        logsBucket("eu-west-1", allow, logStatement("Deny", "\"*\"", "us-east-1"));
+        assertEquals(ALLOWED, logWrites(LOAD_BALANCER), "the Region of the bucket is the one called");
+    }
+
+    @Test
+    void aBucketPolicyAllowsTheRegionAServiceWritesIn() {
+        logsBucket(null, logStatement("Allow", LOG_WRITERS, "us-east-1"));
+        assertEquals(ALLOWED, logWrites(LOAD_BALANCER));
+        logsBucket("eu-west-1", logStatement("Allow", LOG_WRITERS, "eu-west-1"));
+        assertEquals(ALLOWED, logWrites(LOAD_BALANCER));
+        logsBucket("eu-west-1", logStatement("Allow", LOG_WRITERS, "us-east-1"));
+        assertEquals(DENIED, logWrites(LOAD_BALANCER));
+    }
+
+    @Test
+    void aWriteInARegionThatIsNotKnownIsDenied() {
+        logsBucket(null, logStatement("Allow", LOG_WRITERS, null));
+
+        assertEquals(DENIED, logWrites(null));
+        assertEquals(DENIED, logWrites("arn:aws:s3:::source"));
+        assertEquals(Decision.ALLOW, authorizer.authorize("logdelivery.elasticloadbalancing", "s3:PutObject", LOG_KEY,
+                null, OWNER, IamConditionContextResolver.regionCalledContext("us-east-1")));
+    }
+
+    @Test
     void anAccountCallWithEnforcementOffIsAllowed() {
         when(iamConfig.enforcementEnabled()).thenReturn(false);
 
         assertEquals(Decision.ALLOW,
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
+    }
+
+    /**
+     * For an alias or version ARN the Lambda provider returns every statement of the function, and each statement's
+     * Resource scopes it, as AddPermission --qualifier records it. A grant to S3 on the function does not
+     * cover an alias or a version, and one on an alias covers that alias only (Lambda Developer Guide, "Referencing
+     * functions in the Resource section of policies").
+     */
+    @Test
+    void aFunctionGrantToS3CoversOnlyTheQualifierItWasAddedFor() {
+        String function = "arn:aws:lambda:us-east-1:" + OWNER + ":function:handler";
+        String alias = function + ":live";
+        String bucket = "arn:aws:s3:::uploads";
+        List<Map<String, Object>> statements = new ArrayList<>();
+        LambdaService lambda = mock(LambdaService.class);
+        when(lambda.policyStatements(OWNER, "us-east-1", "handler")).thenAnswer(invocation -> List.copyOf(statements));
+        providers.add(new LambdaResourcePolicyProvider(lambda, mock(LambdaLayerPolicyService.class),
+                JacksonConfig.jsonMapper()));
+
+        statements.add(s3InvokeGrant("function", function, bucket));
+        assertEquals(Decision.ALLOW, s3Invoke(function, bucket));
+        assertEquals(Decision.DENY, s3Invoke(alias, bucket), "a grant on the function does not cover its alias");
+        assertEquals(Decision.DENY, s3Invoke(function + ":1", bucket), "nor one of its versions");
+
+        statements.clear();
+        statements.add(s3InvokeGrant("alias", alias, bucket));
+        assertEquals(Decision.ALLOW, s3Invoke(alias, bucket));
+        assertEquals(Decision.DENY, s3Invoke(function, bucket), "a grant on the alias does not cover the function");
+        assertEquals(Decision.DENY, s3Invoke(function + ":other", bucket), "nor another alias");
+        assertEquals(Decision.DENY, s3Invoke(alias, "arn:aws:s3:::elsewhere"), "nor another bucket");
+    }
+
+    /** The statement {@code AddPermission} records for S3: the service principal, the bucket and its owner. */
+    private static Map<String, Object> s3InvokeGrant(String sid, String resource, String bucket) {
+        return Map.of("Sid", sid, "Effect", "Allow", "Principal", Map.of("Service", "s3.amazonaws.com"),
+                "Action", "lambda:InvokeFunction", "Resource", resource,
+                "Condition", Map.of("ArnLike", Map.of("AWS:SourceArn", bucket),
+                        "StringEquals", Map.of("AWS:SourceAccount", OWNER)));
+    }
+
+    private Decision s3Invoke(String functionArn, String bucket) {
+        return authorizer.authorize("s3", "lambda:InvokeFunction", functionArn, bucket, OWNER);
     }
 
     // The AMP user guide's alert manager page: "To use an SNS topic from a non-opt-in Region (such as us-east-1) with

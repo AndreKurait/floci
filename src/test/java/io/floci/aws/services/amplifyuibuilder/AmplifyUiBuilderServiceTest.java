@@ -3,6 +3,7 @@ package io.floci.aws.services.amplifyuibuilder;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderService.Kind;
 import io.floci.aws.services.amplifyuibuilder.model.UiEntity;
@@ -15,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -114,6 +116,26 @@ class AmplifyUiBuilderServiceTest {
                     () -> create(Kind.FORM, form("Contact").replace("\"team\"", "\"" + key + "\"")));
         }
         assertEquals(before, everything());
+    }
+
+    /** A stack gives its resources {@code aws:cloudformation:} tags, which nobody else may. */
+    @Test
+    void theTagsCloudFormationGivesAreTaken() {
+        String given = "aws:cloudformation:stack-name";
+        JsonNode created = SystemTags.during(Set.of(given),
+                () -> create(Kind.FORM, form("Contact").replace("\"team\"", "\"" + given + "\"")));
+        String arn = "arn:aws:amplifyuibuilder:us-east-1:000000000000:app/" + APP + "/environment/staging/forms/"
+                + id(created);
+        assertEquals(Set.of(given), service.listTags(REGION, arn).keySet());
+
+        SystemTags.during(Set.of(given), () -> {
+            service.tagResource(REGION, arn, Map.of(given, "renamed"));
+            assertRefused(400, "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+                    () -> service.tagResource(REGION, arn, Map.of("aws:team", "x")));
+        });
+        assertEquals(Map.of(given, "renamed"), service.listTags(REGION, arn));
+        assertRefused(400, "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)",
+                () -> service.tagResource(REGION, arn, Map.of(given, "x")));
     }
 
     @Test

@@ -115,7 +115,7 @@ class BcmDataExportsIntegrationTest {
     void createExport_invalidFrequency_returnsValidation() {
         String body = "{\"Export\":{" +
                 "\"Name\":\"bad-cadence\"," +
-                "\"DataQuery\":{\"QueryStatement\":\"SELECT 1\"}," +
+                "\"DataQuery\":{\"QueryStatement\":\"SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT\"}," +
                 "\"DestinationConfigurations\":{\"S3Destination\":{" +
                   "\"S3Bucket\":\"b\",\"S3Region\":\"us-east-1\"}}," +
                 "\"RefreshCadence\":{\"Frequency\":\"DAILY\"}}}";
@@ -176,7 +176,7 @@ class BcmDataExportsIntegrationTest {
                 "\"Export\":{" +
                 "\"Name\":\"upd-target\"," +
                 "\"Description\":\"updated description\"," +
-                "\"DataQuery\":{\"QueryStatement\":\"SELECT 2\"}," +
+                "\"DataQuery\":{\"QueryStatement\":\"SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT\"}," +
                 "\"DestinationConfigurations\":{\"S3Destination\":{\"S3Bucket\":\"new-bucket\",\"S3Region\":\"us-east-1\"}}," +
                 "\"RefreshCadence\":{\"Frequency\":\"SYNCHRONOUS\"}}}";
 
@@ -204,7 +204,7 @@ class BcmDataExportsIntegrationTest {
     void updateExport_notFound_returns400() {
         String body = "{\"ExportArn\":\"arn:aws:bcm-data-exports:us-east-1:000000000000:export/missing\"," +
                 "\"Export\":{\"Name\":\"missing\"," +
-                "\"DataQuery\":{\"QueryStatement\":\"SELECT 1\"}," +
+                "\"DataQuery\":{\"QueryStatement\":\"SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT\"}," +
                 "\"DestinationConfigurations\":{\"S3Destination\":{\"S3Bucket\":\"valid-bucket\",\"S3Region\":\"us-east-1\"}}," +
                 "\"RefreshCadence\":{\"Frequency\":\"SYNCHRONOUS\"}}}";
         given()
@@ -289,7 +289,7 @@ class BcmDataExportsIntegrationTest {
     void createExport_invalidBucketName_returnsValidation() {
         String body = "{\"Export\":{" +
                 "\"Name\":\"bad-bucket\"," +
-                "\"DataQuery\":{\"QueryStatement\":\"SELECT 1\"}," +
+                "\"DataQuery\":{\"QueryStatement\":\"SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT\"}," +
                 "\"DestinationConfigurations\":{\"S3Destination\":{" +
                   "\"S3Bucket\":\"InvalidUpper\",\"S3Region\":\"us-east-1\"}}," +
                 "\"RefreshCadence\":{\"Frequency\":\"SYNCHRONOUS\"}}}";
@@ -307,7 +307,7 @@ class BcmDataExportsIntegrationTest {
     void createExport_quoteInS3Prefix_returnsValidation() {
         String body = "{\"Export\":{" +
                 "\"Name\":\"quote-prefix\"," +
-                "\"DataQuery\":{\"QueryStatement\":\"SELECT 1\"}," +
+                "\"DataQuery\":{\"QueryStatement\":\"SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT\"}," +
                 "\"DestinationConfigurations\":{\"S3Destination\":{" +
                   "\"S3Bucket\":\"valid-bucket\"," +
                   "\"S3Prefix\":\"out'); DROP DATABASE; --\"," +
@@ -327,7 +327,7 @@ class BcmDataExportsIntegrationTest {
     void createExport_textOrCsvFormat_returnsValidation() {
         String body = "{\"Export\":{" +
                 "\"Name\":\"csv-attempt\"," +
-                "\"DataQuery\":{\"QueryStatement\":\"SELECT 1\"}," +
+                "\"DataQuery\":{\"QueryStatement\":\"SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT\"}," +
                 "\"DestinationConfigurations\":{\"S3Destination\":{" +
                   "\"S3Bucket\":\"valid-bucket\",\"S3Region\":\"us-east-1\"," +
                   "\"S3OutputConfigurations\":{\"Format\":\"TEXT_OR_CSV\",\"Compression\":\"GZIP\",\"OutputType\":\"CUSTOM\"}}}," +

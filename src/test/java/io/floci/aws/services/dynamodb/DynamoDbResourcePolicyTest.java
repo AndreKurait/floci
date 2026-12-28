@@ -349,6 +349,39 @@ class DynamoDbResourcePolicyTest {
                 NOT_FOUND_PREFIX + streamArn);
     }
 
+    /** The stream API a template's stream policy is attached through keeps it in the stream's own slot. */
+    @Test
+    void theStreamPolicyApiAttachesReadsAndDetachesTheStreamsPolicy() throws Exception {
+        String streamArn = enableUsersStream();
+        String policy = streamPolicy(streamArn, "dynamodb:GetRecords");
+        assertTrue(service.streamResourcePolicyOf(streamArn, REGION).isEmpty());
+
+        String revision = service.putStreamResourcePolicy(streamArn, policy, REGION);
+        assertEquals(Optional.of(policy), service.streamResourcePolicyOf(streamArn, REGION));
+        assertEquals(revision, revisionOf(streamArn));
+        assertNoPolicyAttached();
+
+        assertEquals(revision, service.deleteStreamResourcePolicy(streamArn, REGION));
+        assertTrue(service.streamResourcePolicyOf(streamArn, REGION).isEmpty());
+    }
+
+    @Test
+    void theStreamPolicyApiRefusesWhatPutResourcePolicyRefusesAndATable() {
+        String streamArn = enableUsersStream();
+        AwsException tableAction = assertThrows(AwsException.class, () -> service.putStreamResourcePolicy(streamArn,
+                streamPolicy(streamArn, "dynamodb:GetItem"), REGION));
+        assertEquals(invalidActions(quoted("dynamodb:GetItem")), tableAction.getMessage());
+
+        for (AwsException table : List.of(
+                assertThrows(AwsException.class, () -> service.putStreamResourcePolicy(TABLE_ARN,
+                        policy("dynamodb:GetItem"), REGION)),
+                assertThrows(AwsException.class, () -> service.streamResourcePolicyOf(TABLE_ARN, REGION)),
+                assertThrows(AwsException.class, () -> service.deleteStreamResourcePolicy(TABLE_ARN, REGION)))) {
+            assertEquals("ValidationException", table.getErrorCode());
+            assertEquals("Invalid ResourceArn: " + TABLE_ARN, table.getMessage());
+        }
+    }
+
     @Test
     void streamRevisionIdsFollowTheTableRules() throws Exception {
         String streamArn = enableUsersStream();

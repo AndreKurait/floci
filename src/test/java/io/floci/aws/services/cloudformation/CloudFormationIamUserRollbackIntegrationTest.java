@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,10 +11,14 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
 import software.amazon.awssdk.services.iam.model.Group;
+import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Tag;
 import software.amazon.awssdk.services.iam.model.User;
 
@@ -34,6 +39,8 @@ import static io.floci.aws.services.cloudformation.IamRollbackTemplates.managed;
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.policy;
 import static io.floci.aws.testing.CfnTemplates.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An update that changes an {@code AWS::IAM::User} in place and then fails on a later resource leaves
@@ -48,12 +55,13 @@ class CloudFormationIamUserRollbackIntegrationTest {
     private static final String GROUPS = groups("kept", "dropped");
     private static final String PATH = "\"Path\": \"/before/\"";
     private static final String TAGS = tags("kept", "before", "dropped", "before");
+    private static final String PASSWORD = "\"LoginProfile\": {\"Password\": \"Tr0ub4dor&3-fixture\"}";
     private static final List<String> GROUP_NAMES = List.of("kept", "dropped", "added", "outside");
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-user-rollback");
 
-    /** Floci has no {@code AWS::IAM::Group}, so the groups come from IAM. */
+    /** The groups come from IAM, so the stack changes nothing but the user. */
     @BeforeEach
     void createGroups() {
         GROUP_NAMES.forEach(group -> iam().createGroup(r -> r.groupName(stack.name() + "-" + group)));
@@ -106,6 +114,10 @@ class CloudFormationIamUserRollbackIntegrationTest {
                         properties(MANAGED, INLINE, BOUNDARY, GROUPS, "\"Path\": \"/after/\"", TAGS)),
                 Arguments.of("tags added, changed and removed",
                         properties(MANAGED, INLINE, BOUNDARY, GROUPS, PATH, tags("kept", "after", "added", "after"))),
+                Arguments.of("everything changed at once",
+                        properties(managed(ADMIN), inline(policy("kept", "s3:*"), policy("added", "iam:*")),
+                                boundary(ADMIN), groups("added"), "\"Path\": \"/after/\"",
+                                tags("kept", "after", "added", "after"))),
                 Arguments.of("everything dropped from the template", ""));
     }
 
@@ -128,20 +140,22 @@ class CloudFormationIamUserRollbackIntegrationTest {
 
     /**
      * {@code Overlap} writes over the user's inline policy after the update and is deleted by the rollback,
-     * so the user's policy is no longer what the update left. The rest of the user is restored anyway.
+     * so the user's policy is no longer what the update left. What the update attached comes off anyway, and the
+     * policies and the console password the user had wait until that is settled.
      */
     @Test
     void continuedRollbackFinishesOnceTheOverwrittenPolicyIsBack() {
         String userName = userName(stack.create(template(properties(managed(READ_ONLY),
-                inline(policy("app", "s3:GetObject"))), "")));
+                inline(policy("app", "s3:GetObject")), PASSWORD), "")));
         String original = state(userName).inlinePolicies().get("app");
         stack.update(template(properties(managed(ADMIN), inline(policy("app", "s3:*"))), """
                 ,
                   "Overlap": {"Type": "AWS::IAM::Policy", "Properties": {"Users": [{"Ref": "User"}], %s}}%s"""
                 .formatted(policy("app", "s3:ListBucket").strip().replaceAll("^\\{|}$", ""),
                         CfnStackWaits.failingResourceAfter("Overlap"))), "UPDATE_ROLLBACK_FAILED");
-        assertEquals(Set.of(READ_ONLY), state(userName).managedPolicies());
+        assertEquals(Set.of(), state(userName).managedPolicies());
         assertEquals(Map.of(), state(userName).inlinePolicies());
+        assertThrows(NoSuchEntityException.class, () -> iam().getLoginProfile(r -> r.userName(userName)));
 
         iam().putUserPolicy(r -> r.userName(userName).policyName("app").policyDocument(original));
         CfnStackWaits.continueUpdateRollback(stack.name(), null);
@@ -149,6 +163,42 @@ class CloudFormationIamUserRollbackIntegrationTest {
         CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals(Map.of("app", original), state(userName).inlinePolicies());
         assertEquals(Set.of(READ_ONLY), state(userName).managedPolicies());
+        assertHasPasswordOfThePreviousTemplate(userName);
+    }
+
+    @Test
+    void failedUpdateTakesOffTheConsolePasswordItCreated() {
+        String userName = userName(stack.create(template(PATH, "")));
+
+        stack.update(template(properties(PATH, PASSWORD), CfnStackWaits.failingResourceAfter("User")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        // Catches: a rollback that left the console password the failed update gave a user who had none.
+        assertThrows(NoSuchEntityException.class, () -> iam().getLoginProfile(r -> r.userName(userName)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", """
+            , "LoginProfile": {"Password": "An0ther&5-fixture", "PasswordResetRequired": true}"""})
+    void failedUpdateGivesTheUserItsConsolePasswordBack(String loginProfile) {
+        String userName = userName(stack.create(template(properties(PATH, PASSWORD), "")));
+
+        stack.update(template("\"Path\": \"/after/\"" + loginProfile, CfnStackWaits.failingResourceAfter("User")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        // Catches: a rollback that ends well for a user who cannot sign in with the password it had.
+        assertEquals("/before/", iam().getUser(r -> r.userName(userName)).user().path());
+        assertFalse(iam().getLoginProfile(r -> r.userName(userName)).loginProfile().passwordResetRequired());
+        assertHasPasswordOfThePreviousTemplate(userName);
+    }
+
+    /** The user proves its password by changing it, for which IAM wants the old one. */
+    private void assertHasPasswordOfThePreviousTemplate(String userName) {
+        AccessKey key = iam().createAccessKey(r -> r.userName(userName)).accessKey();
+        try (IamClient user = AwsTestClients.create(IamClient.builder(), key.accessKeyId(), key.secretAccessKey(),
+                Region.US_EAST_1)) {
+            user.changePassword(r -> r.oldPassword("Tr0ub4dor&3-fixture").newPassword("Th1rd&7-fixture"));
+        }
     }
 
     private record UserState(String userId, String arn, String boundary, Set<String> managedPolicies,

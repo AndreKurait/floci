@@ -95,7 +95,7 @@ class CloudFormationSameIdentityIntegrationTest {
             renamedProperties = "\"EventBusName\":\"default\"," + properties.replace("111122223333", "444455556666");
         }
         String renamed = template.formatted(backing, "Renamed", renamedType, renamedProperties);
-        stack.update(renamed, "UPDATE_ROLLBACK_COMPLETE");
+        updateUnvalidated(renamed);
         assertEquals(physicalId + " already exists in stack " + created.stackId(),
                 CfnStackWaits.failedResourceReason(stack.name()));
         assertEquals(original, readEntity.get());
@@ -165,7 +165,7 @@ class CloudFormationSameIdentityIntegrationTest {
                       Value: %s
                 """;
         Stack created = stack.create(holder.formatted(oldName, "original"));
-        stack.update(holder.formatted(newName, "moved") + """
+        updateUnvalidated(holder.formatted(newName, "moved") + """
                   Added:
                     Type: AWS::SSM::Parameter
                     DependsOn: Holder
@@ -173,12 +173,18 @@ class CloudFormationSameIdentityIntegrationTest {
                       Name: %s
                       Type: String
                       Value: added
-                """.formatted(addedName), "UPDATE_ROLLBACK_COMPLETE");
+                """.formatted(addedName));
 
         assertEquals(addedName + " already exists in stack " + created.stackId(),
                 CfnStackWaits.failedResourceReason(stack.name()));
         SsmClient ssm = stack.client(SsmClient.builder());
         assertEquals("original", ssm.getParameter(r -> r.name(oldName)).parameter().value());
         assertThrows(ParameterNotFoundException.class, () -> ssm.getParameter(r -> r.name(newName)));
+    }
+
+    /** Without the validation before a deployment, which refuses a taken name of some of the types earlier. */
+    private void updateUnvalidated(String template) {
+        CfnStackWaits.updateStackUnvalidated(stack.client(CloudFormationClient.builder()), stack.name(), template,
+                "UPDATE_ROLLBACK_COMPLETE");
     }
 }

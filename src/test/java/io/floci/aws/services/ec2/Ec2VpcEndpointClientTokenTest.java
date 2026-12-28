@@ -2,6 +2,9 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -15,6 +18,7 @@ import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.okIn;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.send;
+import static io.floci.aws.testing.Ec2ServiceFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -33,7 +37,8 @@ class Ec2VpcEndpointClientTokenTest {
     private static final String S3 = "com.amazonaws.us-east-1.s3";
     private static final String ECS = "com.amazonaws.us-east-1.ecs";
 
-    private final Ec2QueryHandler handler = queryHandler(mockModeService());
+    private final InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+    private final Ec2QueryHandler handler = queryHandler(mockModeService(storage));
     private final String vpcId = createVpc(handler);
 
     @Test
@@ -119,6 +124,25 @@ class Ec2VpcEndpointClientTokenTest {
         String[] retry = with(with(request, "SubnetConfiguration.1.Ipv4", ""), "SubnetConfiguration.1.Ipv6", "");
 
         assertEquals(first, endpointId(ok(handler, "CreateVpcEndpoint", retry)));
+        assertEquals(List.of(first), endpointIds(handler));
+    }
+
+    /** Earlier builds stored what the request sent, without its defaults, and their endpoints still answer a retry. */
+    @Test
+    void anEndpointStoredWithTheCreationStringOfEarlierBuildsAnswersItsRetry() {
+        String subnet = createSubnet("10.0.1.0/24");
+        String[] request = {"VpcId", vpcId, "ServiceName", ECS, "VpcEndpointType", "Interface",
+                "SubnetId.1", subnet, "ClientToken", TOKEN};
+        String first = endpointId(ok(handler, "CreateVpcEndpoint", request));
+
+        AccountAwareStorageBackend<VpcEndpoint> endpoints = storage.create("ec2", "ec2-vpc-endpoints.json", null);
+        VpcEndpoint stored = endpoints.getForAccount(ACCOUNT, "us-east-1::" + first).orElseThrow();
+        stored.setCreationParameters(List.of(vpcId, ECS, "Interface", "[]", "[" + subnet + "]", "[]", "null", "null",
+                "[]", "null", "null", "null", "null", "null", "null", "null", "[]"));
+        endpoints.putForAccount(ACCOUNT, "us-east-1::" + first, stored);
+
+        assertEquals(first, endpointId(ok(handler, "CreateVpcEndpoint", request)));
+        assertMismatch(with(request, "PrivateDnsEnabled", "false"));
         assertEquals(List.of(first), endpointIds(handler));
     }
 

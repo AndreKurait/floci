@@ -15,6 +15,9 @@ import io.floci.aws.services.glue.model.S3Target;
 import io.floci.aws.services.glue.model.SchemaChangePolicy;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
 import io.floci.aws.testing.GlueServiceFixtures;
@@ -26,7 +29,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -54,6 +59,7 @@ class JdbcCrawlRunnerTest {
 
     private GlueService glueService;
     private RedshiftJdbcTargets jdbcTargets;
+    private IamService iamService;
     private List<String> sessions;
     private List<JdbcTableSchema> tables;
     private SQLException readFailure;
@@ -64,6 +70,7 @@ class JdbcCrawlRunnerTest {
         GlueServiceFixtures.Wiring wiring = GlueServiceFixtures.inMemory();
         glueService = wiring.glue();
         jdbcTargets = mock(RedshiftJdbcTargets.class);
+        iamService = mock(IamService.class);
         when(jdbcTargets.resolve(eq(ACCOUNT_ID), eq(REGION), any(RedshiftJdbcUrl.class)))
                 .thenReturn(new RedshiftJdbcTargets.Backend("cluster analytics", "rs-backend", 15439, "dev", "admin"));
         sessions = new ArrayList<>();
@@ -75,7 +82,8 @@ class JdbcCrawlRunnerTest {
             }
             return tables;
         };
-        runner = new JdbcCrawlRunner(glueService, jdbcTargets, wiring.kms(), wiring.regions(), reader);
+        runner = new JdbcCrawlRunner(glueService, jdbcTargets, anyPasswordKey(wiring.kms()), wiring.regions(),
+                iamService, reader);
         glueService.createDatabase(new Database("lake"));
     }
 
@@ -84,7 +92,7 @@ class JdbcCrawlRunnerTest {
         input.setName(name);
         input.setConnectionType("JDBC");
         input.setConnectionProperties(new LinkedHashMap<>(properties));
-        glueService.createConnection(input, null, REGION);
+        glueService.createConnection(input, null, null, REGION);
     }
 
     private void passwordConnection(String name) {
@@ -110,6 +118,11 @@ class JdbcCrawlRunnerTest {
         crawler.setDatabaseName("lake");
         crawler.setTargets(crawlerTargets);
         return crawler;
+    }
+
+    private static ServiceRole crawlerRole(String crawlerName) {
+        return new ServiceRole("arn:aws:iam::000000000000:role/glue", ACCOUNT_ID, "glue.amazonaws.com",
+                "arn:aws:glue:us-east-1:000000000000:crawler/" + crawlerName);
     }
 
     private void create(Crawler crawler) {
@@ -305,11 +318,29 @@ class JdbcCrawlRunnerTest {
     @Test
     void readsTheCredentialsFromTheSecretTheConnectionNames() {
         connection("by-secret", Map.of("JDBC_CONNECTION_URL", URL, "SECRET_ID", "rs-secret"));
-        when(jdbcTargets.credentialsFromSecret("rs-secret", REGION))
+        when(jdbcTargets.credentialsFromSecret(crawlerRole("secret"), "rs-secret", REGION))
                 .thenReturn(new DatabaseSecretCredentials("secret-user", "secret-pass"));
         create(crawler("secret", target("by-secret", "dev/public/%")));
 
         crawl("secret");
+
+        assertEquals(List.of(SESSION_URL + " secret-user secret-pass"), sessions);
+    }
+
+    @Test
+    void readsTheSecretAsTheRoleACrawlerNamesWithoutItsPath() {
+        connection("by-secret", Map.of("JDBC_CONNECTION_URL", URL, "SECRET_ID", "rs-secret"));
+        String roleArn = "arn:aws:iam::000000000000:role/service-role/crawl";
+        when(iamService.findRole(ACCOUNT_ID, "crawl"))
+                .thenReturn(Optional.of(new IamRole("id", "crawl", "/service-role/", roleArn, "{}")));
+        when(jdbcTargets.credentialsFromSecret(new ServiceRole(roleArn, ACCOUNT_ID, "glue.amazonaws.com",
+                "arn:aws:glue:us-east-1:000000000000:crawler/named"), "rs-secret", REGION))
+                .thenReturn(new DatabaseSecretCredentials("secret-user", "secret-pass"));
+        Crawler named = crawler("named", target("by-secret", "dev/public/%"));
+        named.setRole("crawl");
+        create(named);
+
+        crawl("named");
 
         assertEquals(List.of(SESSION_URL + " secret-user secret-pass"), sessions);
     }
@@ -324,9 +355,9 @@ class JdbcCrawlRunnerTest {
         authentication.setAuthenticationType("BASIC");
         authentication.setSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:rs-AbCdEf");
         input.setAuthenticationConfiguration(authentication);
-        glueService.createConnection(input, null, REGION);
-        when(jdbcTargets.credentialsFromSecret("arn:aws:secretsmanager:us-east-1:000000000000:secret:rs-AbCdEf",
-                REGION)).thenReturn(new DatabaseSecretCredentials("auth-user", "auth-pass"));
+        glueService.createConnection(input, null, null, REGION);
+        when(jdbcTargets.credentialsFromSecret(crawlerRole("auth"),
+                "arn:aws:secretsmanager:us-east-1:000000000000:secret:rs-AbCdEf", REGION)).thenReturn(new DatabaseSecretCredentials("auth-user", "auth-pass"));
         create(crawler("auth", target("by-auth", "dev/public/%")));
 
         crawl("auth");

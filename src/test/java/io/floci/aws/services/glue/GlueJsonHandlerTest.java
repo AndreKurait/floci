@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.testing.GlueServiceFixtures;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +47,9 @@ class GlueJsonHandlerTest {
                 new GlueTriggerService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), glueService,
                         jobRunService, crawlerRunService),
                 wiring.schemaRegistry(), new GlueCatalogService(new InMemoryStorage<>(), null, null,
-                        new RegionResolver("us-east-1", "000000000000"), null, mapper), mapper);
+                        new RegionResolver("us-east-1", "000000000000"), null, mapper), mapper,
+                new GlueCustomEntityService(new InMemoryStorageFactory(GlueServiceFixtures.ACCOUNT), wiring.regions(),
+                        mapper));
     }
 
     @Test
@@ -344,6 +347,28 @@ class GlueJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> createIndex("idx_db_key", "events", "bad", "nosuchcolumn"));
         assertEquals("InvalidInputException", ex.getErrorCode());
+    }
+
+    @Test
+    void aTableIsCreatedWithItsIndexesOrNotAtAll() throws Exception {
+        createPartitionedTable("idx_db_create", "other", "tenant");
+        String request = """
+                {"DatabaseName":"idx_db_create","TableInput":{"Name":"events","PartitionKeys":[
+                  {"Name":"tenant","Type":"string"},{"Name":"year","Type":"int"}]},"PartitionIndexes":[
+                  {"IndexName":"first","Keys":["tenant"]},{"IndexName":"second","Keys":["%s"]}]}""";
+
+        assertEquals("InvalidInputException", assertThrows(AwsException.class, () -> handler.handle("CreateTable",
+                mapper.readTree(request.formatted("month")), REGION)).getErrorCode());
+        assertEquals("AlreadyExistsException", assertThrows(AwsException.class, () -> handler.handle("CreateTable",
+                mapper.readTree(request.formatted("tenant")), REGION)).getErrorCode());
+        assertThrows(AwsException.class, () -> listIndexes("idx_db_create", "events"));
+
+        assertEquals(200, handler.handle("CreateTable", mapper.readTree(request.formatted("year")), REGION)
+                .getStatus());
+        settleIndexes("idx_db_create", "events");
+        List<Map<String, Object>> indexes = listIndexes("idx_db_create", "events");
+        assertEquals(List.of("first", "second"), indexes.stream().map(index -> index.get("IndexName")).toList());
+        assertEquals("ACTIVE", statusOf(indexes, "second"));
     }
 
     @Test

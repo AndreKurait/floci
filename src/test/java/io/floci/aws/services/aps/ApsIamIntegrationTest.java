@@ -9,7 +9,7 @@ import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
-import io.floci.aws.services.iam.ServicePrincipalKeys;
+import io.floci.aws.services.iam.ServiceCallKey;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -30,6 +30,7 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.GrantListEntry;
@@ -48,6 +49,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
@@ -60,6 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -86,9 +90,6 @@ class ApsIamIntegrationTest {
 
     @Inject
     IamService iam;
-
-    @Inject
-    ServicePrincipalKeys keys;
 
     @Inject
     ScraperCollectorManager collectors;
@@ -240,6 +241,32 @@ class ApsIamIntegrationTest {
                     .statusCode(202).body("tags.team", equalTo("metrics"));
         } finally {
             deleteWorkspace(workspaceId);
+        }
+    }
+
+    /**
+     * A new workspace has no ID when its tags are checked: this policy of AWS's grants tagging one on
+     * {@code arn:aws:aps:*:*:/workspaces}, where both the request and the workspace have the tag.
+     */
+    @Test
+    void aNewWorkspacesTagsAreCheckedOnTheWorkspacesPath() throws Exception {
+        String tags = "{\"tags\":{\"SageMaker\":\"true\"}}";
+        String onWorkspaces = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"aps:CreateWorkspace\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Allow\",\"Action\":\"aps:TagResource\","
+                + "\"Resource\":\"arn:aws:aps:*:*:workspace/*\"}]}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "aps-iam-");
+                SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "aps-iam-", "access", onWorkspaces)) {
+            Map<String, String> managed = Map.of("UserName", user.name(), "PolicyArn",
+                    "arn:aws:iam::aws:policy/AmazonSageMakerHyperPodObservabilityAdminAccess");
+            SignedIamUsers.iam(endpoint, "AttachUserPolicy", managed).then().statusCode(200);
+            try {
+                deleteWorkspace(send(user, "POST", "/workspaces", tags).then().statusCode(202)
+                        .body("tags.SageMaker", equalTo("true")).extract().path("workspaceId"));
+            } finally {
+                SignedIamUsers.iam(endpoint, "DetachUserPolicy", managed).then().statusCode(200);
+            }
+            denied(send(other, "POST", "/workspaces", tags), "aps:TagResource");
         }
     }
 
@@ -582,6 +609,7 @@ class ApsIamIntegrationTest {
                 .then().statusCode(200)
                 .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
         Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
+        when(cortex.ready()).thenReturn(Optional.of(new CortexSidecarManager.Ready("http://cortex.test:9009", 1)));
         try {
             AwsRequestSigner amp;
             try {
@@ -591,9 +619,12 @@ class ApsIamIntegrationTest {
                 send(admin, "POST", "/workspaces/" + workspaceId + "/alertmanager/definition", "{\"data\":\""
                         + Base64.getEncoder().encodeToString(definition.getBytes(StandardCharsets.UTF_8)) + "\"}")
                         .then().statusCode(202);
-                // The key the definition's receivers sign with, issued for the workspace when the definition was made.
-                ServicePrincipalKeys.Key key = keys.issue("aps", arn, account);
-                amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
+                // The key the definition's receivers sign with, minted for the workspace as Cortex was handed it.
+                ArgumentCaptor<String> handed = ArgumentCaptor.forClass(String.class);
+                verify(cortex).putAlertManagerDefinition(anyString(), eq(account + "_" + workspaceId),
+                        handed.capture());
+                amp = AwsRequestSigner.signedAs(sigv4(handed.getValue(), "access_key"),
+                        sigv4(handed.getValue(), "secret_key"), "sns");
 
                 // A policy that lets only the topic's account in leaves AMP out: no identity policy speaks for it.
                 setTopicPolicy(topicArn, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
@@ -623,6 +654,13 @@ class ApsIamIntegrationTest {
         }
     }
 
+    /** The {@code member} the only receiver of {@code definition}, as Cortex was handed it, signs with. */
+    private static String sigv4(String definition, String member) {
+        Matcher value = Pattern.compile(member + ": ['\"]?([^'\"\\s]+)").matcher(definition);
+        assertTrue(value.find(), member);
+        return value.group(1);
+    }
+
     @Test
     void aWorkspaceInAnOptInRegionPublishesToATopicInAnotherRegionAsTheRegionalPrincipalAmpsGuideLists()
             throws Exception {
@@ -634,9 +672,10 @@ class ApsIamIntegrationTest {
             String topicArn = sns(snsAdmin, "CreateTopic", Map.of("Name", "alerts-" + workspaceId.substring(3, 11)))
                     .then().statusCode(200)
                     .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+            ServiceCallKey key = iam.registerServiceCallKey("aps", "sns", Set.of("sns:Publish"), arn,
+                    AwsArnUtils.parse(arn).accountId());
             try {
                 Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
-                ServicePrincipalKeys.Key key = keys.issue("aps", arn, AwsArnUtils.parse(arn).accountId());
                 AwsRequestSigner amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
                 // "To use an SNS topic from a non-opt-in Region (such as us-east-1) with an opt-in Region (such as
                 // af-south-1), you need to use the Regional service principal format."
@@ -646,6 +685,7 @@ class ApsIamIntegrationTest {
                         ampMayPublish("af-south-1.aps.amazonaws.com", topicArn, "\"sns:Publish\"", arn));
                 sns(amp, "Publish", publish).then().statusCode(200);
             } finally {
+                iam.retireServiceCallKey(key.accessKeyId());
                 sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
             }
         } finally {
@@ -800,7 +840,8 @@ class ApsIamIntegrationTest {
 
         // The session the collector writes with, as it takes it: the target role's, in the role's own account.
         ScraperCollectorManager.Role writer = ScraperCollectorManager.role(scraper,
-                ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer");
+                ScraperCollectorManager.configuredRole(scraper, "targetRoleArn"), "writer",
+                ScraperCollectorManager.writerPolicy(false, workspace.getArn()));
         cleanup.register(() -> writer.revoke(sessions));
         SessionCredential session = writer.current(sessions, () -> true, Instant.now()).orElseThrow();
         AwsRequestSigner signer = AwsRequestSigner.signedAs(session.getAccessKeyId(), session.getSecretAccessKey(),

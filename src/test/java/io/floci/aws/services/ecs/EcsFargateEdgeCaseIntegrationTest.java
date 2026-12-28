@@ -479,9 +479,9 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         call("TagResource", "{\"resourceArn\":\"" + task
                 + "\",\"tags\":[{\"key\":\"aws:ecs:clusterName\",\"value\":\"other\"}]}", 400)
-                .then().body("message", containsString("reserved for AWS use"));
+                .then().body("message", equalTo("Tag key must not start with aws:"));
         call("UntagResource", "{\"resourceArn\":\"" + task + "\",\"tagKeys\":[\"AWS:ecs:clusterName\"]}", 400)
-                .then().body("message", containsString("reserved for AWS use"));
+                .then().body("message", equalTo("Tag key must not start with aws:"));
 
         call("ListTagsForResource", "{\"resourceArn\":\"" + task + "\"}", 200)
                 .then()
@@ -840,8 +840,8 @@ class EcsFargateEdgeCaseIntegrationTest {
                 + "\",\"launchType\":\"EC2\"}", 200)
                 .jsonPath().getList("taskArns").isEmpty(), "no task here runs on EC2");
 
-        assertTrue(call("ListTasks", "{\"startedBy\":\"edge-batch-7\"}", 200)
-                .jsonPath().getList("taskArns").contains(tagged));
+        assertFalse(call("ListTasks", "{\"startedBy\":\"edge-batch-7\"}", 200)
+                .jsonPath().getList("taskArns").contains(tagged), "no cluster is the default one, not every one");
         // The cluster scopes the listing rather than filtering it, so it pairs with startedBy.
         assertTrue(call("ListTasks", "{\"cluster\":\"" + CLUSTER + "\",\"startedBy\":\"edge-batch-7\"}", 200)
                 .jsonPath().getList("taskArns").contains(tagged));
@@ -1203,11 +1203,14 @@ class EcsFargateEdgeCaseIntegrationTest {
 
         String members = ",\"taskDefinition\":\"" + family + "\",\"cluster\":\"" + otherClusterArn + "\"}";
         call("CreateService", "{\"serviceName\":\"edge-taskset-other\"" + members, 400)
-                .then().body("message", equalTo("Invalid Region in ARN"));
+                .then().body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid Region in ARN"));
         call("CreateTaskSet", "{\"service\":\"edge-taskset-region\"" + members, 400)
-                .then().body("message", equalTo("Invalid Region in ARN"));
+                .then().body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid Region in ARN"));
         call("DescribeTaskSets", "{\"cluster\":\"" + otherClusterArn + "\",\"service\":\"edge-taskset-region\"}", 400)
-                .then().body("message", equalTo("Invalid Region in ARN"));
+                .then().body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid Region in ARN"));
         Response created = call("CreateTaskSet", "{\"cluster\":\"" + CLUSTER
                 + "\",\"service\":\"edge-taskset-region\",\"taskDefinition\":\"" + family + "\"}", 200);
         created.then().body("taskSet.taskSetArn", equalTo(taskSetArns + created.jsonPath().getString("taskSet.id")));
@@ -1336,8 +1339,9 @@ class EcsFargateEdgeCaseIntegrationTest {
         call("PutAccountSetting", "{\"name\":\"fargateTaskRetirementWaitPeriod\",\"value\":\"3\"}", 400);
         call("PutAccountSetting", "{\"name\":\"defaultLogDriverMode\",\"value\":\"blocking\"}", 200);
         call("PutAccountSetting", "{\"name\":\"defaultLogDriverMode\",\"value\":\"enabled\"}", 400);
-        // enhanced is a containerInsights value only.
-        call("PutAccountSetting", "{\"name\":\"containerInsights\",\"value\":\"enhanced\"}", 200);
+        // enhanced is a containerInsights value only. Set for a principal: new clusters take the account's default.
+        call("PutAccountSetting", "{\"name\":\"containerInsights\",\"value\":\"enhanced\","
+                + "\"principalArn\":\"arn:aws:iam::000000000000:user/edge-values\"}", 200);
         call("PutAccountSetting", "{\"name\":\"awsvpcTrunking\",\"value\":\"enhanced\"}", 400);
     }
 

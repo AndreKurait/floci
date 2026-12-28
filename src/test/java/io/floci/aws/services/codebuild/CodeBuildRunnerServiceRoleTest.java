@@ -2,13 +2,16 @@ package io.floci.aws.services.codebuild;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.BuildPhase;
 import io.floci.aws.services.codebuild.model.Project;
@@ -21,11 +24,13 @@ import io.floci.aws.services.ecs.container.EcsTaskLinkLocalAddresses;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentialsServer;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.io.Closeable;
 import java.time.Duration;
@@ -46,10 +51,11 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -68,6 +74,7 @@ class CodeBuildRunnerServiceRoleTest {
     private static final String OTHER_ACCOUNT = "111122223333";
     private static final String ROLE_NAME = "build-role";
     private static final String ROLE_ARN = roleArn(ACCOUNT);
+    private static final String PROJECT_ARN = "arn:aws:codebuild:us-east-1:" + ACCOUNT + ":project/project";
     private static final String NETWORK = "builds";
     private static final Set<String> NO_KEYS = Set.of(
             "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
@@ -113,6 +120,90 @@ class CodeBuildRunnerServiceRoleTest {
         verify(fixture.specBuilder(), never()).withLinkLocalIp(anyString());
     }
 
+    /** With IAM enforcement on, a build's log is written as its service role, which opens it before anything runs. */
+    @Test
+    void aBuildsLogIsWrittenAsItsServiceRole() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of());
+        when(fixture.config().services().iam().enforcementEnabled()).thenReturn(true);
+
+        fixture.run();
+
+        assertEquals("SUCCEEDED", fixture.build().getBuildStatus());
+        InOrder order = inOrder(fixture.logStreamer(), fixture.lifecycle());
+        order.verify(fixture.logStreamer()).writingAs(new ContainerLogSink.Writer(ACCOUNT, ROLE_ARN,
+                "codebuild.amazonaws.com", PROJECT_ARN));
+        order.verify(fixture.logStreamer()).openLogStreamForAccount(eq(ACCOUNT), eq("/aws/codebuild/project"),
+                anyString(), eq("us-east-1"));
+        order.verify(fixture.lifecycle()).createAndStart(any());
+    }
+
+    @Test
+    void aBuildAsksItsServiceRoleForTheLogGroupItsSettingsNameAndForNoneWhenDisabled() throws Exception {
+        Fixture named = fixture(Optional.of(NETWORK), true, List.of());
+        when(named.config().services().iam().enforcementEnabled()).thenReturn(true);
+        named.build().setLogs(BuildLogDestination.settings(Map.of("cloudWatchLogs", Map.of("groupName", "builds"))));
+        named.run();
+        verify(named.logStreamer()).openLogStreamForAccount(eq(ACCOUNT), eq("builds"), any(), eq("us-east-1"));
+
+        Fixture disabled = fixture(Optional.of(NETWORK), true, List.of());
+        when(disabled.config().services().iam().enforcementEnabled()).thenReturn(true);
+        disabled.build().setLogs(BuildLogDestination.settings(Map.of("cloudWatchLogs", Map.of("status", "DISABLED"))));
+        disabled.run();
+        assertEquals("SUCCEEDED", disabled.build().getBuildStatus());
+        verify(disabled.logStreamer(), never()).writingAs(any());
+        verify(disabled.logStreamer(), never()).openLogStreamForAccount(any(), any(), any(), any());
+    }
+
+    @Test
+    void aBuildWhoseRoleMayNotCreateItsLogStreamFailsInProvisioning() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of());
+        when(fixture.config().services().iam().enforcementEnabled()).thenReturn(true);
+        doThrow(new AwsException("AccessDeniedException", "not authorized", 400)).when(fixture.logStreamer())
+                .openLogStreamForAccount(anyString(), anyString(), anyString(), anyString());
+
+        fixture.run();
+
+        assertEquals("FAILED", fixture.build().getBuildStatus());
+        BuildPhase provisioning = fixture.build().getPhases().stream()
+                .filter(phase -> "PROVISIONING".equals(phase.getPhaseType()) && "FAILED".equals(phase.getPhaseStatus()))
+                .findFirst().orElseThrow();
+        assertEquals(List.of(Map.of("statusCode", "ACCESS_DENIED", "message", "Service role " + ROLE_ARN
+                + " does not allow AWS CodeBuild to create Amazon CloudWatch Logs log streams for build "
+                + "arn:aws:codebuild:us-east-1:" + ACCOUNT + ":build/project:7. Error message: not authorized")),
+                provisioning.getContexts());
+        verify(fixture.lifecycle(), never()).createAndStart(any());
+    }
+
+    @Test
+    void aBuildsLogGoesToTheGroupAndUnderThePrefixItsSettingsName() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of());
+        when(fixture.logStreamer().generateLogStreamName("project/7")).thenReturn("2026/12/24/project/7");
+        fixture.build().setLogs(BuildLogDestination.settings(Map.of("cloudWatchLogs",
+                Map.of("status", "ENABLED", "groupName", "builds", "streamName", "web"))));
+
+        fixture.run();
+
+        verify(fixture.logStreamer()).attachForAccount(eq(ACCOUNT), any(), eq("builds"),
+                eq("web/2026/12/24/project/7"), eq("us-east-1"), anyString());
+        assertEquals("builds", fixture.build().getLogs().get("groupName"));
+        assertEquals("web/2026/12/24/project/7", fixture.build().getLogs().get("streamName"));
+        assertEquals(Optional.of("web/2026/12/24/project/7"), value(fixture.env(), "CODEBUILD_LOG_PATH"));
+    }
+
+    @Test
+    void aBuildWithCloudWatchLogsDisabledWritesNone() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of());
+        fixture.build().setLogs(BuildLogDestination.settings(Map.of("cloudWatchLogs", Map.of("status", "DISABLED"))));
+
+        fixture.run();
+
+        assertEquals("SUCCEEDED", fixture.build().getBuildStatus());
+        verify(fixture.logStreamer()).attachConsoleOnly(any(), eq("codebuild:project:7"));
+        verify(fixture.logStreamer(), never()).attachForAccount(any(), any(), any(), any(), any(), any());
+        assertEquals(Set.of("cloudWatchLogs"), fixture.build().getLogs().keySet());
+        assertEquals(Optional.empty(), value(fixture.env(), "CODEBUILD_LOG_PATH"));
+    }
+
     @Test
     void credentialVariablesTheProjectSetsStillReachTheBuild() throws Exception {
         Fixture fixture = fixture(Optional.of(NETWORK), true, List.of(
@@ -132,7 +223,27 @@ class CodeBuildRunnerServiceRoleTest {
 
         fixture.run();
 
-        Build build = fixture.build();
+        assertNotAuthorizedInProvisioning(fixture.build());
+        verify(fixture.iam(), never()).registerEcsTaskRoleSession(any());
+        verify(fixture.lifecycle(), never()).createAndStart(any());
+    }
+
+    // Catches: a role that does not trust CodeBuild handing the build a session of it, where a role CodeBuild cannot
+    // assume ends the build with the message a role that does not exist gets.
+    @Test
+    void aBuildWhoseRoleDoesNotTrustCodeBuildFailsInProvisioningAsOneWhoseRoleIsNotFound() throws Exception {
+        Fixture fixture = fixture(ACCOUNT, Optional.of(NETWORK), true, List.of(),
+                "The role " + ROLE_ARN + " does not trust codebuild.amazonaws.com.");
+
+        fixture.run();
+
+        assertNotAuthorizedInProvisioning(fixture.build());
+        verify(fixture.trust()).refusal(ROLE_ARN, ACCOUNT, "codebuild.amazonaws.com", PROJECT_ARN, List.of());
+        verify(fixture.iam(), never()).registerEcsTaskRoleSession(any());
+        verify(fixture.lifecycle(), never()).createAndStart(any());
+    }
+
+    private static void assertNotAuthorizedInProvisioning(Build build) {
         assertEquals("FAILED", build.getBuildStatus(), () -> phases(build).toString());
         BuildPhase failed = build.getPhases().stream()
                 .filter(phase -> "FAILED".equals(phase.getPhaseStatus()))
@@ -141,8 +252,6 @@ class CodeBuildRunnerServiceRoleTest {
         assertEquals("CLIENT_ERROR", failed.getContexts().getFirst().get("statusCode"));
         assertEquals("CodeBuild is not authorized to perform: sts:AssumeRole on " + ROLE_ARN,
                 failed.getContexts().getFirst().get("message"));
-        verify(fixture.iam(), never()).registerEcsTaskRoleSession(any());
-        verify(fixture.lifecycle(), never()).createAndStart(any());
     }
 
     // Catches: a build of a project in another account than the default one putting its log stream, the output of its
@@ -187,13 +296,36 @@ class CodeBuildRunnerServiceRoleTest {
         return found;
     }
 
+    // Catches: a build in a VPC taken for one in none, which every VPC's private listeners admit.
+    @Test
+    void aBuildsContainerSaysWhichVpcItsProjectPutItIn() {
+        Fixture inNone = fixture(Optional.empty(), true, List.of());
+        inNone.run();
+        verify(inNone.specBuilder()).inVpcOf(ACCOUNT, "us-east-1", null, List.of(), List.of());
+
+        Fixture inVpc = fixture(Optional.empty(), true, List.of());
+        inVpc.build().setVpcConfig(Map.of("vpcId", "vpc-1", "subnets", List.of("subnet-1", "subnet-2"),
+                "securityGroupIds", List.of("sg-1")));
+        inVpc.run();
+        verify(inVpc.specBuilder()).inVpcOf(ACCOUNT, "us-east-1", "vpc-1", List.of("subnet-1", "subnet-2"),
+                List.of("sg-1"));
+    }
+
     private Fixture fixture(Optional<String> network, boolean roleExists, List<Map<String, String>> projectVariables) {
         return fixture(ACCOUNT, network, roleExists, projectVariables);
     }
 
-    /** A build of a project in {@code account}, with {@link #ACCOUNT} as Floci's default account. */
     private Fixture fixture(String account, Optional<String> network, boolean roleExists,
                             List<Map<String, String>> projectVariables) {
+        return fixture(account, network, roleExists, projectVariables, null);
+    }
+
+    /**
+     * A build of a project in {@code account}, with {@link #ACCOUNT} as Floci's default account. A non-null
+     * {@code trustRefusal} turns IAM enforcement on and has the role's trust policy refuse CodeBuild for that reason.
+     */
+    private Fixture fixture(String account, Optional<String> network, boolean roleExists,
+                            List<Map<String, String>> projectVariables, String trustRefusal) {
         DockerClient docker = mock(DockerClient.class);
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -204,12 +336,13 @@ class CodeBuildRunnerServiceRoleTest {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("container", Map.of()));
 
-        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
+        when(logStreamer.generateLogStreamName(anyString())).thenReturn("stream");
         when(logStreamer.attachForAccount(anyString(), eq("container"), anyString(), anyString(), anyString(),
                 anyString()))
                 .thenReturn(mock(Closeable.class));
 
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.services().codebuild().dockerNetwork()).thenReturn(network);
         when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(21600L);
         RegionResolver regionResolver = mock(RegionResolver.class);
@@ -227,12 +360,17 @@ class CodeBuildRunnerServiceRoleTest {
         EcsTaskRoleCredentialsServer server = mock(EcsTaskRoleCredentialsServer.class);
         when(server.start()).thenReturn(CompletableFuture.completedFuture(null));
         EcsCredentialsProxy proxy = mock(EcsCredentialsProxy.class);
+        ServiceRoleAuthorizer trust = mock(ServiceRoleAuthorizer.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(trustRefusal != null);
+        when(trust.refusal(anyString(), anyString(), anyString(), anyString(), anyList()))
+                .thenReturn(Optional.ofNullable(trustRefusal));
 
         CodeBuildRunner runner = spy(new CodeBuildRunner(docker, docker, containerBuilder, lifecycle, logStreamer,
                 null, null, null, config, mock(ContainerDetector.class), regionResolver, endpoint,
                 mock(Ec2Service.class),
                 new CodeBuildRoleCredentials(credentials,
-                        new ContainerCredentialsEndpoint(server, proxy, new EcsTaskLinkLocalAddresses()))));
+                        new ContainerCredentialsEndpoint(server, proxy, new EcsTaskLinkLocalAddresses()),
+                        trust, config)));
         doReturn(ContainerCommands.Result.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 
@@ -255,11 +393,12 @@ class CodeBuildRunnerServiceRoleTest {
         environment.setEnvironmentVariables(projectVariables);
         project.setEnvironment(environment);
 
-        return new Fixture(runner, build, project, specBuilder, lifecycle, iam, logStreamer);
+        return new Fixture(runner, build, project, specBuilder, lifecycle, iam, logStreamer, trust, config);
     }
 
     private record Fixture(CodeBuildRunner runner, Build build, Project project, ContainerBuilder.Builder specBuilder,
-                           ContainerLifecycleManager lifecycle, IamService iam, ContainerLogStreamer logStreamer) {
+                           ContainerLifecycleManager lifecycle, IamService iam, ContainerLogStreamer logStreamer,
+                           ServiceRoleAuthorizer trust, EmulatorConfig config) {
 
         void run() {
             runner.startBuild("us-east-1", build, project, null);

@@ -4,10 +4,19 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
+import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.CapacityUnits;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputChange;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.ThroughputSpec;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -16,17 +25,20 @@ import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 import static io.floci.aws.services.cloudformation.provisioners.DynamoDbCreateCalls.onDemandCreate;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -34,12 +46,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -66,9 +80,13 @@ class DynamoDbCfnProvisionerTest {
     private final DynamoDbService dynamoDb = mock(DynamoDbService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDb, null, null, mapper);
+    private final ApplicationAutoScalingService scaling = mock(ApplicationAutoScalingService.class);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")),
-            mock(CreatedServiceLinkedRoles.class));
+            new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")), call -> {
+                assertEquals("DeleteTable", call.action());
+                backend.deleteTable(call.scope(), call.body().path("TableName").asText());
+                return new Reply(200, null, Map.of());
+            }, scaling, null, CfnResourceAccesses.unchecked(), mock(CreatedServiceLinkedRoles.class));
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -100,12 +118,48 @@ class DynamoDbCfnProvisionerTest {
                 create.stackName(), priorPhysicalId, event -> { }, props(priorProperties));
     }
 
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setLogicalId(logicalId);
-        r.setResourceType(type);
-        r.setAttributes(new HashMap<>());
-        return r;
+    /** Each update that DynamoDB cannot make to a table, and those beside it that it can. */
+    @Test
+    void aChangeOfTheKeysIsPreviewedAsAReplacement() throws Exception {
+        String partition = "{'AttributeName':'pk','KeyType':'HASH'}";
+        String sort = "{'AttributeName':'sk','KeyType':'RANGE'}";
+        assertEquals(Map.of("KeySchema", CfnReplacement.ALWAYS), preview("'pk','KeyType'", "'by','KeyType'"));
+        assertEquals(Map.of("KeySchema", CfnReplacement.ALWAYS), preview("," + sort, ""));
+        assertEquals(Map.of("AttributeDefinitions", CfnReplacement.ALWAYS),
+                preview("'by','AttributeType':'S'", "'by','AttributeType':'N'"));
+        assertEquals(Map.of("LocalSecondaryIndexes", CfnReplacement.ALWAYS), preview("'ALL'", "'KEYS_ONLY'"));
+
+        assertEquals(Map.of(), preview(partition + "," + sort, sort + "," + partition), "the same keys");
+        assertEquals(Map.of(), preview(",{'AttributeName':'on','AttributeType':'S'}", ""), "the attribute of an index");
+        assertEquals(Map.of(), preview("{'AttributeName':'pk','AttributeType'",
+                "{'AttributeName':'new','AttributeType':'S'},{'AttributeName':'pk','AttributeType'"), "one for a new index");
+        assertEquals(Map.of(), preview("PAY_PER_REQUEST", "PROVISIONED"));
+    }
+
+    /** By the conditional create-only properties of the type's registry schema, which has no AttributeDefinitions. */
+    @Test
+    void aChangeOfAGlobalTablesKeysIsPreviewedAsAReplacement() throws Exception {
+        String type = "AWS::DynamoDB::GlobalTable";
+        assertEquals(Map.of("KeySchema", CfnReplacement.ALWAYS), preview(type, "'pk','KeyType'", "'by','KeyType'"));
+        assertEquals(Map.of("LocalSecondaryIndexes", CfnReplacement.ALWAYS), preview(type, "'ALL'", "'KEYS_ONLY'"));
+        assertEquals(Map.of(), preview(type, "'by','AttributeType':'S'", "'by','AttributeType':'N'"));
+    }
+
+    private Map<String, CfnReplacement> preview(String before, String after) throws Exception {
+        return preview("AWS::DynamoDB::Table", before, after);
+    }
+
+    private Map<String, CfnReplacement> preview(String type, String before, String after) throws Exception {
+        String table = """
+                {'BillingMode':'PAY_PER_REQUEST','AttributeDefinitions':[{'AttributeName':'pk','AttributeType':'S'},\
+                {'AttributeName':'sk','AttributeType':'S'},{'AttributeName':'by','AttributeType':'S'},\
+                {'AttributeName':'on','AttributeType':'S'}],
+                 'KeySchema':[{'AttributeName':'pk','KeyType':'HASH'},{'AttributeName':'sk','KeyType':'RANGE'}],
+                 'LocalSecondaryIndexes':[{'IndexName':'sorted','KeySchema':[{'AttributeName':'pk'},{'AttributeName':'by'}],
+                   'Projection':{'ProjectionType':'ALL'}}]}""";
+        assertTrue(table.contains(before), before);
+        return provisioner.conditionalReplacements(type, props(table.replace('\'', '"')),
+                props(table.replace(before, after).replace('\'', '"')));
     }
 
     private TableDefinition table(boolean streamed) {
@@ -113,6 +167,7 @@ class DynamoDbCfnProvisionerTest {
         table.setTableName(TABLE_NAME);
         table.setTableArn(TABLE_ARN);
         table.setTableId(TABLE_ID);
+        table.setBillingMode("PAY_PER_REQUEST");
         if (streamed) {
             table.setStreamEnabled(true);
             table.setStreamArn(STREAM_ARN);
@@ -128,14 +183,35 @@ class DynamoDbCfnProvisionerTest {
         return table;
     }
 
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
-    }
-
     @Test
     void ownsExactlyTheThreeDynamoDbTypes() {
         assertEquals(Set.of("AWS::DynamoDB::Table", "AWS::DynamoDB::GlobalTable", "Custom::DynamoDBReplica"),
                 provisioner.resourceTypes());
+    }
+
+    @Test
+    void deletingAGlobalTableEndsTheScalingOfItsCapacitiesAlone() {
+        when(scaling.describeScalableTargets("dynamodb", List.of(), null, "us-east-1")).thenReturn(List.of(
+                target("table/" + TABLE_NAME, "dynamodb:table:ReadCapacityUnits"),
+                target("table/" + TABLE_NAME + "/index/byDate", "dynamodb:index:WriteCapacityUnits"),
+                target("table/" + TABLE_NAME + "-other", "dynamodb:table:ReadCapacityUnits")));
+
+        provisioner.delete("AWS::DynamoDB::Table", TABLE_NAME, "us-east-1");
+        verify(scaling, never()).deregisterScalableTarget(any(), any(), any(), any());
+
+        provisioner.delete("AWS::DynamoDB::GlobalTable", TABLE_NAME, "us-east-1");
+        verify(scaling).deregisterScalableTarget("dynamodb", "table/" + TABLE_NAME,
+                "dynamodb:table:ReadCapacityUnits", "us-east-1");
+        verify(scaling).deregisterScalableTarget("dynamodb", "table/" + TABLE_NAME + "/index/byDate",
+                "dynamodb:index:WriteCapacityUnits", "us-east-1");
+        verify(scaling, times(2)).deregisterScalableTarget(any(), any(), any(), any());
+    }
+
+    private static ScalableTarget target(String resourceId, String dimension) {
+        ScalableTarget target = new ScalableTarget();
+        target.setResourceId(resourceId);
+        target.setScalableDimension(dimension);
+        return target;
     }
 
     /** The registry schema declares only Arn and StreamArn read-only on a plain table; TableId belongs to the global table. */
@@ -214,6 +290,285 @@ class DynamoDbCfnProvisionerTest {
                 updateCtx(TABLE_NAME));
 
         verify(dynamoDb, never()).applyReplicaUpdates(anyString(), anyList(), anyList(), anyString());
+    }
+
+    private static final String DENY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+            + "\"Principal\":\"*\",\"Action\":\"dynamodb:DeleteItem\",\"Resource\":\"*\"}]}";
+
+    private static String globalProps(String localReplica, String otherReplica) {
+        return "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\",\"Replicas\":["
+                + "{\"Region\":\"us-east-1\"" + localReplica + "},{\"Region\":\"us-west-2\"" + otherReplica + "}]}";
+    }
+
+    private static String replicaPolicy(String document) {
+        return ",\"ResourcePolicy\":{\"PolicyDocument\":" + document + "}";
+    }
+
+    private ProvisionContext ctxWithEvents(List<StackEvent> events, String priorPhysicalId) {
+        ProvisionContext create = ctx();
+        return new ProvisionContext(create.engine(), create.region(), create.accountId(), create.stackName(),
+                priorPhysicalId, events::add, null, null);
+    }
+
+    /** A global table's policy is each replica's: the one in the stack's Region is this table's, and is attached. */
+    @Test
+    void aGlobalTableAttachesThePolicyOfItsOwnRegionsReplica() throws Exception {
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+
+        provisioner.provision(r, props(globalProps(replicaPolicy(DENY), "")), ctx());
+
+        verify(dynamoDb).putResourcePolicy(TABLE_NAME, DENY, "us-east-1");
+        assertEquals(DENY, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR));
+    }
+
+    @Test
+    void aGlobalTableUpdateThatRemovesItsReplicasPolicyDetachesIt() throws Exception {
+        existingTable(table(false));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        when(dynamoDb.resourcePolicyOf(TABLE_NAME, "us-east-1")).thenReturn(Optional.of(DENY));
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR, DENY);
+
+        provisioner.provision(r, props(globalProps("", "")),
+                updateCtx(TABLE_NAME, globalProps(replicaPolicy(DENY), "")));
+
+        verify(dynamoDb).deleteResourcePolicy(TABLE_NAME, null, "us-east-1");
+        assertFalse(r.getAttributes().containsKey(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR));
+    }
+
+    @Test
+    void aGlobalTableUpdateThatLeavesItsReplicasPolicyAsItWasDoesNotWriteIt() throws Exception {
+        existingTable(table(false));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR, DENY);
+
+        provisioner.provision(r, props(globalProps(replicaPolicy(DENY), "")),
+                updateCtx(TABLE_NAME, globalProps(replicaPolicy(DENY), "")));
+
+        verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
+        verify(dynamoDb, never()).deleteResourcePolicy(anyString(), any(), anyString());
+    }
+
+    /** Another Region's replica has no table here, so its policy is not attached, and a stack event says so. */
+    @Test
+    void anotherRegionsReplicaPolicyIsReportedAsNotAttached() throws Exception {
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+        List<StackEvent> events = new ArrayList<>();
+
+        provisioner.provision(r, props(globalProps("", replicaPolicy(DENY)
+                + ",\"ReplicaStreamSpecification\":{\"ResourcePolicy\":{\"PolicyDocument\":" + DENY + "}}")),
+                ctxWithEvents(events, null));
+
+        verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
+        assertEquals(List.of("the ResourcePolicy of the replica in us-west-2, the stream ResourcePolicy of the replica"
+                + " in us-west-2 not attached: Floci keeps a replica in another Region in this table's replica list,"
+                + " with no table of its own"),
+                events.stream().map(StackEvent::getResourceStatusReason).toList());
+    }
+
+    private static final String STREAM_DENY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+            + "\"Principal\":\"*\",\"Action\":\"dynamodb:GetRecords\",\"Resource\":\"*\"}]}";
+    private static final String STREAM_DENY_ITERATOR = STREAM_DENY.replace("GetRecords", "GetShardIterator");
+    /** The stream a table switched off and on again starts, with a label of its own. */
+    private static final String NEXT_STREAM_ARN = TABLE_ARN + "/stream/2026-02-01T00:00:00.000";
+
+    private static String streamedProps(String streamPolicy) {
+        return "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\",\"StreamSpecification\":{"
+                + "\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"" + streamPolicy + "}}";
+    }
+
+    private static StackResource withAppliedStreamPolicy(StackResource r, String policy, String streamArn) {
+        r.setPhysicalId(TABLE_NAME);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR, policy);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR, streamArn);
+        return r;
+    }
+
+    private TableDefinition streamedAs(String streamArn) {
+        TableDefinition table = table(true);
+        table.setStreamArn(streamArn);
+        return table;
+    }
+
+    /** A stream's policy is attached to the stream the table has, and recorded with that stream's ARN. */
+    @Test
+    void aTablesStreamPolicyIsAttachedToItsStream() throws Exception {
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        List<StackEvent> events = new ArrayList<>();
+
+        provisioner.provision(r, props(streamedProps(replicaPolicy(STREAM_DENY))), ctxWithEvents(events, null));
+
+        verify(dynamoDb).putStreamResourcePolicy(STREAM_ARN, STREAM_DENY, "us-east-1");
+        assertEquals(STREAM_DENY, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR));
+        assertEquals(STREAM_ARN, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR));
+        assertEquals(List.of(), events);
+    }
+
+    @Test
+    void anUpdateThatRemovesTheStreamPolicyDetachesIt() throws Exception {
+        existingTable(table(true));
+        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
+        when(dynamoDb.streamResourcePolicyOf(STREAM_ARN, "us-east-1")).thenReturn(Optional.of(STREAM_DENY));
+        StackResource r = withAppliedStreamPolicy(resource("AWS::DynamoDB::Table", "Orders"), STREAM_DENY, STREAM_ARN);
+
+        provisioner.provision(r, props(streamedProps("")),
+                updateCtx(TABLE_NAME, streamedProps(replicaPolicy(STREAM_DENY))));
+
+        verify(dynamoDb).deleteStreamResourcePolicy(STREAM_ARN, "us-east-1");
+        verify(dynamoDb, never()).putStreamResourcePolicy(anyString(), anyString(), anyString());
+        assertFalse(r.getAttributes().containsKey(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR));
+        assertFalse(r.getAttributes().containsKey(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR));
+    }
+
+    /** A policy changed outside the stack survives an update that leaves the stream's declared document as it was. */
+    @Test
+    void anUpdateThatLeavesTheStreamPolicyAsItWasDoesNotWriteIt() throws Exception {
+        existingTable(table(true));
+        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
+        StackResource r = withAppliedStreamPolicy(resource("AWS::DynamoDB::Table", "Orders"), STREAM_DENY, STREAM_ARN);
+
+        provisioner.provision(r, props(streamedProps(replicaPolicy(STREAM_DENY))),
+                updateCtx(TABLE_NAME, streamedProps(replicaPolicy(STREAM_DENY))));
+
+        verify(dynamoDb, never()).putStreamResourcePolicy(anyString(), anyString(), anyString());
+        verify(dynamoDb, never()).deleteStreamResourcePolicy(anyString(), anyString());
+    }
+
+    /** One that a skipped rollback left is in neither template, and nobody asks for the right to take it off. */
+    @Test
+    void anUpdateThatLeavesTheStreamLeavesItThePolicyOfASkippedRollback() throws Exception {
+        existingTable(table(true));
+        StackResource r = withAppliedStreamPolicy(resource("AWS::DynamoDB::Table", "Orders"), STREAM_DENY, STREAM_ARN);
+
+        provisioner.provision(r, props(streamedProps("")), updateCtx(TABLE_NAME, streamedProps("")));
+
+        verify(dynamoDb, never()).deleteStreamResourcePolicy(anyString(), anyString());
+        assertEquals(STREAM_DENY, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR));
+    }
+
+    /** A stack whose template declared a stream policy before Floci attached one gets it on its next update. */
+    @Test
+    void aStreamPolicyDeclaredBeforeItWasAttachedIsAttachedOnTheNextUpdate() throws Exception {
+        existingTable(table(true));
+        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props(streamedProps(replicaPolicy(STREAM_DENY))),
+                updateCtx(TABLE_NAME, streamedProps(replicaPolicy(STREAM_DENY))));
+
+        verify(dynamoDb).putStreamResourcePolicy(STREAM_ARN, STREAM_DENY, "us-east-1");
+    }
+
+    /** A stream started again is a new stream without a policy, so the declared one is attached to it. */
+    @Test
+    void aStreamStartedAgainGetsTheDeclaredPolicy() throws Exception {
+        existingTable(table(false));
+        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1"))
+                .thenReturn(streamedAs(NEXT_STREAM_ARN));
+        StackResource r = withAppliedStreamPolicy(resource("AWS::DynamoDB::Table", "Orders"), STREAM_DENY, STREAM_ARN);
+
+        provisioner.provision(r, props(streamedProps(replicaPolicy(STREAM_DENY))),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"));
+
+        verify(dynamoDb).putStreamResourcePolicy(NEXT_STREAM_ARN, STREAM_DENY, "us-east-1");
+        assertEquals(NEXT_STREAM_ARN, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR));
+    }
+
+    /** Removing StreamSpecification switches the stream off; as on AWS, the stream keeps its policy. */
+    @Test
+    void removingTheStreamSpecificationLeavesTheStreamItsPolicy() throws Exception {
+        existingTable(table(true));
+        when(dynamoDb.disableStream(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        StackResource r = withAppliedStreamPolicy(resource("AWS::DynamoDB::Table", "Orders"), STREAM_DENY, STREAM_ARN);
+
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
+                updateCtx(TABLE_NAME, streamedProps(replicaPolicy(STREAM_DENY))));
+
+        verify(dynamoDb).disableStream(TABLE_NAME, "us-east-1");
+        verify(dynamoDb, never()).deleteStreamResourcePolicy(anyString(), anyString());
+        verify(dynamoDb, never()).putStreamResourcePolicy(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aRolledBackUpdatePutsTheStreamsPreviousPolicyBack() throws Exception {
+        existingTable(table(true));
+        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
+        when(dynamoDb.streamResourcePolicyOf(STREAM_ARN, "us-east-1")).thenReturn(Optional.of(STREAM_DENY));
+        StackResource r = withAppliedStreamPolicy(resource("AWS::DynamoDB::Table", "Orders"), STREAM_DENY, STREAM_ARN);
+        provisioner.provision(r, props(streamedProps(replicaPolicy(STREAM_DENY_ITERATOR))),
+                updateCtx(TABLE_NAME, streamedProps(replicaPolicy(STREAM_DENY))));
+        verify(dynamoDb).putStreamResourcePolicy(STREAM_ARN, STREAM_DENY_ITERATOR, "us-east-1");
+        when(dynamoDb.restoreStream(TABLE_NAME, STREAM_ARN, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(dynamoDb).putStreamResourcePolicy(STREAM_ARN, STREAM_DENY, "us-east-1");
+        assertEquals(STREAM_DENY, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ATTR));
+        assertEquals(STREAM_ARN, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR));
+    }
+
+    /** An update that switched the stream off is undone by a new stream, which gets the policy the stack had attached. */
+    @Test
+    void aRolledBackUpdateThatSwitchedTheStreamOffAttachesThePolicyToTheStreamStartedAgain() throws Exception {
+        existingTable(table(true));
+        when(dynamoDb.disableStream(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        when(dynamoDb.streamResourcePolicyOf(STREAM_ARN, "us-east-1")).thenReturn(Optional.of(STREAM_DENY));
+        StackResource r = withAppliedStreamPolicy(resource("AWS::DynamoDB::Table", "Orders"), STREAM_DENY, STREAM_ARN);
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
+                updateCtx(TABLE_NAME, streamedProps(replicaPolicy(STREAM_DENY))));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        when(dynamoDb.restoreStream(TABLE_NAME, STREAM_ARN, "NEW_AND_OLD_IMAGES", "us-east-1"))
+                .thenReturn(streamedAs(NEXT_STREAM_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(dynamoDb).putStreamResourcePolicy(NEXT_STREAM_ARN, STREAM_DENY, "us-east-1");
+        verify(dynamoDb, never()).deleteStreamResourcePolicy(anyString(), anyString());
+        assertEquals(NEXT_STREAM_ARN, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_STREAM_POLICY_ARN_ATTR));
+    }
+
+    /** A global table's stream policy is its own Region's replica's ReplicaStreamSpecification's. */
+    @Test
+    void aGlobalTableAttachesItsOwnReplicasStreamPolicyToItsStream() throws Exception {
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        when(dynamoDb.enableStream(TABLE_NAME, "NEW_AND_OLD_IMAGES", "us-east-1")).thenReturn(table(true));
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+        List<StackEvent> events = new ArrayList<>();
+
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                + "\"StreamSpecification\":{\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"},\"Replicas\":["
+                + "{\"Region\":\"us-east-1\",\"ReplicaStreamSpecification\":{" + replicaPolicy(STREAM_DENY).substring(1)
+                + "}},{\"Region\":\"us-west-2\"}]}"), ctxWithEvents(events, null));
+
+        verify(dynamoDb).putStreamResourcePolicy(STREAM_ARN, STREAM_DENY, "us-east-1");
+        verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
+        assertEquals(List.of(), events);
+    }
+
+    @Test
+    void aStreamPolicyOfATableWithoutAStreamIsReportedAsNotAttached() throws Exception {
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
+        List<StackEvent> events = new ArrayList<>();
+
+        provisioner.provision(r, props(globalProps(",\"ReplicaStreamSpecification\":{"
+                + replicaPolicy(STREAM_DENY).substring(1) + "}", "")), ctxWithEvents(events, null));
+
+        verify(dynamoDb, never()).putStreamResourcePolicy(anyString(), anyString(), anyString());
+        assertEquals(List.of("the stream ResourcePolicy not attached: the table has no stream"),
+                events.stream().map(StackEvent::getResourceStatusReason).toList());
     }
 
     @Test
@@ -453,6 +808,61 @@ class DynamoDbCfnProvisionerTest {
                 + "\"BillingMode\":\"PAY_PER_REQUEST\"}"), updateCtx(TABLE_NAME, TTL_PROPS));
 
         verify(dynamoDb).updateTimeToLive(TABLE_NAME, "expiresAt", false, "us-east-1");
+    }
+
+    private static final String PITR_PROPS = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+            + "\"PointInTimeRecoverySpecification\":{\"PointInTimeRecoveryEnabled\":true,\"RecoveryPeriodInDays\":14}}";
+
+    private static TableDefinition withPointInTimeRecovery(TableDefinition table, int days) {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryRecoveryPeriodInDays(days);
+        return table;
+    }
+
+    @Test
+    void createWithPointInTimeRecoveryTurnsItOnWithItsPeriod() throws Exception {
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+
+        provisioner.provision(r, props(PITR_PROPS), ctx());
+
+        verify(dynamoDb).updateContinuousBackups(TABLE_NAME, true, 14, "us-east-1");
+    }
+
+    @Test
+    void anUpdateThatMatchesPointInTimeRecoveryMakesNoCall() throws Exception {
+        existingTable(withPointInTimeRecovery(table(false), 14));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props(PITR_PROPS), updateCtx(TABLE_NAME));
+
+        verify(dynamoDb, never()).updateContinuousBackups(anyString(), anyBoolean(), any(), anyString());
+    }
+
+    @Test
+    void anUpdateThatDropsTheRecoveryPeriodGoesBackToTheDefaultPeriod() throws Exception {
+        existingTable(withPointInTimeRecovery(table(false), 14));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props(PITR_PROPS.replace(",\"RecoveryPeriodInDays\":14", "")),
+                updateCtx(TABLE_NAME, PITR_PROPS));
+
+        verify(dynamoDb).updateContinuousBackups(TABLE_NAME, true, 35, "us-east-1");
+    }
+
+    @Test
+    void anUpdateThatRemovesThePointInTimeRecoveryBlockTurnsItOff() throws Exception {
+        existingTable(withPointInTimeRecovery(table(false), 14));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
+                updateCtx(TABLE_NAME, PITR_PROPS));
+
+        verify(dynamoDb).updateContinuousBackups(TABLE_NAME, false, null, "us-east-1");
     }
 
     /** As measured on AWS: TTL enabled outside a stack that never declared it survives a tag-only update. */
@@ -743,22 +1153,41 @@ class DynamoDbCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
-    /** A table this attempt did not create, the update target or one adopted on create, is never deleted. */
+    /** The table an in-place update changes is never deleted by its failure. */
     @Test
     void failureOnATableThisAttemptDidNotCreateDeletesNothing() throws Exception {
         existingTable(table(false));
         doThrow(new AwsException("LimitExceededException", "boom", 400))
                 .when(dynamoDb).updateTimeToLive(TABLE_NAME, "expiresAt", true, "us-east-1");
         JsonNode props = props(TTL_PROPS);
+        ProvisionContext ctx = updateCtx(TABLE_NAME);
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
 
-        for (ProvisionContext ctx : List.of(updateCtx(TABLE_NAME), ctx())) {
-            StackResource r = resource("AWS::DynamoDB::Table", "Orders");
-            r.setPhysicalId(ctx.priorPhysicalId());
+        assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
 
-            assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        verify(dynamoDb, never()).deleteTable(anyString(), anyString());
+    }
 
-            assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
-        }
+    // Catches: a create or a rename that goes on with the table CreateTable refused to make again.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTableSomebodyElseMadeIsNotTakenOver(boolean renamed) throws Exception {
+        existingTable(table(false));
+        ProvisionContext ctx = renamed ? updateCtx("orders-v1") : ctx();
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(ctx.priorPhysicalId());
+        JsonNode props = props(TTL_PROPS);
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Resource of type 'AWS::DynamoDB::Table' with identifier 'orders' already exists.",
+                refused.getMessage());
+        assertEquals(ctx.priorPhysicalId(), r.getPhysicalId());
+        verify(dynamoDb, never()).updateTimeToLive(anyString(), anyString(), anyBoolean(), anyString());
+        verify(dynamoDb, never()).tagResource(anyString(), anyMap(), anyString());
         verify(dynamoDb, never()).deleteTable(anyString(), anyString());
     }
 
@@ -781,10 +1210,10 @@ class DynamoDbCfnProvisionerTest {
 
     /**
      * The engine puts the previous resource back after a failed update and never learns the new
-     * table, so a cleanup that fails there is reported as a rollback failure naming it.
+     * table, so one that stays is named by what the next cleanup deletes.
      */
     @Test
-    void replacingUpdateWhoseCleanupFailsReportsTheTableAsARollbackFailure() throws Exception {
+    void aReplacementThatCannotBeDeletedEitherIsLeftToTheCleanup() throws Exception {
         createdTableWhoseTimeToLiveCallFails();
         doThrow(new AwsException("InternalServerError", "delete failed", 500))
                 .when(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
@@ -797,9 +1226,7 @@ class DynamoDbCfnProvisionerTest {
 
         assertEquals("LimitExceededException", e.getErrorCode());
         assertEquals(1, e.getSuppressed().length);
-        String reason = r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-        assertTrue(reason != null && reason.contains(TABLE_NAME) && reason.contains("delete failed"), reason);
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
+        ProvisionContexts.assertLeftToTheCleanup(r, TABLE_NAME);
     }
 
     /**
@@ -874,6 +1301,20 @@ class DynamoDbCfnProvisionerTest {
         verify(dynamoDb).updateTimeToLive(TABLE_NAME, "expiresAt", false, "us-east-1");
         assertEquals(STREAM_ARN, r.getAttributes().get("StreamArn"));
         assertFalse(r.getAttributes().containsKey(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void rollbackUpdateTurnsPointInTimeRecoveryBackOffWhenTheUpdateTurnedItOn() throws Exception {
+        existingTable(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        provisioner.provision(r, props(PITR_PROPS), updateCtx(TABLE_NAME));
+        // The table as the update left it: recovery on for 14 days.
+        when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(withPointInTimeRecovery(table(false), 14));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(dynamoDb).updateContinuousBackups(TABLE_NAME, false, null, "us-east-1");
     }
 
     @Test
@@ -984,8 +1425,19 @@ class DynamoDbCfnProvisionerTest {
         assertFalse(provisioner.retainsFailedUpdateState(r));
     }
 
+    /** The template of a global table says its capacity and deletion protection too, so a rollback puts both back. */
     @Test
-    void provisionedGlobalTableWithGsiDoesNotSnapshotOrRestoreCapacity() throws Exception {
+    void rollbackOfAProvisionedGlobalTableWithGsiPutsItsCapacityAndProtectionBack() throws Exception {
+        NativeDynamoDbTableService tableService = mock(NativeDynamoDbTableService.class);
+        NativeDynamoDbBackend throughput =
+                new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
+        List<JsonNode> updates = new ArrayList<>();
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
+                new DynamoDbFacade(throughput, throughput, new RegionResolver("us-east-1", "000000000000")), call -> {
+                    assertEquals("UpdateTable", call.action());
+                    updates.add(call.body());
+                    return new Reply(200, null, Map.of());
+                }, scaling, null, CfnResourceAccesses.unchecked(), mock(CreatedServiceLinkedRoles.class));
         TableDefinition prior = keyedTable(false);
         prior.setAttributeDefinitions(List.of(
                 new AttributeDefinition("pk", "S"),
@@ -993,10 +1445,12 @@ class DynamoDbCfnProvisionerTest {
         prior.setBillingMode("PROVISIONED");
         prior.setProvisionedThroughput(new ProvisionedThroughput(5L, 5L));
         prior.setDeletionProtectionEnabled(true);
-        prior.setGlobalSecondaryIndexes(List.of(new GlobalSecondaryIndex("by-status",
-                List.of(new KeySchemaElement("status", "HASH")), null, "ALL", List.of())));
-        when(dynamoDb.createTable(anyString(), anyList(), anyList(), any(), any(), anyList(), anyList(), anyString()))
-                .thenThrow(new AwsException("ResourceInUseException", "Table already exists", 400));
+        GlobalSecondaryIndex index = new GlobalSecondaryIndex("by-status",
+                List.of(new KeySchemaElement("status", "HASH")), null, "ALL", List.of());
+        index.setProvisionedThroughput(new ProvisionedThroughput(5L, 5L));
+        prior.setGlobalSecondaryIndexes(List.of(index));
+        when(tableService.createTable(anyString(), anyList(), anyList(), anyBoolean(), any(), anyList(), anyList(),
+                anyString())).thenThrow(new AwsException("ResourceInUseException", "Table already exists", 400));
         when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(prior);
         StackResource r = resource("AWS::DynamoDB::GlobalTable", "Orders");
         r.setPhysicalId(TABLE_NAME);
@@ -1053,8 +1507,14 @@ class DynamoDbCfnProvisionerTest {
         afterUpdate.setDeletionProtectionEnabled(false);
         afterUpdate.setGlobalSecondaryIndexes(prior.getGlobalSecondaryIndexes());
         when(dynamoDb.describeTable(TABLE_NAME, "us-east-1")).thenReturn(afterUpdate);
+        when(tableService.updateThroughput(eq(TABLE_NAME), any(), eq("us-east-1"))).thenReturn(afterUpdate);
+        verify(tableService, never()).updateThroughput(anyString(), any(), anyString());
+        assertEquals(List.of(), updates);
 
         assertTrue(provisioner.rollbackUpdate(r));
+        verify(tableService).updateThroughput(TABLE_NAME,
+                new ThroughputChange(new ThroughputSpec(new CapacityUnits(5, 5), null), Map.of()), "us-east-1");
+        assertEquals(List.of(props("{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":true}")), updates);
         verify(dynamoDb, never()).updateTable(anyString(), any(), any(), any());
         assertFalse(r.getAttributes().containsKey(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR));
     }

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.services.elasticbeanstalk.ElasticBeanstalkServicePersistenceTest.request;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -34,8 +35,10 @@ class ElasticBeanstalkStoredResourceArnsTest {
         BeanstalkApplication application = service.createApplication(REGION, "shop", null, Map.of("team", "web"));
         service.createApplicationVersion(REGION, "shop", "v1", null, false, null, null, Map.of("team", "build"));
         BeanstalkEnvironment environment = service.createEnvironment(REGION, "shop", "shop-prod",
-                null, null, null, null, null, "v1", List.of(), Map.of("team", "data"));
+                null, null, request(null, "v1"), Map.of("team", "data"));
         ElasticBeanstalkStoredResourceArns stored = new ElasticBeanstalkStoredResourceArns(service);
+        service.createConfigurationTemplate(REGION, "shop", "small", null, null, "platform", null, null, null,
+                List.of(), Map.of("team", "ops"));
         String environmentArn = "arn:aws:elasticbeanstalk:us-east-1:000000000000:environment/shop/shop-prod";
         String versionArn = "arn:aws:elasticbeanstalk:us-east-1:000000000000:applicationversion/shop/v1";
 
@@ -54,6 +57,8 @@ class ElasticBeanstalkStoredResourceArnsTest {
         assertEquals(Map.of("team", "web"), stored.storedTags(application.getApplicationArn()));
         assertEquals(Map.of("team", "build"), stored.storedTags(versionArn));
         assertEquals(Map.of("team", "data"), stored.storedTags(environmentArn));
+        assertEquals(Map.of("team", "ops"), stored.storedTags(
+                "arn:aws:elasticbeanstalk:us-east-1:000000000000:configurationtemplate/shop/small"));
 
         assertEquals(Map.of(), stored.storedTags(environmentArn.replace("000000000000", "111111111111")));
         assertEquals(Map.of(), stored.storedTags(environmentArn.replace("arn:aws:", "arn:aws-cn:")));
@@ -72,7 +77,7 @@ class ElasticBeanstalkStoredResourceArnsTest {
         service.createApplication(REGION, "shop", null, Map.of());
         service.createApplicationVersion(REGION, "shop", "v1", null, false, null, null, Map.of());
         BeanstalkEnvironment environment = service.createEnvironment(REGION, "shop", "shop-prod",
-                null, null, null, null, null, "v1", List.of(), Map.of());
+                null, null, versionOnly(), Map.of());
         ElasticBeanstalkStoredResourceArns stored = new ElasticBeanstalkStoredResourceArns(service);
         List<String> id = List.of(environment.getEnvironmentId());
 
@@ -98,20 +103,20 @@ class ElasticBeanstalkStoredResourceArnsTest {
         service.createApplication(REGION, "shop", null, Map.of());
         service.createApplication(REGION, "team/shop", null, Map.of("team", "web"));
         service.createApplicationVersion(REGION, "shop", "v1", null, false, null, null, Map.of());
-        service.createEnvironment(REGION, "shop", "shop-prod", null, null, null, null, null, "v1", List.of(), Map.of());
+        service.createEnvironment(REGION, "shop", "shop-prod", null, null, request(null, "v1"), Map.of());
         BeanstalkEnvironment other = service.createEnvironment(REGION, "shop", "shop-test",
-                null, null, null, null, null, "v1", List.of(), Map.of());
+                null, null, request(null, "v1"), Map.of());
 
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> service.updateEnvironment(REGION,
-                "shop-prod", other.getEnvironmentId(), "moved", null, null, null, List.of())).getErrorCode());
+                "shop-prod", other.getEnvironmentId(), request("moved", null))).getErrorCode());
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> service.updateEnvironment(REGION,
-                "shop-none", other.getEnvironmentId(), "moved", null, null, null, List.of())).getErrorCode());
+                "shop-none", other.getEnvironmentId(), request("moved", null))).getErrorCode());
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class, () -> service.updateEnvironment(REGION,
-                "    ", other.getEnvironmentId(), "moved", null, null, null, List.of())).getErrorCode());
+                "    ", other.getEnvironmentId(), request("moved", null))).getErrorCode());
         assertNotEquals("moved", service.describeEnvironments(REGION, "shop", List.of("shop-test"), null, null, false)
                 .iterator().next().getDescription());
-        assertEquals("moved", service.updateEnvironment(REGION, "", other.getEnvironmentId(), "moved", null, null,
-                null, List.of()).getDescription());
+        assertEquals("moved", service.updateEnvironment(REGION, "", other.getEnvironmentId(), request("moved", null))
+                .getDescription());
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> service.describeConfigurationSettings(REGION, "team/shop", "shop-prod", null)).getErrorCode());
 
@@ -134,7 +139,7 @@ class ElasticBeanstalkStoredResourceArnsTest {
         service.createApplication(REGION, "team/shop", null, Map.of());
         service.createApplicationVersion(REGION, "a/b", "c/d", null, false, null, null, Map.of());
         service.createApplicationVersion(REGION, "team/shop", "v1", null, false, null, null, Map.of());
-        service.createEnvironment(REGION, "team/shop", "prod", null, null, null, null, null, "v1", List.of(), Map.of());
+        service.createEnvironment(REGION, "team/shop", "prod", null, null, versionOnly(), Map.of());
         ElasticBeanstalkStoredResourceArns stored = new ElasticBeanstalkStoredResourceArns(service);
 
         assertTrue(stored.holds("application", place("ApplicationName", "a/b")));
@@ -164,5 +169,9 @@ class ElasticBeanstalkStoredResourceArnsTest {
             values.put(names[index], names[index + 1]);
         }
         return values;
+    }
+
+    private static EnvironmentRequest versionOnly() {
+        return new EnvironmentRequest(null, "v1", null, null, null, null, List.of(), List.of());
     }
 }

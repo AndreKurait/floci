@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.BuildPhase;
 import io.floci.aws.services.codebuild.model.Project;
@@ -157,11 +158,10 @@ class CodeBuildRunnerSourceFailureTest {
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("container", Map.of()));
         CountDownLatch finished = new CountDownLatch(1);
         doAnswer(invocation -> { finished.countDown(); return null; })
-                .when(lifecycle).stopAndRemoveStrict(eq("container"), nullable(Closeable.class), eq(5), eq(false));
+                .when(lifecycle).stopAndRemoveStrict(eq("container"), nullable(Closeable.class), eq(5), eq(true));
 
-        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
-        when(logStreamer.attachForAccount(anyString(), eq("container"), anyString(), anyString(), anyString(),
-                anyString()))
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
+        when(logStreamer.attachForAccount(eq("000000000000"), eq("container"), anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(mock(Closeable.class));
 
         S3Service s3 = mock(S3Service.class);
@@ -169,7 +169,7 @@ class CodeBuildRunnerSourceFailureTest {
         when(source.getData()).thenReturn(sourceArchive());
         when(s3.getObject("source-bucket", "source.zip")).thenReturn(source);
 
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        EmulatorConfig config = StateDirectories.config();
         when(config.services().codebuild().dockerNetwork()).thenReturn(Optional.empty());
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("000000000000");
@@ -177,11 +177,11 @@ class CodeBuildRunnerSourceFailureTest {
         when(endpoint.port()).thenReturn(4566);
 
         CodeBuildRoleCredentials roleCredentials = mock(CodeBuildRoleCredentials.class);
-        when(roleCredentials.provision(anyString(), anyString(), nullable(String.class), anyString(), any()))
+        when(roleCredentials.provision(any(), anyString(), anyString(), nullable(String.class), anyString(), any()))
                 .thenReturn(new CodeBuildRoleCredentials.BuildCredentials(Map.of(), null));
         CodeBuildRunner runner = spy(new CodeBuildRunner(docker, docker, containerBuilder, lifecycle, logStreamer,
                 s3, null, null, config, mock(ContainerDetector.class), regionResolver, endpoint, ec2,
-                roleCredentials));
+                roleCredentials, null, null, new CodeBuildS3Access(config, null, null, null, s3)));
         doReturn(ContainerCommands.Result.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 

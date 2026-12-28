@@ -51,7 +51,7 @@ class ApsWorkspaceReceiptTest {
     /** A workspace's keys that, with no key named, make no grant. */
     private static ApsWorkspaceKeys keys() {
         ApsWorkspaceKeys keys = mock(ApsWorkspaceKeys.class);
-        when(keys.make(any(), any(), any())).thenReturn(ApsWorkspaceKeys.Grants.NONE);
+        when(keys.create(any(), any(), any())).thenReturn(ApsWorkspaceKeys.Grants.NONE);
         return keys;
     }
 
@@ -107,7 +107,7 @@ class ApsWorkspaceReceiptTest {
 
         IllegalStateException failed = assertThrows(IllegalStateException.class, () -> service.createWorkspace(REGION,
                 "unstored", Map.of(), null, "unstored",
-                () -> new ApsWorkspaceKeys.Grants(List.of("grant-1"), undone::incrementAndGet)));
+                workspaceArn -> new ApsWorkspaceKeys.Grants(List.of("grant-1"), undone::incrementAndGet)));
 
         assertEquals("store refused", failed.getMessage());
         assertEquals(1, undone.get());
@@ -122,7 +122,7 @@ class ApsWorkspaceReceiptTest {
         String keyArn = "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
 
         PrometheusWorkspace created = service.createWorkspace(REGION, "granted", Map.of(), keyArn, null,
-                () -> new ApsWorkspaceKeys.Grants(List.of("grant-1"), () -> { }));
+                workspaceArn -> new ApsWorkspaceKeys.Grants(List.of("grant-1"), () -> { }));
 
         assertEquals(List.of("grant-1"), created.getKmsGrantIds());
         assertEquals(List.of("grant-1"), workspaces.scan(key -> true).getFirst().getKmsGrantIds());

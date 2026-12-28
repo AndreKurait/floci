@@ -23,7 +23,7 @@ class DeletionProtectionTest {
 
     private final ManualClock clock = new ManualClock(Instant.parse("2026-12-01T00:00:00Z"));
     private final AppConfigService service = new AppConfigService(new InMemoryStorageFactory(ACCOUNT),
-            new RegionResolver("us-east-1", ACCOUNT), clock);
+            new RegionResolver("us-east-1", ACCOUNT), clock, null, null);
     private final String app = service.createApplication(Map.of("Name", "orders")).getId();
     private final String environment = service.createEnvironment(app, Map.of("Name", "Beta")).getId();
     private final String profile = service.createConfigurationProfile(app,

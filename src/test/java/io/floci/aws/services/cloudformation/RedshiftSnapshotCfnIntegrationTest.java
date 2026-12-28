@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -18,10 +19,12 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshift.model.Cluster;
 import software.amazon.awssdk.services.redshift.model.RedshiftException;
+import software.amazon.awssdk.services.redshift.model.Snapshot;
 
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -53,11 +56,15 @@ class RedshiftSnapshotCfnIntegrationTest {
 
     @BeforeEach
     void prepareRuntime() {
-        RedshiftContainerMocks.startWithoutDocker(containers);
+        containers = StubbedMocks.install(RedshiftContainerManager.class, this::stubRuntime);
+    }
+
+    private void stubRuntime(RedshiftContainerManager mock) {
+        RedshiftContainerMocks.startWithoutDocker(mock);
         doAnswer(invocation -> {
             Files.writeString(invocation.getArgument(3, Path.class), DUMP);
             return null;
-        }).when(containers).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        }).when(mock).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
     }
 
     @Test
@@ -67,10 +74,13 @@ class RedshiftSnapshotCfnIntegrationTest {
         String target = "rs-snapshot-target";
         String snapshot = "rs-snapshot-backup";
         AtomicReference<String> restoredDump = new AtomicReference<>();
-        doAnswer(invocation -> {
-            restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
-            return null;
-        }).when(containers).restoreSnapshot(anyString(), eq(target), eq("admin"), any(Path.class));
+        containers = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            stubRuntime(mock);
+            doAnswer(invocation -> {
+                restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
+                return null;
+            }).when(mock).restoreSnapshot(anyString(), eq(target), eq("admin"), any(Path.class));
+        });
 
         try (RedshiftClient client = client()) {
             client.createCluster(request -> request.clusterIdentifier(source).nodeType("ra3.large")
@@ -107,6 +117,32 @@ class RedshiftSnapshotCfnIntegrationTest {
                 deleteIfPresent(client, target);
                 client.deleteClusterSnapshot(request -> request.snapshotIdentifier(snapshot));
             }
+        }
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotLeavesASnapshotOfTheClusterItDeletes() {
+        String stack = "rs-final-snapshot-cfn-it";
+        String target = "rs-final-snapshot-target";
+        createOrUpdateStack(stack, "CreateStack", """
+                {"Resources":{"Warehouse":{"Type":"AWS::Redshift::Cluster","DeletionPolicy":"Snapshot","Properties":{
+                  "ClusterIdentifier":"%s","NodeType":"ra3.large","DBName":"dev","ClusterType":"single-node",
+                  "MasterUsername":"admin","MasterUserPassword":"Original123"}}}}
+                """.formatted(target));
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, AUTH).status());
+
+        CfnStackWaits.deleteStack(stack);
+
+        try (RedshiftClient client = client()) {
+            RedshiftException gone = assertThrows(RedshiftException.class,
+                    () -> client.describeClusters(request -> request.clusterIdentifier(target)));
+            assertEquals("ClusterNotFound", gone.awsErrorDetails().errorCode());
+            List<Snapshot> snapshots = client.describeClusterSnapshots(request -> request.clusterIdentifier(target))
+                    .snapshots();
+            assertEquals(1, snapshots.size());
+            assertEquals("manual", snapshots.getFirst().snapshotType());
+            client.deleteClusterSnapshot(request -> request
+                    .snapshotIdentifier(snapshots.getFirst().snapshotIdentifier()));
         }
     }
 

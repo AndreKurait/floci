@@ -16,6 +16,8 @@ import io.floci.aws.services.s3.model.S3Object;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -101,6 +103,29 @@ class RedshiftCsvStagerTest {
         assertEquals(row2, gunzip(uploads.get(1).data()));
     }
 
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {
+            "SSE_KMS, alias/stage, -, aws:kms, alias/stage",
+            "sse-kms, -, -, aws:kms, -",
+            "-, -, encryptionMode=SSE_KMS;serverSideEncryptionKmsKeyId=1234, aws:kms, 1234",
+            "SSE_S3, alias/stage, -, -, -",
+            "-, alias/stage, -, -, -"})
+    void aStagedFileIsEncryptedAsTheEndpointAsks(String mode, String key, String attributes, String encryption,
+                                                 String usedKey) throws Exception {
+        ObjectNode endpoint = MAPPER.createObjectNode().put("ExtraConnectionAttributes", attributes);
+        endpoint.putObject("RedshiftSettings").put("BucketName", "stage-bucket").put("EncryptionMode", mode)
+                .put("ServerSideEncryptionKmsKeyId", key);
+
+        stager.stage("000000000000", "us-east-1", "arn:task", "run-1", ORDERS, RedshiftEndpointOptions.from(endpoint),
+                out -> {
+                    out.write("1,ok\n".getBytes(StandardCharsets.UTF_8));
+                    return 1L;
+                }, () -> false);
+
+        assertEquals(encryption, uploads.getFirst().options().getServerSideEncryption());
+        assertEquals(usedKey, uploads.getFirst().options().getSseKmsKeyId());
+    }
+
     @Test
     void writesPlainCsvAndProducesNoObjectsForEmptyTable() throws Exception {
         RedshiftEndpointOptions options = options(false, 32_768L);
@@ -170,7 +195,8 @@ class RedshiftCsvStagerTest {
     @Test
     void leavesNoTemporaryPartFilesForEmptyBoundaryOrCancelledStages(@TempDir Path stagingDirectory)
             throws Exception {
-        RedshiftCsvStager scoped = new RedshiftCsvStager(s3Service, roleAuthorizer, null, stagingDirectory);
+        RedshiftCsvStager scoped = new RedshiftCsvStager(s3Service, roleAuthorizer, null, null, false,
+                stagingDirectory);
         RedshiftEndpointOptions plain = options(false, 1L);
         RedshiftEndpointOptions gzip = options(true, 1L);
 
@@ -208,10 +234,12 @@ class RedshiftCsvStagerTest {
         when(s3Service.checksAccess()).thenReturn(true);
         String key = "folder/dms/run-10/public/orders/LOAD00000001.csv";
         AwsException denied = new AwsException("AccessDenied", "Access Denied", 403);
-        doThrow(denied).when(s3Service).authorizeSignedPutObject(anyString(), anyString(), eq("stage-bucket"), eq(key));
+        doThrow(denied).when(s3Service)
+                .authorizeSignedPutObject(anyString(), anyString(), eq("stage-bucket"), eq(key), anyMap());
         doThrow(denied).when(s3Service)
                 .authorizeSignedDeleteObject(anyString(), anyString(), eq("stage-bucket"), eq(key));
-        RedshiftCsvStager enforced = new RedshiftCsvStager(s3Service, roleAuthorizer, iamService, null);
+        RedshiftCsvStager enforced = new RedshiftCsvStager(s3Service, roleAuthorizer, iamService, null, false,
+                null);
         RedshiftEndpointOptions options = options(false, 32_768L);
 
         assertThrows(AwsException.class, () -> enforced.stage("000000000000", "us-east-1", "arn:task", "run-10",

@@ -1,8 +1,12 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.Test;
@@ -91,7 +95,7 @@ class DynamoDbCallerAccessTest {
     @Test
     void eachRequestIsCalledViaDynamoDbAndAKeyUseViaDynamoDbThenS3() {
         List<String> via = new ArrayList<>();
-        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((endpoint, action, resource) -> {
+        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((endpoint, action, resource, keys) -> {
             via.add(action + " via " + endpoint);
             return Optional.empty();
         }, (first, use, name, account, region, request) -> {
@@ -109,7 +113,7 @@ class DynamoDbCallerAccessTest {
 
     @Test
     void aRefusalIsS3sAccessDeniedWithTheRefusalAsItsMessage() {
-        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((via, action, resource) -> {
+        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((via, action, resource, keys) -> {
             asked.add(action + " on " + resource);
             return Optional.of("User: arn:aws:iam::000000000000:user/u is not authorized to perform: " + action);
         }, IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
@@ -132,7 +136,7 @@ class DynamoDbCallerAccessTest {
      */
     @Test
     void aRefusedKeyUseFailsTheOperationWithTheCodeOfALostTableKey() {
-        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((via, action, resource) -> {
+        DynamoDbCallerAccess.Caller refusing = new DynamoDbCallerAccess.Caller((via, action, resource, keys) -> {
             asked.add(action + " on " + resource);
             return Optional.empty();
         }, (via, use, name, account, region, request) -> Optional.of("not authorized to perform: "
@@ -262,17 +266,18 @@ class DynamoDbCallerAccessTest {
     void anOperationCalledAsARoleTakesTheRolesChecksWhileItRuns() throws Exception {
         IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
         when(enforcement.enforces()).thenReturn(true);
-        IamEnforcementFilter.CallerRequestCheck signers = (via, action, resource) -> Optional.of("signer");
+        when(enforcement.forwardableCaller()).thenReturn(Optional.of("AKIASIGNER"));
+        IamEnforcementFilter.CallerRequestCheck signers = (via, action, resource, keys) -> Optional.of("signer");
         when(enforcement.callerRequestCheck()).thenReturn(signers);
         RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
-        IamEnforcementFilter.CallerRequestCheck roles = (via, action, resource) -> Optional.of("role");
+        IamEnforcementFilter.CallerRequestCheck roles = (via, action, resource, keys) -> Optional.of("role");
         IamEnforcementFilter.ForwardedRequestCheck rolesForwarded =
                 (via, use, name, account, region, request) -> Optional.of("role key");
         IamEnforcementFilter.OperationRecheck rolesRecheck = rechecking(Optional.of("again"), Optional.empty());
         when(roleAccess.requestCheck(ROLE, "eu-west-1")).thenReturn(roles);
         when(roleAccess.forwardedRequestCheck(ROLE)).thenReturn(rolesForwarded);
         when(roleAccess.operationRecheck(ROLE, "eu-west-1")).thenReturn(rolesRecheck);
-        DynamoDbCallerAccess access = new DynamoDbCallerAccess(enforcement, mock(S3Service.class), roleAccess);
+        DynamoDbCallerAccess access = access(enforcement, roleAccess);
 
         DynamoDbCallerAccess.Caller during = access.asRole(ROLE, "eu-west-1", access::currentCaller);
 
@@ -291,14 +296,108 @@ class DynamoDbCallerAccessTest {
     void anOperationCalledAsARoleWithEnforcementOffIsUnchecked() throws Exception {
         IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
         RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
-        DynamoDbCallerAccess access = new DynamoDbCallerAccess(enforcement, mock(S3Service.class), roleAccess);
+        DynamoDbCallerAccess access = access(enforcement, roleAccess);
 
         assertSame(DynamoDbCallerAccess.Caller.UNCHECKED, access.asRole(ROLE, "eu-west-1", access::currentCaller));
         verifyNoInteractions(roleAccess);
     }
 
+    /**
+     * A caller who is nobody known is refused each request, whoever signed the request being served: a call that says
+     * nobody, a role that names none and a service's own call.
+     */
+    @Test
+    void aCallerWhoIsNobodyKnownIsRefusedEachRequest() {
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.forwardableCaller()).thenReturn(Optional.of("AKIASIGNER"));
+        DynamoDbCallerAccess access = access(enforcement, mock(RoleResourceAccessAuthorizer.class));
+        List<ForwardedRequestAuthorizer.Caller> nobody = new ArrayList<>(List.of(
+                ForwardedRequestAuthorizer.Caller.signer(null), ForwardedRequestAuthorizer.Caller.role(null),
+                ForwardedRequestAuthorizer.Caller.session(null, null),
+                ForwardedRequestAuthorizer.Caller.service("events.amazonaws.com", null, null)));
+        nobody.add(null);
+
+        for (ForwardedRequestAuthorizer.Caller caller : nobody) {
+            assertRefusedEach(access.callerOf(caller, "us-east-1"), String.valueOf(caller));
+        }
+    }
+
+    /** A request without credentials names nobody either, and is not taken for one with nothing to check. */
+    @Test
+    void aRequestWithoutCredentialsIsRefusedEachRequest() {
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.forwardableCaller()).thenReturn(Optional.empty());
+
+        assertRefusedEach(access(enforcement, mock(RoleResourceAccessAuthorizer.class)).currentCaller(), "unsigned");
+    }
+
+    private void assertRefusedEach(DynamoDbCallerAccess.Caller caller, String who) {
+        assertEquals("AccessDenied", assertThrows(AwsException.class,
+                () -> caller.requireAllowed(DynamoDbCallerAccess.INPUT, BUCKET), who).getErrorCode());
+        assertEquals("AccessDenied", assertThrows(AwsException.class, () -> caller.requireRequestAllowed(
+                DynamoDbCallerAccess.EXPORT_OPERATION, OBJECT), who).getErrorCode());
+        assertThrows(AwsException.class,
+                () -> caller.requireKeyAllowed(DynamoDbCallerAccess.INPUT, OBJECT, looking(KEY)), who);
+        assertThrows(DynamoDbCallerAccess.OperationFailure.class, () -> caller.requireStillAllowed(TABLE), who);
+    }
+
+    /** The import page's policy may allow the listing of one prefix alone, so the check is told which it is of. */
+    @Test
+    void theListingOfAnInputSaysItsPrefix() {
+        List<Map<String, List<String>>> sent = new ArrayList<>();
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.forwardableCaller()).thenReturn(Optional.of("AKIASIGNER"));
+        when(enforcement.callerRequestCheck()).thenReturn((via, action, resource, keys) -> {
+            sent.add(keys);
+            return Optional.empty();
+        });
+        DynamoDbCallerAccess.Caller caller = access(enforcement, mock(RoleResourceAccessAuthorizer.class))
+                .currentCaller();
+
+        caller.requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION, BUCKET,
+                DynamoDbCallerAccess.S3Request.listing("in/"));
+
+        assertEquals(List.of(Map.of("s3:prefix", List.of("in/"))), sent);
+    }
+
+    /** A policy names a bucket in the partition of the bucket's Region, wherever the table is. */
+    @Test
+    void anotherPartitionsBucketIsAskedForByTheArnItsPolicyNamesItBy() {
+        List<String> resources = new ArrayList<>();
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.forwardableCaller()).thenReturn(Optional.of("AKIASIGNER"));
+        when(enforcement.callerRequestCheck()).thenReturn((via, action, resource, keys) -> {
+            resources.add(resource);
+            return Optional.empty();
+        });
+        S3Service s3 = mock(S3Service.class);
+        when(s3.bucketPartition("input")).thenReturn("aws-cn");
+        DynamoDbCallerAccess.Caller caller = access(enforcement, mock(RoleResourceAccessAuthorizer.class), s3)
+                .currentCaller();
+
+        caller.requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION, BUCKET);
+        caller.requireRequestAllowed(DynamoDbCallerAccess.IMPORT_OPERATION, OBJECT);
+
+        assertEquals(List.of("arn:aws-cn:s3:::input", "arn:aws-cn:s3:::input/in/part-1.json"), resources);
+    }
+
+    private static DynamoDbCallerAccess access(IamEnforcementFilter enforcement,
+                                               RoleResourceAccessAuthorizer roleAccess) {
+        return access(enforcement, roleAccess, mock(S3Service.class));
+    }
+
+    private static DynamoDbCallerAccess access(IamEnforcementFilter enforcement,
+                                               RoleResourceAccessAuthorizer roleAccess, S3Service s3) {
+        return new DynamoDbCallerAccess(enforcement, s3, roleAccess, mock(IamConditionContextResolver.class),
+                mock(IamService.class), new RequestContext());
+    }
+
     private DynamoDbCallerAccess.Caller allowingAll() {
-        return new DynamoDbCallerAccess.Caller((via, action, resource) -> {
+        return new DynamoDbCallerAccess.Caller((via, action, resource, keys) -> {
             asked.add(action + " on " + resource);
             return Optional.empty();
         }, (via, use, name, account, region, request) -> {
@@ -325,7 +424,7 @@ class DynamoDbCallerAccessTest {
     }
 
     private DynamoDbCallerAccess.Caller rechecked(Optional<String> action, Optional<String> held) {
-        return new DynamoDbCallerAccess.Caller((via, checked, resource) -> Optional.empty(),
+        return new DynamoDbCallerAccess.Caller((via, checked, resource, keys) -> Optional.empty(),
                 IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null,
                 rechecking(action, held));
     }

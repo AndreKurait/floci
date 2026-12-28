@@ -22,6 +22,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -61,13 +62,14 @@ class EventBridgeV2UniversalTargetServiceTest {
         Clock clock = Clock.fixed(Instant.parse("2026-10-28T12:00:00.123Z"), ZoneOffset.UTC);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class),
+                mock(WebhookSecretAccess.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
                 mock(KmsService.class));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 regionResolver, mock(EventBridgeV2Delivery.class), eventSources, clock, true);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
     }
 
     private static JsonNode json(String value) {
@@ -109,7 +111,7 @@ class EventBridgeV2UniversalTargetServiceTest {
     }
 
     private AwsException refusal(ObjectNode request) {
-        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(request, REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(request, REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
         return e;
@@ -133,7 +135,7 @@ class EventBridgeV2UniversalTargetServiceTest {
         ObjectNode request = sendMessage();
         parameters(request).put("InvocationTimeoutSeconds", "5");
 
-        SubscriberV2 created = service.createSubscriber(request, REGION);
+        SubscriberV2 created = service.createSubscriber(request, REGION, UNCHECKED);
         SubscriberV2 described = service.describeSubscriber(json("{\"SubscriberArn\":\"" + created.getArn() + "\"}"),
                 REGION);
 
@@ -254,7 +256,7 @@ class EventBridgeV2UniversalTargetServiceTest {
         assertRefused("Expression must end with '%}' with no trailing spaces",
                 universal("aws-sdk:sqs:sendMessage", "{% {} %} "));
         assertTrue(message(universal("aws-sdk:sqs:sendMessage", "{% 1 + %}")).startsWith("Invalid JSONata syntax: "));
-        service.createSubscriber(universal("aws-sdk:sqs:sendMessage", "{% {} %}"), REGION);
+        service.createSubscriber(universal("aws-sdk:sqs:sendMessage", "{% {} %}"), REGION, UNCHECKED);
     }
 
     @ParameterizedTest
@@ -424,7 +426,7 @@ class EventBridgeV2UniversalTargetServiceTest {
 
     @Test
     void updateSubscriber_aUniversalTarget_isCheckedLikeCreate() {
-        SubscriberV2 created = service.createSubscriber(sendMessage(), REGION);
+        SubscriberV2 created = service.createSubscriber(sendMessage(), REGION, UNCHECKED);
         String arn = created.getArn();
 
         assertEquals(BATCH_REFUSAL, updateMessage("{\"SubscriberArn\":\"" + arn
@@ -442,17 +444,17 @@ class EventBridgeV2UniversalTargetServiceTest {
 
     @Test
     void updateSubscriber_aUniversalTargetBatch_replacesTheStoredOne() {
-        SubscriberV2 created = service.createSubscriber(sendMessage(), REGION);
+        SubscriberV2 created = service.createSubscriber(sendMessage(), REGION, UNCHECKED);
 
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
-                + "\",\"BatchConfiguration\":{\"MaxBatchSize\":500,\"MaxBatchWindowInSeconds\":300}}"), REGION);
+                + "\",\"BatchConfiguration\":{\"MaxBatchSize\":500,\"MaxBatchWindowInSeconds\":300}}"), REGION, UNCHECKED);
 
         assertEquals(500, updated.getBatchConfiguration().path("MaxBatchSize").asInt());
         assertEquals(invoke(sendMessage()), updated.getInvokeConfiguration());
     }
 
     private String updateMessage(String request) {
-        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json(request), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         return e.getMessage();
     }

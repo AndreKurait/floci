@@ -15,6 +15,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -353,6 +355,35 @@ class IamPolicyEvaluatorTest {
     }
 
     @Test
+    void aKmsGrantToTheSessionItselfPassesTheImplicitDeniesThatLimitOneToItsRole() {
+        // IAM User Guide, "Session policies", on a policy that names the session: "The resource-based policy
+        // permissions are not limited by the session policy", and "a permissions boundary does not limit permissions
+        // granted by a resource-based policy that specifies the ARN of the resulting session".
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        String objectsOnly = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}";
+        String deny = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+                + "\"Action\":\"kms:GenerateDataKey\",\"Resource\":\"*\"}]}";
+        List<CallerContext> limited = List.of(new CallerContext(List.of(objectsOnly), objectsOnly, null),
+                new CallerContext(List.of(objectsOnly), null, objectsOnly));
+        List<CallerContext> denied = List.of(new CallerContext(List.of(deny), null, null),
+                new CallerContext(List.of(), deny, null), new CallerContext(List.of(), null, deny));
+        for (ResourceAccountRelationship relationship : ResourceAccountRelationship.values()) {
+            for (CallerContext session : limited) {
+                assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(session,
+                        ResourcePolicyDecision.GRANT_TO_SESSION, relationship, "kms:GenerateDataKey", key, null));
+                assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(session,
+                        ResourcePolicyDecision.GRANT, relationship, "kms:GenerateDataKey", key, null));
+            }
+            for (CallerContext session : denied) {
+                assertEquals(IamPolicyEvaluator.Outcome.EXPLICIT_DENY, evaluator.explain(session,
+                        ResourcePolicyDecision.GRANT_TO_SESSION, relationship, "kms:GenerateDataKey", key, null)
+                        .refusal().outcome());
+            }
+        }
+    }
+
+    @Test
     void aGrantToTheCallersAccountIsTheOwnersHalfOfACrossAccountGrant() {
         assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of(ALLOW_ALL)),
                 ResourcePolicyDecision.ALLOW_ACCOUNT, ResourceAccountRelationship.CROSS_ACCOUNT,
@@ -371,6 +402,34 @@ class IamPolicyEvaluatorTest {
                 "arn:aws:sts::123456789012:assumed-role/App/s", "arn:aws:iam::123456789012:role/App")));
         assertEquals(ResourcePolicyDecision.ALLOW_ACCOUNT, resourceDecision(both, RequestPrincipal.roleSession(
                 "arn:aws:sts::123456789012:assumed-role/Other/s", "arn:aws:iam::123456789012:role/Other")));
+    }
+
+    @Test
+    void aRootIsRefusedByAnExplicitDenyAndByAMissingAllowTheResourceHasToGive() {
+        CallerContext root = CallerContext.accountRoot()
+                .withPrincipalArn("arn:aws:iam::111111111111:root");
+
+        assertEquals(Decision.DENY, rootReads(root, ResourcePolicyDecision.NEUTRAL,
+                ResourceAccountRelationship.CROSS_ACCOUNT));
+        assertEquals(Decision.DENY, rootReads(root, ResourcePolicyDecision.EXPLICIT_DENY,
+                ResourceAccountRelationship.CROSS_ACCOUNT));
+        assertEquals(Decision.DENY, rootReads(root, ResourcePolicyDecision.NEUTRAL, null));
+        assertEquals(Decision.ALLOW, rootReads(root, ResourcePolicyDecision.ALLOW_ACCOUNT,
+                ResourceAccountRelationship.CROSS_ACCOUNT));
+        assertEquals(Decision.DENY, rootReads(root, ResourcePolicyDecision.EXPLICIT_DENY,
+                ResourceAccountRelationship.SAME_ACCOUNT));
+        assertEquals(Decision.DENY, rootReads(root, ResourcePolicyDecision.MISSING_REQUIRED_ALLOW,
+                ResourceAccountRelationship.SAME_ACCOUNT));
+        assertEquals(Decision.ALLOW, rootReads(root, ResourcePolicyDecision.ALLOW_ACCOUNT,
+                ResourceAccountRelationship.SAME_ACCOUNT));
+        assertEquals(Decision.ALLOW, rootReads(root, ResourcePolicyDecision.NEUTRAL,
+                ResourceAccountRelationship.SAME_ACCOUNT));
+    }
+
+    private Decision rootReads(CallerContext root, ResourcePolicyDecision decision,
+                               ResourceAccountRelationship relationship) {
+        return evaluator.evaluateResolvedResourcePolicy(root, decision, relationship, "s3:GetObject",
+                "arn:aws:s3:::bucket/key", null);
     }
 
     @Test
@@ -759,6 +818,30 @@ class IamPolicyEvaluatorTest {
         assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(
                 List.of(policy), "sqs:SendMessage", "*",
                 Map.of("aws:SourceArn", List.of("arn:aws:sns:us-east-1:111122223333:topic"))));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"reports/index.latest, ALLOW", "reports/2026/data, DENY"})
+    void aStatementReadsTheAuthorizedResourceArn(String key, Decision expected) {
+        // The exception of a Deny can name the objects that stay readable by aws:ResourceArn.
+        String identity = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"*","Resource":"*"},
+              {"Effect":"Deny","Action":"s3:GetObject","Resource":"arn:aws:s3:::archive*/*",
+               "Condition":{"ArnNotLike":{"aws:ResourceArn":["arn:aws:s3:::archive*/*/index.latest"]}}}
+            ]}""";
+        String resource = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::archive*/*",
+               "Condition":{"StringLike":{"aws:ResourceArn":"*/index.latest"}}}
+            ]}""";
+        String arn = "arn:aws:s3:::archive-1/" + key;
+        CallerContext caller = CallerContext.of(List.of(identity));
+
+        assertEquals(expected, evaluator.evaluate(caller, null, "s3:GetObject", arn, Map.of()));
+        assertEquals(expected == Decision.DENY, evaluator.deniesExplicitly(caller, "s3:GetObject", arn, Map.of()));
+        assertEquals(expected == Decision.ALLOW, evaluator.evaluateResourcePolicy(List.of(resource),
+                "arn:aws:iam::111122223333:user/reader", "s3:GetObject", arn, Map.of()) != ResourcePolicyDecision.NEUTRAL);
     }
 
     @Test
@@ -1259,7 +1342,9 @@ class IamPolicyEvaluatorTest {
                 resourceDecision(resourcePolicy("Allow", notPrincipal), alice));
         assertEquals(ResourcePolicyDecision.NEUTRAL,
                 resourceDecision(resourcePolicy("Allow", notPrincipal), RequestPrincipal.anonymous()));
-        assertEquals(ResourcePolicyDecision.NEUTRAL,
+        // A Deny reads a number as the account it was written for, and spares only that one.
+        assertEquals(notPrincipal.contains("123") ? ResourcePolicyDecision.EXPLICIT_DENY
+                        : ResourcePolicyDecision.NEUTRAL,
                 resourceDecision(resourcePolicy("Deny", notPrincipal), alice));
     }
 
@@ -1723,6 +1808,267 @@ class IamPolicyEvaluatorTest {
                 CallerContext.of(List.of(MALFORMED)), "s3:GetObject", "*", Map.of()));
         assertEquals(SimulationDecision.ALLOWED, evaluator.simulatePrincipalPolicy(
                 CallerContext.of(List.of(MALFORMED, ALLOW_S3_ONLY)), "s3:GetObject", "*", Map.of()));
+    }
+
+    /**
+     * A condition on a key whose value nothing gives can't be decided, so it lets no Allow through and no Deny pass by,
+     * whatever its operator: read as absent, the key would meet neither a Deny's {@code StringEquals} nor an Allow's.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"StringEquals", "StringNotEquals", "StringLike", "StringNotLike", "ArnLike", "ArnNotLike",
+            "StringEqualsIfExists", "StringNotEqualsIfExists", "ForAllValues:StringEquals",
+            "ForAllValues:StringNotEquals", "ForAnyValue:StringEquals", "ForAnyValue:StringNotEquals", "Null"})
+    void aConditionOnAnUnknownKeyHoldsForADenyAndFailsForAnAllow(String operator) {
+        for (String key : List.of("kms:GranteePrincipal", "KMS:granteeprincipal", "kms:EncryptionContext:a:b")) {
+            for (String value : List.of("true", "false")) {
+                String condition = "{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}";
+                assertUndecided("\"Resource\":\"*\",\"Condition\":" + condition);
+            }
+        }
+    }
+
+    @Test
+    void aPolicyVariableNamingAnUnknownKeyIsUndecidedToo() {
+        String grantee = "${kms:GranteePrincipal, 'key/1'}";
+        for (String operator : List.of("StringEquals", "StringNotEquals")) {
+            assertUndecided("\"Resource\":\"*\",\"Condition\":{\"" + operator + "\":{\"aws:username\":\"" + grantee
+                    + "\"}}");
+        }
+        assertUndecided("\"Resource\":\"arn:aws:kms:us-east-1:000000000000:" + grantee + "\"");
+        assertUndecided("\"NotResource\":\"arn:aws:kms:us-east-1:000000000000:" + grantee + "\"");
+    }
+
+    /** A statement's other conditions still decide it, and a key that is not among the unknown ones is absent. */
+    @Test
+    void anUnknownKeyLeavesEveryOtherConditionAsItIs() {
+        String deny = "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"kms:GranteePrincipal\":\"a\","
+                + "\"aws:username\":\"%s\"}}";
+        assertEquals(Decision.DENY, decideUnknown(ALLOW_ALL, kmsStatement("Deny", deny.formatted("alice"))));
+        assertEquals(Decision.ALLOW, decideUnknown(ALLOW_ALL, kmsStatement("Deny", deny.formatted("bob"))));
+        for (String key : List.of("kms:EncryptionContextKeys", "kms:RetiringPrincipal")) {
+            String equals = "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"" + key + "\":\"a\"}}";
+            assertEquals(Decision.ALLOW, decideUnknown(ALLOW_ALL, kmsStatement("Deny", equals)), key);
+            assertEquals(Decision.ALLOW, decideUnknown(kmsStatement("Allow", equals.replace("StringEquals",
+                    "StringNotEquals"))), key);
+        }
+    }
+
+    private void assertUndecided(String rest) {
+        assertEquals(Decision.DENY, decideUnknown(kmsStatement("Allow", rest)), rest);
+        assertEquals(Decision.DENY, decideUnknown(ALLOW_ALL, kmsStatement("Deny", rest)), rest);
+    }
+
+    private static String kmsStatement(String effect, String rest) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Action\":\"kms:CreateGrant\"," + rest + "}]}";
+    }
+
+    /** The decision on a grant for nobody knows whom, with nobody knows what encryption context. */
+    private Decision decideUnknown(String... policies) {
+        return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "kms:CreateGrant",
+                "arn:aws:kms:us-east-1:000000000000:key/1", Map.of("aws:username", List.of("alice"),
+                        IamPolicyEvaluator.UNKNOWN_KEYS, List.of("kms:GranteePrincipal", "kms:EncryptionContext:*")));
+    }
+
+    /** An open key never refuses: an Allow's condition on it holds and a Deny's does not, whatever the operator. */
+    @Test
+    void anOpenKeyHoldsForAnAllowAndNotForADeny() {
+        for (String condition : List.of("\"StringEquals\":{\"wafv2:LogScope\":\"a\"}",
+                "\"StringNotEquals\":{\"wafv2:LogScope\":\"a\"}", "\"Null\":{\"wafv2:LogScope\":\"true\"}",
+                "\"Null\":{\"wafv2:LogScope\":\"false\"}",
+                "\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"a\"]}",
+                "\"StringEquals\":{\"aws:RequestTag/team\":\"${aws:username}\"}",
+                "\"StringEquals\":{\"aws:username\":\"${aws:RequestTag/team}\"}")) {
+            String rest = "\"Resource\":\"*\",\"Condition\":{" + condition + "}";
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", rest)), condition);
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", rest)), condition);
+        }
+    }
+
+    /** A key the context gives a value for is decided, though the open ones list it, and so is every other key. */
+    @Test
+    void aKeyWithAValueIsNotOpen() {
+        for (String condition : List.of("\"StringEquals\":{\"aws:username\":\"%s\"}",
+                "\"StringEquals\":{\"wafv2:Known\":\"%s\"}",
+                "\"StringEquals\":{\"wafv2:Known\":\"%s\",\"wafv2:LogScope\":\"a\"}")) {
+            String rest = "\"Resource\":\"*\",\"Condition\":{" + condition + "}";
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", rest.formatted("alice"))),
+                    condition);
+            assertEquals(Decision.DENY, decideOpen(WEB_ACL, wafStatement("Allow", rest.formatted("bob"))), condition);
+        }
+        String deny = "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"wafv2:Known\":\"alice\"}}";
+        assertEquals(Decision.DENY, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", deny)));
+    }
+
+    /** A resource open where its ARN has a wildcard is refused only by a statement that settles every such resource. */
+    @Test
+    void anOpenResourceIsRefusedOnlyWhereEveryOneIs() {
+        for (String overlapping : List.of(WEB_ACL_PREFIX + "shop/*", WEB_ACL_PREFIX + "shop/1234", WEB_ACL,
+                WEB_ACL_PREFIX + "*", "arn:aws:wafv2:*:*:*/webacl/s?op-*/*", WEB_ACL_PREFIX + "${aws:username}/*",
+                WEB_ACL_PREFIX + "${aws:RequestTag/team}/*", "*")) {
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", resource(overlapping))),
+                    overlapping);
+        }
+        for (String other : List.of("arn:aws:wafv2:eu-west-1:000000000000:regional/webacl/*",
+                "arn:aws:wafv2:us-east-1:000000000000:regional/ipset/*", WEB_ACL_PREFIX + "shop",
+                "arn:aws:wafv2:us-east-1:111111111111:*")) {
+            assertEquals(Decision.DENY, decideOpen(WEB_ACL, wafStatement("Allow", resource(other))), other);
+        }
+        for (String some : List.of(WEB_ACL_PREFIX + "prod-*", WEB_ACL_PREFIX + "?*/?*", WEB_ACL_PREFIX + "*/1234",
+                WEB_ACL_PREFIX + "${aws:RequestTag/team}*")) {
+            assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", resource(some))), some);
+        }
+        for (String every : List.of("*", WEB_ACL_PREFIX + "*", WEB_ACL, "arn:aws:wafv2:us-east-?:*")) {
+            assertEquals(Decision.DENY, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", resource(every))), every);
+        }
+    }
+
+    /** NotResource is the other way round: an Allow applies unless it names every one, a Deny if it names none. */
+    @Test
+    void anOpenResourceIsReadTheOtherWayRoundForNotResource() {
+        String some = "\"NotResource\":\"" + WEB_ACL_PREFIX + "prod-*\"";
+        String every = "\"NotResource\":\"" + WEB_ACL_PREFIX + "*\"";
+        String none = "\"NotResource\":\"arn:aws:wafv2:us-east-1:000000000000:regional/ipset/*\"";
+        assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", some)));
+        assertEquals(Decision.DENY, decideOpen(WEB_ACL, wafStatement("Allow", every)));
+        assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", some)));
+        assertEquals(Decision.DENY, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", none)));
+    }
+
+    /** An open resource has no aws:ResourceArn, and one that is known is decided as any other. */
+    @Test
+    void anOpenResourceWithoutAWildcardIsDecidedAsItIs() {
+        String condition = "\"Resource\":\"*\",\"Condition\":{\"ArnLike\":{\"aws:ResourceArn\":\"" + WEB_ACL_PREFIX
+                + "prod/*\"}}";
+        assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, wafStatement("Allow", condition)));
+        assertEquals(Decision.ALLOW, decideOpen(WEB_ACL, ALLOW_ALL, wafStatement("Deny", condition)));
+        String known = WEB_ACL_PREFIX + "shop/1234";
+        assertEquals(Decision.DENY, decideOpen(known, wafStatement("Allow", condition)));
+        assertEquals(Decision.DENY, decideOpen(known, wafStatement("Allow", resource(WEB_ACL_PREFIX + "prod/*"))));
+        assertEquals(Decision.DENY, decideOpen(known, ALLOW_ALL, wafStatement("Deny",
+                resource(WEB_ACL_PREFIX + "shop/*"))));
+    }
+
+    private static final String WEB_ACL_PREFIX = "arn:aws:wafv2:us-east-1:000000000000:regional/webacl/";
+    private static final String WEB_ACL = WEB_ACL_PREFIX + "*/*";
+
+    private static String resource(String pattern) {
+        return "\"Resource\":\"" + pattern + "\"";
+    }
+
+    private static String wafStatement(String effect, String rest) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Action\":\"wafv2:DeleteWebACL\"," + rest + "}]}";
+    }
+
+    @Test
+    void aKeyExceptedFromTheOpenOnesIsAbsent() {
+        Map<String, List<String>> context = Map.of(IamPolicyEvaluator.OPEN_KEYS, List.of("wafv2:*",
+                IamPolicyEvaluator.NOT_OPEN + "wafv2:ResourceTag/*"));
+        String allow = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"%s\":\"a\"}}}]}";
+
+        assertEquals(Decision.ALLOW, evaluator.evaluate(CallerContext.of(List.of(allow.formatted("wafv2:Scope"))),
+                List.of(), "wafv2:DeleteWebACL", "*", context));
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(
+                allow.formatted("wafv2:ResourceTag/team"))), List.of(), "wafv2:DeleteWebACL", "*", context));
+    }
+
+    /** A name longer than the exception it is under opens its keys again, wherever in the list it is. */
+    @Test
+    void theLongestNameOfAnOpenKeyDecides() {
+        String deny = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"Null\":{\"%s\":\"true\"}}}]}";
+        String except = IamPolicyEvaluator.NOT_OPEN + "wafv2:ResourceTag/*";
+
+        for (List<String> open : List.of(List.of("wafv2:*", except, "wafv2:ResourceTag/cost"),
+                List.of("wafv2:ResourceTag/cost", except, "wafv2:*"))) {
+            Map<String, List<String>> context = Map.of(IamPolicyEvaluator.OPEN_KEYS, open);
+            assertEquals(Decision.ALLOW, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL,
+                            deny.formatted("wafv2:ResourceTag/Cost"))), List.of(), "wafv2:DeleteWebACL", "*", context));
+            assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL,
+                            deny.formatted("wafv2:ResourceTag/team"))), List.of(), "wafv2:DeleteWebACL", "*", context));
+        }
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL,
+                        deny.formatted("wafv2:ResourceTag/team"))), List.of(), "wafv2:DeleteWebACL", "*",
+                Map.of(IamPolicyEvaluator.OPEN_KEYS, List.of("wafv2:ResourceTag/*", except))));
+    }
+
+    /**
+     * A key AWS types as one value the request gives several, StartTask's container instances, is read as each of them:
+     * an Allow's condition has to hold for all, a Deny's for one, in whatever order the request names them.
+     */
+    @Test
+    void aKeyOfOneValueTheRequestGivesSeveralIsReadAsEach() {
+        String own = "arn:aws:ecs:us-east-1:000000000000:container-instance/shop/a";
+        String other = "arn:aws:ecs:us-east-1:000000000000:container-instance/bank/b";
+        String allowOwn = startTask("Allow", "ArnEquals", own);
+
+        assertEquals(Decision.ALLOW, startTaskOn(List.of(own), allowOwn));
+        assertEquals(Decision.DENY, startTaskOn(List.of(own, other), allowOwn));
+        assertEquals(Decision.DENY, startTaskOn(List.of(other, own), allowOwn));
+        assertEquals(Decision.ALLOW, startTaskOn(List.of(own, other),
+                startTask("Allow", "ArnLike", "arn:aws:ecs:*:*:container-instance/*")));
+
+        String denyOther = startTask("Deny", "ArnEquals", other);
+        assertEquals(Decision.ALLOW, startTaskOn(List.of(own), ALLOW_ALL, denyOther));
+        assertEquals(Decision.DENY, startTaskOn(List.of(own, other), ALLOW_ALL, denyOther));
+        assertEquals(Decision.DENY, startTaskOn(List.of(own, other), ALLOW_ALL,
+                startTask("Deny", "ArnNotEquals", own)));
+        assertEquals(Decision.ALLOW, startTaskOn(List.of(own, own), ALLOW_ALL,
+                startTask("Deny", "ArnNotEquals", own)));
+    }
+
+    /** A simulation can give such a key in two spellings; the values of both are read. */
+    @ParameterizedTest
+    @CsvSource({
+            "ArnEquals, a b, c, DENY",
+            "ArnEquals, a, b c, DENY",
+            "ArnEquals, a b, d, ALLOW",
+            "ForAnyValue:ArnEquals, a b, c, DENY",
+            "ForAnyValue:ArnEquals, a, b c, DENY",
+            "ForAnyValue:ArnEquals, a b, d, ALLOW"})
+    void aKeyOfOneValueGivenInTwoSpellingsIsReadInBoth(String operator, String first, String second,
+                                                       Decision decision) {
+        String prefix = "arn:aws:ecs:us-east-1:000000000000:container-instance/shop/";
+        Map<String, List<String>> context = new LinkedHashMap<>();
+        context.put("ecs:container-instances", Arrays.stream(first.split(" ")).map(prefix::concat).toList());
+        context.put("ecs:Container-Instances", Arrays.stream(second.split(" ")).map(prefix::concat).toList());
+
+        assertEquals(decision, evaluator.simulateCustomPolicy(
+                List.of(ALLOW_ALL, startTask("Deny", operator, prefix + "c")), "ecs:StartTask", "*", context));
+    }
+
+    /** A key AWS types as a list of values keeps the set operators' reading of the whole list. */
+    @Test
+    void aKeyOfSeveralValuesIsReadAsAWhole() {
+        String anySource = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\","
+                + "\"Resource\":\"*\",\"Condition\":{\"%s:StringEquals\":{\"events:source\":\"shop\"}}}]}";
+        Map<String, List<String>> context = Map.of("events:source", List.of("shop", "bank"));
+
+        assertEquals(Decision.ALLOW, evaluator.evaluate(CallerContext.of(List.of(anySource.formatted("ForAnyValue"))),
+                List.of(), "events:PutRule", "*", context));
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(anySource.formatted("ForAllValues"))),
+                List.of(), "events:PutRule", "*", context));
+    }
+
+    private static String startTask(String effect, String operator, String instance) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Action\":\"ecs:StartTask\",\"Resource\":\"*\",\"Condition\":{\"" + operator
+                + "\":{\"ecs:Container-Instances\":\"" + instance + "\"}}}]}";
+    }
+
+    private Decision startTaskOn(List<String> instances, String... policies) {
+        return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "ecs:StartTask",
+                "arn:aws:ecs:us-east-1:000000000000:task-definition/web:1", Map.of("ecs:container-instances", instances));
+    }
+
+    private Decision decideOpen(String resource, String... policies) {
+        return evaluator.evaluate(CallerContext.of(List.of(policies)), List.of(), "wafv2:DeleteWebACL", resource,
+                Map.of("aws:username", List.of("alice"), "wafv2:Known", List.of("alice"),
+                        IamPolicyEvaluator.OPEN_KEYS, List.of("wafv2:*", "aws:RequestTag/*", "aws:TagKeys",
+                                "aws:ResourceArn"),
+                        IamPolicyEvaluator.OPEN_RESOURCE, List.of()));
     }
 
     private static String allowOnlyAction(String action) {

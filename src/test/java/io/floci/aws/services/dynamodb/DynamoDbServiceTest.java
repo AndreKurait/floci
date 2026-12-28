@@ -21,6 +21,7 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
@@ -89,6 +90,11 @@ class DynamoDbServiceTest {
 
     /** The caller of an import or an export started with IAM enforcement off. */
     private static final DynamoDbCallerAccess.Caller UNCHECKED_CALLER = DynamoDbCallerAccess.Caller.UNCHECKED;
+
+    /** A caller whose requests are decided, each of them allowed. */
+    private static final DynamoDbCallerAccess.Caller ALLOWED_CALLER = new DynamoDbCallerAccess.Caller(
+            (via, action, resource, keys) -> Optional.empty(), IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED,
+            (context, key) -> null, IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
     private static final String USERS_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/Users";
 
@@ -4627,8 +4633,8 @@ class DynamoDbServiceTest {
         service.putItem("Users", item("userId", "b"), "us-east-1");
         CountDownLatch deleting = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        FutureTask<JsonNode> delete = new FutureTask<>(() -> service.deleteItem("Users", item("userId", "b"),
-                null, null, null, "us-east-1", "NONE", existing -> {
+        FutureTask<DynamoDbService.ItemWriteResult> delete = new FutureTask<>(() -> service.deleteItem("Users",
+                item("userId", "b"), null, null, null, "us-east-1", "NONE", existing -> {
                     deleting.countDown();
                     assertDoesNotThrow(() -> release.await());
                 }));
@@ -5068,7 +5074,8 @@ class DynamoDbServiceTest {
         S3Object object = s3Object("imp/part-0.json.gz",
                 gzip("{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\nnot json\n{\"Item\":{\"userId\":{\"S\":\"u2\"}}}\n"));
         InMemoryStorage<String, ImportTableDescription> importStore = new InMemoryStorage<>();
-        DynamoDbService svc = serviceWithS3(s3With(object), importStore);
+        S3Service s3 = s3With(object);
+        DynamoDbService svc = serviceWithS3(s3, importStore);
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "GZIP");
 
@@ -5101,7 +5108,7 @@ class DynamoDbServiceTest {
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
         List<String> asked = new ArrayList<>();
-        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((via, action, resource) -> {
+        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((via, action, resource, keys) -> {
             asked.add(action + " on " + resource);
             return resource.endsWith("part-1.json") ? Optional.of("not authorized to perform: " + action)
                     : Optional.empty();
@@ -5152,11 +5159,13 @@ class DynamoDbServiceTest {
         assertNull(svc.getItem("Users", item("userId", "u1"), "us-east-1"));
     }
 
-    /** A bucket whose owner is not the request's S3BucketOwner fails the import as S3's refusal, read no further. */
+    /**
+     * Checked against real DynamoDB: another account's bucket fails this way when no policy grants access, and where
+     * nothing decides the caller's requests no policy is known to.
+     */
     @Test
-    void runImport_bucketTheNamedOwnerDoesNotOwn_failsWithS3AccessDeniedWithoutReadingIt() {
+    void runImport_bucketOfAnotherAccount_failsWithS3AccessDeniedWithoutReadingS3() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
         DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
@@ -5167,13 +5176,33 @@ class DynamoDbServiceTest {
         assertEquals("FAILED", desc.getImportStatus());
         assertEquals("S3AccessDenied", desc.getFailureCode());
         assertEquals("Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)", desc.getFailureMessage());
+        verifyNoInteractions(s3);
+        assertEquals("ACTIVE", svc.describeTable("Users", "us-east-1").getTableStatus());
+    }
+
+    /** A bucket whose owner is not the request's S3BucketOwner fails the import as S3's refusal, read no further. */
+    @Test
+    void runImport_bucketTheNamedOwnerDoesNotOwn_failsWithS3AccessDeniedWithoutReadingIt() {
+        S3Service s3 = mock(S3Service.class);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
+        createUsersTableInCreating(svc);
+        ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
+        ((ObjectNode) desc.getS3BucketSource()).put("S3BucketOwner", "111111111111");
+
+        svc.runImport(desc, "Users", "us-east-1", ALLOWED_CALLER);
+
+        assertEquals("FAILED", desc.getImportStatus());
+        assertEquals("S3AccessDenied", desc.getFailureCode());
+        assertEquals("Access Denied (Service: Amazon S3; Status Code: 403; Error Code: AccessDenied)", desc.getFailureMessage());
         verify(s3, never()).listObjects(anyString(), anyString(), any(), anyInt());
         assertEquals("ACTIVE", svc.describeTable("Users", "us-east-1").getTableStatus());
     }
 
     /**
      * Another account's bucket is read once S3BucketOwner names its owner, as the guide's cross-account steps set it;
-     * whether the caller may read it is decided across accounts, by the caller's policies and the bucket's.
+     * whether the caller may read it is decided across accounts, by the caller's policies and the bucket's. A caller
+     * whose requests nothing decides is not given it.
      */
     @Test
     void runImport_anotherAccountsBucketTheRequestNamesTheOwnerOf_isRead() {
@@ -5186,7 +5215,7 @@ class DynamoDbServiceTest {
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
         ((ObjectNode) desc.getS3BucketSource()).put("S3BucketOwner", "111111111111");
 
-        svc.runImport(desc, "Users", "us-east-1", UNCHECKED_CALLER);
+        svc.runImport(desc, "Users", "us-east-1", ALLOWED_CALLER);
 
         assertEquals("COMPLETED", desc.getImportStatus());
         assertEquals(1L, desc.getImportedItemCount());
@@ -5195,7 +5224,8 @@ class DynamoDbServiceTest {
     @Test
     void runImport_bucketOwnerIsTheCaller_readsTheBucket() {
         S3Object object = s3Object("imp/data.json", "{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\n".getBytes(StandardCharsets.UTF_8));
-        DynamoDbService svc = serviceWithS3(s3With(object), new InMemoryStorage<>());
+        S3Service s3 = s3With(object);
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
         ((ObjectNode) desc.getS3BucketSource()).put("S3BucketOwner", "000000000000");
@@ -5211,8 +5241,9 @@ class DynamoDbServiceTest {
         S3Object object = s3Object("imp/data.json",
                 "{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\n{\"Item\":{\"userId\":{\"S\":\"u2\"}}}\n".getBytes(StandardCharsets.UTF_8));
         InMemoryStorage<String, Map<String, JsonNode>> itemStore = new InMemoryStorage<>();
+        S3Service s3 = s3With(object);
         DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), itemStore, null, new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "000000000000"), null, null, s3With(object), mapper);
+                new RegionResolver("us-east-1", "000000000000"), null, null, s3, mapper);
         createUsersTableInCreating(svc);
 
         svc.runImport(importDescription("bucket", "imp/", "NONE"), "Users", "us-east-1", UNCHECKED_CALLER);
@@ -5225,7 +5256,8 @@ class DynamoDbServiceTest {
     void runImport_unreadableObject_isCountedAndTheRestIsLoaded() throws Exception {
         S3Object data = s3Object("imp/data.json.gz", gzip("{\"Item\":{\"userId\":{\"S\":\"u1\"}}}\n"));
         S3Object manifest = s3Object("imp/manifest-summary.json", "{}".getBytes(StandardCharsets.UTF_8));
-        DynamoDbService svc = serviceWithS3(s3With(data, manifest), new InMemoryStorage<>());
+        S3Service s3 = s3With(data, manifest);
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "GZIP");
 
@@ -5242,7 +5274,8 @@ class DynamoDbServiceTest {
         S3Object object = s3Object("imp/data.json",
                 ("{\"Item\":{\"userId\":{\"S\":\"u1\"},\"m\":{\"M\":\"not a map\"}}}\n"
                 + "{\"Item\":{\"userId\":{\"S\":\"u2\"}}}\n").getBytes(StandardCharsets.UTF_8));
-        DynamoDbService svc = serviceWithS3(s3With(object), new InMemoryStorage<>());
+        S3Service s3 = s3With(object);
+        DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
         ImportTableDescription desc = importDescription("bucket", "imp/", "NONE");
 
@@ -5352,7 +5385,8 @@ class DynamoDbServiceTest {
         S3Service s3 = mock(S3Service.class);
         when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
         MultipartUpload upload = new MultipartUpload("bucket", "_started", "application/octet-stream");
-        when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream"))).thenReturn(upload);
+        when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream"), isNull(), isNull(),
+                any())).thenReturn(upload);
         when(s3.uploadPart(eq("bucket"), anyString(), eq(upload.getUploadId()), eq(1), any(byte[].class)))
                 .thenThrow(new AwsException("InternalError", "We encountered an internal error. Please try again.", 500));
         DynamoDbService svc = inlineExportService(s3);
@@ -5374,7 +5408,7 @@ class DynamoDbServiceTest {
         S3Service s3 = exportBucket();
         DynamoDbService svc = inlineExportService(s3);
         List<String> asked = new ArrayList<>();
-        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((via, action, resource) -> {
+        DynamoDbCallerAccess.Caller caller = new DynamoDbCallerAccess.Caller((via, action, resource, keys) -> {
             asked.add(action);
             return resource.endsWith("/manifest-summary.json") ? Optional.of("not authorized to perform: " + action)
                     : Optional.empty();
@@ -5390,7 +5424,8 @@ class DynamoDbServiceTest {
         assertEquals("not authorized to perform: s3:AbortMultipartUpload", described.getFailureMessage());
         assertEquals(List.of("s3:AbortMultipartUpload", "s3:PutObject", "s3:PutObjectAcl"), asked.subList(0, 3));
         assertTrue(uploadedFiles(s3).keySet().stream().anyMatch(key -> key.endsWith("/manifest-files.json")));
-        verify(s3, never()).initiateMultipartUpload(eq("bucket"), endsWith("/manifest-summary.json"), anyString());
+        verify(s3, never()).initiateMultipartUpload(eq("bucket"), endsWith("/manifest-summary.json"), anyString(),
+                any(), any(), any());
     }
 
     /**
@@ -5413,7 +5448,8 @@ class DynamoDbServiceTest {
         ExportDescription described = svc.describeExport(exportArn);
         assertEquals("FAILED", described.getExportStatus());
         assertEquals(DynamoDbS3InputReader.ACCESS_DENIED, described.getFailureMessage());
-        verify(s3, never()).initiateMultipartUpload(anyString(), anyString(), anyString());
+        verify(s3, never()).initiateMultipartUpload(any(), any(), any(), any(), any(), any());
+        verify(s3, never()).uploadPart(any(), any(), any(), anyInt(), any(byte[].class));
     }
 
     /** An export writes to another account's bucket once S3BucketOwner names its owner. */
@@ -5427,7 +5463,8 @@ class DynamoDbServiceTest {
                 "S3BucketOwner", "111111111111"), null, null, "us-east-1", UNCHECKED_CALLER).getExportArn();
 
         assertEquals("COMPLETED", svc.describeExport(exportArn).getExportStatus());
-        verify(s3, atLeastOnce()).initiateMultipartUpload(eq("bucket"), anyString(), anyString());
+        verify(s3, atLeastOnce()).initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream"),
+                isNull(), isNull(), any());
     }
 
     @Test
@@ -5442,11 +5479,12 @@ class DynamoDbServiceTest {
                 "us-east-1", UNCHECKED_CALLER);
 
         String slashedId = slashed.substring(slashed.lastIndexOf('/') + 1);
-        verify(s3).initiateMultipartUpload("bucket", "ends-with/AWSDynamoDB/" + slashedId + "/_started",
-                "application/octet-stream");
+        verify(s3).initiateMultipartUpload(eq("bucket"), eq("ends-with/AWSDynamoDB/" + slashedId + "/_started"),
+                eq("application/octet-stream"), isNull(), isNull(), any());
         assertEquals("COMPLETED", svc.describeExport(slashed).getExportStatus());
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
-        verify(s3, atLeastOnce()).initiateMultipartUpload(eq("bucket"), keys.capture(), eq("application/octet-stream"));
+        verify(s3, atLeastOnce()).initiateMultipartUpload(eq("bucket"), keys.capture(), eq("application/octet-stream"),
+                isNull(), isNull(), any());
         assertEquals(1024, keys.getAllValues().stream().filter(key -> key.startsWith(longest))
                 .mapToInt(key -> key.getBytes(StandardCharsets.UTF_8).length).max().orElseThrow());
     }
@@ -5690,7 +5728,8 @@ class DynamoDbServiceTest {
     /** A retry repeats the period and view type, where an omitted ExportToTime means "now" and ExportTime is ignored. */
     @Test
     void findExportByClientToken_incrementalExport_comparesPeriodAndViewType() {
-        DynamoDbService svc = incrementalExportService(exportBucket());
+        S3Service s3 = exportBucket();
+        DynamoDbService svc = incrementalExportService(s3);
         clock.advance(Duration.ofSeconds(1));
         Instant from = clock.instant();
         clock.advance(Duration.ofMinutes(20));
@@ -5721,7 +5760,8 @@ class DynamoDbServiceTest {
     private static S3Service exportBucket() {
         S3Service s3 = mock(S3Service.class);
         when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
-        when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream")))
+        when(s3.initiateMultipartUpload(eq("bucket"), anyString(), eq("application/octet-stream"), isNull(), isNull(),
+                any()))
                 .thenAnswer(invocation -> new MultipartUpload("bucket", invocation.getArgument(1), "application/octet-stream"));
         when(s3.completeMultipartUpload(eq("bucket"), anyString(), anyString(), eq(List.of(1)), isNull(), isNull()))
                 .thenReturn(new S3Object("bucket", "file", new byte[0], "application/octet-stream", "\"0123-1\""));
@@ -5739,9 +5779,8 @@ class DynamoDbServiceTest {
         return svc;
     }
 
-    /** Tables take their creation time from the system clock, so this clock starts after it. */
+    /** A table is created at the service clock's instant, so an export period can start there. */
     private DynamoDbService incrementalExportService(S3Service s3) {
-        clock.advance(Duration.between(clock.instant(), Instant.now()).plusSeconds(1));
         return inlineExportService(s3);
     }
 
@@ -5842,13 +5881,43 @@ class DynamoDbServiceTest {
         exportDesc.setExportStatus("IN_PROGRESS");
         exports.put(exportDesc.getExportArn(), exportDesc);
 
+        ManualClock restartedAt = new ManualClock(Instant.parse("2026-03-04T05:06:07.890Z"));
         DynamoDbService restarted = new DynamoDbService(tables, new InMemoryStorage<>(), exports, imports,
-                resolver, null, null, mock(S3Service.class), mapper);
+                new InMemoryStorage<>(), new InMemoryStorage<>(), resolver, null, null, mock(S3Service.class), mapper,
+                0, 0, 0, restartedAt);
 
+        long restartSecond = restartedAt.instant().getEpochSecond();
         assertEquals("ACTIVE", restarted.describeTable("Users", "us-east-1").getTableStatus());
         assertEquals("FAILED", restarted.describeImport(importDesc.getImportArn()).getImportStatus());
         assertEquals("InterruptedByRestart", restarted.describeImport(importDesc.getImportArn()).getFailureCode());
+        assertEquals(restartSecond, restarted.describeImport(importDesc.getImportArn()).getEndTime());
         assertEquals("FAILED", restarted.describeExport(exportDesc.getExportArn()).getExportStatus());
+        assertEquals(BigDecimal.valueOf(restartSecond), restarted.describeExport(exportDesc.getExportArn()).getEndTime());
+    }
+
+    @Test
+    void aTableAndItsImportAreDatedOnTheServiceClock() {
+        Instant start = Instant.parse("2026-03-04T05:06:07.890Z");
+        ManualClock at = new ManualClock(start);
+        S3Service s3 = mock(S3Service.class);
+        DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver("us-east-1", "000000000000"), null, null, s3, mapper, 0, 0, 0, at);
+
+        TableDefinition table = svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
+        assertEquals(start, table.getCreationDateTime());
+
+        at.advance(Duration.ofSeconds(90));
+        ImportTableDescription finished = importDescription("bucket", "imp/", "NONE");
+        svc.runImport(finished, "Users", "us-east-1", UNCHECKED_CALLER);
+        assertEquals(start.plusSeconds(90).getEpochSecond(), finished.getEndTime());
+
+        ImportTableDescription started = svc.startImport(importRequest("Users", "DYNAMODB_JSON"), table, "us-east-1",
+                UNCHECKED_CALLER);
+        assertEquals(start.plusSeconds(90).getEpochSecond(), started.getStartTime());
+        assertTrue(started.getImportArn().startsWith("arn:aws:dynamodb:us-east-1:000000000000:table/Users/import/"
+                + String.format("%014d", start.plusSeconds(90).toEpochMilli()) + "-"), started.getImportArn());
     }
 
     @Test
@@ -5891,7 +5960,7 @@ class DynamoDbServiceTest {
         pitr.updateTimeToLive("Users", "expiresAt", true, region);
         pitr.updateContinuousBackups("Users", true, null, region);
         ObjectNode expired = item("userId", "u1");
-        expired.set("expiresAt", attributeValue("N", "1"));
+        expired.set("expiresAt", attributeValue("N", String.valueOf(clock.instant().getEpochSecond() - 3600)));
         pitr.putItem("Users", expired, null, null, null, region, null);
         Instant beforeSweep = clock.instant();
         pitr.deleteExpiredItems();
@@ -6064,6 +6133,55 @@ class DynamoDbServiceTest {
         assertEquals(1, changes.keys().size());
         pitr.deleteTable("Users", region);
         assertEquals(Set.of(), changes.keys());
+    }
+
+    @Test
+    void aTableWithMoreChangesThanItKeepsRestoresAndExportsFromItsNewEarliestTimeOn() {
+        String region = "us-east-1";
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService pitr = pointInTimeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), changes, 0);
+        pitr.keepPointInTimeChanges(2);
+        String tableArn = pitr.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
+        Instant enabled = pitr.updateContinuousBackups("Users", true, null, region).window().earliest();
+        for (String userId : List.of("u1", "u2", "u3", "u4")) {
+            clock.advance(Duration.ofSeconds(1));
+            pitr.putItem("Users", item("userId", userId), null, null, null, region, null);
+        }
+
+        assertEquals(2, changes.keys().size());
+        Instant earliest = pitr.describeContinuousBackups("Users", region).window().earliest();
+        assertEquals(enabled.plusSeconds(3), earliest);
+        assertEquals(List.of("u1", "u2"), userIds(pitr.pointInTimeState("Users", region, region, false, earliest)));
+        Instant tooEarly = earliest.minusSeconds(1);
+        assertEquals("InvalidRestoreTimeException", assertThrows(AwsException.class,
+                () -> pitr.pointInTimeState("Users", region, region, false, tooEarly)).getErrorCode());
+        assertEquals("InvalidExportTimeException", assertThrows(AwsException.class,
+                () -> pitr.exportTable(Map.of("TableArn", tableArn, "S3Bucket", "exports"), tooEarly, null, region,
+                        UNCHECKED_CALLER)).getErrorCode());
+    }
+
+    @Test
+    void theLatestTimeIsRestoredAlsoWhenTheChangesThatAreKeptAreAllOfThisSecond() {
+        String region = "us-east-1";
+        DynamoDbService pitr = pointInTimeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), 300);
+        pitr.keepPointInTimeChanges(2);
+        pitr.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
+        pitr.updateContinuousBackups("Users", true, null, region);
+        for (String userId : List.of("u1", "u2", "u3", "u4")) {
+            pitr.putItem("Users", item("userId", userId), null, null, null, region, null);
+        }
+
+        assertEquals(List.of("u1", "u2", "u3", "u4"),
+                userIds(pitr.pointInTimeState("Users", region, region, true, null)));
+        clock.advance(Duration.ofSeconds(1));
+        Instant latest = pitr.describeContinuousBackups("Users", region).window().latest();
+        assertEquals(0, Duration.between(latest, clock.instant()).toSeconds());
+        assertEquals(List.of("u1", "u2", "u3", "u4"),
+                userIds(pitr.pointInTimeState("Users", region, region, false, latest)));
     }
 
     @Test
@@ -6275,9 +6393,12 @@ class DynamoDbServiceTest {
     void constructor_readsTheTtlChangeIntervalFromConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().dynamodb().ttlChangeIntervalMs()).thenReturn(Duration.ofHours(1).toMillis());
+        when(config.services().dynamodb().backend()).thenReturn("local");
         when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class))).thenAnswer(
+                invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
+        when(storageFactory.create(anyString(), anyString(), any(TypeReference.class), any())).thenAnswer(
                 invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
         DynamoDbService configured = new DynamoDbService(storageFactory,
                 new RegionResolver("us-east-1", "000000000000"), null, null, null, mapper, config);
@@ -6294,5 +6415,31 @@ class DynamoDbServiceTest {
 
     private static List<String> userIds(DynamoDbService.PointInTimeState state) {
         return state.items().stream().map(i -> i.path("userId").path("S").asString()).sorted().toList();
+    }
+
+
+    @Test
+    void queryResumesAfterAnExclusiveStartKeyWhoseItemHasBeenDeleted() {
+        createOrdersTable("us-east-1");
+        for (String order : List.of("o1", "o2", "o3", "o4")) {
+            service.putItem("Orders", item("customerId", "c1", "orderId", order), "us-east-1");
+        }
+        ObjectNode exprValues = mapper.createObjectNode();
+        exprValues.set(":pk", attributeValue("S", "c1"));
+
+        DynamoDbService.QueryResult firstPage = service.query("Orders", null, exprValues,
+                "customerId = :pk", null, 2, null, null, null, null, "us-east-1");
+        assertEquals("o2", firstPage.lastEvaluatedKey().get("orderId").get("S").asText());
+        service.deleteItem("Orders", item("customerId", "c1", "orderId", "o2"), "us-east-1");
+
+        DynamoDbService.QueryResult secondPage = service.query("Orders", null, exprValues,
+                "customerId = :pk", null, 2, null, null, firstPage.lastEvaluatedKey(), null, "us-east-1");
+        assertEquals(List.of("o3", "o4"), secondPage.items().stream()
+                .map(found -> found.get("orderId").get("S").asText()).toList());
+
+        DynamoDbService.QueryResult backwards = service.query("Orders", null, exprValues,
+                "customerId = :pk", null, 2, false, null, firstPage.lastEvaluatedKey(), null, "us-east-1");
+        assertEquals(List.of("o1"), backwards.items().stream()
+                .map(found -> found.get("orderId").get("S").asText()).toList());
     }
 }

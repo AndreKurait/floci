@@ -4,11 +4,15 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
+import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -22,8 +26,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.provisioners.DynamoDbCreateCalls.onDemandCreate;
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -64,6 +70,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
             + "{\"StreamArn\":\"" + OTHER_STREAM_ARN + "\"}}";
     private static final String UNDECLARED = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}";
     private static final String ENABLE = "dynamodb:EnableKinesisStreamingDestination";
+    private static final String CREATE_ROLE = "iam:CreateServiceLinkedRole";
 
     private final DynamoDbService dynamoDb = mock(DynamoDbService.class);
     private final NativeDynamoDbTableService tableService = mock(NativeDynamoDbTableService.class);
@@ -71,8 +78,24 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
     private final NativeDynamoDbBackend backend =
             new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
     private final CreatedServiceLinkedRoles createdRoles = mock(CreatedServiceLinkedRoles.class);
-    private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), createdRoles);
+    private final DynamoDbCfnProvisioner provisioner = provisioner(CfnResourceAccesses.unchecked());
+
+    private DynamoDbCfnProvisioner provisioner(CfnResourceAccess access) {
+        return new DynamoDbCfnProvisioner(
+                new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), call -> {
+                    assertEquals("DeleteTable", call.action());
+                    backend.deleteTable(call.scope(), call.body().path("TableName").asText());
+                    return new Reply(200, null, Map.of());
+                }, mock(ApplicationAutoScalingService.class), null, access, createdRoles);
+    }
+
+    /** A stack that may not have a service-linked role made for the operation that enables a destination. */
+    private static CfnResourceAccess withoutTheRole() {
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        doThrow(new AwsException("AccessDenied", "not authorized to perform: " + CREATE_ROLE, 403))
+                .when(access).requireAction(eq(CREATE_ROLE), eq(ENABLE), any(), eq(REGION));
+        return access;
+    }
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -88,10 +111,6 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
         ProvisionContext create = ctx();
         return new ProvisionContext(create.engine(), create.region(), create.accountId(),
                 create.stackName(), TABLE_NAME, event -> { }, props(priorProperties));
-    }
-
-    private JsonNode props(String json) throws Exception {
-        return mapper.readTree(json);
     }
 
     private StackResource resource() {
@@ -159,6 +178,31 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
                 && STREAM_ARN.equals(request.path("StreamArn").asString())
                 && MICROSECOND.equals(request.path("EnableKinesisStreamingConfiguration")
                         .path("ApproximateCreationDateTimePrecision").asString())));
+    }
+
+    /** The former destination stays on, as nothing changes before the role is asked for. */
+    @Test
+    void anUpdateThatMayNotHaveTheRoleMadeEnablesNoDestination() throws Exception {
+        existingTable(table(active(OTHER_STREAM_ARN, MILLISECOND)));
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner(withoutTheRole())
+                .provision(existingResource(), props(DECLARED), updateCtx(DECLARED_OTHER)));
+
+        assertEquals("AccessDenied", refused.getErrorCode());
+        verifyNoInteractions(tableService, createdRoles);
+    }
+
+    @Test
+    void aRollbackThatMayNotHaveTheRoleMadePutsTheDestinationBackWithoutIt() throws Exception {
+        existingTable(table(active(OTHER_STREAM_ARN, MILLISECOND)));
+        StackResource r = existingResource();
+        provisioner.provision(r, props(UNDECLARED), updateCtx(DECLARED_OTHER));
+        when(dynamoDb.describeTable(TABLE_NAME, REGION)).thenReturn(table());
+
+        assertTrue(provisioner(withoutTheRole()).rollbackUpdate(r));
+
+        verify(tableService).enableKinesisStreamingDestination(TABLE_NAME, OTHER_STREAM_ARN, MILLISECOND, REGION);
+        verifyNoInteractions(createdRoles);
     }
 
     @Test

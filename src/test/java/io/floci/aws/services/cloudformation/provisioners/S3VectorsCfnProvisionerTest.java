@@ -4,9 +4,11 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3vectors.S3VectorsAccessLogs;
+import io.floci.aws.services.s3vectors.S3VectorsLogging;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
@@ -38,11 +40,21 @@ class S3VectorsCfnProvisionerTest {
     private static final String KMS_KEY_ARN = "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
     private static final Instant CREATION_TIME = Instant.parse("2026-01-01T00:00:00Z");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String LOGGED = """
+            {"VectorBucketName":"my-bucket","LoggingConfiguration":{"TargetBucket":"target","TargetPrefix":"",
+             "TargetObjectKeyFormat":{"PartitionedPrefix":{"PartitionDateSource":"EventTime"}}}}
+            """;
     private final S3VectorsService service = mock(S3VectorsService.class);
     private final S3VectorsAccessLogs accessLogs = mock(S3VectorsAccessLogs.class);
-    private final S3VectorsCfnProvisioner provisioner = new S3VectorsCfnProvisioner(service, accessLogs);
+    private final S3VectorsLogging logging = mock(S3VectorsLogging.class);
+    private final S3VectorsCfnProvisioner provisioner = new S3VectorsCfnProvisioner(service, accessLogs, logging,
+            mock(CfnOperationCaller.class));
 
     private ProvisionContext context(String prior) {
+        return context(prior, null);
+    }
+
+    private ProvisionContext context(String prior, JsonNode priorProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
@@ -53,7 +65,7 @@ class S3VectorsCfnProvisionerTest {
             JsonNode node = invocation.getArgument(0);
             return MAPPER.convertValue(node, MAPPER.getTypeFactory().constructCollectionType(List.class, String.class));
         });
-        return new ProvisionContext(engine, REGION, "000000000000", "MyStack", prior);
+        return new ProvisionContext(engine, REGION, "000000000000", "MyStack", prior, null, priorProperties, null);
     }
 
     private static StackResource resource(String type) {
@@ -295,7 +307,8 @@ class S3VectorsCfnProvisionerTest {
         stubCreates();
         StackResource resource = resource("VectorBucket");
         provisioner.provision(resource, loggingProps("logs/"), context(null));
-        verify(service).putLogging("my-bucket", new VectorBucketLogging("log-bucket", "logs/", "EventTime"), REGION);
+        verify(logging).put(any(), eq("my-bucket"), eq(new VectorBucketLogging("log-bucket", "logs/", "EventTime")),
+                eq(REGION));
 
         VectorBucket bucket = new VectorBucket();
         bucket.setVectorBucketName("my-bucket");
@@ -307,14 +320,15 @@ class S3VectorsCfnProvisionerTest {
         StackResource changed = ProvisionContexts.provisionUpdate(provisioner, resource, loggingProps("other/"),
                 context(BUCKET_ARN));
         assertEquals(BUCKET_ARN, changed.getPhysicalId());
-        verify(service).putLogging("my-bucket", new VectorBucketLogging("log-bucket", "other/", "EventTime"),
-                REGION);
+        verify(logging).put(any(), eq("my-bucket"), eq(new VectorBucketLogging("log-bucket", "other/", "EventTime")),
+                eq(REGION));
         assertTrue(provisioner.rollbackUpdate(changed));
-        verify(service, times(2)).putLogging("my-bucket", before, REGION);
+        verify(service).putLogging("my-bucket", before, REGION);
 
+        // The template of the previous update declared the logging, so that dropping it turns it off.
         ProvisionContexts.provisionUpdate(provisioner, resource, props("{\"VectorBucketName\":\"my-bucket\"}"),
-                context(BUCKET_ARN));
-        verify(service).putLogging("my-bucket", null, REGION);
+                context(BUCKET_ARN, loggingProps("other/")));
+        verify(logging).put(any(), eq("my-bucket"), isNull(), eq(REGION));
         verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), anyString());
     }
 
@@ -323,6 +337,7 @@ class S3VectorsCfnProvisionerTest {
         stubCreates();
         StackResource resource = resource("VectorBucket");
         provisioner.provision(resource, props("{\"VectorBucketName\":\"my-bucket\"}"), context(null));
+        verifyNoInteractions(logging);
         verify(service, never()).putLogging(anyString(), any(), anyString());
         VectorBucket bucket = new VectorBucket();
         bucket.setVectorBucketName("my-bucket");
@@ -333,6 +348,8 @@ class S3VectorsCfnProvisionerTest {
         StackResource changed = ProvisionContexts.provisionUpdate(provisioner, resource, loggingProps("logs/"),
                 context(BUCKET_ARN));
 
+        verify(logging).put(any(), eq("my-bucket"), eq(new VectorBucketLogging("log-bucket", "logs/", "EventTime")),
+                eq(REGION));
         assertTrue(provisioner.rollbackUpdate(changed));
         verify(service).putLogging("my-bucket", null, REGION);
     }
@@ -342,6 +359,9 @@ class S3VectorsCfnProvisionerTest {
         stubCreates();
         StackResource resource = resource("VectorBucket");
         provisioner.provision(resource, props("{\"VectorBucketName\":\"my-bucket\"}"), context(null));
+        VectorBucket bucket = new VectorBucket("my-bucket", BUCKET_ARN, null);
+        bucket.setCreationTime(CREATION_TIME);
+        when(service.getVectorBucket("my-bucket", REGION)).thenReturn(bucket);
         doThrow(new AwsException("ValidationException", "refused", 400)).when(accessLogs)
                 .requireTarget(new VectorBucketLogging("log-bucket", "logs/", "EventTime"), REGION);
 
@@ -449,6 +469,91 @@ class S3VectorsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
         verify(service).replaceBucketTags(name, Map.of("old", "value"), REGION);
         verify(service, times(1)).createVectorBucket(anyString(), any(), anyMap(), eq(REGION));
+    }
+
+    @Test
+    void aBucketWhoseLoggingIsRefusedIsDeletedAgain() throws Exception {
+        stubCreates();
+        doThrow(new AwsException("ValidationException", "no", 400)).when(logging).put(any(), eq("my-bucket"),
+                eq(new VectorBucketLogging("target", "", "EventTime")), eq(REGION));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"), props(LOGGED),
+                context(null)));
+
+        verify(service).deleteVectorBucket("my-bucket", REGION);
+    }
+
+    /** An older Floci took the property into the properties a change of which replaces the bucket. */
+    @Test
+    void aBucketStoredWithTheLoggingAnOlderFlociIgnoredIsUpdatedInPlace() throws Exception {
+        StackResource resource = resource("VectorBucket");
+        resource.setPhysicalId(BUCKET_ARN);
+        resource.getAttributes().put("VectorBucketArn", BUCKET_ARN);
+        resource.getAttributes().put("__FlociS3VectorsProperties", LOGGED);
+        VectorBucket bucket = new VectorBucket("my-bucket", BUCKET_ARN, null);
+        bucket.setCreationTime(CREATION_TIME);
+        when(service.getVectorBucket("my-bucket", REGION)).thenReturn(bucket);
+
+        provisioner.provision(resource, props(LOGGED), context(BUCKET_ARN));
+
+        verify(logging).put(null, "my-bucket", new VectorBucketLogging("target", "", "EventTime"), REGION);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(service).putLogging("my-bucket", null, REGION);
+    }
+
+    // Catches: an update of the tags alone asking the caller for s3:ListBucket and three more actions on the logging
+    // target, which only PutVectorBucketLogging needs.
+    @Test
+    void aBucketUpdateLeavingItsLoggingAsItIsAsksNothingOfTheTarget() throws Exception {
+        StackResource resource = storedBucket(new VectorBucketLogging("target", "", "EventTime"));
+        ObjectNode props = props(LOGGED);
+        props.set("Tags", MAPPER.readTree("[{\"Key\":\"new\",\"Value\":\"value\"}]"));
+
+        provisioner.provision(resource, props, context(BUCKET_ARN, props(LOGGED)));
+
+        verify(service).replaceBucketTags("my-bucket", Map.of("new", "value"), REGION);
+        verifyNoInteractions(logging);
+    }
+
+    @Test
+    void aBucketUpdateChangingItsLoggingAsksTheTarget() throws Exception {
+        StackResource resource = storedBucket(new VectorBucketLogging("target", "old/", "EventTime"));
+
+        provisioner.provision(resource, props(LOGGED), context(BUCKET_ARN, props(LOGGED)));
+
+        verify(logging).put(any(), eq("my-bucket"), eq(new VectorBucketLogging("target", "", "EventTime")),
+                eq(REGION));
+    }
+
+    @Test
+    void aBucketUpdateNoLongerDeclaringItsLoggingTurnsItOff() throws Exception {
+        StackResource resource = storedBucket(new VectorBucketLogging("target", "", "EventTime"));
+
+        provisioner.provision(resource, props("{\"VectorBucketName\":\"my-bucket\"}"),
+                context(BUCKET_ARN, props(LOGGED)));
+
+        verify(logging).put(any(), eq("my-bucket"), isNull(), eq(REGION));
+    }
+
+    @Test
+    void aBucketUpdateLeavesALoggingSetOutsideTheStackAlone() throws Exception {
+        StackResource resource = storedBucket(new VectorBucketLogging("target", "", "EventTime"));
+
+        provisioner.provision(resource, props("{\"VectorBucketName\":\"my-bucket\"}"), context(BUCKET_ARN));
+
+        verifyNoInteractions(logging);
+    }
+
+    private StackResource storedBucket(VectorBucketLogging current) {
+        StackResource resource = resource("VectorBucket");
+        resource.setPhysicalId(BUCKET_ARN);
+        resource.getAttributes().put("VectorBucketArn", BUCKET_ARN);
+        resource.getAttributes().put("__FlociS3VectorsProperties", LOGGED);
+        VectorBucket bucket = new VectorBucket("my-bucket", BUCKET_ARN, null);
+        bucket.setCreationTime(CREATION_TIME);
+        bucket.setLogging(current);
+        when(service.getVectorBucket("my-bucket", REGION)).thenReturn(bucket);
+        return resource;
     }
 
     @Test

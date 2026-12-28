@@ -20,12 +20,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -33,9 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -46,10 +50,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/**
- * The SQS CFN provisioner in isolation — the payoff of item 15's decomposition: one mocked
- * service instead of the ~30 the monolithic provisioner needed.
- */
+/** The SQS CFN provisioner with isolated service failures and literal template inputs. */
 @ResourceLock(ParallelLocks.PORTS)
 class SqsCfnProvisionerTest {
 
@@ -58,8 +59,6 @@ class SqsCfnProvisionerTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
-        // The engine is a collaborator; for scalar properties it just returns the node's text,
-        // which is all these SQS cases exercise. Mocking keeps this a true isolated unit test.
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
@@ -464,11 +463,59 @@ class SqsCfnProvisionerTest {
         verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
     }
 
+    // Catches: a create or a rename that goes on with the queue CreateQueue hands back for equal attributes.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aQueueSomebodyElseMadeIsNotTakenOver(boolean renamed) {
+        when(sqs.hasQueue("orders", "us-east-1")).thenReturn(true);
+        StackResource r = resource("AWS::SQS::Queue", "Orders");
+        if (renamed) {
+            r.setPhysicalId("http://q/old");
+            r.getAttributes().put("QueueName", "old");
+        }
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                mapper.createObjectNode().put("QueueName", "orders"), renamed ? updateCtx("http://q/old") : ctx()));
+
+        assertEquals("AlreadyExists", refused.getErrorCode());
+        assertEquals("Queue creation failed because the queue already exists", refused.getMessage());
+        assertEquals(renamed ? "http://q/old" : null, r.getPhysicalId());
+        verify(sqs, never()).createQueue(anyString(), any(), anyString());
+        verify(sqs, never()).tagQueue(anyString(), any(), anyString());
+        verify(sqs, never()).deleteQueue(anyString(), anyString());
+    }
+
+    // Catches: a new queue left behind under its name, which the next create of the stack is then refused.
+    @Test
+    void aNewQueueWhoseTagsAreRefusedIsDeletedAgain() {
+        when(sqs.createQueue(eq("orders"), any(), eq("us-east-1"))).thenReturn(new Queue("orders", "http://q/orders"));
+        AwsException failure = new AwsException("InvalidParameterValue", "bad tag", 400);
+        doThrow(failure).when(sqs).tagQueue(eq("http://q/orders"), any(), eq("us-east-1"));
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
+        props.putArray("Tags").addObject().put("Key", "aws:x").put("Value", "1");
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::SQS::Queue", "Orders"), props, ctx())));
+
+        verify(sqs).deleteQueue("http://q/orders", "us-east-1");
+    }
+
     private ObjectNode queuePolicyProps(List<String> queueUrls, String version) {
         ObjectNode props = mapper.createObjectNode();
         queueUrls.forEach(props.putArray("Queues")::add);
         props.putObject("PolicyDocument").put("Version", version);
         return props;
+    }
+
+    @Test
+    void aQueuePolicyKeepsItsIdAcrossUpdates() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        ObjectNode props = queuePolicy("http://q/one");
+        provisioner.provision(r, props, updateCtx("queue-policy-1a2b3c4d"));
+        assertEquals("queue-policy-1a2b3c4d", r.getPhysicalId());
+        assertEquals(r.getPhysicalId(), r.getAttributes().get("Id"));
+        verify(sqs).setQueueAttributes("http://q/one",
+                Map.of("Policy", props.path("PolicyDocument").toString()), "us-east-1");
     }
 
     @Test
@@ -509,10 +556,283 @@ class SqsCfnProvisionerTest {
         verify(sqs).setQueueAttributes(queueB, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
     }
 
+    /** SetQueueAttributes stores a policy, an empty one removes it, and GetQueueAttributes gives back what is stored. */
+    private Map<String, String> queuePolicyStore() {
+        Map<String, String> held = new HashMap<>();
+        storeQueuePolicies(held);
+        when(sqs.getQueueAttributes(anyString(), eq(List.of("Policy")), anyString())).thenAnswer(inv -> {
+            String stored = held.get(inv.<String>getArgument(0));
+            return stored == null || stored.isEmpty() ? Map.of() : Map.of("Policy", stored);
+        });
+        return held;
+    }
+
+    /** SetQueueAttributes stores the policy it is given in {@code held}, whatever stub it had before. */
+    private void storeQueuePolicies(Map<String, String> held) {
+        doAnswer(inv -> {
+            Map<String, String> attributes = inv.getArgument(1);
+            held.put(inv.getArgument(0), attributes.get("Policy"));
+            return null;
+        }).when(sqs).setQueueAttributes(anyString(), anyMap(), anyString());
+    }
+
+    /** A context whose engine lists {@code peers}, the other policy resources of the stack, as the stack does. */
+    private ProvisionContext ctxWithPeers(StackResource... peers) {
+        ProvisionContext c = ctx();
+        when(c.engine().attributesOfOtherResources(anyString()))
+                .thenReturn(Arrays.stream(peers).map(StackResource::getAttributes).toList());
+        return c;
+    }
+
+    /**
+     * An update that moves a queue from one policy resource to a new one writes the new resource first and
+     * deletes the old one after, and that delete must not take the new policy off.
+     */
+    @Test
+    void deletingAQueuePolicyLeavesAQueueThatNowHoldsAnotherResourcesPolicy() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        Map<String, String> held = queuePolicyStore();
+        StackResource old = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource replacement = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        provisioner.provision(old, queuePolicyProps(List.of(queue), "2008-10-17"), ctx());
+        provisioner.provision(replacement, queuePolicyProps(List.of(queue), "2012-10-17"), ctx());
+
+        provisioner.delete(old, "us-east-1", List.of(replacement));
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get(queue));
+        verify(sqs, never()).setQueueAttributes(queue, Map.of("Policy", ""), "us-east-1");
+        provisioner.delete(replacement, "us-east-1");
+        assertEquals("", held.get(queue));
+    }
+
+    /** AddPermission rewrites the whole policy, so what the queue holds is no longer the text the resource wrote. */
+    @Test
+    void deletingAQueuePolicyClearsAQueueAnAddPermissionEditedMeanwhile() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        Map<String, String> held = queuePolicyStore();
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(queue), "2012-10-17"), ctx());
+        held.put(queue, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AddedByAddPermission\"}]}");
+
+        provisioner.delete(r, "us-east-1");
+
+        assertEquals("", held.get(queue));
+    }
+
+    /** The queue moved to a replacement, and then somebody edited what the replacement wrote: nothing owns it. */
+    @Test
+    void deletingAQueuePolicyClearsAMovedQueueThatWasEditedSinceTheReplacementWroteIt() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        Map<String, String> held = queuePolicyStore();
+        StackResource old = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource replacement = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        provisioner.provision(old, queuePolicyProps(List.of(queue), "2008-10-17"), ctx());
+        provisioner.provision(replacement, queuePolicyProps(List.of(queue), "2012-10-17"), ctx());
+        held.put(queue, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AddedByAddPermission\"}]}");
+
+        provisioner.delete(old, "us-east-1", List.of(replacement));
+
+        assertEquals("", held.get(queue));
+    }
+
+    @Test
+    void deletingAQueuePolicyClearsAQueueNoPeerClaims() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        Map<String, String> held = queuePolicyStore();
+        StackResource old = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource peer = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        provisioner.provision(old, queuePolicyProps(List.of(queueA), "2008-10-17"), ctx());
+        provisioner.provision(peer, queuePolicyProps(List.of(queueB), "2012-10-17"), ctx());
+
+        provisioner.delete(old, "us-east-1", List.of(peer));
+
+        assertEquals("", held.get(queueA));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get(queueB));
+    }
+
+    @Test
+    void aQueueLeavingAPolicyKeepsThePolicyAnotherResourceWroteToIt() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        Map<String, String> held = queuePolicyStore();
+        StackResource first = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource second = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        provisioner.provision(first, queuePolicyProps(List.of(queueA), "2008-10-17"), ctx());
+        provisioner.provision(second, queuePolicyProps(List.of(queueA), "2012-10-17"), ctx());
+        ProvisionContext update = updateCtx(first.getPhysicalId());
+        when(update.engine().attributesOfOtherResources(anyString())).thenReturn(List.of(second.getAttributes()));
+
+        provisioner.provision(first, queuePolicyProps(List.of(queueB), "2008-10-17"), update);
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get(queueA));
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get(queueB));
+        verify(sqs, never()).setQueueAttributes(queueA, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
+    void aQueueLeavingAPolicyIsClearedWhenItWasEditedSinceTheOtherResourceWroteIt() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        Map<String, String> held = queuePolicyStore();
+        StackResource first = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource second = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        provisioner.provision(first, queuePolicyProps(List.of(queueA), "2008-10-17"), ctx());
+        provisioner.provision(second, queuePolicyProps(List.of(queueA), "2012-10-17"), ctx());
+        held.put(queueA, "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AddedByAddPermission\"}]}");
+        ProvisionContext update = updateCtx(first.getPhysicalId());
+        when(update.engine().attributesOfOtherResources(anyString())).thenReturn(List.of(second.getAttributes()));
+
+        provisioner.provision(first, queuePolicyProps(List.of(queueB), "2008-10-17"), update);
+
+        assertEquals("", held.get(queueA));
+    }
+
+    /**
+     * An update moves a queue's policy to a new resource, which writes over the old resource's policy, and then fails.
+     * The old resource was not touched by the update, so the queue has to hold its policy again.
+     */
+    @Test
+    void anUndoneQueuePolicyCreatePutsBackThePolicyAnotherResourceHadWrittenToTheQueue() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        Map<String, String> held = queuePolicyStore();
+        StackResource old = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource moved = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        provisioner.provision(old, queuePolicyProps(List.of(queue), "2008-10-17"), ctx());
+        provisioner.provision(moved, queuePolicyProps(List.of(queue), "2012-10-17"), ctxWithPeers(old));
+
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: a rollback of the new resource's create that takes the policy off the queue altogether, as the
+        // queue holds what the new resource wrote, so the old resource, which the update never touched, has lost the
+        // policy it wrote, a Deny in it too.
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get(queue));
+    }
+
+    @Test
+    void anUndoneQueuePolicyCreateThatFailedPartwayPutsBackWhatItOverwroteAndClearsTheRest() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        String queueC = "http://localhost:4566/000000000000/queue-c";
+        Map<String, String> held = queuePolicyStore();
+        StackResource old = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        provisioner.provision(old, queuePolicyProps(List.of(queueA), "2008-10-17"), ctx());
+        doThrow(new AwsException("InternalFailure", "injected failure", 500))
+                .when(sqs).setQueueAttributes(queueC, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+        StackResource moved = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        assertThrows(AwsException.class, () -> provisioner.provision(
+                moved, queuePolicyProps(List.of(queueA, queueB, queueC), "2012-10-17"), ctxWithPeers(old)));
+
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: a create that failed after it overwrote the other resource's policy leaving no record of what it
+        // overwrote, and an undo that put a policy back on a queue the create only added it to.
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get(queueA));
+        assertEquals("", held.get(queueB));
+    }
+
+    @Test
+    void anUndoneQueuePolicyCreateLeavesAPolicyAnotherResourceWroteAfterIt() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        Map<String, String> held = queuePolicyStore();
+        StackResource old = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource moved = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        StackResource later = resource("AWS::SQS::QueuePolicy", "LaterPolicy");
+        provisioner.provision(old, queuePolicyProps(List.of(queue), "2008-10-17"), ctx());
+        provisioner.provision(moved, queuePolicyProps(List.of(queue), "2012-10-17"), ctxWithPeers(old));
+        provisioner.provision(later, queuePolicyProps(List.of(queue), "2015-01-01"), ctx());
+
+        UndoneCreates.undo(provisioner, moved, old, later);
+
+        // Catches: an undo that puts the old policy back over the one a third resource of the stack wrote to the
+        // queue after the create, as the create is no longer what the queue holds.
+        assertEquals("{\"Version\":\"2015-01-01\"}", held.get(queue));
+    }
+
+    @Test
+    void anUndoneQueuePolicyCreateThatCannotPutAPolicyBackKeepsItForARetry() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        Map<String, String> held = queuePolicyStore();
+        StackResource old = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource moved = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        provisioner.provision(old, queuePolicyProps(List.of(queueA, queueB), "2008-10-17"), ctx());
+        provisioner.provision(moved, queuePolicyProps(List.of(queueA, queueB), "2012-10-17"), ctxWithPeers(old));
+        doThrow(new AwsException("AccessDenied", "nope", 403))
+                .when(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2008-10-17\"}"), "us-east-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> UndoneCreates.undo(provisioner, moved, old));
+        storeQueuePolicies(held);
+        UndoneCreates.undo(provisioner, moved, old);
+
+        // Catches: an undo that stopped at the first queue it could not restore and then forgot what the create had
+        // overwritten, so the retry took the policy off instead.
+        assertEquals("AccessDenied", failure.getErrorCode());
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get(queueA));
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get(queueB));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFinishedUpdateDoesNotKeepWhatAQueuePolicyCreateOverwrote(boolean committed) {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        Map<String, String> held = queuePolicyStore();
+        StackResource old = resource("AWS::SQS::QueuePolicy", "OldPolicy");
+        StackResource moved = resource("AWS::SQS::QueuePolicy", "NewPolicy");
+        provisioner.provision(old, queuePolicyProps(List.of(queue), "2008-10-17"), ctx());
+        provisioner.provision(moved, queuePolicyProps(List.of(queue), "2012-10-17"), ctxWithPeers(old));
+        if (committed) {
+            provisioner.completeUpdate(moved);
+        } else {
+            provisioner.clearUpdate(moved);
+        }
+
+        // Catches: a resource that keeps the old policy of a finished update, which a later undo would put back over
+        // the policy the stack has now.
+        assertFalse(provisioner.undoTakeover(moved, "us-east-1"));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get(queue));
+    }
+
+    /** A resource stored before claims were kept, and a peer stored like it, have nothing to compare: clear as always. */
+    @Test
+    void aQueuePolicyFromBeforeItsClaimsClearsItsQueuesWhateverTheyHold() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        Map<String, String> held = queuePolicyStore();
+        held.put(queue, "{\"Version\":\"2012-10-17\"}");
+        StackResource legacy = resource("AWS::SQS::QueuePolicy", "LegacyPolicy");
+        legacy.setPhysicalId("queue-policy-abc");
+        legacy.getAttributes().put("__FlociQueuePolicyQueues", "[\"" + queue + "\"]");
+        StackResource legacyPeer = resource("AWS::SQS::QueuePolicy", "LegacyPeer");
+        legacyPeer.setPhysicalId("queue-policy-def");
+        legacyPeer.getAttributes().put("__FlociQueuePolicyQueues", "[\"" + queue + "\"]");
+
+        provisioner.delete(legacy, "us-east-1", List.of(legacyPeer));
+
+        assertEquals("", held.get(queue));
+    }
+
+    /** A rolled-back update puts back the policy it had written, so what the resource wrote is that policy again. */
+    @Test
+    void aRolledBackQueuePolicyUpdateRestoresWhatTheResourceWrote() {
+        String queue = "http://localhost:4566/000000000000/queue-a";
+        Map<String, String> held = queuePolicyStore();
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(queue), "2008-10-17"), ctx());
+        provisioner.provision(r, queuePolicyProps(List.of(queue), "2012-10-17"), updateCtx(r.getPhysicalId()));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get(queue));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("{\"Version\":\"2008-10-17\"}", held.get(queue));
+        provisioner.delete(r, "us-east-1");
+
+        assertEquals("", held.get(queue));
+    }
+
     @Test
     void aQueuePolicyKeepsItsIdAcrossUpdatesAndClearsDroppedQueues() {
         String queueA = "http://localhost:4566/000000000000/queue-a";
         String queueB = "http://localhost:4566/000000000000/queue-b";
+        queuePolicyStore();
         StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
         provisioner.provision(r, queuePolicyProps(List.of(queueA), "2012-10-17"), ctx());
         String priorId = r.getPhysicalId();
@@ -531,6 +851,7 @@ class SqsCfnProvisionerTest {
         String first = "http://localhost:4566/000000000000/first";
         String second = "http://localhost:4566/000000000000/second";
         String firstAwsForm = "https://sqs.us-east-1.amazonaws.com/000000000000/first";
+        queuePolicyStore();
         StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
         provisioner.provision(r, queuePolicyProps(List.of(first, second), "2012-10-17"), ctx());
 
@@ -666,6 +987,7 @@ class SqsCfnProvisionerTest {
         String queueB = "http://localhost:4566/000000000000/queue-b";
         StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
         String policy = "{\"Version\":\"2012-10-17\"}";
+        queuePolicyStore();
         doThrow(new AwsException("InternalFailure", "injected failure", 500))
                 .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), "us-east-1");
 
@@ -778,6 +1100,7 @@ class SqsCfnProvisionerTest {
     void deleteQueuePolicyClearsPoliciesAndSkipsMissingQueues() {
         String goneQueue = "http://localhost:4566/000000000000/gone";
         String liveQueue = "http://localhost:4566/000000000000/live";
+        queuePolicyStore();
         StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
         provisioner.provision(r, queuePolicyProps(List.of(goneQueue, liveQueue), "2012-10-17"), ctx());
         doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400))
@@ -787,6 +1110,55 @@ class SqsCfnProvisionerTest {
 
         verify(sqs).setQueueAttributes(goneQueue, Map.of("Policy", ""), "us-east-1");
         verify(sqs).setQueueAttributes(liveQueue, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
+    void aLegacyQueuePolicyWithoutRecordedTargetsDoesNotModifyQueues() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "LegacyPolicy");
+        r.setPhysicalId("queue-policy-abc");
+        provisioner.delete(r, "us-east-1");
+        verifyNoInteractions(sqs);
+    }
+
+    @Test
+    void deletingAQueuePolicyToleratesOnlyAnAlreadyDeletedQueue() {
+        queuePolicyStore();
+        StackResource r = resource("AWS::SQS::QueuePolicy", "Policy");
+        provisioner.provision(r, queuePolicy("http://q/one", "http://q/two"), ctx());
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "Missing", 400)).when(sqs)
+                .setQueueAttributes("http://q/one", Map.of("Policy", ""), "us-east-1");
+        doThrow(new AwsException("AccessDenied", "Denied", 403)).when(sqs)
+                .setQueueAttributes("http://q/two", Map.of("Policy", ""), "us-east-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.delete(r, "us-east-1"));
+        assertEquals("AccessDenied", failure.getErrorCode());
+    }
+
+    @Test
+    void queuePolicyRequiresDestinationsAndAnObjectDocument() {
+        StackResource r = resource("AWS::SQS::QueuePolicy", "Policy");
+        AwsException missingQueues = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, queuePolicy(), ctx()));
+        assertEquals("AWS::SQS::QueuePolicy requires at least one queue URL.", missingQueues.getMessage());
+        ObjectNode props = queuePolicy("http://q/one");
+        props.remove("PolicyDocument");
+        AwsException missingDocument = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+        assertEquals("AWS::SQS::QueuePolicy requires a PolicyDocument.", missingDocument.getMessage());
+        for (String invalid : List.of("", "not-json", "null", "[]")) {
+            props.put("PolicyDocument", invalid);
+            AwsException invalidDocument = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+            assertEquals("PolicyDocument must be a JSON object.", invalidDocument.getMessage());
+        }
+        verifyNoInteractions(sqs);
+    }
+
+    private ObjectNode queuePolicy(String... queues) {
+        ObjectNode props = mapper.createObjectNode();
+        props.set("Queues", mapper.valueToTree(queues));
+        ObjectNode policy = props.putObject("PolicyDocument").put("Version", "2012-10-17");
+        policy.putArray("Statement").addObject().put("Effect", "Allow")
+                .put("Principal", "*").put("Action", "SQS:SendMessage").put("Resource", "*");
+        return props;
     }
 
     @Test
@@ -846,5 +1218,15 @@ class SqsCfnProvisionerTest {
                 argThat(keys -> keys.size() == 2 && keys.containsAll(List.of("env", "owner"))),
                 eq("us-east-1"));
         verify(sqs, never()).tagQueue(anyString(), any(), anyString());
+    }
+
+    @Test
+    void deletingAQueueThatIsAlreadyGoneIsNotAFailure() {
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                "The specified queue does not exist.", 400))
+                .when(sqs).deleteQueue("http://localhost:4566/000000000000/gone", "us-east-1");
+
+        assertDoesNotThrow(() ->
+                provisioner.delete("AWS::SQS::Queue", "http://localhost:4566/000000000000/gone", "us-east-1"));
     }
 }

@@ -39,6 +39,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -95,6 +96,22 @@ class SigV4HeaderSignatureIntegrationTest {
         .then()
             .statusCode(200)
             .body("QueueUrl", containsString(QUEUE));
+    }
+
+    @Test
+    @Order(2)
+    void aDefaultPortInTheHostMakesNoDifference() throws Exception {
+        String body = "Action=GetCallerIdentity&Version=2011-06-15";
+        for (String signedHost : List.of("localhost", "localhost:443")) {
+            Map<String, String> signed = AwsRequestSigner.signedAs("test", "test", "sts").headersFor("POST",
+                    URI.create("http://" + signedHost + "/"), Map.of(), body.getBytes(StandardCharsets.UTF_8));
+            for (Map.Entry<String, Integer> sent : Map.of("localhost", 200, "localhost:443", 200, "localhost:80", 200,
+                    "localhost:8443", 403, "another:443", 403).entrySet()) {
+                given().headers(signed).header("Host", sent.getKey())
+                        .contentType("application/x-www-form-urlencoded").body(body)
+                        .when().post("/").then().statusCode(sent.getValue());
+            }
+        }
     }
 
     @Test
@@ -385,6 +402,114 @@ class SigV4HeaderSignatureIntegrationTest {
                 .statusCode(403)
                 .body("__type", equalTo("InvalidSignatureException"));
         }
+    }
+
+    @Test
+    @Order(12)
+    void aRequestSignedForAnotherServiceIsRefused() {
+        for (String other : List.of("es", "s3", "sqs")) {
+            given().filter(AwsRequestSigner.signedAs("test", "test", other)).contentType(JSON_1_0)
+                    .header("X-Amz-Target", "DynamoDB_20120810.ListTables").body("{}")
+                    .when().post("/").then().statusCode(403)
+                    .body("__type", equalTo("InvalidSignatureException"))
+                    .body(containsString("Credential should be scoped to correct service: 'dynamodb'"));
+            given().filter(AwsRequestSigner.signedAs("test", "test", other))
+                    .when().get("/2015-03-31/functions/").then().statusCode(403)
+                    .header("x-amzn-ErrorType", startsWith("InvalidSignatureException"))
+                    .body(containsString("Credential should be scoped to correct service: 'lambda'"));
+        }
+        // A Query request goes to the service it is signed for, if that one speaks the protocol. OpenSearch does not.
+        given().filter(AwsRequestSigner.signedAs("test", "test", "es")).contentType(FORM)
+                .body("Action=ListUsers&Version=2010-05-08")
+                .when().post("/").then().statusCode(403)
+                .body(containsString("<Code>SignatureDoesNotMatch</Code>"))
+                .body(containsString("Credential should be scoped to correct service: &apos;iam&apos;"));
+        // By GET such a request is none of the protocol's: it is for S3, whose own check refuses it.
+        given().filter(AwsRequestSigner.signedAs("test", "test", "es"))
+                .when().get("/?Action=ListUsers&Version=2010-05-08").then().statusCode(400)
+                .body(containsString("<Code>AuthorizationHeaderMalformed</Code>"));
+    }
+
+    @Test
+    @Order(12)
+    void apiGatewaysManagementApiTakesNoSignatureMadeForADeployedApi() {
+        for (String path : List.of("/restapis", "/v2/apis")) {
+            given().filter(AwsRequestSigner.signedAs("test", "test", "apigateway"))
+                    .when().get(path).then().statusCode(200);
+            given().filter(AwsRequestSigner.signedAs("test", "test", "execute-api"))
+                    .when().get(path).then().statusCode(403)
+                    .header("x-amzn-ErrorType", startsWith("InvalidSignatureException"))
+                    .body(containsString("Credential should be scoped to correct service: 'apigateway'"));
+        }
+    }
+
+    @Test
+    @Order(12)
+    void aServiceThatSharesItsSigningNameIsServedUnderIt() {
+        given().filter(AwsRequestSigner.signedAs("test", "test", "apigateway"))
+                .when().get("/v2/apis").then().statusCode(200);
+        given().filter(AwsRequestSigner.signedAs("test", "test", "bedrock"))
+                .when().get("/foundation-models").then().statusCode(200);
+        given().filter(AwsRequestSigner.signedAs("test", "test", "appconfig")).contentType("application/json").body("{}")
+                .when().post("/configurationsessions").then().statusCode(400);
+        given().filter(AwsRequestSigner.signedAs("test", "test", "elasticloadbalancing")).contentType(FORM)
+                .body("Action=DescribeLoadBalancers&Version=2012-06-01")
+                .when().post("/").then().statusCode(200);
+        try (EventBridgeV2Client events = AwsTestClients.create(EventBridgeV2Client.builder(), "test", Region.US_EAST_1)) {
+            assertTrue(events.listEventBuses(request -> { }).sdkHttpResponse().isSuccessful());
+        }
+    }
+
+    @ParameterizedTest
+    @Order(12)
+    @CsvSource({
+            "/tags/arn%3Aaws%3Ascheduler%3Aus-east-1%3A000000000000%3Aschedule-group%2Fdefault, scheduler, 200",
+            "/v1/tags/arn%3Aaws%3Akafka%3Aus-east-1%3A000000000000%3Acluster%2Fmissing%2Fid, kafka, 404"})
+    void tagRequestIsForTheServiceItsArnNames(String path, String service, int served) throws Exception {
+        URI uri = URI.create("http://localhost:" + RestAssured.port + path);
+        AwsRequestSigner own = AwsRequestSigner.signedAs("test", "test", service);
+        AwsRequestSigner other = AwsRequestSigner.signedAs("test", "test", "eks");
+        String refusal = "Credential should be scoped to correct service: '" + service + "'";
+
+        given().filter(own).urlEncodingEnabled(false).when().get(path).then().statusCode(served);
+        given().filter(other).urlEncodingEnabled(false).when().get(path).then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("InvalidSignatureException")).body(containsString(refusal));
+
+        given().urlEncodingEnabled(false).when().get(own.presignedUri("GET", uri, Map.of(), new byte[0]))
+                .then().statusCode(served);
+        given().urlEncodingEnabled(false).when().get(other.presignedUri("GET", uri, Map.of(), new byte[0]))
+                .then().statusCode(403).body(containsString(refusal));
+    }
+
+    @Test
+    @Order(12)
+    void tagRequestThatNamesItsArnInTheBodyReachesTheHandlerWithIt() {
+        AwsRequestSigner iot = AwsRequestSigner.signedAs("test", "test", "iot");
+        String arn = given().filter(iot).contentType("application/json")
+                .body(Map.of("policyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[]}"))
+                .when().post("/policies/signed-tags").then().statusCode(200).extract().path("policyArn");
+        String body = "{\"resourceArn\":\"" + arn + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"core\"}]}";
+
+        given().filter(AwsRequestSigner.signedAs("test", "test", "eks")).contentType("application/json").body(body)
+                .when().post("/tags").then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("InvalidSignatureException"))
+                .body(containsString("Credential should be scoped to the service receiving the request."));
+        given().filter(iot).queryParam("resourceArn", arn).when().get("/tags").then().statusCode(200)
+                .body("tags.size()", equalTo(0));
+
+        given().filter(iot).contentType("application/json").body(body)
+                .when().post("/tags").then().statusCode(200);
+        given().filter(iot).queryParam("resourceArn", arn).when().get("/tags").then().statusCode(200)
+                .body("tags[0].Key", equalTo("team"));
+    }
+
+    @Test
+    @Order(12)
+    void tagRequestForAnArnThatNoHandlerTakesIsLeftToTheController() {
+        // Backup's clients pass the ARN of a recovery point, which is an EC2 snapshot's for a volume.
+        given().filter(AwsRequestSigner.signedAs("test", "test", "backup")).urlEncodingEnabled(false)
+                .when().get("/tags/arn%3Aaws%3Aec2%3Aus-east-1%3A%3Asnapshot%2Fsnap-0123456789abcdef0").then()
+                .statusCode(400).body("message", containsString("Invalid resource ARN"));
     }
 
     @Test
@@ -689,18 +814,6 @@ class SigV4HeaderSignatureIntegrationTest {
                 ? send(true, service, "POST", "/", "Action=" + action + "&Version=" + version, FORM, Map.of())
                 : SignedRestRequests.query(endpoint, AwsRequestSigner.signedAs("test", "test", service), action,
                         version, Map.of());
-    }
-
-    @Test
-    @Order(25)
-    void sharedTagRouteIsNotComparedWithTheSignedService() {
-        given()
-            .filter(AwsRequestSigner.signedAs("test", "test", "sqs"))
-            .urlEncodingEnabled(false)
-        .when()
-            .get("/tags/arn%3Aaws%3Ascheduler%3Aus-east-1%3A000000000000%3Aschedule-group%2Fdefault")
-        .then()
-            .statusCode(200);
     }
 
     @Test

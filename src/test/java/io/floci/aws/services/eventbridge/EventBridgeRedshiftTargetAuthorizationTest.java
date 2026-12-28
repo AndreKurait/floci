@@ -17,6 +17,9 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
@@ -29,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -57,42 +61,38 @@ class EventBridgeRedshiftTargetAuthorizationTest {
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(true);
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenReturn(ACCOUNT);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
                 null, null, null, null, null, null, redshiftDataService, authorizer, serviceRegistry, resolver,
                 JacksonConfig.jsonMapper(), config);
     }
 
-    @Test
-    void clusterTargetWithADbUserNeedsTheDataApiActionAndTemporaryCredentials() {
+    /** A secret or temporary credentials are decided where the Data API gets them as the role. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", value = {"-|-", "admin|-", "''|-", "admin|''", "admin|" + SECRET_ARN, "-|db"})
+    void clusterTargetNeedsTheDataApiActionWhateverItSignsInWith(String dbUser, String secret) {
         RedshiftDataParameters parameters = parameters("dev");
-        parameters.setDbUser("admin");
+        parameters.setDbUser(dbUser);
+        parameters.setSecretManagerArn(secret);
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
 
-        assertEquals(List.of(
-                new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
-                new Permission("redshift:GetClusterCredentials",
-                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev"),
-                new Permission("redshift:GetClusterCredentials",
-                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbuser:warehouse/admin")), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
         verify(redshiftDataService).executeStatement(any(JsonNode.class), eq("us-east-1"), eq(ROLE_ARN));
     }
 
-    @Test
-    void secretReplacesTheCredentialsPermission() {
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", SECRET_ARN})
+    void serverlessTargetNeedsTheDataApiActionWhateverItSignsInWith(String secret) {
         RedshiftDataParameters parameters = parameters("dev");
-        parameters.setDbUser("admin");
-        parameters.setSecretManagerArn(SECRET_ARN);
+        parameters.setSecretManagerArn(secret);
         parameters.setSql("select 1");
 
-        invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
+        invoker.invokeTarget(target(WORKGROUP_ARN, parameters), EVENT, "us-west-2");
 
-        assertEquals(List.of(
-                new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
-                new Permission("secretsmanager:GetSecretValue", SECRET_ARN)), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN)), permissions());
     }
 
     @Test
@@ -103,13 +103,11 @@ class EventBridgeRedshiftTargetAuthorizationTest {
         invoker.invokeTarget(target("arn:aws:redshift:us-east-1:999999999999:cluster:warehouse", parameters),
                 EVENT, "us-east-1");
 
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
-                new Permission("redshift:GetClusterCredentialsWithIAM",
-                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev")), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
     }
 
     @Test
-    void blankSecretIsIgnoredAndTheDbUserCredentialsAreChecked() {
+    void blankSecretIsIgnoredAndTheDataApiActionIsAskedAlone() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setDbUser("admin");
         parameters.setSecretManagerArn("");
@@ -117,32 +115,29 @@ class EventBridgeRedshiftTargetAuthorizationTest {
 
         invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
 
-        assertEquals(3, permissions().size());
-        assertEquals("redshift:GetClusterCredentials", permissions().get(1).action());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
     }
 
     @Test
-    void blankSecretOnAServerlessTargetStillNeedsTheWorkgroupCredentials() {
+    void blankSecretOnAServerlessTargetAsksTheDataApiActionAlone() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSecretManagerArn(" ");
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(WORKGROUP_ARN, parameters), EVENT, "us-west-2");
 
-        assertEquals(new Permission("redshift-serverless:GetCredentials", WORKGROUP_ARN), permissions().get(1));
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN)), permissions());
     }
 
     @Test
-    void blankDbUserNeedsTheCredentialsOfTheIamIdentity() {
+    void blankDbUserAsksTheDataApiActionAlone() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setDbUser("");
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
 
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
-                new Permission("redshift:GetClusterCredentialsWithIAM",
-                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev")), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
     }
 
     @Test
@@ -157,16 +152,14 @@ class EventBridgeRedshiftTargetAuthorizationTest {
     }
 
     @Test
-    void serverlessTargetWithASecretNeedsTheSecretAndNotTheWorkgroupCredentials() {
+    void serverlessTargetWithASecretAsksTheDataApiActionAlone() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSecretManagerArn(SECRET_ARN);
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(WORKGROUP_ARN, parameters), EVENT, "us-west-2");
 
-        assertEquals(List.of(
-                new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN),
-                new Permission("secretsmanager:GetSecretValue", SECRET_ARN)), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN)), permissions());
     }
 
     @Test
@@ -181,27 +174,23 @@ class EventBridgeRedshiftTargetAuthorizationTest {
     }
 
     @Test
-    void serverlessTargetNeedsTheWorkgroupCredentials() {
+    void serverlessTargetAsksTheDataApiActionAlone() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(WORKGROUP_ARN, parameters), EVENT, "us-west-2");
 
-        assertEquals(List.of(
-                new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN),
-                new Permission("redshift-serverless:GetCredentials", WORKGROUP_ARN)), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP_ARN)), permissions());
     }
 
     @Test
-    void clusterTargetWithoutADbUserOrSecretNeedsTheCredentialsOfTheIamIdentity() {
+    void clusterTargetWithoutADbUserOrSecretAsksTheDataApiActionAlone() {
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSql("select 1");
 
         invoker.invokeTarget(target(CLUSTER_ARN, parameters), EVENT, "us-east-1");
 
-        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN),
-                new Permission("redshift:GetClusterCredentialsWithIAM",
-                        "arn:aws:redshift:us-east-1:" + ACCOUNT + ":dbname:warehouse/dev")), permissions());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER_ARN)), permissions());
     }
 
     @Test
