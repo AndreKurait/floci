@@ -13,10 +13,12 @@ import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -193,19 +195,62 @@ class GlueSchemaRegistryServiceTest {
     }
 
     @Test
-    void getRegistryWithNullIdAutoCreatesDefaultRegistry() {
-        Registry registry = service.getRegistry(null, REGION);
+    void aRegistryIdNamingNoneIsRefusedAndMakesNoRegistry() {
+        for (RegistryId none : Arrays.asList(null, new RegistryId(null, null), new RegistryId("", ""))) {
+            for (Executable request : List.<Executable>of(
+                    () -> service.getRegistry(none, REGION),
+                    () -> service.updateRegistry(none, "described", REGION),
+                    () -> service.deleteRegistry(none, REGION))) {
+                AwsException refused = assertThrows(AwsException.class, request);
+                assertEquals("InvalidInputException", refused.getErrorCode());
+                assertEquals("At least one of registryName or registryArn has to be provided.", refused.getMessage());
+            }
+        }
 
-        assertEquals("default-registry", registry.getRegistryName());
+        assertEquals(List.of(), service.listRegistries(REGION));
+    }
+
+    @Test
+    void aSchemaNamingNoRegistryIsMadeInTheDefaultOne() {
+        Schema first = service.createSchema(null, "a", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION).schema();
+        Schema second = service.createSchema(new RegistryId(null, null), "b", "AVRO", "BACKWARD", null, AVRO_V1, null,
+                REGION).schema();
+
+        assertEquals("default-registry", first.getRegistryName());
+        assertEquals("default-registry", second.getRegistryName());
+        Registry registry = service.getRegistry(new RegistryId("default-registry", null), REGION);
         assertEquals("AVAILABLE", registry.getStatus());
         assertEquals(1, service.listRegistries(REGION).size());
     }
 
     @Test
-    void getRegistryWithEmptyIdAutoCreatesDefaultRegistry() {
-        Registry registry = service.getRegistry(new RegistryId(null, null), REGION);
+    void aRegistryNameOfBlanksIsNotTheDefaultRegistry() {
+        AwsException refused = assertThrows(AwsException.class, () -> service.createSchema(new RegistryId(" ", null),
+                "a", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION));
 
-        assertEquals("default-registry", registry.getRegistryName());
+        assertEquals("EntityNotFoundException", refused.getErrorCode());
+        assertEquals(List.of(), service.listRegistries(REGION));
+    }
+
+    @Test
+    void aSchemaIdWithoutItsRegistryIsRefused() {
+        service.createSchema(null, "users", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+
+        for (SchemaId partial : List.of(new SchemaId(null, "users", null), new SchemaId("default-registry", null, null),
+                new SchemaId(null, null, null))) {
+            for (Executable request : List.<Executable>of(
+                    () -> service.getSchema(partial, REGION),
+                    () -> service.registerSchemaVersion(partial, AVRO_V2_BACKWARD_OK, REGION),
+                    () -> service.deleteSchema(partial, REGION))) {
+                AwsException refused = assertThrows(AwsException.class, request);
+                assertEquals("InvalidInputException", refused.getErrorCode());
+                assertEquals("At least one of (registryName and schemaName) or schemaArn has to be provided.",
+                        refused.getMessage());
+            }
+        }
+
+        assertEquals(1L, service.getSchema(new SchemaId("default-registry", "users", null), REGION)
+                .getLatestSchemaVersion());
     }
 
     @Test

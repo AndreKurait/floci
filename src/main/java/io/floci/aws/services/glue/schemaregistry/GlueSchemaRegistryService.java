@@ -164,11 +164,16 @@ public class GlueSchemaRegistryService {
 
     /**
      * The registry of {@code region} that {@code registryId} names. Registries are Regional: another Region's,
-     * by name or by ARN, is not found, as one that doesn't exist, and neither is another account's.
+     * by name or by ARN, is not found, as one that doesn't exist, and neither is another account's. An id that names
+     * none is refused.
      */
     public Registry getRegistry(RegistryId registryId, String region) {
+        if (namesNoRegistry(registryId)) {
+            throw new AwsException("InvalidInputException",
+                    "At least one of registryName or registryArn has to be provided.", 400);
+        }
         String name = resolveRegistryName(registryId);
-        requireOwnArn(registryId == null ? null : registryId.getRegistryArn(), buildRegistryArn(region, name),
+        requireOwnArn(registryId.getRegistryArn(), buildRegistryArn(region, name),
                 () -> new AwsException("EntityNotFoundException", "Registry not found: " + name, 400));
         if (DEFAULT_REGISTRY_NAME.equals(name) && registryStore.get(registryKey(region, name)).isEmpty()) {
             return autoCreateDefaultRegistry(region);
@@ -221,7 +226,9 @@ public class GlueSchemaRegistryService {
         String compat = compatibility != null ? compatibility : "BACKWARD";
         validateCompatibility(compat);
         validateDefinitionRequired(definition);
-        Registry registry = getRegistry(registryId, region);
+        // The one operation that uses the default registry for a request naming none.
+        Registry registry = getRegistry(namesNoRegistry(registryId) ? new RegistryId(DEFAULT_REGISTRY_NAME, null)
+                : registryId, region);
         String schemaKey = schemaKey(region, registry.getRegistryName(), schemaName);
         if (schemaStore.get(schemaKey).isPresent()) {
             throw new AwsException("AlreadyExistsException",
@@ -914,7 +921,7 @@ public class GlueSchemaRegistryService {
         }
         String registryName;
         String schemaName;
-        if (schemaId.getSchemaArn() != null && !schemaId.getSchemaArn().isBlank()) {
+        if (!isAbsent(schemaId.getSchemaArn())) {
             String[] parsed = parseSchemaArn(schemaId.getSchemaArn());
             requireOwnArn(schemaId.getSchemaArn(), buildSchemaArn(region, parsed[0], parsed[1]),
                     () -> new AwsException("EntityNotFoundException",
@@ -923,20 +930,13 @@ public class GlueSchemaRegistryService {
             schemaName = parsed[1];
         } else {
             schemaName = schemaId.getSchemaName();
-            if (schemaName == null || schemaName.isBlank()) {
+            if (isAbsent(schemaName) || isAbsent(schemaId.getRegistryName())) {
                 throw new AwsException("InvalidInputException",
-                        "SchemaId requires SchemaArn or SchemaName", 400);
+                        "At least one of (registryName and schemaName) or schemaArn has to be provided.", 400);
             }
-            String requested = schemaId.getRegistryName();
-            if (requested == null || requested.isBlank()) {
-                Registry reg = getRegistry(null, region);
-                registryName = reg.getRegistryName();
-            } else {
-                registryName = requested;
-                if (registryStore.get(registryKey(region, registryName)).isEmpty()) {
-                    throw new AwsException("EntityNotFoundException",
-                            "Registry not found: " + registryName, 400);
-                }
+            registryName = schemaId.getRegistryName();
+            if (registryStore.get(registryKey(region, registryName)).isEmpty()) {
+                throw new AwsException("EntityNotFoundException", "Registry not found: " + registryName, 400);
             }
         }
         String key = schemaKey(region, registryName, schemaName);
@@ -1111,17 +1111,18 @@ public class GlueSchemaRegistryService {
         return registry;
     }
 
-    String resolveRegistryName(RegistryId registryId) {
-        if (registryId == null) {
-            return DEFAULT_REGISTRY_NAME;
-        }
-        if (registryId.getRegistryArn() != null && !registryId.getRegistryArn().isBlank()) {
-            return parseRegistryNameFromArn(registryId.getRegistryArn());
-        }
-        if (registryId.getRegistryName() != null && !registryId.getRegistryName().isBlank()) {
-            return registryId.getRegistryName();
-        }
-        return DEFAULT_REGISTRY_NAME;
+    private static boolean namesNoRegistry(RegistryId registryId) {
+        return registryId == null || isAbsent(registryId.getRegistryArn()) && isAbsent(registryId.getRegistryName());
+    }
+
+    /** Whether a member is left out. One of blanks alone is given, and names nothing. */
+    private static boolean isAbsent(String value) {
+        return value == null || value.isEmpty();
+    }
+
+    private String resolveRegistryName(RegistryId registryId) {
+        return isAbsent(registryId.getRegistryArn()) ? registryId.getRegistryName()
+                : parseRegistryNameFromArn(registryId.getRegistryArn());
     }
 
     private String parseRegistryNameFromArn(String arn) {
