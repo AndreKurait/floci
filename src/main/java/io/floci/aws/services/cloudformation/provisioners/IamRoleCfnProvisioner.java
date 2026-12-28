@@ -223,7 +223,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         // How this attempt puts a policy it detached back, which can be one that may no longer be attached by hand.
         Map<String, Runnable> detachedByThisAttempt = new LinkedHashMap<>();
         Map<String, String> originalInlinePolicies = new HashMap<>(role.getInlinePolicies());
-        LinkedHashSet<String> inlineWrittenByThisAttempt = new LinkedHashSet<>();
+        LinkedHashSet<String> inlineOfTheTemplate = new LinkedHashSet<>();
         // The documents this attempt changed, null for a policy it removed. One left as it was has nothing
         // to undo: its undo would take it away first, and may not be let put it back.
         Map<String, String> inlineChanges = new LinkedHashMap<>();
@@ -257,17 +257,20 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 changeRole(resolvedRoleName, roleId, () -> reconcileTags(resolvedRoleName, ownedTags, tags));
             }
 
+            boolean leavesManaged = !createdRole && left.test("ManagedPolicyArns");
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iam.canonicalPolicyArn(policyArn);
-                iam.withVerifiedRole(resolvedRoleName, roleId, current -> {
-                    boolean alreadyAttached = current.getAttachedPolicyArns().contains(canonicalArn);
-                    iam.attachRolePolicy(resolvedRoleName, canonicalArn);
-                    if (!alreadyAttached && !originalPolicyArns.contains(canonicalArn)) {
-                        attachedByThisAttempt.add(canonicalArn);
-                        IamUpdateUndo.putPolicyIds(attachedPolicyIds, iam, List.of(canonicalArn), null);
-                    }
-                    return current;
-                });
+                if (!leavesManaged) {
+                    iam.withVerifiedRole(resolvedRoleName, roleId, current -> {
+                        boolean alreadyAttached = current.getAttachedPolicyArns().contains(canonicalArn);
+                        iam.attachRolePolicy(resolvedRoleName, canonicalArn);
+                        if (!alreadyAttached && !originalPolicyArns.contains(canonicalArn)) {
+                            attachedByThisAttempt.add(canonicalArn);
+                            IamUpdateUndo.putPolicyIds(attachedPolicyIds, iam, List.of(canonicalArn), null);
+                        }
+                        return current;
+                    });
+                }
                 canonicalPolicyArns.add(canonicalArn);
             }
 
@@ -312,11 +315,14 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             // Free the quota held by renamed policies before writing their replacements.
+            boolean leavesInline = !createdRole && left.test("Policies");
             for (Map.Entry<String, String> policy : desiredInlinePolicies.entrySet()) {
-                changeRole(resolvedRoleName, roleId,
-                        () -> iam.putRolePolicy(resolvedRoleName, policy.getKey(), policy.getValue()));
-                inlineWrittenByThisAttempt.add(policy.getKey());
-                if (!policy.getValue().equals(originalInlinePolicies.get(policy.getKey()))) {
+                if (!leavesInline) {
+                    changeRole(resolvedRoleName, roleId,
+                            () -> iam.putRolePolicy(resolvedRoleName, policy.getKey(), policy.getValue()));
+                }
+                inlineOfTheTemplate.add(policy.getKey());
+                if (!leavesInline && !policy.getValue().equals(originalInlinePolicies.get(policy.getKey()))) {
                     inlineChanges.put(policy.getKey(), policy.getValue());
                 }
             }
@@ -332,7 +338,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // leave it on the role. Record it with the previous names.
             if (!createdRole) {
                 CfnTrackedSets.write(r, INLINE_NAMES_ATTR,
-                        IamUpdateUndo.union(previousInlineNames, inlineWrittenByThisAttempt));
+                        IamUpdateUndo.union(previousInlineNames, inlineOfTheTemplate));
                 CfnTrackedSets.write(r, MANAGED_ARNS_ATTR,
                         IamUpdateUndo.union(previousManagedArns, canonicalPolicyArns));
             }
@@ -366,7 +372,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         }
 
         // What the next execution compares its template against.
-        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineWrittenByThisAttempt);
+        CfnTrackedSets.write(r, INLINE_NAMES_ATTR, inlineOfTheTemplate);
         CfnTrackedSets.write(r, MANAGED_ARNS_ATTR, canonicalPolicyArns);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
     }

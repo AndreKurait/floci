@@ -270,11 +270,12 @@ outside the stack stays when the template never declared one. When the update fa
 the previous description back, unless it was changed again after the update: then the later value stays
 and the stack ends in `UPDATE_ROLLBACK_FAILED`. A role that had no description ends without one.
 
-## IAM roles and users changed outside the stack
+## IAM roles, users and groups changed outside the stack
 
-An update writes the trust policy, the permissions boundary, the description and the two session durations of an
-`AWS::IAM::Role`, and the permissions boundary and the path of an `AWS::IAM::User`, only where the template changes
-that property. One that was changed outside the stack stays until then. The boundary a stack gives its roles for a
+An update writes a property of an `AWS::IAM::Role`, `AWS::IAM::User` or `AWS::IAM::Group` only where the template
+changes it. What was changed outside the stack stays until then: a trust policy, a permissions boundary, a session
+duration or a path, and a managed policy, an inline policy or a group that was taken off. An update that changes
+`ManagedPolicyArns`, `Policies` or `Groups` writes the whole list. The boundary a stack gives its roles for a
 temporary delegation is the exception: every update of the role sets it.
 
 ## IAM managed policy updates
