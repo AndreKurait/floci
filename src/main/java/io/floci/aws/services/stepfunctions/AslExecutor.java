@@ -1967,7 +1967,8 @@ public class AslExecutor {
                 }
                 Optional<String> refusal = lambdaTaskAuthorizer.refusal(invokingRoleArn, functionArn);
                 if (refusal.isPresent()) {
-                    throw new FailStateException("Lambda.AccessDeniedException", refusal.get());
+                    throw new FailStateException(sdkLambdaInvoke ? RefusedTaskError.of("Lambda.")
+                            : RefusedTaskError.LAMBDA_FUNCTION, refusal.get());
                 }
             }
             LambdaFunction fn = resolveLambdaFunction(accountId, region, functionName, invokedQualifier);
@@ -2074,7 +2075,7 @@ public class AslExecutor {
             try {
                 return invokeDynamoDb(operation, input, region, taskRoleArn);
             } catch (AwsException e) {
-                throw new FailStateException("DynamoDB." + e.getErrorCode(), e.getMessage());
+                throw new FailStateException(RefusedTaskError.named("DynamoDB.", e.getErrorCode()), e.getMessage());
             }
         }
 
@@ -2257,7 +2258,7 @@ public class AslExecutor {
         try {
             response = cloudFormationHandler.handleAsRole(pascalAction, params, region, roleArn);
         } catch (AwsException e) {
-            throw new FailStateException("CloudFormation." + e.getErrorCode(), e.getMessage());
+            throw new FailStateException(RefusedTaskError.named("CloudFormation.", e.getErrorCode()), e.getMessage());
         } catch (Exception e) {
             throw new FailStateException("CloudFormation.InternalFailure",
                     e.getMessage() != null ? e.getMessage() : "CloudFormation error");
@@ -2267,7 +2268,7 @@ public class AslExecutor {
         if (response.getStatus() >= 400) {
             String code = XmlParser.extractFirst(xml, "Code", "ServiceException");
             String message = XmlParser.extractFirst(xml, "Message", "CloudFormation request failed");
-            throw new FailStateException("CloudFormation." + code, message);
+            throw new FailStateException(RefusedTaskError.named("CloudFormation.", code), message);
         }
         try {
             return QueryXmlToJson.convert(xml, pascalAction + "Result", objectMapper);
@@ -2323,7 +2324,7 @@ public class AslExecutor {
             }
             return result;
         } catch (AwsException e) {
-            throw new FailStateException("S3." + e.getErrorCode(), e.getMessage());
+            throw new FailStateException(RefusedTaskError.named("S3.", e.getErrorCode()), e.getMessage());
         }
     }
 
@@ -2409,9 +2410,8 @@ public class AslExecutor {
      * that same error {@code StateMachineDoesNotExist}.
      */
     static String sdkExceptionName(String service, String errorCode) {
-        return errorCode.endsWith("Exception")
-                ? service + "." + errorCode
-                : service + "." + errorCode + "Exception";
+        String error = RefusedTaskError.named(service + ".", errorCode);
+        return error.endsWith("Exception") ? error : error + "Exception";
     }
 
     /**
@@ -3380,7 +3380,7 @@ public class AslExecutor {
         try {
             response = dynamoDbJsonHandler.handle(pascalAction, input, region, Caller.role(roleArn));
         } catch (AwsException e) {
-            throw new FailStateException(errorPrefix + e.getErrorCode(), e.getMessage());
+            throw new FailStateException(RefusedTaskError.named(errorPrefix, e.getErrorCode()), e.getMessage());
         } catch (Exception e) {
             throw new FailStateException(errorPrefix + "InternalServerError",
                     e.getMessage() != null ? e.getMessage() : "DynamoDB error");
@@ -3393,7 +3393,7 @@ public class AslExecutor {
             if (entity instanceof JsonNode errorNode) {
                 String errorName = JsonNodes.asText(errorNode.path("__type"), "UnknownError");
                 String errorMessage = JsonNodes.asText(errorNode.path("message"), JsonNodes.asText(errorNode.path("Message"), "DynamoDB operation failed"));
-                throw new FailStateException(errorPrefix + errorName, errorMessage);
+                throw new FailStateException(RefusedTaskError.named(errorPrefix, errorName), errorMessage);
             }
             throw new FailStateException(errorPrefix + "ServiceException", "DynamoDB operation failed");
         }

@@ -45,8 +45,7 @@ import java.util.function.Predicate;
  * What a task's call to its integrated service needs from IAM. A request that names no resource
  * needs no permission here: the integrated service refuses it with its own validation error.
  *
- * @param deniedError the error a refused permission fails the task with: the integration's prefix
- *                    and the exception the integrated service's SDK raises for an access denial
+ * @param deniedError the error a refused permission fails the task with ({@link RefusedTaskError})
  * @param permissions the actions the call performs
  * @param operation   the operation the call is, as {@code <namespace>:<Operation>}, whose requests its
  *                    service makes to another as the role, on what the records of the resources it acts on
@@ -83,6 +82,9 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
     private static final String SCHEDULER_PREFIX = "Scheduler.";
     private static final String CLOUDFORMATION_PREFIX = "CloudFormation.";
     private static final String HTTP_PREFIX = "States.Http.";
+    private static final String CONNECTION_REFUSED = "Events.ConnectionResource.AccessDenied";
+    private static final String CONNECTION_REFUSED_CAUSE =
+            "No permissions to call RetrieveConnectionCredentials on the connection resource.";
     private static final String SFN_SDK_PREFIX = "Sfn.";
     private static final String NESTED_PREFIX = "StepFunctions.";
     private static final Set<String> SCHEDULER = Set.of("createSchedule", "updateSchedule", "deleteSchedule");
@@ -103,9 +105,26 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
         return new TaskPermissions(deniedError, permissions, operation, request);
     }
 
-    /** The permissions of an integration whose refusal is its prefix and {@code AccessDeniedException}. */
+    /**
+     * How the task fails when its role is refused {@code permission}, for {@code reason}. An HTTP task whose role may
+     * not use the connection fails with an error of EventBridge's, whose text names neither the role nor its policies,
+     * as the check http-task-role-without-retrieve-connection-credentials-rejected of
+     * aws/aws-emulator-evaluation-suite records it.
+     *
+     * @param permission the refused one, or null for a request the task's service makes to another as the role
+     */
+    AslExecutor.FailStateException failure(Permission permission, String reason) {
+        if (permission != null && deniedError.startsWith(HTTP_PREFIX)
+                && AwsArnUtils.isArnFor(permission.resourceArn(), "events")) {
+            LOG.debugv("The connection of an HTTP task is refused: {0}", reason);
+            return new AslExecutor.FailStateException(CONNECTION_REFUSED, CONNECTION_REFUSED_CAUSE);
+        }
+        return new AslExecutor.FailStateException(deniedError, reason);
+    }
+
+    /** The permissions of an integration whose errors have this prefix ({@link RefusedTaskError#of}). */
     static TaskPermissions accessDenied(String errorPrefix, List<Permission> permissions) {
-        return new TaskPermissions(errorPrefix + "AccessDeniedException", permissions);
+        return new TaskPermissions(RefusedTaskError.of(errorPrefix), permissions);
     }
 
     /**
@@ -342,10 +361,10 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
     private static TaskPermissions sqsSendMessage(String errorPrefix, JsonNode input, StateMachine machine) {
         String queueUrl = named(input.path("QueueUrl"));
         if (queueUrl == null) {
-            return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of());
+            return accessDenied(errorPrefix, List.of());
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(machine.getStateMachineArn());
-        return new TaskPermissions(errorPrefix + "AccessDeniedException", List.of(new Permission(
+        return accessDenied(errorPrefix, List.of(new Permission(
                 IamAuthorizedActions.actionFor("sqs", "SendMessage"),
                 SqsService.queueArn(queueUrl, owner.partition(), owner.region(), owner.accountId()))));
     }
@@ -358,16 +377,15 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
      * {@code AuthorizationError}, which its SDKs raise as {@code AuthorizationErrorException}.
      */
     private static TaskPermissions snsPublish(String errorPrefix, JsonNode input) {
-        String deniedError = errorPrefix + "AuthorizationErrorException";
         if (JsonNodes.asText(input.path("PhoneNumber"), null) != null) {
-            return new TaskPermissions(deniedError, List.of(new Permission(PUBLISH, ANY_RESOURCE)));
+            return accessDenied(errorPrefix, List.of(new Permission(PUBLISH, ANY_RESOURCE)));
         }
         String topicArn = JsonNodes.asText(input.path("TopicArn"), null);
         String resourceArn = topicArn != null ? topicArn : JsonNodes.asText(input.path("TargetArn"), null);
         if (!AwsArnUtils.isArnFor(resourceArn, "sns")) {
-            return new TaskPermissions(deniedError, List.of());
+            return accessDenied(errorPrefix, List.of());
         }
-        return new TaskPermissions(deniedError, List.of(new Permission(PUBLISH, resourceArn)));
+        return accessDenied(errorPrefix, List.of(new Permission(PUBLISH, resourceArn)));
     }
 
     /**
@@ -405,7 +423,7 @@ record TaskPermissions(String deniedError, List<Permission> permissions, String 
                         .ifPresent(bus -> permissions.add(new Permission(PUT_EVENTS_ACTION, bus, keys)));
             }
         }
-        return new TaskPermissions("EventBridge.AccessDeniedException", List.copyOf(permissions));
+        return accessDenied("EventBridge.", List.copyOf(permissions));
     }
 
     /**

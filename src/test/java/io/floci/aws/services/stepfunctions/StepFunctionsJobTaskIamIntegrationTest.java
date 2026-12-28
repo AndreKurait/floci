@@ -780,8 +780,9 @@ class StepFunctionsJobTaskIamIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"elasticmapreduce:addStep.sync,elasticmapreduce:addStep,EMR.AccessDeniedException",
-            "emr-serverless:startApplication.sync,emr-serverless:startApplication,EmrServerless.AccessDeniedException"})
+    @CsvSource({"elasticmapreduce:addStep.sync,elasticmapreduce:addStep,EMR.AmazonElasticMapReduceException",
+            "emr-serverless:startApplication.sync,emr-serverless:startApplication,"
+                    + "EmrServerless.EmrServerlessException"})
     void aSyncTaskRefusedStartsNothing(String resource, String api, String error) throws Exception {
         Target target = target(api);
 
@@ -801,7 +802,8 @@ class StepFunctionsJobTaskIamIntegrationTest {
         Target target = target(integration);
         String role = role(STATES_TRUST, allow(target.resourceArn(), alone));
 
-        assertFailed(terminal(start(machine(jsonPathTask(target, null), role), "{}")), "EMR.AccessDeniedException");
+        assertFailed(terminal(start(machine(jsonPathTask(target, null), role), "{}")),
+                "EMR.AmazonElasticMapReduceException");
         target.notReached().check();
     }
 
@@ -939,7 +941,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
         Map<String, Object> task = task("emr-serverless:startApplication", Map.of("applicationId", application));
 
         assertFailed(terminal(start(machine(task, role(STATES_TRUST, READ_ONLY)), "{}")),
-                "EmrServerless.AccessDeniedException");
+                "EmrServerless.EmrServerlessException");
     }
 
     /**
@@ -1029,7 +1031,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
                 emr("TerminateJobFlows", Map.of("JobFlowIds", List.of(id))).then().statusCode(200);
             }
         });
-        return new Target("elasticmapreduce:createCluster", "EMR.AccessDeniedException", ANY_RESOURCE,
+        return new Target("elasticmapreduce:createCluster", "EMR.AmazonElasticMapReduceException", ANY_RESOURCE,
                 Map.of("Name", name, "ReleaseLabel", "emr-7.5.0", "Instances", GROUPS),
                 () -> assertEquals(1, clusterIdsNamed(name).size()),
                 () -> assertEquals(List.of(), clusterIdsNamed(name)), "elasticmapreduce:RunJobFlow");
@@ -1037,7 +1039,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
     private Target terminationProtectionTarget() throws Exception {
         String id = emrCluster(GROUPS);
-        return new Target("elasticmapreduce:setClusterTerminationProtection", "EMR.AccessDeniedException",
+        return new Target("elasticmapreduce:setClusterTerminationProtection", "EMR.AmazonElasticMapReduceException",
                 emrClusterArn(id), Map.of("ClusterId", id, "TerminationProtected", true),
                 () -> assertTrue(describeCluster(id).path("TerminationProtected").asBoolean()),
                 () -> assertFalse(describeCluster(id).path("TerminationProtected").asBoolean()),
@@ -1046,7 +1048,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
     private Target terminateClusterTarget() throws Exception {
         String id = emrCluster(GROUPS);
-        return new Target("elasticmapreduce:terminateCluster", "EMR.AccessDeniedException", emrClusterArn(id),
+        return new Target("elasticmapreduce:terminateCluster", "EMR.AmazonElasticMapReduceException", emrClusterArn(id),
                 Map.of("ClusterId", id),
                 () -> assertTrue(describeCluster(id).path("Status").path("State").asString().startsWith("TERMINAT")),
                 () -> assertEquals("WAITING", describeCluster(id).path("Status").path("State").asString()),
@@ -1055,7 +1057,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
     private Target addStepTarget() throws Exception {
         String id = emrCluster(GROUPS);
-        return new Target("elasticmapreduce:addStep", "EMR.AccessDeniedException", emrClusterArn(id),
+        return new Target("elasticmapreduce:addStep", "EMR.AmazonElasticMapReduceException", emrClusterArn(id),
                 Map.of("ClusterId", id, "Step", STEP),
                 () -> assertEquals(1, steps(id).size()),
                 () -> assertEquals(0, steps(id).size()), "elasticmapreduce:AddJobFlowSteps");
@@ -1066,14 +1068,15 @@ class StepFunctionsJobTaskIamIntegrationTest {
         Response added = emr("AddJobFlowSteps", Map.of("JobFlowId", id, "Steps", List.of(STEP)));
         added.then().statusCode(200);
         String stepId = added.jsonPath().getString("StepIds[0]");
-        return new Target("elasticmapreduce:cancelStep", "EMR.AccessDeniedException", emrClusterArn(id),
+        return new Target("elasticmapreduce:cancelStep", "EMR.AmazonElasticMapReduceException", emrClusterArn(id),
                 Map.of("ClusterId", id, "StepId", stepId), NOTHING_TO_READ, NOTHING_TO_READ,
                 "elasticmapreduce:CancelSteps");
     }
 
     private Target fleetTarget() throws Exception {
         String id = emrCluster(FLEETS);
-        return new Target("elasticmapreduce:modifyInstanceFleetByName", "EMR.AccessDeniedException", emrClusterArn(id),
+        return new Target("elasticmapreduce:modifyInstanceFleetByName", "EMR.AmazonElasticMapReduceException",
+                emrClusterArn(id),
                 Map.of("ClusterId", id, "InstanceFleetName", "Core", "InstanceFleet", Map.of("TargetOnDemandCapacity", 5)),
                 () -> assertEquals(5, fleetCapacity(id)), () -> assertEquals(2, fleetCapacity(id)),
                 "elasticmapreduce:ListInstanceFleets", "elasticmapreduce:ModifyInstanceFleet");
@@ -1081,7 +1084,8 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
     private Target groupTarget() throws Exception {
         String id = emrCluster(GROUPS);
-        return new Target("elasticmapreduce:modifyInstanceGroupByName", "EMR.AccessDeniedException", emrClusterArn(id),
+        return new Target("elasticmapreduce:modifyInstanceGroupByName", "EMR.AmazonElasticMapReduceException",
+                emrClusterArn(id),
                 Map.of("ClusterId", id, "InstanceGroupName", "Core", "InstanceGroup", Map.of("InstanceCount", 4)),
                 () -> assertEquals(4, groupCount(id)), () -> assertEquals(2, groupCount(id)),
                 "elasticmapreduce:ListInstanceGroups", "elasticmapreduce:ModifyInstanceGroups");
@@ -1094,7 +1098,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
                 removeApplication(id);
             }
         });
-        return new Target("emr-serverless:createApplication", "EmrServerless.AccessDeniedException", ANY_RESOURCE,
+        return new Target("emr-serverless:createApplication", "EmrServerless.EmrServerlessException", ANY_RESOURCE,
                 Map.of("Name", name, "ReleaseLabel", "emr-7.5.0", "Type", "SPARK"),
                 () -> assertEquals(1, applicationIdsNamed(name).size()),
                 () -> assertEquals(List.of(), applicationIdsNamed(name)), "emr-serverless:CreateApplication");
@@ -1102,7 +1106,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
     private Target startApplicationTarget() throws Exception {
         String id = application();
-        return new Target("emr-serverless:startApplication", "EmrServerless.AccessDeniedException", applicationArn(id),
+        return new Target("emr-serverless:startApplication", "EmrServerless.EmrServerlessException", applicationArn(id),
                 Map.of("ApplicationId", id),
                 () -> assertTrue(applicationState(id).startsWith("START"), applicationState(id)),
                 () -> assertEquals("CREATED", applicationState(id)), "emr-serverless:StartApplication");
@@ -1112,7 +1116,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
         String id = application();
         emrServerless().post("/applications/" + id + "/start").then().statusCode(200);
         awaiting("application " + id + " started").until(() -> "STARTED".equals(applicationState(id)));
-        return new Target("emr-serverless:stopApplication", "EmrServerless.AccessDeniedException", applicationArn(id),
+        return new Target("emr-serverless:stopApplication", "EmrServerless.EmrServerlessException", applicationArn(id),
                 Map.of("ApplicationId", id),
                 () -> assertTrue(applicationState(id).startsWith("STOP"), applicationState(id)),
                 () -> assertEquals("STARTED", applicationState(id)), "emr-serverless:StopApplication");
@@ -1120,7 +1124,8 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
     private Target deleteApplicationTarget() throws Exception {
         String id = application();
-        return new Target("emr-serverless:deleteApplication", "EmrServerless.AccessDeniedException", applicationArn(id),
+        return new Target("emr-serverless:deleteApplication", "EmrServerless.EmrServerlessException",
+                applicationArn(id),
                 Map.of("ApplicationId", id),
                 () -> assertEquals("TERMINATED", applicationState(id)),
                 () -> assertEquals("CREATED", applicationState(id)), "emr-serverless:DeleteApplication");
@@ -1128,7 +1133,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
 
     private Target startJobRunTarget() throws Exception {
         String id = application();
-        return new Target("emr-serverless:startJobRun", "EmrServerless.AccessDeniedException", applicationArn(id),
+        return new Target("emr-serverless:startJobRun", "EmrServerless.EmrServerlessException", applicationArn(id),
                 Map.of("ApplicationId", id, "ExecutionRoleArn", jobRole(), "JobDriver", JOB_DRIVER),
                 () -> assertEquals(1, jobRuns(id).size()),
                 () -> assertEquals(0, jobRuns(id).size()), "emr-serverless:StartJobRun");
@@ -1142,7 +1147,7 @@ class StepFunctionsJobTaskIamIntegrationTest {
                 .post("/applications/" + id + "/jobruns");
         started.then().statusCode(200);
         String run = started.jsonPath().getString("jobRunId");
-        return new Target("emr-serverless:cancelJobRun", "EmrServerless.AccessDeniedException",
+        return new Target("emr-serverless:cancelJobRun", "EmrServerless.EmrServerlessException",
                 applicationArn(id) + "/jobruns/" + run, Map.of("ApplicationId", id, "JobRunId", run),
                 () -> assertTrue(jobRunState(id, run).startsWith("CANCEL"), jobRunState(id, run)),
                 () -> assertFalse(jobRunState(id, run).startsWith("CANCEL"), jobRunState(id, run)),
