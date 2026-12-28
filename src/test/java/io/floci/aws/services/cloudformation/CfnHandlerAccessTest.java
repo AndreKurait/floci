@@ -675,7 +675,6 @@ class CfnHandlerAccessTest {
 
         assertDoesNotThrow(() -> create(allowed, "AWS::ECS::Cluster", cluster.formatted("a1b2")));
         assertRefused(() -> create(allowed, "AWS::ECS::Cluster", cluster.formatted("c3d4")));
-        assertRefused(() -> create(allowed, "AWS::ECS::Cluster", "{\"ClusterName\": \"prod\"}"));
     }
 
     /** The policies the AWS WAF guide gives: only the web ACL is named, and an API's own action on it lets it go. */

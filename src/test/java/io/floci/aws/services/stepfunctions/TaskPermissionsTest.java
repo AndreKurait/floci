@@ -683,9 +683,16 @@ class TaskPermissionsTest {
     @ValueSource(strings = {"ecs:runTask", "ecs:runTask.sync"})
     void runTaskIsCheckedOnTheRevisionEcsResolves(String tail) throws Exception {
         for (String reference : List.of("orders", "orders:7", TASK_DEFINITION)) {
-            assertEquals(TaskPermissions.accessDenied("ECS.", List.of(new Permission("ecs:RunTask", TASK_DEFINITION))),
+            assertEquals(TaskPermissions.accessDenied("ECS.", List.of(runTask(TASK_DEFINITION, Map.of()))),
                     ecsPermissions(tail, "{\"TaskDefinition\":\"" + reference + "\"}", ecs()), reference);
         }
+    }
+
+    /** The check of a RunTask that doesn't ask for ECS Exec, which is off then, as its key says. */
+    private static Permission runTask(String definition, Map<String, List<String>> context) {
+        Map<String, List<String>> keys = new LinkedHashMap<>(context);
+        keys.put("ecs:enable-execute-command", List.of("false"));
+        return new Permission("ecs:RunTask", definition, keys);
     }
 
     /** A form the integration does not serve is left to its unsupported-mode answer, whatever the role. */
@@ -698,7 +705,7 @@ class TaskPermissionsTest {
     /** {@code executeTaskState} strips the suffix, so this is a {@code .waitForTaskToken} as the dispatch sees it. */
     @Test
     void runTaskWithATokenIsChecked() throws Exception {
-        assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION)),
+        assertEquals(List.of(runTask(TASK_DEFINITION, Map.of())),
                 TaskPermissions.of(integration("ecs:runTask"), json("{\"TaskDefinition\":\"orders\"}"), machine("aws"),
                         null, ecs(), true).orElseThrow().permissions());
     }
@@ -710,9 +717,9 @@ class TaskPermissionsTest {
             assertEquals(TaskPermissions.accessDenied("ECS.", List.of()), ecsPermissions("ecs:runTask", request, ecs()),
                     request);
         }
-        assertEquals(List.of(new Permission("ecs:RunTask", ANY_REVISION)),
+        assertEquals(List.of(runTask(ANY_REVISION, Map.of())),
                 ecsPermissions("ecs:runTask", "{\"TaskDefinition\":\"no-such\"}", ecs()).permissions());
-        assertEquals(List.of(new Permission("ecs:RunTask", ANY_REVISION)), TaskPermissions.of(integration("ecs:runTask"),
+        assertEquals(List.of(runTask(ANY_REVISION, Map.of())), TaskPermissions.of(integration("ecs:runTask"),
                 json("{\"TaskDefinition\":\"orders\"}"), machine("aws")).orElseThrow().permissions());
     }
 
@@ -921,7 +928,7 @@ class TaskPermissionsTest {
     void runTaskNeedsPassRoleOnTheTaskDefinitionsRolesAndAnOverride(String tail) throws Exception {
         // An override takes the role's ARN: "The Amazon Resource Name (ARN) of the role that containers in this task can
         // assume".
-        assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION),
+        assertEquals(List.of(runTask(TASK_DEFINITION, Map.of()),
                         new Permission("iam:PassRole", "arn:aws:iam::111122223333:role/override", TO_ECS_TASKS),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS)),
@@ -1028,7 +1035,7 @@ class TaskPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"ecs:runTask", "ecs:runTask.sync"})
     void tagsARunTaskSendsNeedTagResource(String tail) throws Exception {
-        assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, TAGGED),
+        assertEquals(List.of(runTask(TASK_DEFINITION, TAGGED),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
                         new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"))),
@@ -1055,8 +1062,8 @@ class TaskPermissionsTest {
             return List.of(inCluster(check.context(), "a"), inCluster(check.context(), "b"));
         };
 
-        assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "a")),
-                        new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "b")),
+        assertEquals(List.of(runTask(TASK_DEFINITION, inCluster(TAGGED, "a")),
+                        runTask(TASK_DEFINITION, inCluster(TAGGED, "b")),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
                         new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
                         new Permission("ecs:TagResource", TASKS, asItsOwn(tagged("ecs", "RunTask"))),
