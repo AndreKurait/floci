@@ -136,8 +136,12 @@ not returned.
 `DescribeParameters`, `UpdateParameterGroup` and `ResetParameterGroup` manage
 standalone metadata for `memorydb_redis6`, `memorydb_redis7` and `memorydb_valkey7`.
 The five default groups include the Redis 7 and Valkey 7 search variants.
-`ListTags`, `TagResource` and `UntagResource` also accept parameter group ARNs;
-the latter returns the tags removed.
+`ListTags`, `TagResource` and `UntagResource` also accept parameter group ARNs.
+
+For every kind of resource, `UntagResource` answers with the tags that are left. A request that names a key the
+resource does not have is refused with `TagNotFoundFault` and removes nothing. Both are as
+[AWS's evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/memorydb/check_tag_mutations_merge_and_are_atomic.py)
+records them for users, ACLs and parameter groups.
 
 Names are stored lowercase, with the documented 1-255 ASCII character syntax.
 Custom groups retain descriptions, tags and parameter overrides in the configured

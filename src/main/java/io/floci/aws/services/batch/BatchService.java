@@ -1087,7 +1087,8 @@ public class BatchService {
         return detail;
     }
 
-    public synchronized ObjectNode registerJobDefinition(JsonNode request, String region) {
+    public synchronized ObjectNode registerJobDefinition(JsonNode sent, String region) {
+        JsonNode request = BatchJobDefinitionSettings.withPrivilegedRead(sent);
         String name = requiredText(request, "jobDefinitionName");
         String type = requiredText(request, "type");
         validateJobDefinitionType(type);
@@ -1123,6 +1124,7 @@ public class BatchService {
                 throw client("containerProperties is required for container job definitions");
             }
             validateEnvironment(container.getEnvironment());
+            validateSecrets(container.getSecrets());
             def.setContainerProperties(container);
         }
         def.setParameters(stringMap(request.path("parameters")));
@@ -1502,10 +1504,6 @@ public class BatchService {
                     && nodeOverride.getCommand() != null && !nodeOverride.getCommand().isEmpty()
                     ? nodeOverride.getCommand()
                     : nodeContainer.getCommand();
-            List<BatchResourceRequirement> resourceRequirements = nodeOverride != null
-                    && nodeOverride.getResourceRequirements() != null && !nodeOverride.getResourceRequirements().isEmpty()
-                    ? nodeOverride.getResourceRequirements()
-                    : nodeContainer.getResourceRequirements();
 
             BatchNodeExecution execution = new BatchNodeExecution();
             execution.setNodeIndex(nodeIndex);
@@ -1515,7 +1513,9 @@ public class BatchService {
             execution.setResolvedCommand(resolveCommand(command, parameters));
             execution.setResolvedEnvironment(resolveEnvironment(nodeContainer.getEnvironment(),
                     nodeOverride != null ? nodeOverride.getEnvironment() : null));
-            execution.setResourceRequirements(resourceRequirements);
+            execution.setOverriddenEnvironment(nodeOverride != null ? nodeOverride.getEnvironment() : null);
+            execution.setResourceRequirements(resolveResourceRequirements(nodeContainer, nodeOverride));
+            execution.setContainerProperties(overriddenContainer(nodeContainer, nodeOverride));
             execution.setConsumableResourceProperties(
                     override != null && override.getConsumableResourcePropertiesOverride() != null
                             ? checkedConsumableResources(override.getConsumableResourcePropertiesOverride())
@@ -1579,6 +1579,7 @@ public class BatchService {
         job.setResolvedCommand(resolveCommand(command, parameters));
         job.setResolvedEnvironment(resolveEnvironment(container.getEnvironment(), overrides.getEnvironment()));
         job.setResourceRequirements(resolveResourceRequirements(container, overrides));
+        job.setContainerProperties(overriddenContainer(container, overrides));
         job.setRetryStrategy(treeOrDefault(request.path("retryStrategy"), def.getRetryStrategy(), BatchRetryStrategy.class));
         validateRetryStrategy(job.getRetryStrategy());
         job.setTimeout(treeOrDefault(request.path("timeout"), def.getTimeout(), BatchTimeout.class));
@@ -1997,7 +1998,7 @@ public class BatchService {
         BatchAttempt attempt = new BatchAttempt();
         attempt.setStartedAt(result.startedAt());
         attempt.setStoppedAt(result.stoppedAt());
-        attempt.setStatusReason(result.reason());
+        attempt.setStatusReason(result.statusReason());
         attempt.setContainer(container);
 
         job.getAttempts().add(attempt);
@@ -2014,11 +2015,11 @@ public class BatchService {
             putJobForAccount(accountId, job);
             return true;
         }
-        if (result.timedOut() || finalAttempt) {
+        if (result.timedOut() || finalAttempt || !BatchRetryRules.retries(job.getRetryStrategy(), result)) {
             releaseResources(job);
             job.setStoppedAt(result.stoppedAt());
             job.setStatus(BatchStatus.FAILED.name());
-            job.setStatusReason(result.reason());
+            job.setStatusReason(result.statusReason());
             putJobForAccount(accountId, job);
             return true;
         }
@@ -2122,7 +2123,7 @@ public class BatchService {
         BatchAttempt attempt = new BatchAttempt();
         attempt.setStartedAt(mainResult.startedAt());
         attempt.setStoppedAt(mainResult.stoppedAt());
-        attempt.setStatusReason(mainResult.reason());
+        attempt.setStatusReason(mainResult.statusReason());
         job.getAttempts().add(attempt);
 
         if (controlledTerminal) {
@@ -2138,11 +2139,12 @@ public class BatchService {
             putJobForAccount(accountId, job);
             return true;
         }
-        if (mainResult.timedOut() || finalAttempt) {
+        if (mainResult.timedOut() || finalAttempt
+                || !BatchRetryRules.retries(job.getRetryStrategy(), mainResult)) {
             releaseResources(job);
             job.setStoppedAt(mainResult.stoppedAt());
             job.setStatus(BatchStatus.FAILED.name());
-            job.setStatusReason(mainResult.reason());
+            job.setStatusReason(mainResult.statusReason());
             putJobForAccount(accountId, job);
             return true;
         }
@@ -2348,12 +2350,30 @@ public class BatchService {
         return merged.entrySet().stream().map(e -> new BatchKeyValue(e.getKey(), e.getValue())).toList();
     }
 
-    private List<BatchResourceRequirement> resolveResourceRequirements(BatchContainerProperties container,
-                                                                       BatchContainerOverrides overrides) {
-        if (overrides.getResourceRequirements() != null && !overrides.getResourceRequirements().isEmpty()) {
-            return overrides.getResourceRequirements();
+    /** The job definition's requirements, of which the job replaces those of the types it names. */
+    private static List<BatchResourceRequirement> resolveResourceRequirements(BatchContainerProperties container,
+                                                                              BatchContainerOverrides overrides) {
+        if (overrides == null || overrides.getResourceRequirements().isEmpty()) {
+            return container.getResourceRequirements();
         }
-        return container.getResourceRequirements();
+        Map<String, BatchResourceRequirement> byType = new LinkedHashMap<>();
+        container.getResourceRequirements().forEach(requirement -> byType.put(requirement.getType(), requirement));
+        overrides.getResourceRequirements().forEach(requirement -> byType.put(requirement.getType(), requirement));
+        return new ArrayList<>(byType.values());
+    }
+
+    /** The container of the job definition, with the vcpus, memory and instance type the job overrides. */
+    private BatchContainerProperties overriddenContainer(BatchContainerProperties container,
+                                                         BatchContainerOverrides overrides) {
+        if (overrides == null || overrides.getVcpus() == null && overrides.getMemory() == null
+                && overrides.getInstanceType() == null) {
+            return container;
+        }
+        BatchContainerProperties own = objectMapper.convertValue(container, BatchContainerProperties.class);
+        own.setVcpus(overrides.getVcpus() != null ? overrides.getVcpus() : own.getVcpus());
+        own.setMemory(overrides.getMemory() != null ? overrides.getMemory() : own.getMemory());
+        own.setInstanceType(overrides.getInstanceType() != null ? overrides.getInstanceType() : own.getInstanceType());
+        return own;
     }
 
     private void validateJobDefinitionType(String type) {
@@ -2439,6 +2459,16 @@ public class BatchService {
         }
     }
 
+    private void validateSecrets(List<Map<String, Object>> secrets) {
+        for (Map<String, Object> secret : secrets) {
+            for (String member : List.of("name", "valueFrom")) {
+                if (!(secret.get(member) instanceof String text) || text.isBlank()) {
+                    throw client("secrets " + member + " is required.");
+                }
+            }
+        }
+    }
+
     private void validateTimeout(BatchTimeout timeout) {
         if (timeout != null && timeout.getAttemptDurationSeconds() != null
                 && timeout.getAttemptDurationSeconds() < 60) {
@@ -2450,6 +2480,9 @@ public class BatchService {
         if (retryStrategy != null && retryStrategy.getAttempts() != null
                 && (retryStrategy.getAttempts() < 1 || retryStrategy.getAttempts() > 10)) {
             throw client("retryStrategy.attempts must be between 1 and 10");
+        }
+        if (retryStrategy != null) {
+            BatchRetryRules.validate(retryStrategy);
         }
     }
 
@@ -2481,6 +2514,7 @@ public class BatchService {
                         + " must specify a container image");
             }
             validateEnvironment(range.getContainer().getEnvironment());
+            validateSecrets(range.getContainer().getSecrets());
             if (range.getConsumableResourceProperties() != null) {
                 range.setConsumableResourceProperties(
                         checkedConsumableResources(range.getConsumableResourceProperties()));
@@ -2892,12 +2926,17 @@ public class BatchService {
 
         // MNP and array-parent jobs have no single container of their own.
         if (job.getNodeProperties() == null && job.getArraySize() == null) {
-            ObjectNode container = detail.putObject("container");
+            ObjectNode container = job.getContainerProperties() == null ? objectMapper.createObjectNode()
+                    : objectMapper.valueToTree(job.getContainerProperties());
+            detail.set("container", container);
             if (job.getContainerImage() != null) {
                 container.put("image", job.getContainerImage());
             }
             container.set("command", objectMapper.valueToTree(job.getResolvedCommand()));
             container.set("environment", objectMapper.valueToTree(job.getResolvedEnvironment()));
+            if (!job.getResourceRequirements().isEmpty()) {
+                container.set("resourceRequirements", objectMapper.valueToTree(job.getResourceRequirements()));
+            }
             if (job.getContainer() != null) {
                 if (job.getContainer().getExitCode() != null) {
                     container.put("exitCode", job.getContainer().getExitCode());

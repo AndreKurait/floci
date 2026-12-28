@@ -137,6 +137,7 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region);
         snapshot.set("endpoint", MAPPER.valueToTree(held));
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             publish(r, ec2Service.modifyVpcEndpoint(region, id,
@@ -184,7 +185,9 @@ public class Ec2VpcEndpointCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = CfnRollback.snapshotText(before, "region");
         VpcEndpoint endpoint = MAPPER.treeToValue(before.path("endpoint"), VpcEndpoint.class);
-        ec2Service.restoreVpcEndpoint(region, endpoint);
+        if (!CfnRollback.takeTagsAlone(before)) {
+            ec2Service.restoreVpcEndpoint(region, endpoint);
+        }
         Ec2Tags.restoreOwned(ec2Service, region, endpoint.getVpcEndpointId(), r, TAG_KEYS_ATTR, before);
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }

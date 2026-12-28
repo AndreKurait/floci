@@ -14,6 +14,7 @@ import io.floci.aws.services.ses.model.MessageThreading;
 import io.floci.aws.services.ses.model.SuppressionOptions;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.TrackingOptions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -25,6 +26,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,6 +57,12 @@ class SesCfnProvisionerTest {
     private final SesIdentityService identities = mock(SesIdentityService.class);
     private final SesConfigurationSetService configurationSets = mock(SesConfigurationSetService.class);
     private final SesCfnProvisioner provisioner = new SesCfnProvisioner(ses, identities, configurationSets);
+
+    /** The identity is there for an undo; one that is gone is not made again. */
+    @BeforeEach
+    void theIdentityIsThere() {
+        when(identities.find("example.com", "us-east-1")).thenReturn(Optional.of(domain("example.com")));
+    }
 
     @Test
     void domainCreationSetsRefAndAllDkimDnsAttributes() throws Exception {

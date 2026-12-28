@@ -102,6 +102,7 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode().put("metadata", held.getMetadataDocument());
         CfnRollback.putTagSnapshot(snapshot, managed, held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
                 () -> publish(r, settle(arn, metadata, MovedTags.dropped(managed, tags),
@@ -109,7 +110,8 @@ public class IamSamlProviderCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(StackResource r, JsonNode snapshot) {
-        publish(r, settle(r.getPhysicalId(), CfnRollback.snapshotText(snapshot, "metadata"),
+        String metadata = CfnRollback.takeTagsAlone(snapshot) ? null : CfnRollback.snapshotText(snapshot, "metadata");
+        publish(r, settle(r.getPhysicalId(), metadata,
                 CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot)));
         r.getAttributes().put(TAG_KEYS_ATTR, snapshot.path("ownedTagKeys").toString());
     }

@@ -1192,7 +1192,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new EventsArchiveCfnProvisioner(eventBridgeService));
             }
             if (batchService != null) {
-                discovered.add(new BatchCfnProvisioner(batchService));
+                discovered.add(new BatchCfnProvisioner(batchService, CfnResourceAccesses.unchecked()));
                 discovered.add(new BatchSchedulingPolicyCfnProvisioner(batchService));
                 discovered.add(new BatchConsumableResourceCfnProvisioner(batchService));
             }

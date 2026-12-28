@@ -155,6 +155,13 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     @Override
+    void restoreTags(String resourceType, String name, JsonNode held, String region) {
+        ObjectNode project = MAPPER.valueToTree(held(resourceType, name, region));
+        keep(project, "tags", held);
+        restore(resourceType, name, project, region);
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         return undoUpdate(resource);
     }

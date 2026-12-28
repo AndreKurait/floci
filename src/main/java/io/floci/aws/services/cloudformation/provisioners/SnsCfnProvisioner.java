@@ -344,6 +344,21 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 : generated;
     }
 
+    private static AwsException nameTaken() {
+        return new AwsException("AlreadyExists", "Topic creation failed because the topic already exists", 400);
+    }
+
+    /**
+     * Whether the update leaves every other create-only property. Earlier versions made a FIFO topic from its name
+     * alone, and the template of such a topic can say so later: that changes nothing about the topic.
+     */
+    private static boolean changesOnlyFifoTopic(JsonNode props, ProvisionContext ctx) {
+        List<String> changed = ctx.changes(TOPIC, props).byName().values().stream()
+                .filter(change -> change.createOnly() && change.kind() != PropertyChanges.Kind.UNCHANGED)
+                .map(PropertyChanges.PropertyChange::name).toList();
+        return changed.equals(List.of(FIFO_TOPIC));
+    }
+
     private void provisionTopic(StackResource r, JsonNode props, ProvisionContext ctx) {
         if (ctx.isUpdate()) {
             // Rolling this update back undoes it alone; only ContinueUpdateRollback retries the
@@ -362,13 +377,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         String priorName = r.getAttributes().get("TopicName");
         // The engine's change decides whether the update replaces the topic: TopicName and
         // FifoTopic are create-only in the registry. A topic's mode is carried by its name, so the
-        // prior name's .fifo suffix tells the live mode; the engine reads an added FifoTopic as no
-        // change and would apply the update in place. A named topic cannot be replaced under the
+        // prior name's .fifo suffix tells the live mode. A named topic cannot be replaced under the
         // same name.
         boolean replaces = ctx.isUpdate() && priorName != null && !priorName.isBlank()
-                && (ctx.changes(TOPIC, props).requiresReplacement() || priorName.endsWith(FIFO_SUFFIX) != fifo);
+                && (priorName.endsWith(FIFO_SUFFIX) != fifo || ctx.changes(TOPIC, props).requiresReplacement()
+                        && !(declaredFifo && changesOnlyFifoTopic(props, ctx)));
         if (replaces && topicName != null && topicName.equals(priorName)) {
-            throw CfnExceptions.customNamedReplacement(topicName);
+            throw nameTaken();
         }
         if (topicName == null || topicName.isBlank()) {
             // ctx.stablePhysicalName does not fit here: the physical id is the topic ARN, so the
@@ -458,7 +473,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         boolean created = creation.created();
         // CreateTopic answers with the topic that has the name. One this resource does not have stays as it is.
         if (!created && !ctx.reusesPriorEntity(topic.getTopicArn())) {
-            throw new AwsException("AlreadyExists", "Topic creation failed because the topic already exists", 400);
+            throw nameTaken();
         }
         // The attributes, the subscriptions and the tags each have an action of their own, so those the update leaves
         // are not written.

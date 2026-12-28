@@ -33,7 +33,18 @@ account in `aws:SourceAccount`, as
 [AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-working-with-lambda-triggers.html#important-lambda-considerations).
 A function without that is not invoked: the request fails with `UnexpectedLambdaException` and the message
 `<Trigger> invocation failed due to error AccessDeniedException.`, as on AWS, and what it stored before the trigger
-stays, such as a confirmed user or a changed email. A `UserMigration` that may not be invoked finds no user.
+stays, such as a confirmed user or a changed email. A `UserMigration` that may not be invoked migrates no user.
+
+`ForgotPassword` for a username the pool does not hold invokes the pool's `UserMigration` trigger with
+`UserMigration_ForgotPassword`, as
+[AWS does](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-migrate-user.html). The function
+gets the `ClientMetadata` and no password. The user it answers is created without a password, `CONFIRMED` when the
+answer names no `finalUserStatus`, and gets the reset code. Without such a user the request fails with
+`UserNotFoundException`: with `UserMigration failed with error <errorMessage>.` when the function raises, and with
+`Exception migrating user in app client <ClientId>` when it may not be invoked, as AWS answers both, or when its answer
+cannot be read or stored. An answer without `userAttributes` leaves the username unknown. Where the app client's
+`PreventUserExistenceErrors` is `ENABLED`, each of these gets the simulated `CodeDeliveryDetails` of an
+[unknown username](#supported-authflow-values).
 
 Sign-in by a disabled user fails with `NotAuthorizedException` (`User is disabled.`), as on AWS.
 
@@ -168,9 +179,9 @@ Floci delivers the messages of both paths the same way and applies no other memb
 | ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
-| AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. |
+| AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. While a client has two, each request that has to prove the client's secret can use either, as on AWS. A client created without a secret has one from then on, and its requests need it; AWS takes the call only for a client created with a secret. |
 | ListUserPoolClientSecrets | Lists an app client's client secrets, without their values. |
-| DeleteUserPoolClientSecret | Deletes one of an app client's client secrets. The client's only secret cannot be deleted. |
+| DeleteUserPoolClientSecret | Deletes one of an app client's client secrets. The client's only secret cannot be deleted. Requests that use the deleted one are refused from then on, and those without one still are, also after the secret that the client was created with is deleted. |
 
 ### Resource Servers
 
@@ -506,6 +517,14 @@ passwordless pool generates a password. `TemporaryPasswordValidityDays` is not e
 | ForgotPassword | Starts the local forgot-password flow for a user. The message stays a code even when the pool's verification type is `CONFIRM_WITH_LINK`. |
 | ConfirmForgotPassword | Completes the forgot-password flow by setting a replacement password. |
 
+For an app client with a secret, `SignUp`, `ConfirmSignUp`, `ResendConfirmationCode`,
+`ForgotPassword` and `ConfirmForgotPassword` need `SecretHash`:
+`Base64(HMAC-SHA256(Username + ClientId, client secret))`, over the `Username` of the request
+([Computing secret hash values](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash)).
+Without it, or with one that no secret of the client makes, they fail with `NotAuthorizedException`
+before the user or a code is looked at. For a client without a secret, a request with a
+`SecretHash` fails with `InvalidParameterException`. The managed login pages need none.
+
 When `VerificationMessageTemplate.DefaultEmailOption` is `CONFIRM_WITH_LINK`, `SignUp` and
 `ResendConfirmationCode` email `EmailSubjectByLink` and `EmailMessageByLink` (or Cognito's default
 link message when those are unset). The `{##link text##}` placeholder becomes a link to
@@ -537,7 +556,7 @@ which a pre token generation trigger leaves when it suppresses every scope.
 | AdminInitiateAuth | Starts an admin authentication flow for a user pool user. |
 | RespondToAuthChallenge | Responds to supported Cognito auth challenges, including TOTP setup and software-token MFA. |
 | AdminRespondToAuthChallenge | Responds to a challenge from `AdminInitiateAuth`, with the same challenges `RespondToAuthChallenge` supports. |
-| GetTokensFromRefreshToken | Issues new access and ID tokens from a refresh token. A client's `RefreshTokenRotation` setting is stored but not applied, so no new refresh token is issued. |
+| GetTokensFromRefreshToken | Issues new access and ID tokens from a refresh token. A client with a secret has to present it in `ClientSecret`; otherwise the call fails with `NotAuthorizedException`. A client's `RefreshTokenRotation` setting is stored but not applied, so no new refresh token is issued. |
 | RevokeToken | Revokes a refresh token. The client must have token revocation enabled and, when it has a secret, present it. Only refresh tokens can be revoked. |
 | AssociateSoftwareToken | Creates a TOTP secret for a user identified by an MFA setup session or access token. |
 | VerifySoftwareToken | Verifies the TOTP code and registers the user's authenticator. |
@@ -680,6 +699,11 @@ check is `NotAuthorizedException`.
 `REFRESH_TOKEN_AUTH` and `REFRESH_TOKEN`. `AdminInitiateAuth` accepts `ADMIN_USER_PASSWORD_AUTH`,
 `ADMIN_NO_SRP_AUTH`, `USER_SRP_AUTH`, `USER_PASSWORD_AUTH`, `CUSTOM_AUTH`, `USER_AUTH`,
 `REFRESH_TOKEN_AUTH` and `REFRESH_TOKEN`.
+
+For an app client with a secret, `AuthParameters` needs a `SECRET_HASH` over the `USERNAME` it
+names. A token refresh names no user, so its hash is over the username in the user's tokens. Where
+users sign in with an email address or phone number instead of a username, that is their `sub`, as
+[AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash).
 
 `USER_AUTH` is the choice-based flow: with no `PREFERRED_CHALLENGE` it returns
 `ChallengeName=SELECT_CHALLENGE` and an `AvailableChallenges` list drawn from what the user has

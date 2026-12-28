@@ -222,7 +222,8 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             String abacStatus = ctx.resolveOptional(props, "AbacStatus");
             boolean objectLockEnabledOnCreate = objectLockEnabled(props, ctx);
             requireAcl(r, bucketName, cannedAcl, props, ctx);
-            if (ctx.reusesPriorEntity(bucketName)) {
+            // After an update of the tags alone the rollback puts back the tags, and leaves the rest as it is by then.
+            if (ctx.reusesPriorEntity(bucketName) && !ctx.changesTagsAlone(r)) {
                 r.getAttributes().put(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR,
                         s3Service.snapshotBucketConfiguration(bucketName));
             }
@@ -1014,7 +1015,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             resource.getAttributes().remove(CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR);
             return true;
         }
-        return ReplacementCleanup.rollback(resource, this::delete);
+        return ReplacementCleanup.rollback(resource, this::delete) || MovedTags.restore(resource, this::tagCalls);
     }
 
     /** The bucket a policy resource left keeps the policy of a peer that took it over in the same update. */

@@ -148,6 +148,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("region", ctx.region());
         snapshot.put("name", name);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         ObjectNode attributes = snapshot.putObject("attributes");
         attributesBefore.forEach((key, attribute) -> {
             if (!key.startsWith("__Floci") && attribute != null) {
@@ -300,7 +301,7 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
                 && Objects.equals(allowedPattern, current.getAllowedPattern())
                 && (dataType == null || dataType.equals(current.getDataType()))
                 && (policies == null || policies.equals(Objects.requireNonNullElse(current.getPolicies(), List.of())));
-        if (!unchanged) {
+        if (!CfnRollback.takeTagsAlone(snapshot) && !unchanged) {
             ssmService.restoreParameter(name, value, type, description, keyId, allowedPattern, policies, dataType,
                     region);
         }

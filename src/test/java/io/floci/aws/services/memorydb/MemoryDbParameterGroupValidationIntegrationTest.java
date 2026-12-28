@@ -97,8 +97,15 @@ class MemoryDbParameterGroupValidationIntegrationTest {
             post("ListTags", Map.of("ResourceArn", arn)).then().using().defaultParser(JSON).statusCode(200)
                     .body("TagList[0].Value", equalTo("retained"));
             post("UntagResource", Map.of("ResourceArn", arn, "TagKeys", List.of("team", "missing")))
+                    .then().using().defaultParser(JSON).statusCode(400).body("__type", equalTo("TagNotFoundFault"))
+                    .body("message", equalTo("Failing request. These tags are not present : missing"));
+            post("TagResource", Map.of("ResourceArn", arn, "Tags", List.of(Map.of("Key", "env", "Value", "dev"))))
+                    .then().using().defaultParser(JSON).statusCode(200).body("TagList.size()", equalTo(2));
+            post("UntagResource", Map.of("ResourceArn", arn, "TagKeys", List.of("env")))
                     .then().using().defaultParser(JSON).statusCode(200).body("TagList.size()", equalTo(1))
                     .body("TagList[0].Key", equalTo("team")).body("TagList[0].Value", equalTo("retained"));
+            post("UntagResource", Map.of("ResourceArn", arn, "TagKeys", List.of("team")))
+                    .then().using().defaultParser(JSON).statusCode(200).body("TagList.size()", equalTo(0));
             post("ListTags", Map.of("ResourceArn", arn)).then().using().defaultParser(JSON).statusCode(200).body("TagList.size()", equalTo(0));
         } finally {
             post("DeleteParameterGroup", Map.of("ParameterGroupName", name)).then().using().defaultParser(JSON).statusCode(200);

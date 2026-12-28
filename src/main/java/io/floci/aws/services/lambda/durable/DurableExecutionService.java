@@ -123,10 +123,17 @@ public class DurableExecutionService implements Resettable, AccountPurgeable {
 
     public record StartRequest(String accountId, String region, String functionName, String qualifier,
                                String executionName, String inputPayload, boolean synchronous,
-                               String traceHeader, boolean logTail) {
+                               String traceHeader, boolean logTail, String tenantId) {
         public StartRequest(String accountId, String region, String functionName, String qualifier,
                             String executionName, String inputPayload, boolean synchronous, String traceHeader) {
             this(accountId, region, functionName, qualifier, executionName, inputPayload, synchronous, traceHeader, false);
+        }
+
+        public StartRequest(String accountId, String region, String functionName, String qualifier,
+                            String executionName, String inputPayload, boolean synchronous, String traceHeader,
+                            boolean logTail) {
+            this(accountId, region, functionName, qualifier, executionName, inputPayload, synchronous, traceHeader,
+                    logTail, null);
         }
     }
 
@@ -165,7 +172,8 @@ public class DurableExecutionService implements Resettable, AccountPurgeable {
             if (existing.isPresent()) {
                 // Names are unique per function across versions. Only the same version and payload re-attaches.
                 if (!existing.get().getVersion().equals(target.version())
-                        || !Objects.equals(existing.get().getInputPayload(), request.inputPayload())) {
+                        || !Objects.equals(existing.get().getInputPayload(), request.inputPayload())
+                        || !Objects.equals(existing.get().getTenantId(), request.tenantId())) {
                     throw new AwsException("DurableExecutionAlreadyStartedException",
                             "Execution already started: " + existing.get().getExecutionArn(), 409);
                 }
@@ -616,6 +624,7 @@ public class DurableExecutionService implements Resettable, AccountPurgeable {
         ResolvedDurableTarget target;
         byte[] payload;
         String traceId = null;
+        String tenantId;
         long startedAt;
         DurableInvocationLogs logs;
         String logArn;
@@ -625,6 +634,7 @@ public class DurableExecutionService implements Resettable, AccountPurgeable {
                     || !invocationId.equals(execution.getCurrentInvocationId())) {
                 return;
             }
+            tenantId = execution.getTenantId();
             startedAt = clock.millis();
             execution.setCurrentInvocationStartedAt(startedAt);
             String token = DurableTokens.checkpointToken(execution.getExecutionArn(), invocationId,
@@ -654,9 +664,7 @@ public class DurableExecutionService implements Resettable, AccountPurgeable {
             result = new DurableInvocationResult(null, null, "ResourceNotFoundException");
         } else {
             try {
-                result = logs != null
-                        ? invoker.invoke(target, payload, invocationId, traceId, true)
-                        : invoker.invoke(target, payload, invocationId, traceId);
+                result = invoker.invoke(target, payload, invocationId, traceId, logs != null, tenantId);
             } catch (AwsException e) {
                 result = new DurableInvocationResult(null, DurableWire.functionErrorPayload(
                         DurableErrorObject.of(e.getMessage(), e.getErrorCode())),
@@ -789,6 +797,7 @@ public class DurableExecutionService implements Resettable, AccountPurgeable {
         execution.setStartTimestamp(now);
         execution.setTraceHeader(traceHeader);
         execution.setInputPayload(request.inputPayload());
+        execution.setTenantId(request.tenantId());
         execution.setExecutionTimeoutSeconds(target.executionTimeoutSeconds());
         execution.setRetentionPeriodInDays(target.retentionPeriodInDays());
         execution.setExecutionDeadline(now + target.executionTimeoutSeconds() * 1000L);
@@ -935,7 +944,8 @@ public class DurableExecutionService implements Resettable, AccountPurgeable {
                                                ResolvedDurableTarget target, String name, String executionId, long now,
                                                List<Runnable> effects) {
         StartRequest request = new StartRequest(target.accountId(), target.region(), target.functionName(),
-                target.version(), name, operation.getInputPayload(), false, null);
+                target.version(), name, operation.getInputPayload(), false, null, false,
+                operation.getChainedTenantId());
         DurableExecution child = newExecution(request, target, name, executionId,
                 chainedTraceHeader(parent, operation, target), now);
         child.setParentExecutionArn(parent.getExecutionArn());
@@ -960,19 +970,21 @@ public class DurableExecutionService implements Resettable, AccountPurgeable {
                 .getBytes(StandardCharsets.UTF_8);
         String traceId = DurableTraceHeader.forInvocation(chainedTraceHeader(parent, operation, target),
                 target.activeTracing());
+        String tenantId = operation.getChainedTenantId();
         long launchGeneration = generation.get();
         return () -> launchExecutor.execute(() -> {
-            ChainedOutcome outcome = invokePlainFunction(target, payload, traceId);
+            ChainedOutcome outcome = invokePlainFunction(target, payload, traceId, tenantId);
             if (!abandoned(accountId, launchGeneration)) {
                 finishChainedInvoke(accountId, key, operationId, null, outcome);
             }
         });
     }
 
-    private ChainedOutcome invokePlainFunction(ResolvedDurableTarget target, byte[] payload, String traceId) {
+    private ChainedOutcome invokePlainFunction(ResolvedDurableTarget target, byte[] payload, String traceId,
+                                               String tenantId) {
         DurableInvocationResult result;
         try {
-            result = invoker.invoke(target, payload, UUID.randomUUID().toString(), traceId);
+            result = invoker.invoke(target, payload, UUID.randomUUID().toString(), traceId, false, tenantId);
         } catch (AwsException e) {
             return ChainedOutcome.failed(e);
         } catch (RuntimeException e) {

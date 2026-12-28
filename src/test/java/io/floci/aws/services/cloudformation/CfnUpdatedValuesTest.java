@@ -66,11 +66,14 @@ class CfnUpdatedValuesTest {
     private static void refusesTheChange(JsonNode keys, String type, Need need, String member, String property) {
         String path = member.replace("[]", "");
         JsonNode inputs = keys.path("inputMembers").path(need.call());
+        // A key read from the names of the request's own members is given by the one whose presence is its value.
+        JsonNode present = keys.path("memberValues").path(need.call());
         List<String> reading = keys.path("members").path(need.call()).properties().stream()
                 .filter(key -> key.getValue().valueStream().map(JsonNode::stringValue)
                         .map(wire -> inputs.path(wire).asString(wire).replace(".*", ""))
                         .anyMatch(wire -> wire.equals(path) || wire.startsWith(path + ".")
-                                || path.endsWith("#") && wire.startsWith(path)))
+                                || path.endsWith("#") && wire.startsWith(path)
+                                || wire.equals("*()") && present.path(key.getKey()).has(path)))
                 .map(Map.Entry::getKey).toList();
         assertFalse(reading.isEmpty());
         String whole = CfnPropertyValues.property(property);
@@ -192,17 +195,21 @@ class CfnUpdatedValuesTest {
                 .formatted(effect, action, operator, attribute, value);
     }
 
-    /** The list that {@code property} is one of each entry of, as {@code Sources[]/Auth/Type}, or the value alone. */
+    /**
+     * The list that {@code property} is one of each entry of, as {@code Sources[]/Auth/Type} or, of a list further in,
+     * {@code Tasks[]/Containers[]/Image}, or the value alone.
+     */
     private static String inEntry(String property, String value) {
         String[] listed = property.split("\\[]/", 2);
-        if (listed.length == 1) {
-            return value;
+        return listed.length == 1 ? value : "[" + at(listed[1], value) + "]";
+    }
+
+    private static String at(String place, String value) {
+        String held = inEntry(place, value);
+        for (String step : List.of(place.split("\\[]/", 2)[0].split("/")).reversed()) {
+            held = "{\"" + step + "\": " + held + "}";
         }
-        String entry = value;
-        for (String step : List.of(listed[1].split("/")).reversed()) {
-            entry = "{\"" + step + "\": " + entry + "}";
-        }
-        return "[" + entry + "]";
+        return held;
     }
 
     /** Principals are given and taken away one by one, and the actions of an alarm are put as a whole. */

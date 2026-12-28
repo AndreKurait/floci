@@ -41,12 +41,12 @@ import java.util.function.Predicate;
  * <p>{@code DataProtectionPolicy} says what is masked in the group's events, so it is put before anything else, on
  * create and by an update that changed it. One the template drops stays on the group.
  *
- * <p>An in-place update records what it is about to change before it changes anything: the group's retention and
- * tags, and, when the update writes or drops them, its KMS key, deletion protection and policies. A failed stack update
- * puts them back, the data protection policy, the resource policy and the key first because they decide what is read of
- * the group's events, who may act on it and what it stores. A policy, key or protection the update never touches is
- * left as the group holds it. A group the update created again because the one it started from was gone is deleted by
- * the rollback.
+ * <p>An in-place update records what it is about to change before it changes anything: the group's retention and tags,
+ * and, when the update writes or drops them, its KMS key, deletion protection, bearer token authentication and
+ * policies. A failed stack update puts them back, the data protection policy, the resource policy and the key first
+ * because they decide what is read of the group's events, who may act on it and what it stores. A policy, key or
+ * protection the update never touches is left as the group holds it. A group the update created again because the one
+ * it started from was gone is deleted by the rollback.
  */
 @ApplicationScoped
 public class LogsCfnProvisioner implements CfnResourceProvisioner {
@@ -59,6 +59,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     private static final String RESOURCE_POLICY = "resourcePolicy";
     private static final String KMS_KEY = "kmsKeyId";
     private static final String DELETION_PROTECTION = "deletionProtection";
+    private static final String BEARER_TOKENS = "BearerTokenAuthenticationEnabled";
     private static final String RETENTION = "retentionInDays";
     private static final String FIELD_INDEX_POLICIES = "FieldIndexPolicies";
     private static final String FIELD_INDEX_POLICY = "fieldIndexPolicy";
@@ -115,11 +116,12 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Undoes a replacement, deletes a group the update created again, or puts back what an in-place update
-     * recorded: the data protection policy first and then the resource policy, since they decide what is read of the
-     * group's events and who may act on it, then the KMS key, the deletion protection, the retention and the tags. An
-     * update that recorded nothing changed nothing in place. A group the update created again that is already gone is
-     * taken as deleted; any other refusal fails the rollback and keeps the record for a retry.
+     * Undoes a replacement, deletes a group the update created again, or puts back what an in-place update recorded:
+     * the data protection policy first and then the resource policy, since they decide what is read of the group's
+     * events and who may act on it, then whether it takes bearer tokens, the KMS key, the deletion protection, the
+     * retention and the tags. An update that recorded nothing changed nothing in place. A group the update created
+     * again that is already gone is taken as deleted; any other refusal fails the rollback and keeps the record for a
+     * retry.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
@@ -146,6 +148,10 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot.has(RESOURCE_POLICY)) {
             String held = CfnRollback.snapshotText(snapshot, RESOURCE_POLICY);
             reconcileResourcePolicy(name, held, held == null, region);
+        }
+        if (snapshot.has(BEARER_TOKENS)) {
+            logsService.putBearerTokenAuthentication(name,
+                    JsonNodes.asBoolean(snapshot.path(BEARER_TOKENS), false), region);
         }
         if (snapshot.has(KMS_KEY)) {
             restoreKey(name, CfnRollback.snapshotText(snapshot, KMS_KEY), region);
@@ -228,6 +234,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         String kmsKeyId = ctx.resolveOptional(props, "KmsKeyId");
         boolean hasKey = kmsKeyId != null && !kmsKeyId.isBlank();
         Boolean deletionProtection = ctx.resolveOptionalBoolean(props, "DeletionProtectionEnabled");
+        Boolean bearerTokens = ctx.resolveOptionalBoolean(props, BEARER_TOKENS);
         String resourcePolicy = resourcePolicy(props, ctx);
         JsonNode declaredIndex = declaredFieldIndexPolicies(props, ctx);
         String fieldIndexPolicy = fieldIndexPolicy(declaredIndex);
@@ -241,11 +248,13 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             boolean keyDropped = !hasKey && changes.dropped().contains("KmsKeyId");
             boolean protectionDropped = deletionProtection == null
                     && changes.dropped().contains("DeletionProtectionEnabled");
+            boolean bearerTokensDropped = bearerTokens == null && changes.dropped().contains(BEARER_TOKENS);
             boolean policyDropped = resourcePolicy == null && changes.dropped().contains("ResourcePolicyDocument");
             // Each setting has actions of its own, so one the update leaves is not written.
             Predicate<String> left = property -> ctx.leaves("AWS::Logs::LogGroup", props, property);
             boolean setsKey = hasKey && !left.test("KmsKeyId");
             boolean protects = deletionProtection != null && !left.test("DeletionProtectionEnabled");
+            boolean setsBearerTokens = bearerTokens != null && !left.test(BEARER_TOKENS);
             String writtenPolicy = left.test("ResourcePolicyDocument") ? null : resourcePolicy;
             boolean retains = !left.test("RetentionInDays");
             // Only a template that changed the policy acts on it: one that left it alone keeps what the group holds.
@@ -260,7 +269,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                     ? keys.requireDeclared(kmsKeyId, heldKey, logsService.buildArn(name, ctx.region())) : null;
             r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey,
                     new Writes(retains, setsKey || keyDropped, protects || protectionDropped,
-                            writtenPolicy != null || policyDropped,
+                            setsBearerTokens || bearerTokensDropped, writtenPolicy != null || policyDropped,
                             indexes && fieldIndexPolicy != null || indexDropped, protectsData),
                     ctx.region()).toString());
             if (protectsData) {
@@ -286,11 +295,21 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 logsService.putLogGroupDeletionProtection(name, false, ctx.region());
             }
             reconcileResourcePolicy(name, writtenPolicy, policyDropped, ctx.region());
+            // After the policy, which decides who may send events with one; a removed property is the default, false.
+            if (setsBearerTokens || bearerTokensDropped) {
+                logsService.putBearerTokenAuthentication(name, setsBearerTokens && bearerTokens, ctx.region());
+            }
             if (indexes) {
                 reconcileFieldIndexPolicy(name, fieldIndexPolicy, indexDropped, ctx.region());
             }
         } else {
             ctx.requireCreate(r, props);
+            boolean takesBearerTokens = Boolean.TRUE.equals(bearerTokens);
+            if (takesBearerTokens) {
+                // CreateLogGroup has no such setting, so it takes a request of its own.
+                ctx.requireCall(r, "logs:PutBearerTokenAuthentication", MAPPER.createObjectNode()
+                        .put("logGroupIdentifier", name).put("bearerTokenAuthenticationEnabled", true));
+            }
             logsService.createLogGroup(name, retentionInDays, tags, Boolean.TRUE.equals(deletionProtection),
                     hasKey ? keys.requireDeclared(kmsKeyId, null, logsService.buildArn(name, ctx.region())) : null,
                     logGroupClass, ctx.region());
@@ -299,6 +318,9 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                     reconcileDataProtectionPolicy(name, dataProtectionPolicy, ctx.region());
                 }
                 reconcileResourcePolicy(name, resourcePolicy, false, ctx.region());
+                if (takesBearerTokens) {
+                    logsService.putBearerTokenAuthentication(name, true, ctx.region());
+                }
                 reconcileFieldIndexPolicy(name, fieldIndexPolicy, false, ctx.region());
             } catch (RuntimeException e) {
                 CfnRollback.removeCreated(r, ctx, name, e, () -> {
@@ -486,13 +508,13 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The settings of a group that an update writes or drops, which the snapshot records only for those. */
-    private record Writes(boolean retention, boolean key, boolean protection, boolean policy, boolean fieldIndex,
-                          boolean dataProtection) { }
+    private record Writes(boolean retention, boolean key, boolean protection, boolean bearerTokens, boolean policy,
+                          boolean fieldIndex, boolean dataProtection) { }
 
     /**
      * What an in-place update is about to change beside the tags: only when it writes or drops them, the retention,
-     * the KMS key, the deletion protection and the policies the group holds (JSON null for none), so a setting the
-     * update never touches is not put back.
+     * the KMS key, the deletion protection, the bearer token authentication and the policies the group holds (JSON null
+     * for none), so a setting the update never touches is not put back.
      */
     private ObjectNode snapshot(String name, LogGroup held, String heldKey, Writes writes, String region) {
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("logGroupName", name);
@@ -508,6 +530,9 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (writes.protection()) {
             snapshot.put(DELETION_PROTECTION, held != null && held.isDeletionProtectionEnabled());
+        }
+        if (writes.bearerTokens()) {
+            snapshot.put(BEARER_TOKENS, held != null && held.isBearerTokenAuthenticationEnabled());
         }
         if (writes.policy()) {
             ResourcePolicy policy = heldPolicy(name, region);

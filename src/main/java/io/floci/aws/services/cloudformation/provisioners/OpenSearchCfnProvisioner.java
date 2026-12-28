@@ -45,6 +45,7 @@ import java.util.function.UnaryOperator;
 public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
 
     static final String TYPE = "AWS::OpenSearchService::Domain";
+    private static final String UPDATE_CONFIG = "es:UpdateDomainConfig";
     /** What an in-place update is about to change, for {@link #rollbackUpdate} to put back. */
     static final String SNAPSHOT_ATTR = "__FlociOpenSearchDomainUpdateSnapshot";
     /** The keys of the tags the template gave the domain: an update removes no other. */
@@ -186,7 +187,9 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
                 "Resource of type '" + TYPE + "' with identifier '" + name + "' was not found.", 404));
         Map<String, String> tags = OpenSearchRequests.tags(template.path("Tags"));
         ArrayNode managed = managedTags(r);
-        r.getAttributes().put(SNAPSHOT_ATTR, snapshot(live, managed, tags.keySet()).toString());
+        ObjectNode snapshot = snapshot(live, managed, tags.keySet());
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         publish(r, live);
         // UpdateDomainConfig keeps what it is not given, and what the update does not change is not given to it.
         ObjectNode changed = template.isObject() ? (ObjectNode) template.deepCopy() : MAPPER.createObjectNode();
@@ -194,6 +197,11 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
                 .forEach(changed::remove);
         CfnRollback.guarded(r, ctx, false, () -> { },
                 () -> restore(r, CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR)), () -> {
+                    // UpgradeDomain gives options with another engine version alone.
+                    if (upgrade == null && !ctx.leaves(TYPE, props, "AdvancedOptions", "DeploymentStrategyOptions")) {
+                        ctx.requireMove(r, UPDATE_CONFIG, UPDATE_CONFIG,
+                                MAPPER.createObjectNode().put("DomainName", name));
+                    }
                     if (upgrade != null) {
                         openSearchService.upgradeDomain(name, upgrade, ctx.region());
                     }
@@ -250,11 +258,13 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
         String arn = JsonNodes.asText(snapshot.path("arn"));
         String name = JsonNodes.asText(snapshot.path("name"));
         String region = AwsArnUtils.parse(arn).region();
-        openSearchService.restoreDomainConfig(name, snapshot.path("engineVersion").stringValue(null),
-                MAPPER.convertValue(snapshot.path("clusterConfig"), ClusterConfig.class),
-                MAPPER.convertValue(snapshot.path("ebsOptions"), EbsOptions.class),
-                snapshot.path("accessPolicies").stringValue(null),
-                MAPPER.convertValue(snapshot.path("options"), DomainOptions.class), region);
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            openSearchService.restoreDomainConfig(name, snapshot.path("engineVersion").stringValue(null),
+                    MAPPER.convertValue(snapshot.path("clusterConfig"), ClusterConfig.class),
+                    MAPPER.convertValue(snapshot.path("ebsOptions"), EbsOptions.class),
+                    snapshot.path("accessPolicies").stringValue(null),
+                    MAPPER.convertValue(snapshot.path("options"), DomainOptions.class), region);
+        }
         reconcileTags(arn, texts(snapshot.path("newTags")), strings(snapshot.path("tags")));
         recordManagedTags(r, texts(snapshot.path("managedTags")));
         publish(r, awaitReady(name, region));

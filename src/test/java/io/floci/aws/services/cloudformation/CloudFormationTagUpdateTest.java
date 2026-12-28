@@ -554,7 +554,7 @@ class CloudFormationTagUpdateTest {
     }
 
     /** What the rollback of a stack does with an updated resource of a type; "none" where it cannot put one back. */
-    private static Map<String, String> rollbackPolicies() throws IOException {
+    static Map<String, String> rollbackPolicies() throws IOException {
         Map<String, String> policies = new TreeMap<>();
         for (String line : Files.readAllLines(Path.of("src/main/resources/cloudformation/rollback-policy.tsv"))) {
             String[] parts = line.split("\t");

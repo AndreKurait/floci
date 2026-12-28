@@ -191,7 +191,10 @@ public class GuardDutyDetectorCfnProvisioner extends InPlaceCfnLifecycle {
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         switch (resourceType) {
             case DETECTOR -> guardDuty.restoreSettings(region, MAPPER.convertValue(held, Detector.class));
-            case MEMBER -> guardDuty.putMember(region, MAPPER.convertValue(held, MemberAccount.class));
+            case MEMBER -> {
+                requireHeld(resourceType, physicalId, region);
+                guardDuty.putMember(region, MAPPER.convertValue(held, MemberAccount.class));
+            }
             default -> {
                 ObjectNode request = MAPPER.createObjectNode();
                 ObjectNode properties = request.putObject("destinationProperties");

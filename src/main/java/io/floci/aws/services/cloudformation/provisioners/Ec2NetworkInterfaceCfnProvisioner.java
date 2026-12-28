@@ -225,6 +225,7 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         moves.ipv4().note(snapshot, "ipv4", "privateIpAddresses", secondaries(held), held.getIpv4Prefixes());
         moves.ipv6().note(snapshot, "ipv6", "ipv6Addresses", held.getIpv6Addresses(), held.getIpv6Prefixes());
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags, r.getAttributes().get(TAG_KEYS_ATTR));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
             if (!ctx.leavesTags(r)) {
@@ -401,22 +402,28 @@ public class Ec2NetworkInterfaceCfnProvisioner implements CfnResourceProvisioner
         if (before.has("deleteOnTermination")) {
             deleteOnTermination(region, id, r.getPhysicalId(), before.path("deleteOnTermination").booleanValue());
         } else {
-            if (before.has("primaryIpv6") && !before.path("primaryIpv6").booleanValue()) {
-                ec2.undoPrimaryIpv6(region, id);
+            if (!CfnRollback.takeTagsAlone(before)) {
+                restoreSettings(region, id, before);
             }
-            String description = CfnRollback.snapshotText(before, "description");
-            NetworkInterface held = networkInterface(region, id);
-            AddressMoves back = new WantedAddresses(Wanted.before(before, "privateIpAddresses"),
-                    Wanted.before(before, "ipv4Prefixes"), Wanted.before(before, "ipv6Addresses"),
-                    Wanted.before(before, "ipv6Prefixes")).moves(held);
-            settle(region, held, texts(before.path("groups")), description == null ? "" : description,
-                    before.path("sourceDestCheck").booleanValue(),
-                    new AddressMoves(back.ipv4().undoing(before.path("ipv4")),
-                            back.ipv6().undoing(before.path("ipv6"))));
             Ec2Tags.restoreOwned(ec2, region, id, r, TAG_KEYS_ATTR, before);
             publish(r, networkInterface(region, id));
         }
         r.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    private void restoreSettings(String region, String id, JsonNode before) {
+        if (before.has("primaryIpv6") && !before.path("primaryIpv6").booleanValue()) {
+            ec2.undoPrimaryIpv6(region, id);
+        }
+        String description = CfnRollback.snapshotText(before, "description");
+        NetworkInterface held = networkInterface(region, id);
+        AddressMoves back = new WantedAddresses(Wanted.before(before, "privateIpAddresses"),
+                Wanted.before(before, "ipv4Prefixes"), Wanted.before(before, "ipv6Addresses"),
+                Wanted.before(before, "ipv6Prefixes")).moves(held);
+        settle(region, held, texts(before.path("groups")), description == null ? "" : description,
+                before.path("sourceDestCheck").booleanValue(),
+                new AddressMoves(back.ipv4().undoing(before.path("ipv4")),
+                        back.ipv6().undoing(before.path("ipv6"))));
     }
 
     private static List<String> texts(JsonNode array) {

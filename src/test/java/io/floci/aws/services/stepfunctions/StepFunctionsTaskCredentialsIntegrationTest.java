@@ -375,6 +375,8 @@ class StepFunctionsTaskCredentialsIntegrationTest {
         assertEquals(status, done.jsonPath().getString("status"), done.asString());
         String error = String.valueOf(done.jsonPath().getString("error"));
         assertFalse(error.endsWith("AccessDeniedException") || "States.Permissions".equals(error), done.asString());
+        assertFalse(String.valueOf(done.jsonPath().getString("cause")).contains("is not authorized to perform"),
+                done.asString());
         assertEquals(taskRole, taskScheduled(execution).path("taskCredentials").path("roleArn").asString());
     }
 

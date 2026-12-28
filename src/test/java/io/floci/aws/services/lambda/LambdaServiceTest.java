@@ -868,6 +868,22 @@ class LambdaServiceTest {
     }
 
     @Test
+    void publishVersionWithoutADescriptionGivesTheLastVersionWithItsOwn() {
+        Map<String, Object> request = baseRequest("described-fn");
+        request.put("Description", "unpublished");
+        service.createFunction(REGION, request);
+        service.publishVersion(REGION, "described-fn", "first");
+        service.updateFunctionConfiguration(REGION, "described-fn", Map.of("Timeout", 11));
+        service.publishVersion(REGION, "described-fn", "second");
+
+        LambdaService.PublishedVersion again = service.publishVersionOrLast(REGION, "described-fn", null, null);
+
+        assertFalse(again.created());
+        assertEquals("2", again.version().getVersion());
+        assertEquals("second", again.version().getDescription());
+    }
+
+    @Test
     void publishVersionCarriesTheOwningAccount() {
         service.createFunction(REGION, baseRequest("account-versioned-fn"));
 

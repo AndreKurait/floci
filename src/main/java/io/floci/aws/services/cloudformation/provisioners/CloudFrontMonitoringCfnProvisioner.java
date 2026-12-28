@@ -47,6 +47,9 @@ public class CloudFrontMonitoringCfnProvisioner extends InPlaceCfnLifecycle {
         }
         if (creates) {
             ctx.requireCreate(r, props);
+        } else if (METRICS.equals(type)) {
+            // CloudFront changes a monitoring subscription with the action that makes one.
+            ctx.requireRemake(r, props, false);
         }
         JsonNode values = values(r, props, ctx);
         switch (r.getResourceType()) {

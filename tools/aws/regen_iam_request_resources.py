@@ -173,8 +173,9 @@ type's has, which the condition resolver fills from the ARN the action acts on;
 and, for every namespace read, `resourceKeys` the type's other condition keys that name a member of its botocore shape
 (`ec2:Vpc` a network interface's `VpcId`, `ec2:VolumeSize` a volume's `Size` after the type's own name,
 `ram:ResourceShareName` a resource share's `name`), which its service answers from the resource it holds, as an ARN
-where the reference types the key as one; an ARN key no member names is the member named as the key followed by
-`Arn`, holding that ARN (`ecs:cluster`, "the ARN of an Amazon ECS cluster", a service deployment's `clusterArn`). In a
+where the reference types the key as one; an ARN key no member names is the one member botocore documents as the
+ARN of the resource type the key names, holding that ARN (`ecs:cluster`, "the ARN of an Amazon ECS cluster", a service
+deployment's `clusterArn`, "The ARN of the cluster that hosts the service"). In a
 namespace `STRUCTURE_KEYS` opts in, an ARN
 key named as another type with a word before it names the structure of the type's shape that begins with the key's
 name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection's `AccepterVpcInfo`, its `VpcId`,
@@ -298,7 +299,9 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   `attributes[].targetId`, beside `targetType`, on the container instance it names);
 - a member whose documentation says its service uses its default for a request leaving it out ("If you do not
   specify a cluster, the default cluster is assumed") names that default then (`defaults`), when it fills the one
-  variable of that type's format, rather than naming nothing;
+  variable of that type's format, rather than naming nothing, and an optional structure naming a resource by its name or
+  its ARN whose documentation says so ("If this is not provided, the default registry will be used") names that default
+  for a request giving neither (`with_structure_defaults`);
 - a member the vendored API reference of its namespace (`MEMBER_SOURCES`) says a request may leave out, acting then on a
   default of the type it fills ("If you omit projectIdentifier or specify default, this includes permission on the
   default project for your account"), names for such a request the resource whose variable holds the value the page says
@@ -551,6 +554,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import itertools
 import json
 import re
 import sys
@@ -1858,8 +1862,9 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     shape's own name (`ec2:VolumeSize` a `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with
     `"arn": <type>` where the reference types the key as an ARN and the namespace has a type named as the key (`ec2:Vpc`
     takes a `vpc` ARN); an ARN key with no such type is left out, as are keys with a variable and keys no member names,
-    but an ARN key whose name followed by `Arn` names a member holding a scalar, which is that member, the ARN it holds
-    being the key's (`_arn_member`: `ecs:cluster` a service deployment's `clusterArn`), and in a namespace
+    but an ARN key naming a type of the namespace, where one scalar member is documented as the ARN of that type, which
+    is that member, the ARN it holds being the key's (`_arn_member`: `ecs:cluster` a service deployment's
+    `clusterArn`, "The ARN of the cluster that hosts the service"), and in a namespace
     `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word before it is the
     structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
     or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
@@ -1926,7 +1931,7 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
             continue
         named = key.split(":", 1)[1].lower()
         member = _member_named(named, members) or _member_after(named, shape_name, members)
-        held = _arn_member(named, members, shapes) \
+        held = _arn_member(named, shape, shapes, by_shape_name) \
             if member is None and "ARN" in key_types.get(key, []) else None
         if held is not None:
             keys[key] = {"member": held}
@@ -2001,12 +2006,30 @@ def _member_named(named: str, members: dict[str, tuple[str, str]]) -> tuple[str,
     return members.get(named) or members.get(named + "id")
 
 
-def _arn_member(named: str, members: dict[str, tuple[str, str]], shapes: dict) -> str | None:
-    """The member, of `members` by lowered name, that holds the ARN a key typed as an ARN gives, named as the key's
-    lowered name followed by `arn` (`ecs:cluster` a service deployment's `clusterArn`), holding a scalar; None for
-    none."""
-    member = members.get(named + "arn")
-    return member[0] if member and shapes.get(member[1], {}).get("type") in SCALAR_SHAPES else None
+def _arn_member(named: str, shape: dict, shapes: dict, by_shape_name: dict[str, str]) -> str | None:
+    """The one scalar member of `shape` that botocore documents as the ARN of the resource type a key typed as an ARN
+    names by its name (`by_shape_name`), where no member is named as the key: one whose documentation's head is the
+    ARN and what it is the ARN of, past a "for" clause, ends with the type's words (`ecs:cluster`, a service
+    deployment's `clusterArn`, "The ARN of the cluster that hosts the service"; `ec2:PlacementGroup`, a Capacity
+    Reservation's `PlacementGroupArn`, "The Amazon Resource Name (ARN) of the cluster placement group in which the
+    Capacity Reservation was created"); None for none, or for more than one."""
+    kind = by_shape_name.get(named)
+    if kind is None:
+        return None
+    words = kind.replace("-", " ")
+    found = []
+    for name, spec in shape.get("members", {}).items():
+        if shapes.get(spec["shape"], {}).get("type") not in SCALAR_SHAPES:
+            continue
+        head, of = doc_head(_lead(spec.get("documentation")))
+        of = (of or "").split(" for ", 1)[0]
+        if ARN_HEAD_RE.search(head) and (of == words or of.endswith(" " + words)):
+            found.append(name)
+    return found[0] if len(found) == 1 else None
+
+
+# The head of a member's documentation naming an ARN: "the ARN", "the Amazon Resource Name (ARN)".
+ARN_HEAD_RE = re.compile(r"(?:^| )\(?arn\)?$")
 
 
 def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
@@ -2043,7 +2066,9 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
     keys unseen."""
     path, entries, field = RECORD_KEY_SOURCES[namespace]
     given = {entry["key"]: entry for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
-    named = {key: entry[field] for key, entry in given.items()}
+    # A key its source reads otherwise names no member here: EKS's `eks:kubeApiServerConfig`, whether a request has
+    # the member of its name, which no record holds.
+    named = {key: entry[field] for key, entry in given.items() if field in entry}
     wanted = [key for key in condition_keys if key in named]
     answering = {given[key]["operation"] for key in wanted if "operation" in given[key]}
     if answering:
@@ -7272,23 +7297,19 @@ def namespace_id_prefixes(namespace: str, models: dict[str, dict],
 
 
 def patterned_id_prefixes(models: dict[str, dict], kinds: Iterable[str]) -> dict[str, str]:
-    """Disjoint leading id prefixes from named model shapes, removing a narrower type's alternatives.
-
-    SSM's InstanceId accepts both EC2 and managed ids, while ManagedInstanceId identifies the narrower type.
-    Only anchored literal hyphen prefixes are understood; an ambiguous type is not guessed, and one whose shape
-    anchors none is not read by id.
-    """
+    """The id prefix of each type whose id shape in the model (`InstanceId`, `ManagedInstanceId`) has a pattern that
+    anchors a literal one, a narrower type's prefixes removed from a wider one's: SSM's `InstanceId` accepts both EC2
+    and managed-node ids, and `ManagedInstanceId` the managed nodes'. A type left with no single prefix is refused,
+    never guessed; one whose shape anchors none is not read by id."""
     found = {}
     for kind in kinds:
-        patterns = {model["shapes"].get(_shape_name(kind) + "Id", {}).get("pattern", "")
-                    for model in models.values()}
+        patterns = {model["shapes"].get(_shape_name(kind) + "Id", {}).get("pattern", "") for model in models.values()}
         prefixes = {prefix for pattern in patterns for prefix in re.findall(r"\^([a-z][a-z0-9]*-)", pattern)}
         if prefixes:
             found[kind] = prefixes
     result = {}
     for kind, prefixes in found.items():
-        narrower = set().union(*(other for name, other in found.items()
-                                 if name != kind and other < prefixes))
+        narrower = set().union(*(other for name, other in found.items() if name != kind and other < prefixes))
         distinct = prefixes - narrower
         if len(distinct) != 1:
             raise ValueError(f"{kind}: model id pattern has no unambiguous prefix")
@@ -7304,7 +7325,8 @@ def id_targets(operation: str, types: list[str], formats: dict[str, str], models
     the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
     calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
     reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list.
-    Outside `ID_TARGETS` the types are those whose id shape gives a prefix (`patterned_id_prefixes`)."""
+    Outside `ID_TARGETS` the types are those whose id shape gives a prefix (`patterned_id_prefixes`), and a list of
+    their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document)."""
     if known is None:
         known = namespace_id_prefixes(namespace_of(operation), models)
     if known is None:
@@ -11840,6 +11862,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_subject_through(operation, resources, members, map_fields(models, name), optional, models)
     resources = with_documented_defaults(resources, formats, defaulted_members(models, name))
     resources = with_service_defaults(operation, resources)
+    resources = with_structure_defaults(resources, types, models, name)
     resources = with_optional_qualifier(resources, optional)
     resources = with_qualifier(resources, types, formats, members, models, name)
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
@@ -12924,6 +12947,37 @@ def defaulted_members(models: dict[str, dict], operation: str) -> dict[str, str]
     return found
 
 
+# As DOC_DEFAULT_RE, of a structure that names the resource by its name or its ARN: Glue's `RegistryId`, "If this is
+# not provided, the default registry will be used".
+STRUCTURE_DEFAULT_RE = re.compile(r"\bif this is not provided, the default ([a-z][a-z -]*?) will be used\b")
+
+
+def with_structure_defaults(resources: list[dict], types: list[str], models: dict[str, dict],
+                            operation: str) -> list[dict]:
+    """The resources and, for an optional top-level structure whose documentation says its service uses its default of
+    a type for a request leaving it out (`STRUCTURE_DEFAULT_RE`), that default, which the reader asks the type's
+    service for, when the request gives none of the structure's fields the other resources are read from: a CreateSchema
+    whose `RegistryId` has neither a `RegistryName` nor a `RegistryArn` makes its schema in the default registry."""
+    found = list(resources)
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shape = model["shapes"][spec["input"]["shape"]]
+        for name, member in shape.get("members", {}).items():
+            said = STRUCTURE_DEFAULT_RE.search(_lead_text(member.get("documentation")))
+            if said is None or name in shape.get("required", []) \
+                    or model["shapes"][member["shape"]]["type"] != "structure":
+                continue
+            kinds = [kind for kind in types if stem(kind) == stem(said.group(1).replace(" ", "-"))]
+            read = {path for resource in resources for path in [resource.get("arn"), *resource.get("fill", {}).values()]
+                    if path is not None and path.startswith(f"{name}.")}
+            row = {"type": kinds[0], "fill": {}, "when": {path: [None] for path in sorted(read)}, "default": True} \
+                if len(kinds) == 1 and read else None
+            found += [row] if row is not None and row not in found else []
+    return found
+
+
 def with_documented_defaults(resources: list[dict], formats: dict[str, str], defaulted: dict[str, str]) -> list[dict]:
     """The resources, each variable of a type named by its variables filled from a member whose documentation says its
     service uses its default for a request leaving it out marked so (`defaults`), when the variable is the one of a
@@ -13548,9 +13602,10 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
     authorizes its stored-response routes "each on the project", the account's default one, the only one it takes
     ("The OpenAI-Project header is accepted only as default"). An endpoint whose page names the header a request
     names its project in is read as `project_routed` reads each route of an action (`routed_routes`), each where it
-    locates its members (`routed_located`); one naming neither a project header nor a type its routes are authorized
-    on, as `labelled_routed` reads the routes of each action. Only an action of a namespace the file reads (`read`)
-    is. An action the Service Reference gives other types than that one (`acted`), a type whose format has no or
+    locates its members (`routed_located`); one whose page gives the header and the query parameter naming each part of
+    the resource (`members`), as `member_routed` reads them; one naming neither a project header nor a type its routes
+    are authorized on, as `labelled_routed` reads the routes of each action. Only an action of a namespace the file
+    reads (`read`) is. An action the Service Reference gives other types than that one (`acted`), a type whose format has no or
     several variables of its own, or an action of several routes on an endpoint naming a type and no project fails
     the generation."""
     found = {}
@@ -13565,6 +13620,10 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
                     resource for route, located in zip(routes, routed_located(source, routes))
                     for resource in project_routed(name, source, action, route, located, len(routes) > 1,
                                                    formats.get(namespace, {}), acted.get(action))]}
+                continue
+            if "members" in source:
+                found[action] = member_routed(name, action, source["members"], formats.get(namespace, {}),
+                                              acted.get(action))
                 continue
             if "on" not in authorized:
                 found[action] = labelled_routed(name, action, routes, routed_located(source, routes),
@@ -13585,6 +13644,36 @@ def routed_operations(formats: dict[str, dict[str, str]], acted: dict[str, list[
             found[action] = {"action": action, "types": [kind],
                              "resources": [{"type": kind, "fill": {}, "fixed": {own[0]: source[kind]["id"]}}]}
     return found
+
+
+def member_routed(name: str, action: str, members: list[dict], formats: dict[str, str],
+                  types: list[str] | None) -> dict:
+    """The resources of an action of an endpoint whose page gives the header and the query parameter naming each part of
+    the resource a request acts on: the HTTP ingestion endpoints of CloudWatch Logs, whose requests name their log group
+    in `x-aws-log-group` or `logGroup` and their log stream in `x-aws-log-stream` or `logStream`. The resource is of the
+    one type the Service Reference gives the action (`types`), each of whose format's own variables is filled from the
+    header or the parameter of the member the page calls by the variable's words (`LogGroupName` of "log group"). A
+    request gives each part either way, so there is a row for each choice, read where the request gives every member of
+    it, and a request giving a part both ways is checked on what each names. An action given no or several types, or a
+    variable no one member is called by, fails the generation."""
+    kind = types[0] if types and len(types) == 1 else None
+    own = [variable for variable in re.findall(r"\$\{([A-Za-z0-9]+)\}", formats.get(kind, ""))
+           if variable not in KNOWN_VARIABLES]
+    ways = []
+    for variable in own:
+        called = [member for member in members
+                  if member["names"].split() == [word.lower() for word in re.findall(r"[A-Z][a-z0-9]*", variable)
+                                                 if word != "Name"]]
+        if len(called) != 1:
+            raise ValueError(f"{name}: {len(called)} members of its requests are called by the {variable} of the "
+                             f"{kind} its routes are authorized as {action} on, not one")
+        ways.append([(variable, called[0]["header"].replace("-", "_")), (variable, called[0]["query"])])
+    if not own or len(own) != len(members):
+        raise ValueError(f"{name}: its requests name {[member['names'] for member in members]}, and its routes are "
+                         f"authorized as {action}, which the Service Reference gives the types {types}")
+    return {"action": action, "types": [kind], "resources": [
+        {"type": kind, "fill": dict(sorted(way)), "unless": {member: [None] for member in sorted(dict(way).values())}}
+        for way in itertools.product(*ways)]}
 
 
 def labelled_routed(name: str, action: str, routes: list[dict], located: list[dict[str, str]],

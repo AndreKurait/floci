@@ -73,13 +73,15 @@ class DynamoDbKmsServiceCallerIamIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({
-            "dynamodb:putItem,DynamoDB.", "dynamodb:getItem,DynamoDB.", "dynamodb:updateItem,DynamoDB.",
-            "dynamodb:deleteItem,DynamoDB.", "aws-sdk:dynamodb:putItem,DynamoDb.", "aws-sdk:dynamodb:query,DynamoDb."
+            "dynamodb:putItem,DynamoDB.AmazonDynamoDBException", "dynamodb:getItem,DynamoDB.AmazonDynamoDBException",
+            "dynamodb:updateItem,DynamoDB.AmazonDynamoDBException",
+            "dynamodb:deleteItem,DynamoDB.AmazonDynamoDBException",
+            "aws-sdk:dynamodb:putItem,DynamoDb.DynamoDbException", "aws-sdk:dynamodb:query,DynamoDb.DynamoDbException"
     })
-    void aTasksRoleNeedsDecryptOnTheTablesKey(String integration, String prefix) throws Exception {
+    void aTasksRoleNeedsDecryptOnTheTablesKey(String integration, String error) throws Exception {
         Response refused = run(integration, role());
         assertEquals("FAILED", refused.jsonPath().getString("status"), refused.asString());
-        assertEquals(prefix + "AccessDeniedException", refused.jsonPath().getString("error"));
+        assertEquals(error, refused.jsonPath().getString("error"));
         String cause = refused.jsonPath().getString("cause");
         assertTrue(cause.contains("is not authorized to perform: kms:Decrypt on resource: " + key), cause);
         assertEquals(0, dynamoDb("Scan", Map.of("TableName", table)).jsonPath().getInt("Count"));

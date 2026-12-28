@@ -106,7 +106,8 @@ public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
         if (existing != null && ctx.reusesPriorEntity(domainName)) {
             // It has actions of its own, so an update that leaves it does not write it.
             boolean leavesMutualTls = ctx.leaves(DOMAIN_NAME_TYPE, props, "MutualTlsAuthentication");
-            change(r, ctx, () -> updateDomainInPlace(r, existing, desired, leavesMutualTls, ctx));
+            change(r, ctx, () -> updateDomainInPlace(existing, desired, leavesMutualTls, ctx.region()),
+                    () -> MovedTags.move(r, desired.tags(), ctx, existing.getDomainName(), this::tagCalls));
             provisioned = apiGatewayService.getDomainName(ctx.region(), domainName);
         } else {
             ctx.requireCreate(r, props);
@@ -195,9 +196,8 @@ public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
         return request;
     }
 
-    private void updateDomainInPlace(StackResource r, CustomDomain existing, DomainSpec desired,
-                                     boolean leavesMutualTls, ProvisionContext ctx) {
-        String region = ctx.region();
+    private void updateDomainInPlace(CustomDomain existing, DomainSpec desired, boolean leavesMutualTls,
+                                     String region) {
         List<Map<String, String>> operations = new ArrayList<>();
         addReplace(operations, "/certificateArn", existing.getCertificateArn(), desired.certificateArn());
         addReplace(operations, "/regionalCertificateArn",
@@ -224,10 +224,9 @@ public class ApiGatewayDomainCfnProvisioner extends UntaggedCfnLifecycle {
         }
         // The patch carries the validation, so it goes first: a rejected update leaves the tags as
         // they were instead of half-applying the template.
-        if (!operations.isEmpty() && !ctx.changesTagsAlone(r)) {
+        if (!operations.isEmpty()) {
             apiGatewayService.updateDomainName(region, existing.getDomainName(), operations);
         }
-        MovedTags.move(r, desired.tags(), ctx, existing.getDomainName(), this::tagCalls);
     }
 
     private MovedTags.Calls tagCalls(String domainName, String region) {

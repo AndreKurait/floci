@@ -179,6 +179,7 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
         }
         recordBucket(r, bucket);
         ObjectNode snapshot = snapshot(bucket, ctx.region(), cleans);
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
             if (encrypts) {
@@ -446,6 +447,9 @@ public class S3TablesCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(JsonNode snapshot) {
+        if (CfnRollback.takeTagsAlone(snapshot)) {
+            return;
+        }
         String arn = JsonNodes.asText(snapshot.path("arn"));
         String region = JsonNodes.asText(snapshot.path("region"));
         reconcileEncryption(arn, stringMap(snapshot.path("encryption")), region);

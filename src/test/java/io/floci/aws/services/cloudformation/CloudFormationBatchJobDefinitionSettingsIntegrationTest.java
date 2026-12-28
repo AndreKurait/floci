@@ -6,11 +6,15 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class CloudFormationBatchJobDefinitionSettingsIntegrationTest {
@@ -121,6 +125,57 @@ class CloudFormationBatchJobDefinitionSettingsIntegrationTest {
             }
             """;
 
+    private static final String CONTAINER_TEMPLATE = """
+            {
+              "Parameters": {
+                "Soft": {"Type": "Number", "Default": "1024"},
+                "Locked": {"Type": "String", "Default": "true"}
+              },
+              "Conditions": {"Never": {"Fn::Equals": ["a", "b"]}},
+              "Resources": {
+                "Definition": {
+                  "Type": "AWS::Batch::JobDefinition",
+                  "Properties": {
+                    "JobDefinitionName": "%s",
+                    "Type": "container",
+                    "RetryStrategy": {
+                      "Attempts": "3",
+                      "EvaluateOnExit": [{"OnStatusReason": "Host EC2*", "Action": "RETRY"}]
+                    },
+                    "Timeout": {"AttemptDurationSeconds": "120"},
+                    "ContainerProperties": {
+                      "Image": "public.ecr.aws/example/job:1",
+                      "Command": ["run", 3],
+                      "User": "1000",
+                      "Privileged": false,
+                      "ReadonlyRootFilesystem": {"Ref": "Locked"},
+                      "JobRoleArn": {"Fn::If": ["Never", "arn:aws:iam::000000000000:role/job",
+                          {"Ref": "AWS::NoValue"}]},
+                      "ResourceRequirements": [
+                        {"Type": "VCPU", "Value": 1},
+                        {"Type": "MEMORY", "Value": "512"}
+                      ],
+                      "Environment": [{"Name": "RETRIES", "Value": 3}, {"Name": "DRY_RUN", "Value": true}],
+                      "Volumes": [{"Name": "data", "Host": {"SourcePath": "/srv/data"}}],
+                      "MountPoints": [{"SourceVolume": "data", "ContainerPath": "/data", "ReadOnly": "true"}],
+                      "Ulimits": [{"Name": "nofile", "SoftLimit": {"Ref": "Soft"}, "HardLimit": 4096}],
+                      "Secrets": [{"Name": "TOKEN", "ValueFrom": "token"}],
+                      "LinuxParameters": {
+                        "InitProcessEnabled": "true",
+                        "Tmpfs": [{"ContainerPath": "/scratch", "Size": "32", "MountOptions": ["noexec"]}]
+                      },
+                      "LogConfiguration": {
+                        "LogDriver": "awslogs",
+                        "Options": {"awslogs-group": "jobs", "awslogs-stream-prefix": "Nightly"}
+                      },
+                      "RuntimePlatform": {"CpuArchitecture": "ARM64"}
+                    }
+                  }
+                }
+              }
+            }
+            """;
+
     @Test
     void ecsPropertiesConsumableResourcesPriorityAndTagPropagationReachTheDefinitionAndTheNextRevision() {
         String suffix = Long.toString(System.nanoTime(), 36);
@@ -148,13 +203,55 @@ class CloudFormationBatchJobDefinitionSettingsIntegrationTest {
 
         describeDefinitions(name, 2)
             .body("jobDefinitions[0].schedulingPriority", equalTo(5))
+            .body("jobDefinitions[0].status", equalTo("INACTIVE"))
             .body("jobDefinitions[1].revision", equalTo(2))
+            .body("jobDefinitions[1].status", equalTo("ACTIVE"))
             .body("jobDefinitions[1].schedulingPriority", equalTo(7))
             .body("jobDefinitions[1].propagateTags", equalTo(true))
             .body("jobDefinitions[1].ecsProperties.taskProperties[0].containers[0].image",
                     equalTo("public.ecr.aws/example/two:2"))
             .body("jobDefinitions[1].consumableResourceProperties.consumableResourceList[0].quantity",
                     equalTo(2));
+
+        deleteStack(stackName);
+    }
+
+    @Test
+    void theContainerAndTheRetryRulesReachTheDefinitionUnderTheNamesAndInTheTypesOfTheApi() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String name = "cfn-jd-container-" + suffix;
+        String stackName = "cfn-jd-container-stack-" + suffix;
+
+        createStack(stackName, CONTAINER_TEMPLATE.formatted(name));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+
+        Map<String, Object> definition = describeDefinitions(name, 1).extract().path("jobDefinitions[0]");
+        assertEquals(Map.ofEntries(
+                Map.entry("image", "public.ecr.aws/example/job:1"),
+                Map.entry("command", List.of("run", "3")),
+                Map.entry("user", "1000"),
+                Map.entry("privileged", false),
+                Map.entry("readonlyRootFilesystem", true),
+                Map.entry("resourceRequirements", List.of(Map.of("type", "VCPU", "value", "1"),
+                        Map.of("type", "MEMORY", "value", "512"))),
+                Map.entry("environment", List.of(Map.of("name", "RETRIES", "value", "3"),
+                        Map.of("name", "DRY_RUN", "value", "true"))),
+                Map.entry("volumes", List.of(Map.of("name", "data", "host", Map.of("sourcePath", "/srv/data")))),
+                Map.entry("mountPoints", List.of(Map.of("sourceVolume", "data", "containerPath", "/data",
+                        "readOnly", true))),
+                Map.entry("ulimits", List.of(Map.of("name", "nofile", "softLimit", 1024, "hardLimit", 4096))),
+                Map.entry("secrets", List.of(Map.of("name", "TOKEN", "valueFrom", "token"))),
+                Map.entry("linuxParameters", Map.of("initProcessEnabled", true,
+                        "tmpfs", List.of(Map.of("containerPath", "/scratch", "size", 32,
+                                "mountOptions", List.of("noexec"))))),
+                Map.entry("logConfiguration", Map.of("logDriver", "awslogs",
+                        "options", Map.of("awslogs-group", "jobs", "awslogs-stream-prefix", "Nightly"))),
+                Map.entry("runtimePlatform", Map.of("cpuArchitecture", "ARM64"))),
+                definition.get("containerProperties"));
+        assertEquals(Map.of("attempts", 3, "evaluateOnExit",
+                        List.of(Map.of("onStatusReason", "Host EC2*", "action", "RETRY"))),
+                definition.get("retryStrategy"));
+        assertEquals(Map.of("attemptDurationSeconds", 120), definition.get("timeout"));
 
         deleteStack(stackName);
     }
@@ -196,7 +293,9 @@ class CloudFormationBatchJobDefinitionSettingsIntegrationTest {
             .body("jobDefinitions[0].nodeProperties.mainNode", equalTo(0))
             .body("jobDefinitions[0].nodeProperties.nodeRangeProperties[0].targetNodes", equalTo("0:"))
             .body("jobDefinitions[0].nodeProperties.nodeRangeProperties[0].container.image",
-                    equalTo("public.ecr.aws/example/mpi:latest"));
+                    equalTo("public.ecr.aws/example/mpi:latest"))
+            .body("jobDefinitions[0].nodeProperties.nodeRangeProperties[0].container.vcpus", equalTo(1))
+            .body("jobDefinitions[0].nodeProperties.nodeRangeProperties[0].container.memory", equalTo(512));
 
         updateStack(stackName, MULTINODE_TEMPLATE.formatted(name, 4));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");

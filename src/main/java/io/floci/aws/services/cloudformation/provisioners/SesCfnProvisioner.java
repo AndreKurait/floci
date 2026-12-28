@@ -39,6 +39,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class SesCfnProvisioner implements CfnResourceProvisioner {
@@ -106,7 +108,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
                     throw new AwsException("NotFoundException", "Email identity " + identityName
                             + " does not exist.", 404);
                 }
-                snapshotUpdate(resource, identity, ctx);
+                snapshotUpdate(resource, identity, desired, ctx);
             } else {
                 ctx.requireCreate(resource, props);
                 identity = sesService.createEmailIdentity(identityName, desired.configurationSet(),
@@ -417,6 +419,12 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    private static Map<String, String> tagMap(List<Tag> tags) {
+        Map<String, String> map = new LinkedHashMap<>();
+        tags.forEach(tag -> map.put(tag.key(), tag.value()));
+        return map;
+    }
+
     private static List<Tag> toTagList(Map<String, String> tags) {
         List<Tag> list = new ArrayList<>();
         tags.forEach((key, value) -> list.add(new Tag(key, value)));
@@ -650,13 +658,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        try {
-            return restoreUpdate(resource);
-        } catch (RuntimeException failure) {
-            // It may have put part of it back, so the next update does all of it.
-            CfnHandlerWork.oweUndo(resource);
-            throw failure;
-        }
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
     }
 
     private boolean restoreUpdate(StackResource resource) {
@@ -682,6 +684,20 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         String region = JsonNodes.asText(snapshot.path("region"));
+        if (CfnRollback.takeTagsAlone(snapshot)) {
+            String arn = JsonNodes.asText(snapshot.path("arn"));
+            CfnRollback.reconcileTags(CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot),
+                    keys -> sesService.untagResource(arn, region, keys),
+                    tags -> sesService.tagResource(arn, region, toTagList(tags)));
+            restoreManagedTags(resource, snapshot);
+            resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
+            return true;
+        }
+        String name = JsonNodes.asText(snapshot.path("identity").path("Identity"));
+        if (identityService.find(name, region).isEmpty()) {
+            // One that was deleted since is not made again: who may only update it was not asked for more.
+            throw new AwsException("NotFoundException", "Email identity " + name + " does not exist.", 404);
+        }
         try {
             Identity previous = MAPPER.treeToValue(snapshot.path("identity"), Identity.class);
             identityService.save(previous, region);
@@ -703,8 +719,14 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void snapshotUpdate(StackResource resource, Identity identity, ProvisionContext ctx) {
+    private void snapshotUpdate(StackResource resource, Identity identity, Properties desired, ProvisionContext ctx) {
         ObjectNode snapshot = MAPPER.createObjectNode();
+        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
+        String arn = identityArn(identity.getIdentity(), ctx.region(), ctx.accountId());
+        List<Tag> current = sesService.listResourceTags(arn, ctx.region());
+        Set<String> touched = Stream.concat(managedTags(resource, true, current).stream(), desired.tags().stream())
+                .map(Tag::key).collect(Collectors.toSet());
+        CfnRollback.putTagSnapshot(snapshot.put("arn", arn), touched, tagMap(current));
         snapshot.set("identity", MAPPER.valueToTree(identity));
         snapshot.put("region", ctx.region());
         snapshot.put("managedTags", resource.getAttributes().get(MANAGED_TAGS_ATTR));

@@ -504,6 +504,10 @@ public final class CfnHandlerWork {
      */
     private static void undoneByRemaking(StackResource resource, ProvisionContext ctx) {
         resource.getAttributes().put(WORK_ATTR, Work.DELETE.name());
+        undoneByMakingAgain(resource, ctx);
+    }
+
+    private static void undoneByMakingAgain(StackResource resource, ProvisionContext ctx) {
         ObjectNode former = ctx.priorValues();
         if (former != null) {
             ArrayNode calls = calls(resource);
@@ -680,6 +684,22 @@ public final class CfnHandlerWork {
         if (asks(resource.getResourceType())) {
             handlers.requireChange(resource.getResourceType(), List.of(Work.UPDATE), SystemTags.without(properties),
                     ctx.engine()::resolveNode, resource.getPhysicalId(), resource.getAttributes(), ctx.region());
+        }
+    }
+
+    /**
+     * Requires what changing the resource takes whose type has no action for that: it is made again under its name,
+     * and deleted before that where it {@code deletes} it. The rollback of the update asks for the same.
+     */
+    void requireRemake(StackResource resource, JsonNode properties, boolean deletes, ProvisionContext ctx) {
+        requireCreate(resource, properties, ctx);
+        if (deletes) {
+            requireDelete(resource, ctx);
+        }
+        if (!restores && deletes) {
+            undoneByRemaking(resource, ctx);
+        } else if (!restores) {
+            undoneByMakingAgain(resource, ctx);
         }
     }
 
@@ -955,10 +975,15 @@ public final class CfnHandlerWork {
      * it asked for is no such record. One made anew can say the same as before, but is another string.
      */
     static boolean recordedNothing(StackResource resource, Map<String, String> found) {
-        Map<String, String> records = new HashMap<>(resource.getAttributes());
-        records.keySet().removeAll(NEEDED_ATTRS);
-        return found.keySet().stream().allMatch(key -> NEEDED_ATTRS.contains(key) || records.containsKey(key))
-                && records.entrySet().stream().allMatch(record -> record.getValue() == found.get(record.getKey()));
+        return found.keySet().stream()
+                .allMatch(key -> NEEDED_ATTRS.contains(key) || resource.getAttributes().containsKey(key))
+                && addedNothing(resource, found);
+    }
+
+    /** As {@link #recordedNothing}, also where the provisioner dropped something of {@code found}. */
+    static boolean addedNothing(StackResource resource, Map<String, String> found) {
+        return resource.getAttributes().entrySet().stream().allMatch(record -> NEEDED_ATTRS.contains(record.getKey())
+                || record.getValue() == found.get(record.getKey()));
     }
 
     /** The provision failed; one that made the resource is finished by the next update, whatever that changes. */

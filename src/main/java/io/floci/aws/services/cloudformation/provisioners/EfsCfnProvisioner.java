@@ -226,6 +226,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             fileSystem = prior;
             ObjectNode snapshot = snapshot(prior, region);
             snapshot.set("replication", replications.snapshot(region, prior.getFileSystemId(), desired.replication()));
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
             r.getAttributes().put(CfnRollback.EFS_FILE_SYSTEM_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         } else {
             if (desired.provisionedThroughput() != null && desired.throughputMode() != ThroughputMode.provisioned) {
@@ -753,7 +754,9 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     private void restoreFrom(StackResource resource, JsonNode snapshot) {
         switch (resource.getResourceType()) {
             case FILE_SYSTEM -> {
-                restore(snapshot);
+                if (!CfnRollback.takeTagsAlone(snapshot)) {
+                    restore(snapshot);
+                }
                 MovedTags.restore(resource, fileSystemTags());
             }
             case MOUNT_TARGET -> restoreMountTarget(snapshot);

@@ -74,13 +74,16 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         Map<String, String> priorAttributes = new HashMap<>(resource.getAttributes());
         String earlier = priorAttributes.remove(SNAPSHOT);
         boolean inPlace = ctx.isUpdate() && !change.replaces();
-        CompositeAlarm held = null;
+        CompositeAlarm held = !inPlace ? null : service.describeCompositeAlarms(List.of(name), null, ctx.region())
+                .stream().findFirst().orElse(null);
+        if (held == null) {
+            ctx.requireCreate(resource, props);
+        }
         if (inPlace) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("name", name);
-            List<CompositeAlarm> previous = service.describeCompositeAlarms(List.of(name), null, ctx.region());
-            if (!previous.isEmpty()) {
-                held = previous.getFirst();
+            if (held != null) {
                 snapshot.set("alarm", MAPPER.valueToTree(held));
+                CfnRollback.noteTagsAlone(snapshot, resource, ctx);
             }
             snapshot.set("attributes", MAPPER.valueToTree(priorAttributes));
             Set<String> changedKeys = new TreeSet<>(desiredTags.keySet());
@@ -98,6 +101,10 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
                 resource.getAttributes().computeIfPresent(SNAPSHOT, (key, own) -> earlier);
                 throw refused;
             }
+        }
+        if (inPlace && held == null) {
+            // It was deleted outside the stack, and the rollback deletes the one made again.
+            ctx.undoneByDelete(resource);
         }
         if (inPlace) {
             if (!ctx.leavesTags(resource)) {
@@ -177,7 +184,9 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
             if (snapshot.has("alarm")) {
                 CompositeAlarm original = MAPPER.treeToValue(snapshot.get("alarm"), CompositeAlarm.class);
                 Map<String, String> originalTags = Map.copyOf(original.getTags());
-                service.putCompositeAlarm(original, region);
+                if (!CfnRollback.takeTagsAlone(snapshot)) {
+                    service.putCompositeAlarm(original, region);
+                }
                 Set<String> changed = tagKeys(snapshot.path("changedTagKeys").toString());
                 reconcileTags(original.getAlarmArn(), changed, originalTags.entrySet().stream()
                         .filter(entry -> changed.contains(entry.getKey()))

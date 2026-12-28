@@ -195,6 +195,7 @@ public class GlueTableCfnProvisioner extends GlueCfnLifecycle {
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        requireHeld(resourceType, physicalId, region);
         Class<?> model = TABLE.equals(resourceType) ? Table.class : Partition.class;
         glue.restore(MAPPER.convertValue(held, model), region);
     }

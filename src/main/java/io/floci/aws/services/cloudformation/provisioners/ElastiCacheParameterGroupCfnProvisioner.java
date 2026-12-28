@@ -67,7 +67,7 @@ public class ElastiCacheParameterGroupCfnProvisioner implements CfnResourceProvi
         Map<String, String> parameters = parameters(props, ctx.engine());
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (update) {
-            update(r, description, parameters, tags, ctx);
+            update(r, props, description, parameters, tags, ctx);
         } else {
             elastiCache.createCacheParameterGroup(name.name(), ctx.resolveOptional(props, "CacheParameterGroupFamily"),
                     description, tags);
@@ -88,20 +88,30 @@ public class ElastiCacheParameterGroupCfnProvisioner implements CfnResourceProvi
         return parameters;
     }
 
-    private void update(StackResource r, String description, Map<String, String> parameters, Map<String, String> tags,
-                        ProvisionContext ctx) {
+    private void update(StackResource r, JsonNode props, String wantedDescription, Map<String, String> wanted,
+                        Map<String, String> tags, ProvisionContext ctx) {
         String region = ctx.region();
         String name = ctx.priorPhysicalId();
         String arn = AwsArnUtils.Arn.of("elasticache", region, ctx.accountId(),
                 ElastiCacheResourceType.PARAMETER_GROUP.resource(name)).toString();
         CacheParameterGroup held = elastiCache.requireParameterGroup(name);
-        Set<String> dropped = new HashSet<>(parameters(ctx.priorProperties(), ctx.priorEngine()).keySet());
-        dropped.removeAll(parameters.keySet());
+        // A parameter may have been changed outside the stack since, which takes a right this update was not asked for.
+        boolean leavesParameters = ctx.leaves(TYPE, props, "Properties");
+        Map<String, String> parameters = leavesParameters ? Map.of() : wanted;
+        boolean leavesDescription = ctx.leaves(TYPE, props, "Description");
+        String description = leavesDescription ? null : wantedDescription;
+        Set<String> dropped = new HashSet<>();
+        if (!leavesParameters) {
+            dropped.addAll(parameters(ctx.priorProperties(), ctx.priorEngine()).keySet());
+            dropped.removeAll(parameters.keySet());
+        }
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         boolean leavesTags = ctx.leavesTags(r);
 
-        ObjectNode snapshot = MAPPER.createObjectNode().put("arn", arn).put("region", region)
-                .put("description", held.getDescription());
+        ObjectNode snapshot = MAPPER.createObjectNode().put("arn", arn).put("region", region);
+        if (!leavesDescription) {
+            snapshot.put("description", held.getDescription());
+        }
         ObjectNode before = snapshot.putObject("parameters");
         parameters.keySet().forEach(key -> before.put(key, held.getParameters().get(key)));
         dropped.forEach(key -> before.put(key, held.getParameters().get(key)));

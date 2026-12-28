@@ -82,7 +82,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
                 requireGroups(resource, ctx, DEREGISTER_GROUP, REGISTER_GROUP, without(registered, groups));
                 requireGroups(resource, ctx, REGISTER_GROUP, DEREGISTER_GROUP, without(groups, registered));
             }
-            snapshot(resource, current, before, tags.keySet(), previousDefault, desiredDefault, ctx.region());
+            snapshot(resource, current, before, tags.keySet(), previousDefault, desiredDefault, ctx);
             // The patch groups and the tags have actions of their own, so each is written only where it changes.
             if (!ctx.leavesAllBut(TYPE, properties, "DefaultBaseline", "PatchGroups", "Tags")) {
                 baselines.update(updateRequest(props, id), ctx.region());
@@ -212,9 +212,11 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
 
     private void snapshot(StackResource resource, ObjectNode current, Map<String, String> before,
                           Set<String> desiredTagKeys, boolean previousDefault, boolean desiredDefault,
-                          String region) {
+                          ProvisionContext ctx) {
+        String region = ctx.region();
         String id = current.path("BaselineId").asString();
         ObjectNode snapshot = address(id).put("region", region);
+        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
         snapshot.set("configuration", current);
         snapshot.put("previousDefault", previousDefault).put("desiredDefault", desiredDefault);
         ObjectNode attributes = snapshot.putObject("attributes");
@@ -268,13 +270,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        try {
-            return restoreUpdate(resource);
-        } catch (RuntimeException failure) {
-            // It may have put part of it back, so the next update does all of it.
-            CfnHandlerWork.oweUndo(resource);
-            throw failure;
-        }
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
     }
 
     private boolean restoreUpdate(StackResource resource) {
@@ -287,10 +283,13 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         }
         String id = snapshot.path("BaselineId").asString();
         String region = snapshot.path("region").asString();
-        ObjectNode current = baselines.get(address(id), region);
-        JsonNode prior = snapshot.path("configuration");
-        baselines.update(updateRequest(prior, id), region);
-        reconcileGroups(id, strings(current.path("PatchGroups")), strings(prior.path("PatchGroups")), region);
+        boolean tagsAlone = CfnRollback.takeTagsAlone(snapshot);
+        if (!tagsAlone) {
+            ObjectNode current = baselines.get(address(id), region);
+            JsonNode prior = snapshot.path("configuration");
+            baselines.update(updateRequest(prior, id), region);
+            reconcileGroups(id, strings(current.path("PatchGroups")), strings(prior.path("PatchGroups")), region);
+        }
         Map<String, String> priorTags = new LinkedHashMap<>();
         snapshot.path("tags").properties().forEach(entry -> priorTags.put(entry.getKey(), entry.getValue().asString()));
         reconcileTags(id, strings(snapshot.path("tagKeys")), priorTags, region);

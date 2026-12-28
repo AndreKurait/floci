@@ -13,6 +13,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Function;
 
 /**
@@ -26,6 +27,8 @@ import java.util.function.Function;
  * <p>Traversal segments, the bare root, and the Docker socket (or any ancestor directory that
  * contains it, e.g. {@code /var/run}) are always rejected, even with the unsafe-host-volumes
  * escape hatch enabled, since there is no legitimate task definition that needs them.
+ *
+ * <p>The containers of AWS Batch jobs are held to the same rules with settings of their own, see {@link HostAccess}.
  *
  * <p>Shared between {@link io.floci.aws.services.ecs.EcsJsonHandler}, which runs
  * this check once at RegisterTaskDefinition time, and {@link EcsContainerManager}, which runs it
@@ -45,6 +48,21 @@ public class HostVolumePolicy {
     private static final List<String> LITERAL_DOCKER_SOCKET_PATHS = List.of(
             "/var/run/docker.sock",
             "/run/docker.sock");
+
+    /**
+     * What the operator lets one service's containers reach of the Docker host.
+     *
+     * @param service the service's name in the settings, such as {@code ecs}
+     * @param roots   its {@code host-volume-roots}
+     * @param anyPath its {@code allow-unsafe-host-volumes}
+     */
+    public record HostAccess(String service, List<String> roots, boolean anyPath) {
+
+        private String setting(String name) {
+            return "floci.services." + service + "." + name + " ("
+                    + ("FLOCI_SERVICES_" + service + "_" + name).replace('-', '_').toUpperCase(Locale.ROOT) + ")";
+        }
+    }
 
     private final EmulatorConfig config;
     private final Function<String, String> environment;
@@ -72,18 +90,21 @@ public class HostVolumePolicy {
 
     /** As {@link #validate(String)}, for the host path {@code field} names in its refusals. */
     public void validate(String sourcePath, String field) {
+        validate(sourcePath, field, new HostAccess("ecs", roots(), config.services().ecs().allowUnsafeHostVolumes()));
+    }
+
+    /** As {@link #validate(String, String)}, with what the operator allows the service in {@code access}. */
+    public void validate(String sourcePath, String field, HostAccess access) {
         Path canonical = validateForm(sourcePath, field);
-        if (config.services().ecs().allowUnsafeHostVolumes() || isBelowRoot(canonical)) {
+        if (access.anyPath() || isBelow(access.roots(), canonical)) {
             return;
         }
-        if (roots().isEmpty()) {
+        if (access.roots().isEmpty()) {
             throw new AwsException("InvalidParameterException",
                     field + " is rejected by default: " + sourcePath
-                            + ". Configure floci.services.ecs.host-volume-roots"
-                            + " (FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS) with approved parent"
-                            + " directories, or set floci.services.ecs.allow-unsafe-host-volumes"
-                            + " (FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES) to true to allow"
-                            + " any host path.", 400);
+                            + ". Configure " + access.setting("host-volume-roots") + " with approved parent"
+                            + " directories, or set " + access.setting("allow-unsafe-host-volumes")
+                            + " to true to allow any host path.", 400);
         }
         throw new AwsException("InvalidParameterException",
                 field + " is not within an approved host-volume root: " + sourcePath, 400);
@@ -97,15 +118,15 @@ public class HostVolumePolicy {
      * @throws AwsException for any other path that {@link #validate(String)} refuses whatever the settings allow
      */
     public boolean isApproved(String sourcePath) {
-        return !isDockerSocket(sourcePath) && isBelowRoot(validateForm(sourcePath, VOLUME_SOURCE_PATH));
+        return !isDockerSocket(sourcePath) && isBelow(roots(), validateForm(sourcePath, VOLUME_SOURCE_PATH));
     }
 
     private List<String> roots() {
         return config.services().ecs().hostVolumeRoots().orElse(List.of());
     }
 
-    private boolean isBelowRoot(Path canonical) {
-        return roots().stream().map(root -> canonicalizeForContainment(Path.of(root).normalize()))
+    private static boolean isBelow(List<String> roots, Path canonical) {
+        return roots.stream().map(root -> canonicalizeForContainment(Path.of(root).normalize()))
                 .anyMatch(canonical::startsWith);
     }
 

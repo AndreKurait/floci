@@ -69,6 +69,11 @@ requests with, aps, the amp model's. An API whose page the reference links to no
 documents of it where the reference's link lands on no page (`MEASURED_ROUTED`), and one nothing authorizes fails the
 generation, so no route of the endpoint is left unchecked.
 
+An endpoint whose routes carry no label, each naming its resource in headers or query parameters the page gives
+(`members`), locates each by the header's name with each `-` as `_` and by the query parameter's, on the routes that take
+it: the HTTP ingestion endpoints of Amazon CloudWatch Logs, whose `logs` client is a JSON one, so they are read under the
+credential scope of the botocore client of that name (`signing_models`).
+
 Run from anywhere in the repo:
     python3 tools/aws/regen_rest_routes.py                       # rewrite the vendored file in place
     python3 tools/aws/regen_rest_routes.py --check               # exit 1 when the vendored file is stale
@@ -94,6 +99,7 @@ import fetch_bedrock_managed_agents_routes
 import fetch_bedrock_responses_routes
 import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
+import fetch_logs_http_endpoints
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
 import http_fetch
@@ -235,11 +241,13 @@ DOCUMENTED: dict[str, dict] = {
 # Service Authorization Reference names "bedrock:VerbAnthropicNoun", and its tag rows with the shared tagging actions
 # the user guide's security page gives their routes; and the Prometheus-compatible APIs Amazon Managed Service for
 # Prometheus serves on a workspace's aps-workspaces endpoint, each of whose user guide pages the reference links to its
-# action.
+# action; and the HTTP ingestion endpoints of Amazon CloudWatch Logs, which the user guide's page says need
+# "logs:PutLogEvents".
 ROUTED: dict[str, Path] = {
     "aps-prometheus": fetch_aps_prometheus_routes.OUTPUT,
     "bedrock-anthropic": fetch_bedrock_managed_agents_routes.OUTPUT,
     "bedrock-runtime-openai": fetch_bedrock_responses_routes.OUTPUT,
+    "logs-http": fetch_logs_http_endpoints.OUTPUT,
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1129,8 +1137,10 @@ def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
     """Where each of an action's routes (`routed_routes`) locates its members: each label of its path by the label's
     name, or, of a tag row's several routes (`routed_apart`), by the segment before it and its name (`agents_id` for
     `/agents/{id}/tags`), so that a member each route gives alone tells them apart; and the header the page says names
-    the request's project, if it says one does, by the header's name with each `-` as `_`. A label of a tag row's
-    routes no literal segment goes before, or one two of them locate alike, fails the generation."""
+    the request's project, if it says one does, by the header's name with each `-` as `_`; and, where the page gives the
+    header and the query parameter that name each resource (`members`), the header likewise and the parameter, on a route
+    taking it (`query`), by its own name. A label of a tag row's routes no literal segment goes before, or one two of
+    them locate alike, fails the generation."""
     header = source.get("project", {}).get("header")
     apart = routed_apart(source, routes)
     found = []
@@ -1146,6 +1156,10 @@ def routed_located(source: dict, routes: list[dict]) -> list[dict[str, str]]:
                 located[f"{segments[at - 1]}_{label}" if apart else label] = "{" + label + "}"
         if header:
             located[header.replace("-", "_")] = "^" + header
+        for member in source.get("members", []):
+            located[member["header"].replace("-", "_")] = "^" + member["header"]
+            if route["query"]:
+                located[member["query"]] = "?" + member["query"]
         found.append(dict(sorted(located.items())))
     labelled = [member for located in found for member, where in located.items() if where.startswith("{")]
     if apart and len(labelled) != len(set(labelled)):
@@ -1195,6 +1209,22 @@ def build_routed(source: dict, models: dict[str, dict], where: Path) -> dict:
                        "routes": (where.relative_to(REPO_ROOT) if where.is_relative_to(REPO_ROOT) else where).as_posix()},
         "operations": dict(sorted(operations.items())),
     }
+
+
+def signing_models(data: Path, models: dict[str, dict], sources: dict[str, dict]) -> dict[str, dict]:
+    """`models`, those of a REST protocol, with the botocore client named after the endpoint prefix of each endpoint
+    `ROUTED` reads (`sources`) that none of them serves and whose page gives no signing name, where that client's model
+    serves the prefix: `logs`, a JSON client, for CloudWatch Logs' HTTP ingestion endpoints."""
+    served = {model["metadata"].get("endpointPrefix") for model in models.values()}
+    found = dict(models)
+    for source in sources.values():
+        prefix = source["endpoint"]["endpointPrefix"]
+        if prefix in served or "signingName" in source["endpoint"] or not (data / prefix).is_dir():
+            continue
+        model = load_model(latest_model_dir(data, prefix))
+        if model["metadata"].get("endpointPrefix") == prefix:
+            found[prefix] = model
+    return found
 
 
 def routed_sources() -> dict[str, dict]:
@@ -1739,7 +1769,9 @@ def main(argv: list[str] | None = None) -> int:
                    verify_legacy(vendored, models))
     documented = {name: build_documented(spec, inputs=operation_inputs(models, data))
                   for name, spec in DOCUMENTED.items()} if args.fetch_documented else carried_documented(current)
-    documented |= {name: build_routed(source, models, ROUTED[name]) for name, source in routed_sources().items()}
+    routed = routed_sources()
+    signing = signing_models(data, models, routed)
+    documented |= {name: build_routed(source, signing, ROUTED[name]) for name, source in routed.items()}
     legacy = {name: build_legacy(name, release, models[name]) for name, release in LEGACY.items()} \
         if args.fetch_legacy else carried_legacy(current, models)
     rulesets, partitions = load_rulesets(data)

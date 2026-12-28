@@ -64,8 +64,8 @@ class CloudFormationTaggedByOthersIntegrationTest {
         String group = ARN.formatted("memorydb", "parametergroup/" + stack.name());
         assertEquals(tags("Parameters", owner), tags(memoryDb.tagResource(request -> request.resourceArn(group)
                 .tags(Tag.builder().key("owner").value("me").build())).tagList()));
-        assertEquals(owner, tags(memoryDb.untagResource(request -> request.resourceArn(group)
-                .tagKeys("owner")).tagList()), "It answers with the tags it removed");
+        assertEquals(tags("Parameters", Map.of()), tags(memoryDb.untagResource(request -> request.resourceArn(group)
+                .tagKeys("owner")).tagList()), "It answers with the tags that are left");
         assertEquals(tags("Parameters", Map.of()),
                 tags(memoryDb.listTags(request -> request.resourceArn(group)).tagList()));
 

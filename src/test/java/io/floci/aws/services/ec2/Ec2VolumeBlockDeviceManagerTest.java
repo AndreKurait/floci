@@ -108,6 +108,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         helper = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
         when(helper.getState().getRunning()).thenReturn(true);
         when(helper.getId()).thenReturn(HELPER_ID);
+        when(helper.getHostConfig().getNetworkMode()).thenReturn("none");
         when(dockerClient.inspectContainerCmd(anyString()).exec()).thenReturn(helper);
 
         containerBuilder = mock(ContainerBuilder.class);
@@ -957,8 +958,8 @@ class Ec2VolumeBlockDeviceManagerTest {
     }
 
     @Test
-    void theHelperHasNoNetwork(@TempDir Path directory) {
-        ContainerBuilder.Builder builder = helperToBeCreatedOn(directory, HELPER_IMAGE);
+    void createsVolumeHelperWithoutANetwork(@TempDir Path directory) {
+        ContainerBuilder.Builder builder = helperToBeCreatedOn(directory);
 
         manager.prepareHelper();
 
@@ -1033,20 +1034,14 @@ class Ec2VolumeBlockDeviceManagerTest {
         }
     }
 
-    /**
-     * The first helper container a process finds may have been left by an earlier one that stopped uncleanly, on
-     * another image (the alpine default from before snapshots held data, without zstd): it is created again on the
-     * configured image. One on the configured image is used as it is.
-     */
     @ParameterizedTest
-    @CsvSource({"floci/ec2-volume-helper:old, true", "alpine:3.21, false"})
-    void aHelperLeftOnAnotherImageIsCreatedAgainOnTheConfiguredOne(String foundImage, boolean recreated,
-                                                                  @TempDir Path directory) {
-        InspectContainerResponse found = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
-        when(found.getId()).thenReturn(HELPER_ID);
-        when(found.getState().getRunning()).thenReturn(true);
-        when(found.getConfig().getImage()).thenReturn(foundImage);
-        helperToBeCreatedOn(directory, HELPER_IMAGE, found);
+    @CsvSource({"floci/ec2-volume-helper:old, none, true", "alpine:3.21, bridge, true",
+            "alpine:3.21, , true", "alpine:3.21, none, false"})
+    void adoptsOnlyACompatibleHelperWithoutANetwork(String foundImage, String networkMode, boolean recreated,
+                                                    @TempDir Path directory) {
+        when(helper.getConfig().getImage()).thenReturn(foundImage);
+        when(helper.getHostConfig().getNetworkMode()).thenReturn(networkMode);
+        helperToBeCreatedOn(directory, HELPER_IMAGE, helper);
 
         manager.prepareHelper();
 

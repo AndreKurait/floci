@@ -2804,8 +2804,8 @@
   "ElastiCacheCacheCluster": {
     "type": "AWS::ElastiCache::CacheCluster",
     "fixed": {"Engine": "redis", "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1},
-    "a": {},
-    "b": {"PreferredMaintenanceWindow": "sun:05:00-sun:06:00", "SnapshotRetentionLimit": 3, "SnapshotWindow": "03:00-04:00", "AutoMinorVersionUpgrade": false}
+    "a": {"VpcSecurityGroupIds": ["@{SgAId}"]},
+    "b": {"VpcSecurityGroupIds": ["@{SgBId}"], "PreferredMaintenanceWindow": "sun:05:00-sun:06:00", "SnapshotRetentionLimit": 3, "SnapshotWindow": "03:00-04:00", "AutoMinorVersionUpgrade": false}
   },
   "ElastiCacheReplicationGroup": {
     "type": "AWS::ElastiCache::ReplicationGroup",

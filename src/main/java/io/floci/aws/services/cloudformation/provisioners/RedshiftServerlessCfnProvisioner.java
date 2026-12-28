@@ -63,6 +63,9 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
             .build();
     private static final String NAMESPACE = "AWS::RedshiftServerless::Namespace";
     private static final String WORKGROUP = "AWS::RedshiftServerless::Workgroup";
+    private static final String CREATE_COPY = "redshift-serverless:CreateSnapshotCopyConfiguration";
+    private static final String UPDATE_COPY = "redshift-serverless:UpdateSnapshotCopyConfiguration";
+    private static final String DELETE_COPY = "redshift-serverless:DeleteSnapshotCopyConfiguration";
     /** The properties that an update changes without UpdateNamespace: the final snapshot is the delete's. */
     private static final String[] NAMESPACE_NOT_UPDATED = {"FinalSnapshotName", "FinalSnapshotRetentionPeriod",
             "NamespaceResourcePolicy", "SnapshotCopyConfigurations", "Tags"};
@@ -98,6 +101,29 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
 
     /** One snapshot copy configuration as a template or the service states it. */
     private record CopyTarget(String destinationRegion, String destinationKmsKeyId, Integer retention) {}
+
+    /**
+     * What brings a namespace's snapshot copy configurations to the template's: a new retention for the one
+     * {@code changed}, or those {@code removed} deleted and {@code made} created. AWS lets an update change the
+     * retention alone. A null {@code changed} or {@code made} is for none.
+     */
+    private record CopyChange(SnapshotCopyConfiguration changed, List<SnapshotCopyConfiguration> removed,
+                              CopyTarget made) {
+        static CopyChange of(List<SnapshotCopyConfiguration> current, CopyTarget target) {
+            SnapshotCopyConfiguration existing = current.isEmpty() ? null : current.getFirst();
+            if (target != null && existing != null
+                    && target.destinationRegion().equals(existing.getDestinationRegion())
+                    && Objects.equals(target.destinationKmsKeyId(), existing.getDestinationKmsKeyId())) {
+                if (Objects.equals(target.retention(), existing.getSnapshotRetentionPeriod())) {
+                    return new CopyChange(null, List.of(), null);
+                }
+                if (target.retention() != null) {
+                    return new CopyChange(existing, List.of(), null);
+                }
+            }
+            return new CopyChange(null, current, target);
+        }
+    }
 
     /** The snapshot a template restores a workgroup's namespace from, and the account that owns it when not the caller's. */
     private record RestoreSource(String snapshotName, String ownerAccount) {
@@ -201,6 +227,11 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         if (raw != null) {
             try {
                 JsonNode snapshot = MAPPER.readTree(raw);
+                if (CfnRollback.takeTagsAlone(snapshot)) {
+                    MovedTags.restore(resource, this::tagCalls);
+                    resource.getAttributes().remove(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
+                    return true;
+                }
                 String region = JsonNodes.asText(snapshot.path("region"));
                 NamespaceUpdateSnapshot state = MAPPER.treeToValue(snapshot.path("state"), NamespaceUpdateSnapshot.class);
                 service.restoreNamespaceUpdate(state, region);
@@ -254,9 +285,13 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
                                 + "remove the namespace from the template and add it back",
                         400);
             }
+            if (!ctx.leaves(NAMESPACE, props, "SnapshotCopyConfigurations")) {
+                requireCopies(r, name, copyTargets, ctx);
+            }
             Map<String, String> held = new HashMap<>(r.getAttributes());
             held.remove(REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
             snapshot.set("attributes", MAPPER.valueToTree(held));
             snapshot.set("state", MAPPER.valueToTree(service.snapshotNamespaceUpdate(name, ctx.region())));
             snapshot.set("snapshotCopies", copiesAsJson(currentCopies(name, ctx.region())));
@@ -386,28 +421,45 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
         if (desired == null) {
             return;
         }
-        List<SnapshotCopyConfiguration> current = currentCopies(namespaceName, region);
-        CopyTarget target = desired.isEmpty() ? null : desired.get(0);
-        if (target != null && !current.isEmpty()) {
-            SnapshotCopyConfiguration existing = current.get(0);
-            boolean sameDestination = target.destinationRegion().equals(existing.getDestinationRegion())
-                    && Objects.equals(target.destinationKmsKeyId(), existing.getDestinationKmsKeyId());
-            if (sameDestination && Objects.equals(target.retention(), existing.getSnapshotRetentionPeriod())) {
-                return;
-            }
-            if (sameDestination && target.retention() != null) {
-                snapshotCopies.updateSnapshotCopyConfiguration(existing.getSnapshotCopyConfigurationId(),
-                        target.retention(), region);
-                return;
-            }
+        CopyTarget target = desired.isEmpty() ? null : desired.getFirst();
+        CopyChange change = CopyChange.of(currentCopies(namespaceName, region), target);
+        if (change.changed() != null) {
+            snapshotCopies.updateSnapshotCopyConfiguration(change.changed().getSnapshotCopyConfigurationId(),
+                    target.retention(), region);
         }
-        for (SnapshotCopyConfiguration existing : current) {
+        for (SnapshotCopyConfiguration existing : change.removed()) {
             snapshotCopies.deleteSnapshotCopyConfiguration(existing.getSnapshotCopyConfigurationId(), region);
         }
-        if (target != null) {
+        if (change.made() != null) {
             snapshotCopies.createSnapshotCopyConfiguration(namespaceName, target.destinationRegion(),
                     target.destinationKmsKeyId(), target.retention(), region);
         }
+    }
+
+    /** Requires the requests that {@link #reconcileCopies} makes, each as what the namespace has asks for it. */
+    private void requireCopies(StackResource r, String namespaceName, List<CopyTarget> desired, ProvisionContext ctx) {
+        if (desired == null) {
+            return;
+        }
+        CopyChange change = CopyChange.of(currentCopies(namespaceName, ctx.region()),
+                desired.isEmpty() ? null : desired.getFirst());
+        if (change.changed() != null) {
+            ctx.requireMove(r, UPDATE_COPY, UPDATE_COPY, copyRequest(change.changed()));
+        }
+        ObjectNode creates = MAPPER.createObjectNode().put("namespaceName", namespaceName);
+        change.removed().forEach(existing -> {
+            ctx.requireUpdateCall(r, DELETE_COPY, copyRequest(existing));
+            ctx.undoneBy(r, CREATE_COPY, creates);
+        });
+        if (change.made() != null) {
+            ctx.requireUpdateCall(r, CREATE_COPY, creates);
+            // The one it makes has no ID yet, and the request names nothing else.
+            ctx.undoneBy(r, DELETE_COPY, MAPPER.createObjectNode());
+        }
+    }
+
+    private static JsonNode copyRequest(SnapshotCopyConfiguration copy) {
+        return MAPPER.createObjectNode().put("snapshotCopyConfigurationId", copy.getSnapshotCopyConfigurationId());
     }
 
     /** Puts the saved snapshot copy configurations back after a failed update. */

@@ -217,6 +217,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             "rds:DisableVpcNetworking", RdsExpressClusters.ENABLE_GATEWAY, "rds:DisableInternetAccessGateway");
     private static final String VPC_NETWORKING = "EnableVPCNetworking";
     private static final String MODIFY_CLUSTER = "rds:ModifyDBCluster";
+    private static final String ENABLE_HTTP_ENDPOINT = "rds:EnableHttpEndpoint";
+    private static final String DISABLE_HTTP_ENDPOINT = "rds:DisableHttpEndpoint";
     private static final String DELETE_INSTANCE = "rds:DeleteDBInstance";
 
     /** The properties that say which data a DB cluster starts with. */
@@ -322,6 +324,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 "AWS::RDS::DBClusterParameterGroup",
                 "AWS::RDS::DBInstance",
                 "AWS::RDS::DBCluster");
+    }
+
+    /** Which requests an update sends for the parameters of a group hangs on those the group has. */
+    @Override
+    public Set<String> requiredParts(String resourceType) {
+        return resourceType.endsWith("ParameterGroup") ? Set.of("Parameters") : Set.of();
     }
 
     @Override
@@ -666,7 +674,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         DB_CLUSTER_DELETE_BACKUPS.clearPrior(resource);
         DB_TAGS.clearPrior(resource);
         resource.getAttributes().remove(DB_TAGS_UNDO_ATTR);
-        resource.getAttributes().remove(RdsCfnParameters.UNDO_ATTR);
+        RdsCfnParameters.dropUndo(resource);
         dropInPlaceRecord(resource);
     }
 
@@ -1047,9 +1055,11 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String family = resolveOptional(props, "Family", engine);
         String description = firstNonBlank(resolveOptional(props, "Description", engine),
                 "Managed by CloudFormation");
+        RdsCfnParameters.dropUndo(r);
+        Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
 
         // DBParameterGroupName, Family and Description are all immutable on real AWS (any change
-        // replaces the resource), so a same-named group already on file is a no-op, not a re-create.
+        // replaces the resource), so a same-named group already on file gets its tags and parameters, not a re-create.
         DbParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
                 n -> rdsService.getDbParameterGroup(n, region));
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
@@ -1058,13 +1068,13 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         boolean renamed = existing == null && priorPhysicalId != null && !priorPhysicalId.equals(name);
         if (existing != null) {
             group = existing;
-            updateGroup(r, props, ctx, name, region, group.getDbParameterGroupArn(), attributesBefore);
+            updateGroup(r, props, parameters, ctx, name, region, group.getDbParameterGroupArn(), attributesBefore);
         } else {
             ctx.requireCreate(r, props);
             requireDisplacedDelete(r, ctx, name, attributesBefore);
             // The template's Tags are stored with the group's first write, as CreateDBParameterGroup stores them.
             group = rdsService.createDbParameterGroup(name, family, description, declaredTags(props, engine), region);
-            setParameters(r, props, ctx, name, region);
+            setParameters(r, parameters, ctx, name, region);
             recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbParameterGroupName());
@@ -1091,6 +1101,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String family = resolveOptional(props, "Family", engine);
         String description = firstNonBlank(resolveOptional(props, "Description", engine),
                 "Managed by CloudFormation");
+        RdsCfnParameters.dropUndo(r);
+        Map<String, String> parameters = RdsCfnParameters.ofTemplate(props, engine);
 
         // Same immutability rationale as provisionDbParameterGroup above.
         DbClusterParameterGroup existing = sameNameExistingResource(priorPhysicalId, name,
@@ -1102,13 +1114,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         if (existing != null) {
             group = existing;
             r.getAttributes().put(CLUSTER_PARAMETER_GROUP_ARN_ATTR, group.getDbClusterParameterGroupArn());
-            updateGroup(r, props, ctx, name, region, group.getDbClusterParameterGroupArn(), attributesBefore);
+            updateGroup(r, props, parameters, ctx, name, region, group.getDbClusterParameterGroupArn(),
+                    attributesBefore);
         } else {
             ctx.requireCreate(r, props);
             requireDisplacedDelete(r, ctx, name, attributesBefore);
             group = rdsService.createDbClusterParameterGroup(name, family, description, declaredTags(props, engine),
                     region);
-            setParameters(r, props, ctx, name, region);
+            setParameters(r, parameters, ctx, name, region);
             recordTags(r, ctx, attributesBefore, declaredTags(props, engine), null);
         }
         r.setPhysicalId(group.getDbClusterParameterGroupName());
@@ -1117,12 +1130,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Moves a kept parameter group to the template's tags and parameters; a failure puts back what it changed. */
-    private void updateGroup(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region,
-                             String arn, Map<String, String> attributesBefore) {
+    private void updateGroup(StackResource r, JsonNode props, Map<String, String> parameters, ProvisionContext ctx,
+                             String name, String region, String arn, Map<String, String> attributesBefore) {
         Map<String, String> declared = declaredTags(props, ctx.engine());
+        Map<String, String> before = ctx.priorProperties() == null ? Map.of()
+                : RdsCfnParameters.declared(ctx.priorProperties().get("Parameters"), ctx.priorEngine());
+        RdsCfnParameters.Group group = RdsCfnParameters.group(rdsService, r.getResourceType(), name, region);
+        RdsCfnParameters.Change change =
+                RdsCfnParameters.change(r.getResourceType(), group.parameters(), before, parameters);
+        RdsCfnParameters.require(r, ctx, group, name, change);
         TagUndo undo = retag(r, ctx, attributesBefore, arn, declared);
         try {
-            updateParameters(r, props, ctx, name, region);
+            RdsCfnParameters.update(r, group, name, region, change);
         } catch (RuntimeException failure) {
             // The engine does not roll back the resource that failed, unless some of its undo is left to it here.
             recordTagUndo(r, undo);
@@ -1140,24 +1159,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         recordTags(r, ctx, attributesBefore, declared, undo);
     }
 
-    private void updateParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
-        Map<String, String> before = ctx.priorProperties() == null ? Map.of()
-                : RdsCfnParameters.declared(ctx.priorProperties().get("Parameters"), ctx.priorEngine());
-        Map<String, String> declared = RdsCfnParameters.declared(
-                props == null ? null : props.get("Parameters"), ctx.engine());
-        RdsCfnParameters.update(r, RdsCfnParameters.group(rdsService, r.getResourceType(), name, region),
-                name, region, before, declared);
-    }
-
     /** Sets a new group's parameters; the group goes again when RDS refuses them, as no later step names it. */
-    private void setParameters(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region) {
-        Map<String, String> declared = RdsCfnParameters.declared(
-                props == null ? null : props.get("Parameters"), ctx.engine());
-        if (declared.isEmpty()) {
+    private void setParameters(StackResource r, Map<String, String> parameters, ProvisionContext ctx, String name,
+                               String region) {
+        if (parameters == null || parameters.isEmpty()) {
             return;
         }
         try {
-            RdsCfnParameters.group(rdsService, r.getResourceType(), name, region).modify(declared, null);
+            RdsCfnParameters.group(rdsService, r.getResourceType(), name, region).modify(parameters, null);
         } catch (RuntimeException failure) {
             CfnRollback.removeCreated(r, ctx, name, failure, () -> delete(r.getResourceType(), name, region));
             throw failure;
@@ -1186,7 +1195,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         DbInstanceInPlaceState before = DbInstanceInPlaceState.of(kept);
         ProvisionContext update = withHeldSettings(ctx, kept);
-        dropInPlaceRecord(r);
+        String earlier = r.getAttributes().remove(DB_INSTANCE_PRIOR_IN_PLACE_ATTR);
         recordTagUndo(r, null);
         try {
             createOrUpdateDbInstance(r, props, engine, update, region, before);
@@ -1195,8 +1204,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (live != null) {
                 recordInPlaceUpdate(r, props, before, live, live.getVpcSecurityGroupIds(), true, update);
             }
+            if (r.getAttributes().containsKey(DB_INSTANCE_PRIOR_IN_PLACE_ATTR)) {
+                forgetHeldPassword(earlier);
+            }
             throw failure;
         }
+        forgetHeldPassword(earlier);
     }
 
     /**
@@ -2013,7 +2026,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                          Double maxCapacity, Integer secondsUntilAutoPause,
                                          List<String> vpcSecurityGroups, String backupWindow,
                                          String maintenanceWindow, boolean deletionProtection,
-                                         boolean httpEndpoint, String liveBackupWindow,
+                                         Boolean httpEndpoint, String liveBackupWindow,
                                          String liveMaintenanceWindow, Boolean managed, String secretKmsKeyId,
                                          String parameterGroup, DbClusterApiSettings settings, Set<String> unsent,
                                          ClusterNetwork movedFrom) {
@@ -2025,14 +2038,18 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
         /**
          * The state of {@code c} before an update that makes {@code changes} and leaves the {@code unsent} ones, and
-         * that {@code moves} it into a VPC or out of one.
+         * that {@code moves} it into a VPC or out of one. It has no security groups when the update leaves them, as
+         * they may be changed outside the stack before it is undone.
          */
         static DbClusterInPlaceState of(DbCluster c, Set<String> unsent, DbClusterApiSettings changes, boolean moves) {
             boolean scales = !unsent.contains("ServerlessV2ScalingConfiguration");
+            // a move back needs them, too
+            boolean setsGroups = moves || !unsent.contains("VpcSecurityGroupIds");
             return new DbClusterInPlaceState(unsent.contains("MasterUserPassword") ? null : c.getMasterPassword(),
                     c.isIamDatabaseAuthenticationEnabled(),
                     scales ? c.getServerlessV2MinCapacity() : null, scales ? c.getServerlessV2MaxCapacity() : null,
-                    scales ? c.getServerlessV2SecondsUntilAutoPause() : null, List.copyOf(c.getVpcSecurityGroupIds()),
+                    scales ? c.getServerlessV2SecondsUntilAutoPause() : null,
+                    setsGroups ? List.copyOf(c.getVpcSecurityGroupIds()) : null,
                     c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(), c.isDeletionProtection(),
                     c.isHttpEndpointEnabled(), c.getPreferredBackupWindow(), c.getPreferredMaintenanceWindow(),
                     c.getMasterUserSecretArn() != null, c.getMasterUserSecretKmsKeyId(), c.getParameterGroupName(),
@@ -2047,7 +2064,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
          * template declared, and the only ones put back besides {@link DbClusterApiSettings#undeclaredBefore}.
          */
         DbClusterInPlaceState declaring(String password, Boolean iam, String backup, String maintenance,
-                                        Boolean protection, boolean endpoint, Boolean manage, String secretKms,
+                                        Boolean protection, Boolean endpoint, Boolean manage, String secretKms,
                                         String group, DbClusterApiSettings declaredSettings) {
             return new DbClusterInPlaceState(password != null ? password : masterPassword,
                     iam != null ? iam : iamAuthentication, minCapacity, maxCapacity, secondsUntilAutoPause,
@@ -2077,8 +2094,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             n.put("min", minCapacity).put("max", maxCapacity).put("autoPause", secondsUntilAutoPause)
                     .put("backupWindow", backupWindow).put("maintenanceWindow", maintenanceWindow)
                     .put("liveBackupWindow", liveBackupWindow).put("liveMaintenanceWindow", liveMaintenanceWindow);
-            ArrayNode groups = n.putArray("vpcSecurityGroups");
-            vpcSecurityGroups.forEach(groups::add);
+            if (vpcSecurityGroups != null) {
+                ArrayNode groups = n.putArray("vpcSecurityGroups");
+                vpcSecurityGroups.forEach(groups::add);
+            }
             // What this update itself added or removed, not a before-snapshot: restore() undoes
             // exactly that, so a role a third party associates while a sibling resource's failure
             // is still unwinding the stack is left alone rather than read as "not in the snapshot".
@@ -2118,7 +2137,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     scaling ? min : null, scaling ? max : null, scaling ? autoPause : null,
                     restoredManage, restoredSecretKms, null, false, false, region, caller);
             RuntimeException failure = null;
-            List<String> groups = groups(p);
+            // the record has no groups, and null for the HTTP endpoint, when the update left them
+            List<String> groups = p.path("vpcSecurityGroups").isArray() ? groups(p) : null;
             if (p.path("movedFrom").isObject()) {
                 try {
                     ClusterNetwork.moveBack(rds, region, id, p.path("movedFrom"), groups);
@@ -2147,7 +2167,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             if (declared(p, "DeletionProtection")) {
                 rds.setDeletionProtection(region, id, JsonNodes.asBoolean(p.path("deletionProtection"), false));
             }
-            if (rds.getDbCluster(id, region).isHttpEndpointEnabled() != JsonNodes.asBoolean(p.path("httpEndpoint"), false)) {
+            if (!p.path("httpEndpoint").isNull() && rds.getDbCluster(id, region).isHttpEndpointEnabled()
+                    != JsonNodes.asBoolean(p.path("httpEndpoint"), false)) {
                 rds.setHttpEndpoint(region, id, JsonNodes.asBoolean(p.path("httpEndpoint"), false));
             }
             // the roles this update itself added come off and the ones it removed go back; a role
@@ -2365,6 +2386,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // The settings all go to ModifyDBCluster, so an update that changes none of them leaves each as it is.
         boolean modifies = !created && !ctx.leavesAllBut(r.getResourceType(), props, DB_CLUSTER_NOT_MODIFIED);
         boolean setsHttpEndpoint = created || !ctx.leaves(r.getResourceType(), props, "EnableHttpEndpoint");
+        if (!created && setsHttpEndpoint && httpEndpoint != cluster.isHttpEndpointEnabled()) {
+            requireHttpEndpoint(r, cluster, httpEndpoint, ctx);
+        }
         Set<String> unsent = created ? Set.of()
                 : unsentClusterSettings(r.getResourceType(), props, requestedManage, ctx);
         // An update the template leaves ManageMasterUserPassword out of sends the default, when the previous
@@ -2684,6 +2708,24 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         return move;
     }
 
+    /**
+     * Requires the request that turns the HTTP endpoint of a cluster on or off, and of the rollback the one that turns
+     * it back. The parameter of ModifyDBCluster "applies only to Aurora Serverless v1 DB clusters. To enable or disable
+     * the HTTP endpoint for an Aurora Serverless v2 or provisioned DB cluster, use the EnableHttpEndpoint and
+     * DisableHttpEndpoint operations."
+     *
+     * @see <a href="https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBCluster.html">ModifyDBCluster</a>
+     */
+    private static void requireHttpEndpoint(StackResource r, DbCluster cluster, boolean on, ProvisionContext ctx) {
+        if ("serverless".equalsIgnoreCase(cluster.getEngineMode())) {
+            ctx.requireMove(r, MODIFY_CLUSTER, MODIFY_CLUSTER, clusterNamed(cluster.getDbClusterIdentifier()));
+        } else {
+            ctx.requireMove(r, on ? ENABLE_HTTP_ENDPOINT : DISABLE_HTTP_ENDPOINT,
+                    on ? DISABLE_HTTP_ENDPOINT : ENABLE_HTTP_ENDPOINT,
+                    MAPPER.createObjectNode().put("ResourceArn", cluster.getDbClusterArn()));
+        }
+    }
+
     private static ObjectNode movedTo(String clusterId, String subnetGroup) {
         ObjectNode request = clusterNamed(clusterId);
         return subnetGroup == null ? request : request.put("DBSubnetGroupName", subnetGroup);
@@ -2804,9 +2846,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * {@code live} with the settings the previous template declared taken from that template, resolved
      * with the previous deployment's parameters, so a rollback puts back what CloudFormation sends and
      * not a value changed outside the stack. A setting it did not declare keeps the live value, and so do the ones
-     * the update leaves: all but the HTTP endpoint unless it {@code modifies} the cluster, and that endpoint unless it
-     * {@code setsHttpEndpoint}. A declared value that no longer resolves, as one of a deleted parameter, is not this
-     * update's to fail: the live value stands in for it, {@code held} for those of {@link DbClusterApiSettings}.
+     * the update leaves: all but the HTTP endpoint unless it {@code modifies} the cluster. That endpoint is null, and
+     * not put back, unless the update {@code setsHttpEndpoint}. A declared value that no longer resolves, as one of a
+     * deleted parameter, is not this update's to fail: the live value stands in for it, {@code held} for those of
+     * {@link DbClusterApiSettings}.
      */
     private DbClusterInPlaceState declaredByPreviousTemplate(DbClusterInPlaceState live, DbClusterApiSettings held,
                                                              ProvisionContext ctx, String region, boolean modifies,
@@ -2819,7 +2862,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // provisioning reads an omitted EnableHttpEndpoint as off, so that is what rolls back
         Boolean declaredEndpoint = setsHttpEndpoint ? orNullWhenGone(() -> ctx.previouslyDeclared("EnableHttpEndpoint")
                 && parseStrictBoolProp(prior, "EnableHttpEndpoint", priorEngine)) : null;
-        boolean httpEndpoint = declaredEndpoint != null ? declaredEndpoint : live.httpEndpoint();
+        Boolean httpEndpoint = declaredEndpoint != null || !setsHttpEndpoint ? declaredEndpoint : live.httpEndpoint();
         if (!modifies) {
             return live.declaring(null, null, null, null, null, httpEndpoint, null, null, null,
                     DbClusterApiSettings.NONE);

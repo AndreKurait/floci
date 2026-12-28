@@ -18,8 +18,11 @@ import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
 import io.floci.aws.testing.NamedVpcs;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -32,6 +35,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -122,6 +126,22 @@ class NeptuneServiceTest {
         service = new NeptuneService(config, regionResolver, containerManager, proxyManager, storageFactory);
         rds = mock(RdsService.class);
         service.rds = rds;
+    }
+
+    /** Mock mode asks for no container, so only a daemon that was looked for is said to be missing. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aClusterWithoutAContainerNamesTheMissingDaemonOnlyWhereOneWasLookedFor(boolean mocked) {
+        when(neptuneConfig.mock()).thenReturn(mocked);
+        when(containerManager.tryStart(anyString(), anyString(), any(NeptuneDbType.class), anyString(), anyString(), any()))
+                .thenReturn(null);
+
+        List<LogRecord> records = LogCapture.captureFromThisThread(NeptuneService.class,
+                () -> service.createDbCluster("metadata", null, false));
+
+        assertEquals(mocked ? 0 : 1, records.stream().filter(record -> record.getMessage() != null
+                && record.getMessage().contains("no Docker daemon is reachable")).count());
+        assertTrue(service.hasCluster("metadata"));
     }
 
     @Test

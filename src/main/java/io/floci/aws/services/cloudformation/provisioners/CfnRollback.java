@@ -414,6 +414,8 @@ public final class CfnRollback {
      * the restored resource through {@code mergeFailedUpdateResourceTracking}.
      */
     public static final String REST_API_UPDATE_SNAPSHOT_ATTR = "__FlociRestApiUpdateSnapshot";
+    /** The field of a snapshot that {@link #noteTagsAlone} gives it. */
+    private static final String TAGS_ALONE = "tagsAlone";
 
     /**
      * Holds the tags a web function or the mutable configuration a web function endpoint carried
@@ -900,6 +902,19 @@ public final class CfnRollback {
     }
 
     /**
+     * Runs {@code undo}. One that fails may have put part of the update back, so {@code r} still owes it, and the next
+     * update does all of it where a rollback skips that.
+     */
+    static boolean owedUntilDone(StackResource r, BooleanSupplier undo) {
+        try {
+            return undo.getAsBoolean();
+        } catch (RuntimeException failure) {
+            CfnHandlerWork.oweUndo(r);
+            throw failure;
+        }
+    }
+
+    /**
      * Whether a failed update changed nothing yet of a resource that has the {@code snapshot} of an earlier one, whose
      * rollback was skipped. Then {@code r} has the attributes {@code found} again, that snapshot with them, and the
      * stack sees by the values themselves that this update wrote nothing ({@link CfnHandlerWork#recordedNothing}).
@@ -1038,6 +1053,25 @@ public final class CfnRollback {
     public static String snapshotText(JsonNode snapshot, String field) {
         JsonNode value = snapshot.get(field);
         return value == null || value.isNull() ? null : JsonNodes.asText(value);
+    }
+
+    /**
+     * Notes in the {@code snapshot} of an update whether it changes the tags alone. Whoever rolls such an update back
+     * is asked for the right to the tags alone, so its undo leaves the rest as it is by then. {@link #takeTagsAlone}
+     * reads the note.
+     */
+    static void noteTagsAlone(ObjectNode snapshot, StackResource resource, ProvisionContext ctx) {
+        if (ctx.changesTagsAlone(resource)) {
+            snapshot.put(TAGS_ALONE, true);
+        }
+    }
+
+    /**
+     * Whether {@code snapshot} is one of an update that changed the tags alone. The note goes from it, as a snapshot
+     * can be the JSON of a service's model.
+     */
+    static boolean takeTagsAlone(JsonNode snapshot) {
+        return snapshot instanceof ObjectNode noted && noted.remove(TAGS_ALONE) != null;
     }
 
     /**

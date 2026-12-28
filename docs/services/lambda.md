@@ -473,8 +473,9 @@ publishes: the first allocates provisioned concurrency on that version and waits
 the second sets the version's runtime management configuration (`UpdateRuntimeOn`, and the
 `RuntimeVersionArn` that `Manual` requires). Both are checked before the version is published, and a
 version this run published is deleted again if either setting cannot be applied, unless the stack
-keeps its failed resources. Both properties are create-only on the resource, so a change to either
-replaces the version.
+keeps its failed resources. Both properties are create-only on the resource, as `Description` and
+`CodeSha256` are, so a change to one of them replaces the version when the function has changed since
+it was published, and fails the update when it has not.
 
 ### Invoke payload
 
@@ -694,6 +695,31 @@ Not emulated yet:
 - The per-execution limits of 3,000 operations and 100 MB of persisted payload.
 - The `Deleting` state AWS shows for about a minute after `DeleteFunction` of a durable function.
   Floci removes it at once.
+
+### Tenant isolation
+
+`TenancyConfig={TenantIsolationMode=PER_TENANT}` of `CreateFunction` (and of `AWS::Lambda::Function`
+and `AWS::Serverless::Function`) makes a function
+[isolate its tenants](https://docs.aws.amazon.com/lambda/latest/dg/tenant-isolation.html). It is set
+when the function is created and stays; a stack replaces the function when the property is added or
+dropped.
+
+- Every invocation names its tenant: `TenantId` (header `X-Amz-Tenant-Id`) of `Invoke` and
+  `InvokeWithResponseStream`, with 1 to 256 letters, digits, spaces and `._:/=+-@`. An invocation
+  without one is refused with `InvalidParameterValueException`, and so is one with a tenant for any
+  other function.
+- An environment serves the tenant it was started for and no other. The runtime reads the tenant from
+  the header `Lambda-Runtime-Aws-Tenant-Id`, which the AWS runtimes report as `tenantId` of the
+  function's context.
+- A REST API names the tenant with the integration's request parameter
+  `integration.request.header.X-Amz-Tenant-Id`. A client's own `X-Amz-Tenant-Id` header names none
+  unless the integration maps it. Step Functions names it with `TenantId` of `lambda:invoke`, and a
+  chained invoke of a durable function with its `TenantId`.
+- HTTP APIs, event source mappings and the other services that call functions name no tenant, so they
+  cannot invoke such a function.
+- Function URLs, provisioned concurrency and SnapStart are refused for it, as on AWS.
+
+AWS's limit of 2,500 tenant environments for every 1,000 concurrent executions is not applied.
 
 ## Response streaming
 
@@ -932,7 +958,9 @@ in those regions, and an `AWS::Lambda::Url` in a CloudFormation stack there fail
 and reporting it in the response's `Version`. The two differ in the ARN they return, matching the
 live service: `CreateFunction` keeps the unqualified `FunctionArn` while `UpdateFunctionCode`
 returns the qualified one (`...:function:name:2`), as `PublishVersion` does. Without `Publish`
-both answer for `$LATEST` and create nothing. `UpdateFunctionConfiguration` has no `Publish`
+both answer for `$LATEST` and create nothing. `PublishVersion` publishes nothing for a function that has
+not changed since its last version and returns that version, with the description it has; one with
+another `Description` is published in floci all the same. `UpdateFunctionConfiguration` has no `Publish`
 parameter in the AWS API and none here.
 
 On a cold launch, `AWS_LAMBDA_FUNCTION_VERSION` contains the executing version:

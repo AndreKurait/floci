@@ -102,6 +102,7 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)
                 .put("ownedTagKeys", r.getAttributes().get(TAG_KEYS_ATTR));
         snapshot.set("guardrail", MAPPER.valueToTree(current));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags),
                 bedrock.listTags(current.getGuardrailArn(), region));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
@@ -273,13 +274,8 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = CfnRollback.snapshotText(snapshot, "region");
         Guardrail earlier = MAPPER.treeToValue(snapshot.path("guardrail"), Guardrail.class);
-        ObjectNode request = MAPPER.createObjectNode();
-        if (earlier.getCrossRegionDetails() != null) {
-            request.putObject("crossRegionConfig").set("guardrailProfileIdentifier",
-                    earlier.getCrossRegionDetails().path("guardrailProfileId"));
-        }
-        requireUpdate(earlier.getGuardrailId(), request, region);
-        Guardrail restored = bedrock.restoreGuardrail(earlier, region);
+        Guardrail restored = CfnRollback.takeTagsAlone(snapshot)
+                ? bedrock.getGuardrail(earlier.getGuardrailId(), null, region) : restore(earlier, region);
         reconcileTags(restored.getGuardrailArn(), CfnRollback.snapshotTagKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot), region);
         String ownedTagKeys = CfnRollback.snapshotText(snapshot, "ownedTagKeys");
@@ -290,6 +286,16 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
         }
         publish(resource, restored);
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+    }
+
+    private Guardrail restore(Guardrail earlier, String region) {
+        ObjectNode request = MAPPER.createObjectNode();
+        if (earlier.getCrossRegionDetails() != null) {
+            request.putObject("crossRegionConfig").set("guardrailProfileIdentifier",
+                    earlier.getCrossRegionDetails().path("guardrailProfileId"));
+        }
+        requireUpdate(earlier.getGuardrailId(), request, region);
+        return bedrock.restoreGuardrail(earlier, region);
     }
 
     @Override

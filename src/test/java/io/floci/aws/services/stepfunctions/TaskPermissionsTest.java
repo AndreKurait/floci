@@ -69,7 +69,7 @@ class TaskPermissionsTest {
             "444455556666/orders,                                       444455556666",
             "http://localhost:4566/not-an-account/orders,               111122223333"})
     void aQueueUrlNamesTheQueueItsLookupReaches(String queueUrl, String account) {
-        assertEquals(new TaskPermissions("SQS.AccessDeniedException", List.of(new Permission("sqs:SendMessage",
+        assertEquals(new TaskPermissions("SQS.AmazonSQSException", List.of(new Permission("sqs:SendMessage",
                         "arn:aws:sqs:eu-west-1:" + account + ":orders"))),
                 TaskPermissions.of(integration("sqs:sendMessage"), input(queueUrl), machine("aws")).orElseThrow());
     }
@@ -83,7 +83,7 @@ class TaskPermissionsTest {
 
     @Test
     void theSdkFormNamesItsOwnErrorPrefix() {
-        assertEquals("Sqs.AccessDeniedException", TaskPermissions.of(integration("aws-sdk:sqs:sendMessage"),
+        assertEquals("Sqs.SqsException", TaskPermissions.of(integration("aws-sdk:sqs:sendMessage"),
                 input("orders"), machine("aws")).orElseThrow().deniedError());
     }
 
@@ -91,7 +91,7 @@ class TaskPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"QueueUrl\":\"  \"}", "{\"QueueUrl\":{\"Name\":\"orders\"}}"})
     void aRequestNamingNoQueueNeedsNoPermission(String request) throws Exception {
-        assertEquals(new TaskPermissions("SQS.AccessDeniedException", List.of()),
+        assertEquals(new TaskPermissions("SQS.AmazonSQSException", List.of()),
                 TaskPermissions.of(integration("sqs:sendMessage"), MAPPER.readTree(request), machine("aws")).orElseThrow());
     }
 
@@ -152,7 +152,8 @@ class TaskPermissionsTest {
 
     @Test
     void anEntryNamingNoBusNeedsThePermissionOnTheDefaultBus() throws Exception {
-        assertEquals(new TaskPermissions("EventBridge.AccessDeniedException", List.of(new Permission("events:PutEvents",
+        assertEquals(new TaskPermissions("EventBridge.AmazonEventBridgeException", List.of(new Permission(
+                "events:PutEvents",
                         bus("default"), Map.of("events:source", List.of("a"))))),
                 TaskPermissions.of(integration("events:putEvents"), json("{\"Entries\":[{\"Source\":\"a\"}]}"),
                         machine("aws")).orElseThrow());
@@ -232,7 +233,7 @@ class TaskPermissionsTest {
     void anOptimizedDynamoDbTaskNeedsItsActionOnTheTable(String api, String operation) throws Exception {
         TaskPermissions permissions = TaskPermissions.of(integration("dynamodb:" + api),
                 json("{\"TableName\":\"orders\"}"), machine("aws")).orElseThrow();
-        assertEquals("DynamoDB.AccessDeniedException", permissions.deniedError());
+        assertEquals("DynamoDB.AmazonDynamoDBException", permissions.deniedError());
         assertEquals(List.of(new Permission("dynamodb:" + operation, table("orders"))),
                 withoutItemKeys(permissions.permissions()));
     }
@@ -382,7 +383,7 @@ class TaskPermissionsTest {
 
     @Test
     void anSdkDynamoDbTaskNamesItsOwnPrefix() throws Exception {
-        assertEquals("DynamoDb.AccessDeniedException", TaskPermissions.of(integration("aws-sdk:dynamodb:getItem"),
+        assertEquals("DynamoDb.DynamoDbException", TaskPermissions.of(integration("aws-sdk:dynamodb:getItem"),
                 json("{}"), machine("aws")).orElseThrow().deniedError());
     }
 
@@ -1357,7 +1358,7 @@ class TaskPermissionsTest {
     void aScheduleIsCheckedInItsGroup(String api, String request, String action, String resource) throws Exception {
         TaskPermissions permissions = control("aws-sdk:scheduler:" + api, request);
 
-        assertEquals("Scheduler.AccessDeniedException", permissions.deniedError());
+        assertEquals("Scheduler.SchedulerException", permissions.deniedError());
         assertEquals(List.of(new Permission(action, "arn:aws:scheduler:eu-west-1:" + ACCOUNT + ":" + resource)),
                 permissions.permissions());
     }
@@ -1436,7 +1437,7 @@ class TaskPermissionsTest {
         for (String named : List.of("s", STACK)) {
             TaskPermissions permissions = control("aws-sdk:cloudformation:" + api,
                     "{\"StackName\":\"" + named + "\"}", stacks(), null, null, false);
-            assertEquals("CloudFormation.AccessDeniedException", permissions.deniedError());
+            assertEquals("CloudFormation.CloudFormationException", permissions.deniedError());
             assertEquals(List.of(new Permission("cloudformation:" + AslExecutor.capitalizeFirst(api), STACK)),
                     permissions.permissions(), named);
         }
@@ -1549,14 +1550,14 @@ class TaskPermissionsTest {
     void describeRegionsIsOnAnyResource() throws Exception {
         TaskPermissions permissions = control("aws-sdk:ec2:describeRegions", "{}");
 
-        assertEquals("Ec2.AccessDeniedException", permissions.deniedError());
+        assertEquals("Ec2.Ec2Exception", permissions.deniedError());
         assertEquals(List.of(new Permission("ec2:DescribeRegions", "*")), permissions.permissions());
     }
 
     @Test
     void lambdaMappingsAreCheckedAsTheServiceReferenceGivesThem() throws Exception {
         TaskPermissions list = control("aws-sdk:lambda:listEventSourceMappings", "{\"FunctionName\":\"f\"}");
-        assertEquals("Lambda.AccessDeniedException", list.deniedError());
+        assertEquals("Lambda.LambdaException", list.deniedError());
         assertEquals(List.of(new Permission("lambda:ListEventSourceMappings", "*")), list.permissions());
         assertEquals(List.of(new Permission("lambda:UpdateEventSourceMapping",
                         "arn:aws:lambda:eu-west-1:" + ACCOUNT + ":event-source-mapping:u-2")),
@@ -1588,7 +1589,7 @@ class TaskPermissionsTest {
 
         TaskPermissions named = control("aws-sdk:secretsmanager:describeSecret", "{\"SecretId\":\"s\"}", null, secrets,
                 null, false);
-        assertEquals("SecretsManager.AccessDeniedException", named.deniedError());
+        assertEquals("SecretsManager.SecretsManagerException", named.deniedError());
         assertEquals(List.of(new Permission("secretsmanager:DescribeSecret", stored)), named.permissions());
         Map<String, List<String>> givesForeign = Map.of("secretsmanager:SecretId", List.of(foreign));
         assertEquals(List.of(new Permission("secretsmanager:DescribeSecret", foreign, givesForeign),
@@ -1610,7 +1611,7 @@ class TaskPermissionsTest {
         String child = "arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:c";
         TaskPermissions permissions = control("aws-sdk:sfn:" + api, "{\"StateMachineArn\":\"" + child + "\"}");
 
-        assertEquals("Sfn.AccessDeniedException", permissions.deniedError());
+        assertEquals("Sfn.SfnException", permissions.deniedError());
         assertEquals(List.of(new Permission(action, child)), permissions.permissions());
     }
 
@@ -1620,7 +1621,7 @@ class TaskPermissionsTest {
         String child = "arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:c";
         TaskPermissions permissions = control(tail, "{\"StateMachineArn\":\"" + child + "\"}");
 
-        assertEquals("StepFunctions.AccessDeniedException", permissions.deniedError());
+        assertEquals("StepFunctions.AWSStepFunctionsException", permissions.deniedError());
         assertEquals(List.of(new Permission("states:StartExecution", child)), permissions.permissions());
     }
 

@@ -58,10 +58,11 @@ class MemoryDbParameterGroupServiceTest {
         String name = "default.memorydb-redis7.search";
         MemoryDbParameterGroup before = fixture.current(name);
         List<Map<String, String>> values = fixture.service.parameters(name, (Integer) null, null, REGION).values();
-        fixture.service.tag(before.arn(), Map.of("owner", "one"), REGION);
+        fixture.service.tag(before.arn(), Map.of("owner", "one", "team", "two"), REGION);
         assertEquals(values, fixture.service.parameters(name, (Integer) null, null, REGION).values());
         assertEquals(before.generation(), fixture.current(name).generation());
-        assertEquals(Map.of("owner", "one"), fixture.service.untag(before.arn(), List.of("owner"), REGION));
+        assertEquals(Map.of("team", "two"), fixture.service.untag(before.arn(), List.of("owner"), REGION));
+        assertEquals(Map.of(), fixture.service.untag(before.arn(), List.of("team"), REGION));
         assertTrue(fixture.service.listTags(before.arn(), REGION).isEmpty());
     }
 

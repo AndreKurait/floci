@@ -125,7 +125,7 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
         if (!source.equals(existingPipe.getSource())) {
             throw CfnExceptions.customNamedReplacement(name);
         }
-        snapshotPipeBeforeUpdate(r, existingPipe, ctx.region());
+        snapshotPipeBeforeUpdate(r, existingPipe, ctx);
         try {
             Pipe pipe = ctx.changesTagsAlone(r) ? existingPipe
                     : pipesService.updatePipe(name, target, roleArn, description, desiredState,
@@ -180,9 +180,10 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
      * region travels with them because the rollback hook is handed the stack resource alone, and
      * name plus region is how PipesService addresses a pipe.
      */
-    private void snapshotPipeBeforeUpdate(StackResource r, Pipe existingPipe, String region) {
+    private void snapshotPipeBeforeUpdate(StackResource r, Pipe existingPipe, ProvisionContext ctx) {
         ObjectNode snapshot = objectMapper.createObjectNode();
-        snapshot.put("region", region);
+        snapshot.put("region", ctx.region());
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         snapshot.put("target", existingPipe.getTarget());
         snapshot.put("roleArn", existingPipe.getRoleArn());
         snapshot.put("description", existingPipe.getDescription());
@@ -335,18 +336,20 @@ public class PipesCfnProvisioner implements CfnResourceProvisioner {
     private void restoreSnapshottedPipe(StackResource resource, JsonNode snapshot) {
         String region = JsonNodes.asText(snapshot.get("region"));
         String desiredState = snapshotText(snapshot, "desiredState");
-        pipesService.restorePipe(resource.getPhysicalId(),
-                snapshotText(snapshot, "target"),
-                snapshotText(snapshot, "roleArn"),
-                snapshotText(snapshot, "description"),
-                desiredState == null ? null : DesiredState.valueOf(desiredState),
-                snapshotText(snapshot, "enrichment"),
-                snapshotValue(snapshot, "sourceParameters"),
-                snapshotValue(snapshot, "targetParameters"),
-                snapshotValue(snapshot, "enrichmentParameters"),
-                new PipeSettings(snapshotText(snapshot, "kmsKeyIdentifier"),
-                        snapshotValue(snapshot, "logConfiguration")),
-                region);
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            pipesService.restorePipe(resource.getPhysicalId(),
+                    snapshotText(snapshot, "target"),
+                    snapshotText(snapshot, "roleArn"),
+                    snapshotText(snapshot, "description"),
+                    desiredState == null ? null : DesiredState.valueOf(desiredState),
+                    snapshotText(snapshot, "enrichment"),
+                    snapshotValue(snapshot, "sourceParameters"),
+                    snapshotValue(snapshot, "targetParameters"),
+                    snapshotValue(snapshot, "enrichmentParameters"),
+                    new PipeSettings(snapshotText(snapshot, "kmsKeyIdentifier"),
+                            snapshotValue(snapshot, "logConfiguration")),
+                    region);
+        }
         MovedTags.restore(resource, this::tagCalls);
         resource.getAttributes().remove(CfnRollback.PIPE_UPDATE_SNAPSHOT_ATTR);
     }

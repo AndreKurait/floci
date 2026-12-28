@@ -466,7 +466,9 @@ bad `Subject`, it refuses the whole request on a FIFO topic and only that entry 
 that name exists. A `FifoTopic` other than `true` or `false` fails with `InvalidParameter` (`Invalid parameter:
 Attributes Reason: FifoTopic: Invalid value [yes]. Must be true or false.`). An `AWS::SNS::Topic` whose `TopicName`
 and `FifoTopic` do not match fails its stack the same way. Earlier Floci versions made a FIFO topic from the name
-alone. Those topics keep working, and a stack that has one still updates in place.
+alone. Those topics keep working, and a stack that has one still updates in place, also when its template
+gains `FifoTopic: true`. Any other change of `FifoTopic` replaces the topic, which needs another `TopicName`: under the
+same one the update fails with `Topic creation failed because the topic already exists`.
 
 `SetTopicAttributes` cannot change a topic's type. On a FIFO topic, any `FifoTopic` value other than
 `true` fails with `InvalidParameter` (`Invalid parameter: FifoTopic: Modifying topic type is not

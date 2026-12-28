@@ -1,5 +1,7 @@
 package io.floci.aws.services.elasticbeanstalk;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,7 +31,8 @@ class ElasticBeanstalkStorageTest {
         when(s3.getBucketOwnerAccountId("sources")).thenReturn("222222222222");
         when(s3.bucketPartition("sources")).thenReturn("aws");
         when(s3.findBucketRegion("sources")).thenReturn(Optional.of("us-east-1"));
-        storage = new ElasticBeanstalkStorage(s3, role, new RegionResolver("us-east-1", "111111111111"));
+        storage = new ElasticBeanstalkStorage(s3, role, new RegionResolver("us-east-1", "111111111111"),
+                mock(IamEnforcementFilter.class), mock(IamConditionContextResolver.class));
     }
 
     @Test

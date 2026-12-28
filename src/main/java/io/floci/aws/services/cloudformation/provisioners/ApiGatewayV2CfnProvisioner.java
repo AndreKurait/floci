@@ -440,7 +440,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             String apiId = ctx.priorPhysicalId();
             boolean anotherDocument = requireImport(r, body, req, apiId, ctx);
-            rememberApi(r, region, apiId);
+            rememberApi(r, region, apiId, ctx);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackApiUpdate(r), () -> {
                 // What the update leaves as it was is not written: it may have been changed outside the stack since.
                 req.remove("tags");
@@ -534,8 +534,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 new RoleRequest("apigateway:ImportApi", imported)));
     }
 
-    private void rememberApi(StackResource resource, String region, String apiId) {
+    private void rememberApi(StackResource resource, String region, String apiId, ProvisionContext ctx) {
         ObjectNode snapshot = objectMapper.createObjectNode();
+        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
         snapshot.put("region", region);
         snapshot.put("apiId", apiId);
         snapshot.set("api", objectMapper.valueToTree(apiGatewayV2Service.getApi(region, apiId)));
@@ -574,7 +575,13 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
         String region = JsonNodes.asText(snapshot.required("region"));
         String apiId = JsonNodes.asText(snapshot.required("apiId"));
-        apiGatewayV2Service.restoreApi(region, objectMapper.convertValue(snapshot.required("api"), Api.class));
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            apiGatewayV2Service.restoreApi(region, objectMapper.convertValue(snapshot.required("api"), Api.class));
+        } else if (!snapshot.has("body")) {
+            MovedTags.restore(resource, this::tagCalls);
+            resource.getAttributes().remove(API_SNAPSHOT);
+            return true;
+        }
         MovedTags.restore(resource, this::tagCalls);
 
         ApiChildren quickCreate = objectMapper.convertValue(snapshot.required("quickCreate"), ApiChildren.class);
@@ -1431,8 +1438,11 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         Authorizer prior = objectMapper.convertValue(snapshot.required("authorizer"), Authorizer.class);
-        apiGatewayV2Service.restoreAuthorizer(JsonNodes.asText(snapshot.required("region")),
-                JsonNodes.asText(snapshot.required("apiId")), prior);
+        String region = JsonNodes.asText(snapshot.required("region"));
+        String apiId = JsonNodes.asText(snapshot.required("apiId"));
+        // One that was deleted since is not made again: who may only update it was not asked for more.
+        apiGatewayV2Service.getAuthorizer(region, apiId, prior.getAuthorizerId());
+        apiGatewayV2Service.restoreAuthorizer(region, apiId, prior);
         resource.getAttributes().remove(snapshotKey);
         return true;
     }
@@ -1559,9 +1569,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        apiGatewayV2Service.restoreRoute(JsonNodes.asText(snapshot.required("region")),
-                JsonNodes.asText(snapshot.required("apiId")),
-                objectMapper.convertValue(snapshot.required("route"), Route.class));
+        Route prior = objectMapper.convertValue(snapshot.required("route"), Route.class);
+        String region = JsonNodes.asText(snapshot.required("region"));
+        String apiId = JsonNodes.asText(snapshot.required("apiId"));
+        // One that was deleted since is not made again, as for an authorizer.
+        apiGatewayV2Service.getRoute(region, apiId, prior.getRouteId());
+        apiGatewayV2Service.restoreRoute(region, apiId, prior);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(ROUTE_SNAPSHOT);
         return true;
@@ -1687,9 +1700,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return false;
         }
-        apiGatewayV2Service.restoreIntegration(JsonNodes.asText(snapshot.required("region")),
-                JsonNodes.asText(snapshot.required("apiId")),
-                objectMapper.convertValue(snapshot.required("integration"), Integration.class));
+        Integration prior = objectMapper.convertValue(snapshot.required("integration"), Integration.class);
+        String region = JsonNodes.asText(snapshot.required("region"));
+        String apiId = JsonNodes.asText(snapshot.required("apiId"));
+        // One that was deleted since is not made again, as for an authorizer.
+        apiGatewayV2Service.getIntegration(region, apiId, prior.getIntegrationId());
+        apiGatewayV2Service.restoreIntegration(region, apiId, prior);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(INTEGRATION_SNAPSHOT);
         return true;
@@ -1733,7 +1749,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(stageName);
         } else {
             String stage = r.getPhysicalId();
-            rememberStage(r, region, apiId, stage);
+            if (!ctx.changesTagsAlone(r)) {
+                rememberStage(r, region, apiId, stage);
+            }
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackStageUpdate(r), () -> {
                 MovedTags.move(r, tags, ctx, tagArn(ApiGatewayResourceType.API.resource(apiId)
                         + ApiGatewayResourceType.STAGE.resource(stage), region), this::tagCalls);
@@ -1813,7 +1831,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private boolean rollbackStageUpdate(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, STAGE_SNAPSHOT);
         if (snapshot == null) {
-            return false;
+            return MovedTags.restore(resource, this::tagCalls);
         }
         apiGatewayV2Service.restoreStage(JsonNodes.asText(snapshot.required("region")),
                 JsonNodes.asText(snapshot.required("apiId")),
@@ -1930,7 +1948,9 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (prior != null && subnetIds.equals(listOrEmpty(prior.getSubnetIds()))
                 && securityGroupIds.equals(listOrEmpty(prior.getSecurityGroupIds()))) {
             vpcLinkId = prior.getVpcLinkId();
-            r.getAttributes().put(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR, vpcLinkSnapshot(prior, region));
+            if (!ctx.changesTagsAlone(r)) {
+                r.getAttributes().put(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR, vpcLinkSnapshot(prior, region));
+            }
             r.setPhysicalId(vpcLinkId);
             // Tags go first: the service refuses a reserved tag key, and refusing it before the
             // rename leaves the name as the stack last committed it.
@@ -2004,11 +2024,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Puts the name back from the snapshot taken before an in-place update, and the tags the update moved. With no
-     * snapshot, this update did not change the link.
+     * snapshot, this update did not change the name.
      */
     private boolean rollbackVpcLinkUpdate(StackResource resource) {
         String raw = resource.getAttributes().get(CfnRollback.VPC_LINK_UPDATE_SNAPSHOT_ATTR);
         if (raw == null) {
+            MovedTags.restore(resource, this::tagCalls);
             return true;
         }
         JsonNode snapshot;

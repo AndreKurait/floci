@@ -10,7 +10,8 @@ import java.util.Optional;
 
 /**
  * What IAM asks Glue of the resources a request names: the lower case a database, a table or a function is stored in,
- * the tables and functions in the database a delete names, and the tags of the resource an ARN names.
+ * the tables and functions in the database a delete names, the registry a schema is made in when its request names
+ * none, and the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class GlueStoredResourceArns implements StoredResourceArns {
@@ -31,6 +32,12 @@ public class GlueStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /** The registry {@code CreateSchema} uses for a request that names none, which it makes when there is none yet. */
+    @Override
+    public Optional<String> findDefault(String type, String region) {
+        return "registry".equals(type) ? Optional.of(glue.defaultRegistryArn(region)) : Optional.empty();
     }
 
     /** The tables and functions in the database {@code DeleteDatabase} names by its {@code Name}. */

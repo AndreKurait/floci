@@ -396,8 +396,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
 
-        // An Amazon Bedrock API key the account filter read is the credential it stands for, signed for Bedrock, on a
-        // route that takes one; anywhere else it is a bearer token like any other.
+        // An API key the account filter read is the credential it stands for, signed for the key's service, on a route
+        // that takes one; anywhere else it is a bearer token like any other.
         BedrockApiKeys.ApiKey apiKey = ctx.getProperty(BedrockApiKeys.PROPERTY) instanceof BedrockApiKeys.ApiKey key
                 && apiKeyRoute(ctx) != null ? key : null;
         String akid = apiKey != null ? apiKey.accessKeyId() : accountResolver.extractAccessKeyId(auth);
@@ -405,7 +405,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return; // root bypass
         }
 
-        String rawScope = apiKey != null ? BedrockApiKeys.SIGNING_NAME
+        String rawScope = apiKey != null ? apiKey.signingName()
                 : akid == null ? null : extractCredentialScope(auth);
         if (rawScope == null) {
             refuseUnreadableCredential(ctx, auth);
@@ -947,8 +947,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.held() != null) {
-                if (companion.member() != null && !companion.setTo(IamConditionContextResolver.requestValues(
-                        credentialScope, companion.member(), ctx))) {
+                if (companion.member() != null && !companion.replacesHeld() && !companion.setTo(
+                        IamConditionContextResolver.requestValues(credentialScope, companion.member(), ctx))) {
                     continue;
                 }
                 if (companion.namesRegion()) {
@@ -963,7 +963,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     }
                     continue;
                 }
-                List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
+                List<String> heldOn = companion.replacesHeld()
+                        ? leftOut(companion, checkedOn, arnBuilder::storedResourceArns, PassedRoles.jsonBody(ctx))
+                        : heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
                 if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
                         credentialScope, heldOn, withCompanionKeys(targetContexts, companion, credentialScope, ctx,
                                 region), region, accountId, akid)) {
@@ -1156,7 +1158,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * alternative Authorization headers: such a header cannot turn a management API into a public
      * endpoint. Modeled operations AWS serves unsigned, or to the supplied Bearer token, keep those
      * authentication contracts. Other modeled management routes are also checked, while endpoint-owned
-     * Bearer and Basic tokens remain with their controllers. A usable Amazon Bedrock API key is
+     * Bearer and Basic tokens remain with their controllers. A usable API key is
      * resolved by {@link AccountContextFilter} through {@link BedrockApiKeys}; an unusable key is
      * refused with {@code 403 UnrecognizedClientException}. A SigV4a scope has no
      * region segment; every service takes its region from the signed set, and the
@@ -1206,7 +1208,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * The route of a request that takes an Amazon Bedrock API key as its bearer token: one mapping the request to an
+     * The route of a request that takes an API key as its bearer token: one mapping the request to an
      * operation that takes a bearer token ({@link NoAuthOperations#bearer}) in a namespace the generated table gives
      * the action controlling a key's use for ({@link IamAuthorizedActions#bearerToken}). Null for any other.
      */
@@ -1805,6 +1807,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The resources that {@link #heldBy} finds and the list {@code body} gives in their place leaves out
+     * ({@link Companion#replacesHeld}), none where it gives no list: the peers an UpdateCluster takes from a cluster,
+     * whose record names the cluster itself too.
+     */
+    static List<String> leftOut(Companion companion, List<String> checkedOn,
+                                Function<String, StoredResourceArns> services, JsonNode body) {
+        JsonNode given = body == null ? null : body.at("/" + companion.member().replace('.', '/'));
+        if (given == null || !given.isArray()) {
+            return List.of();
+        }
+        Set<String> kept = new HashSet<>(checkedOn);
+        given.forEach(each -> kept.add(JsonNodes.asText(each, "")));
+        return heldBy(companion, checkedOn, services).stream().filter(held -> !kept.contains(held)).toList();
+    }
+
+    /**
      * As {@link #heldBy}, for a companion whose record names Regions ({@link Companion#namesRegion}): the resources
      * among {@code checkedOn} to check it on in each Region their records name, by Region, but for a resource's own
      * where the operation is checked there as the same action ({@code operationAction}).
@@ -1973,11 +1991,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * Checks the action controlling the use of an Amazon Bedrock API key, which a call made with one needs besides its
-     * own ({@link IamAuthorizedActions#bearerToken}): "bedrock:CallWithBearerToken - Controls the use of an API key
+     * Checks the action controlling the use of an API key, which a call made with one needs besides its own
+     * ({@link IamAuthorizedActions#bearerToken}): "bedrock:CallWithBearerToken - Controls the use of an API key
      * through the Amazon Bedrock endpoint", with its condition key giving the kind of key ("SHORT_TERM - Specifies
-     * short-term Amazon Bedrock API keys in the condition"). The action takes no resource type, so it is checked on
-     * {@code *}. Returns true when the request was aborted.
+     * short-term Amazon Bedrock API keys in the condition"), where its keys are of two kinds. The action takes no
+     * resource type, so it is checked on {@code *}. Returns true when the request was aborted.
      */
     private boolean abortIfApiKeyDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
                                         CallerArns callerArns, BedrockApiKeys.ApiKey apiKey, String operationAction,
@@ -1987,8 +2005,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return false;
         }
         Map<String, List<String>> context = anyResourceContext(credentialScope, bearer.get().action(), callerArns, ctx);
-        context.put(bearer.get().conditionKey(),
-                List.of(apiKey.shortTerm() ? bearer.get().shortTerm() : bearer.get().longTerm()));
+        if (bearer.get().conditionKey() != null) {
+            context.put(bearer.get().conditionKey(),
+                    List.of(apiKey.shortTerm() ? bearer.get().shortTerm() : bearer.get().longTerm()));
+        }
         return abortIfDenied(ctx, caller, principal, bearer.get().action(), operationAction, credentialScope,
                 List.of("*"), List.of(context), region, accountId, akid);
     }

@@ -19,7 +19,7 @@ ApiKey	ba	apigateway-apikeys.stageKeys	open: no AWS page says what dropping it d
 AthenaWorkGroup	ba	workgroups.Configuration.ManagedQueryResultsConfiguration	the handler AWS publishes leaves it when the template drops it
 BatchComputeEnvironment	ba	batch-compute-environments.state	open: no AWS page says what dropping it does
 BatchComputeEnvironment	ba	batch-compute-environments.unmanagedvCpus	open: no AWS page says what dropping it does
-BatchJobDefinition	both	batch-job-definitions	the previous version stays
+BatchJobDefinition	both	batch-job-definitions >> status = INACTIVE	the revision before is deregistered and stays as INACTIVE, https://docs.aws.amazon.com/batch/latest/APIReference/API_DeregisterJobDefinition.html
 BatchJobQueue	ba	batch-job-queues.state	open: no AWS page says what dropping it does
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.latestVersion	an update makes a new version
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.versions	an update makes a new version
@@ -135,6 +135,7 @@ ManagedPolicy	both	iam-policies.versions	an update makes a new version
 MemoryDBCluster	ba	memorydb-clusters.description	open: no AWS page says what dropping it does
 MemoryDBCluster	ba	memorydb-clusters.maintenanceWindow	open: no AWS page says what dropping it does
 MemoryDBCluster	ba	memorydb-clusters.snapshotRetentionLimit	open: no AWS page says what dropping it does
+MqConfiguration	both	amazonmq-configurations.configurations.<R>.revisions[]	each update adds a revision and the earlier ones stay, https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-creating-applying-configurations.html
 MskCluster	ba	msk-clusters.currentBrokerSoftwareInfo.configurationArn	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.openMonitoring	open: no AWS page says what dropping it does
 MskCluster	ba	msk-clusters.rebalancing	open: no AWS page says what dropping it does
@@ -154,6 +155,8 @@ QueueFifo	ba	sqs-queues.attributes.FifoThroughputLimit	AWS keeps it when an upda
 RDSDBCluster	ba	rds-clusters.iamDatabaseAuthenticationEnabled	stays, as on AWS: its handler sends nothing for a property that the template drops, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
 RDSDBCluster	ba	rds-clusters.preferredBackupWindow	stays, as on AWS: its handler sends nothing for a property that the template drops, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
 RDSDBCluster	ba	rds-clusters.preferredMaintenanceWindow	stays, as on AWS: its handler sends nothing for a property that the template drops, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbcluster/src/main/java/software/amazon/rds/dbcluster/Translator.java#L306-L420
+RDSDBParameterGroup	ba	rds-parameter-groups.applyMethods	stays, as on AWS: its handler resets a parameter only where the template has others, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/BaseHandlerStd.java#L393-L410
+RDSDBParameterGroup	ba	rds-parameter-groups.parameters	stays, as on AWS: its handler resets a parameter only where the template has others, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-rds/blob/5a410e843efb90076c1c4d322707bc989e5a058b/aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/BaseHandlerStd.java#L393-L410
 RDSEventSubscription	ba	rds-event-subscriptions.eventCategoriesList	open: no AWS page says what dropping it does
 RDSEventSubscription	ba	rds-event-subscriptions.sourceType	open: no AWS page says what dropping it does
 RDSIntegration	ba	rds-integrations.Description	open: no AWS page says what dropping it does

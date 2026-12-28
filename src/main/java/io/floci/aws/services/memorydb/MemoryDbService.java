@@ -1106,7 +1106,17 @@ public class MemoryDbService implements Resettable, AccountPurgeable {
     }
 
     public Map<String, String> untagResource(String resourceArn, List<String> tagKeys) {
-        return changeTags(resourceArn, current -> tagKeys.forEach(current::remove));
+        return changeTags(resourceArn, current -> removeTags(current, tagKeys));
+    }
+
+    /** Removes {@code tagKeys} from {@code tags}, or none of them when one is not there. */
+    static void removeTags(Map<String, String> tags, List<String> tagKeys) {
+        List<String> absent = tagKeys.stream().filter(key -> !tags.containsKey(key)).toList();
+        if (!absent.isEmpty()) {
+            throw new AwsException("TagNotFoundFault",
+                    "Failing request. These tags are not present : " + String.join(", ", absent), 400);
+        }
+        tagKeys.forEach(tags::remove);
     }
 
     private Map<String, String> changeTags(String resourceArn, Consumer<Map<String, String>> change) {

@@ -53,6 +53,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -400,7 +401,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
         Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
                 role(STATES_TRUST, policy(List.of(pass)))), "{}"));
-        assertFailed(refused, "Scheduler.AccessDeniedException");
+        assertFailed(refused, "Scheduler.SchedulerException");
         assertTrue(refused.jsonPath().getString("cause").contains(scheduleArn(name)), refused.asString());
         assertEquals(404, scheduler("GET", name, null).statusCode());
 
@@ -490,25 +491,25 @@ class StepFunctionsControlTaskIamIntegrationTest {
     /** Every integration mapped to a permission serves its callback form, and refuses it the same way. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "aws-sdk:scheduler:createSchedule|Scheduler.AccessDeniedException|{\"Name\":\"n\"}",
-            "aws-sdk:scheduler:deleteSchedule|Scheduler.AccessDeniedException|{\"Name\":\"n\"}",
-            "aws-sdk:cloudformation:listStacks|CloudFormation.AccessDeniedException|{}",
+            "aws-sdk:scheduler:createSchedule|Scheduler.SchedulerException|{\"Name\":\"n\"}",
+            "aws-sdk:scheduler:deleteSchedule|Scheduler.SchedulerException|{\"Name\":\"n\"}",
+            "aws-sdk:cloudformation:listStacks|CloudFormation.CloudFormationException|{}",
             "http:invoke|States.Http.AccessDeniedException|{\"ApiEndpoint\":\"http://localhost:1/\",\"Method\":\"GET\"}",
-            "aws-sdk:ec2:describeRegions|Ec2.AccessDeniedException|{}",
-            "aws-sdk:lambda:listEventSourceMappings|Lambda.AccessDeniedException|{}",
-            "aws-sdk:sfn:describeMapRun|Sfn.AccessDeniedException|{\"MapRunArn\":\"arn:aws:states:us-east-1:000000000472:mapRun:m/l:i\"}",
-            "states:startExecution|StepFunctions.AccessDeniedException|{\"StateMachineArn\":\"arn:aws:states:us-east-1:000000000472:stateMachine:child\"}",
-            "sqs:sendMessage|SQS.AccessDeniedException|{\"QueueUrl\":\"q\",\"MessageBody\":\"m\"}",
-            "aws-sdk:sqs:sendMessage|Sqs.AccessDeniedException|{\"QueueUrl\":\"q\",\"MessageBody\":\"m\"}",
+            "aws-sdk:ec2:describeRegions|Ec2.Ec2Exception|{}",
+            "aws-sdk:lambda:listEventSourceMappings|Lambda.LambdaException|{}",
+            "aws-sdk:sfn:describeMapRun|Sfn.SfnException|{\"MapRunArn\":\"arn:aws:states:us-east-1:000000000472:mapRun:m/l:i\"}",
+            "states:startExecution|StepFunctions.AWSStepFunctionsException|{\"StateMachineArn\":\"arn:aws:states:us-east-1:000000000472:stateMachine:child\"}",
+            "sqs:sendMessage|SQS.AmazonSQSException|{\"QueueUrl\":\"q\",\"MessageBody\":\"m\"}",
+            "aws-sdk:sqs:sendMessage|Sqs.SqsException|{\"QueueUrl\":\"q\",\"MessageBody\":\"m\"}",
             "sns:publish|SNS.AuthorizationErrorException|{\"TopicArn\":\"arn:aws:sns:us-east-1:000000000472:t\"}",
             "aws-sdk:sns:publish|Sns.AuthorizationErrorException|{\"TopicArn\":\"arn:aws:sns:us-east-1:000000000472:t\"}",
-            "events:putEvents|EventBridge.AccessDeniedException|{\"Entries\":[{\"Source\":\"s\"}]}",
-            "dynamodb:putItem|DynamoDB.AccessDeniedException|{\"TableName\":\"t\"}",
-            "aws-sdk:dynamodb:putItem|DynamoDb.AccessDeniedException|{\"TableName\":\"t\"}",
-            "s3:putObject|S3.AccessDeniedException|{\"Bucket\":\"b\",\"Key\":\"k\"}",
-            "aws-sdk:s3:putObject|S3.AccessDeniedException|{\"Bucket\":\"b\",\"Key\":\"k\"}",
+            "events:putEvents|EventBridge.AmazonEventBridgeException|{\"Entries\":[{\"Source\":\"s\"}]}",
+            "dynamodb:putItem|DynamoDB.AmazonDynamoDBException|{\"TableName\":\"t\"}",
+            "aws-sdk:dynamodb:putItem|DynamoDb.DynamoDbException|{\"TableName\":\"t\"}",
+            "s3:putObject|S3.S3Exception|{\"Bucket\":\"b\",\"Key\":\"k\"}",
+            "aws-sdk:s3:putObject|S3.S3Exception|{\"Bucket\":\"b\",\"Key\":\"k\"}",
             "aws-sdk:rdsdata:executeStatement|RdsData.AccessDeniedException|{\"ResourceArn\":\"arn:aws:rds:us-east-1:000000000472:cluster:c\"}",
-            "aws-sdk:redshiftdata:listStatements|RedshiftData.AccessDeniedException|{}",
+            "aws-sdk:redshiftdata:listStatements|RedshiftData.RedshiftDataException|{}",
             "aws-sdk:ecs:listServices|Ecs.AccessDeniedException|{}"})
     void waitForTaskTokenIsRefusedWithoutWaiting(String integration, String error, String arguments) throws Exception {
         Map<String, Object> task = new LinkedHashMap<>(Map.of("Type", "Task",
@@ -669,17 +670,19 @@ class StepFunctionsControlTaskIamIntegrationTest {
      * the endpoint is called.
      */
     @ParameterizedTest
-    @CsvSource({"states:InvokeHTTPEndpoint,events:RetrieveConnectionCredentials",
-            "states:InvokeHTTPEndpoint events:RetrieveConnectionCredentials,secretsmanager:GetSecretValue",
+    @CsvSource({"states:InvokeHTTPEndpoint,Events.ConnectionResource.AccessDenied,"
+            + "No permissions to call RetrieveConnectionCredentials on the connection resource.",
+            "states:InvokeHTTPEndpoint events:RetrieveConnectionCredentials,States.Http.AccessDeniedException,"
+                    + "secretsmanager:GetSecretValue",
             "states:InvokeHTTPEndpoint events:RetrieveConnectionCredentials secretsmanager:GetSecretValue,"
-                    + "secretsmanager:DescribeSecret"})
-    void anHttpTaskNeedsTheConnectionsPermissions(String granted, String missing) throws Exception {
+                    + "States.Http.AccessDeniedException,secretsmanager:DescribeSecret"})
+    void anHttpTaskNeedsTheConnectionsPermissions(String granted, String error, String cause) throws Exception {
         Target target = target("http:invoke");
         Response completed = terminal(start(machine(target, null,
                 role(STATES_TRUST, allow("*", granted.split(" ")))), "{}"));
 
-        assertFailed(completed, "States.Http.AccessDeniedException");
-        assertTrue(completed.jsonPath().getString("cause").contains(missing), completed.asString());
+        assertFailed(completed, error);
+        assertTrue(completed.jsonPath().getString("cause").contains(cause), completed.asString());
         assertEquals(0, HTTP_CALLS.get());
     }
 
@@ -709,7 +712,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
 
         Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task, role(STATES_TRUST, READ_ONLY)), "{}"));
-        assertFailed(refused, "CloudFormation.AccessDeniedException");
+        assertFailed(refused, "CloudFormation.CloudFormationException");
         assertTrue(refused.jsonPath().getString("cause").contains(stackId), refused.asString());
     }
 
@@ -720,7 +723,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 "Resource", "arn:aws:states:::aws-sdk:cloudformation:describeStacks", "End", true));
 
         Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task, role(STATES_TRUST, READ_ONLY)), "{}"));
-        assertFailed(refused, "CloudFormation.AccessDeniedException");
+        assertFailed(refused, "CloudFormation.CloudFormationException");
 
         Response allowed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
                 role(STATES_TRUST, allow("*", "cloudformation:DescribeStacks"))), "{}"));
@@ -745,12 +748,12 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
         Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
                 role(STATES_TRUST, READ_ONLY)), "{}"));
-        assertFailed(refused, "CloudFormation.AccessDeniedException");
+        assertFailed(refused, "CloudFormation.CloudFormationException");
         assertTrue(refused.jsonPath().getString("cause").contains(open), refused.asString());
 
         Response completed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
                 role(STATES_TRUST, allow("arn:aws:cloudformation:*:*:" + open, action))), "{}"));
-        assertFalse(String.valueOf(completed.jsonPath().getString("error")).endsWith("AccessDeniedException"),
+        assertNotEquals("CloudFormation.CloudFormationException", completed.jsonPath().getString("error"),
                 completed.asString());
     }
 
@@ -792,7 +795,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
             throws Exception {
         Response refused = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
                 role(STATES_TRUST, allow(stackId, action))), "{}"));
-        assertFailed(refused, "CloudFormation.AccessDeniedException");
+        assertFailed(refused, "CloudFormation.CloudFormationException");
 
         Response allowed = terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
                 role(STATES_TRUST, allow(ANY_RESOURCE, action))), "{}"));
@@ -839,7 +842,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
         String openSuffix = "arn:aws:secretsmanager:" + REGION + ":" + ACCOUNT + ":secret:" + name + "-??????";
 
         assertFailed(terminal(start(machine("sfn-control-" + UUID.randomUUID(), task, role(STATES_TRUST, READ_ONLY)), "{}")),
-                "SecretsManager.AccessDeniedException");
+                "SecretsManager.SecretsManagerException");
         assertFailed(terminal(start(machine("sfn-control-" + UUID.randomUUID(), task,
                         role(STATES_TRUST, allow(openSuffix, "secretsmanager:DescribeSecret"))), "{}")),
                 "SecretsManager.ResourceNotFoundException");
@@ -862,11 +865,11 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
         for (String secret : List.of(own, ownArn)) {
             assertEquals("SUCCEEDED", describeSecret(secret, allowed).getString("status"), secret);
-            assertEquals("SecretsManager.AccessDeniedException", describeSecret(secret, denied).getString("error"),
+            assertEquals("SecretsManager.SecretsManagerException", describeSecret(secret, denied).getString("error"),
                     secret);
         }
         for (String secret : List.of(other, otherArn)) {
-            assertEquals("SecretsManager.AccessDeniedException", describeSecret(secret, allowed).getString("error"),
+            assertEquals("SecretsManager.SecretsManagerException", describeSecret(secret, allowed).getString("error"),
                     secret);
             assertEquals("SUCCEEDED", describeSecret(secret, denied).getString("status"), secret);
         }
@@ -906,7 +909,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 startChild(integration, child, allowed, credentials),
                 startChild(integration, first, denied, credentials))) {
             assertEquals("FAILED", refused.getString("status"), refused.prettify());
-            assertEquals(startRefusal(target, credentials), refused.getString("error"), refused.prettify());
+            assertEquals(target.error(), refused.getString("error"), refused.prettify());
         }
     }
 
@@ -944,7 +947,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
 
         JsonPath refused = startChild(integration, arguments, other.grant(), credentials);
         assertEquals("FAILED", refused.getString("status"), refused.prettify());
-        assertEquals(startRefusal(started, credentials), refused.getString("error"), refused.prettify());
+        assertEquals(started.error(), refused.getString("error"), refused.prettify());
         started.notReached().check();
 
         JsonPath allowed = startChild(integration, arguments, started.grant(), credentials);
@@ -953,15 +956,6 @@ class StepFunctionsControlTaskIamIntegrationTest {
         assertTrue(allowed.getString("output").contains(name), allowed.prettify());
         started.reached().check();
         other.notReached().check();
-    }
-
-    /** The error a refused start fails its task with, which the {@code Credentials} role's refusal names otherwise. */
-    private static String startRefusal(Target target, boolean credentials) {
-        if (!credentials) {
-            return target.error();
-        }
-        return target.integration().startsWith("aws-sdk:") ? "Sfn.SfnException"
-                : "StepFunctions.AWSStepFunctionsException";
     }
 
     private JsonPath startChild(String integration, String child, String policy, boolean credentials) throws Exception {
@@ -987,14 +981,14 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 String name = schedule();
                 cleanup.register(() -> scheduler("DELETE", name, null));
                 yield target(integration, machine, scheduleRequest(name, "rate(1 hour)"), "scheduler:CreateSchedule",
-                        scheduleArn(name), "Scheduler.AccessDeniedException", null,
+                        scheduleArn(name), "Scheduler.SchedulerException", null,
                         () -> assertEquals(200, scheduler("GET", name, null).statusCode()),
                         () -> assertEquals(404, scheduler("GET", name, null).statusCode()), scheduleRole());
             }
             case "aws-sdk:scheduler:updateSchedule" -> {
                 String name = existingSchedule();
                 yield target(integration, machine, scheduleRequest(name, "rate(2 hours)"), "scheduler:UpdateSchedule",
-                        scheduleArn(name), "Scheduler.AccessDeniedException", null,
+                        scheduleArn(name), "Scheduler.SchedulerException", null,
                         () -> assertEquals("rate(2 hours)", scheduler("GET", name, null).jsonPath().getString("ScheduleExpression")),
                         () -> assertEquals("rate(1 hour)", scheduler("GET", name, null).jsonPath().getString("ScheduleExpression")),
                         scheduleRole());
@@ -1002,7 +996,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
             case "aws-sdk:scheduler:deleteSchedule" -> {
                 String name = existingSchedule();
                 yield target(integration, machine, Map.of("Name", name), "scheduler:DeleteSchedule", scheduleArn(name),
-                        "Scheduler.AccessDeniedException", null,
+                        "Scheduler.SchedulerException", null,
                         () -> assertEquals(404, scheduler("GET", name, null).statusCode()),
                         () -> assertEquals(200, scheduler("GET", name, null).statusCode()));
             }
@@ -1011,34 +1005,35 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 cleanup.register(() -> cloudFormation("DeleteStack", Map.of("StackName", name)));
                 yield target(integration, machine, Map.of("StackName", name, "TemplateBody", TEMPLATE),
                         "cloudformation:CreateStack", "arn:aws:cloudformation:" + REGION + ":" + ACCOUNT + ":stack/" + name + "/*",
-                        "CloudFormation.AccessDeniedException", null,
+                        "CloudFormation.CloudFormationException", null,
                         () -> assertEquals(200, cloudFormation("DescribeStacks", Map.of("StackName", name)).statusCode()),
                         () -> assertEquals(400, cloudFormation("DescribeStacks", Map.of("StackName", name)).statusCode()));
             }
             case "aws-sdk:cloudformation:describeStacks" -> {
                 String name = "sfn-control-" + UUID.randomUUID();
                 yield target(integration, machine, Map.of("StackName", name), "cloudformation:DescribeStacks", stack(name),
-                        "CloudFormation.AccessDeniedException", null, NOTHING_TO_READ, NOTHING_TO_READ);
+                        "CloudFormation.CloudFormationException", null, NOTHING_TO_READ, NOTHING_TO_READ);
             }
             case "aws-sdk:cloudformation:deleteStack" -> {
                 String name = "sfn-control-" + UUID.randomUUID();
                 String id = stack(name);
                 yield target(integration, machine, Map.of("StackName", name), "cloudformation:DeleteStack", id,
-                        "CloudFormation.AccessDeniedException", null,
+                        "CloudFormation.CloudFormationException", null,
                         () -> awaiting("the stack to go").until(() -> !stackLive(name)), () -> assertTrue(stackLive(name)));
             }
             case "aws-sdk:cloudformation:listStacks" -> target(integration, machine, Map.of(), "cloudformation:ListStacks",
-                    ANY_RESOURCE, "CloudFormation.AccessDeniedException", null, NOTHING_TO_READ, NOTHING_TO_READ);
+                    ANY_RESOURCE, "CloudFormation.CloudFormationException", null, NOTHING_TO_READ, NOTHING_TO_READ);
             case "aws-sdk:cloudformation:describeStackSet" -> {
                 String name = "sfn-control-" + UUID.randomUUID();
                 yield target(integration, machine, Map.of("StackSetName", name), "cloudformation:DescribeStackSet",
-                        stackSet(name), "CloudFormation.AccessDeniedException", null, NOTHING_TO_READ, NOTHING_TO_READ);
+                        stackSet(name), "CloudFormation.CloudFormationException", null, NOTHING_TO_READ,
+                        NOTHING_TO_READ);
             }
             case "aws-sdk:cloudformation:createStackSet" -> {
                 String name = "sfn-control-" + UUID.randomUUID();
                 cleanup.register(() -> cloudFormation("DeleteStackSet", Map.of("StackSetName", name)));
                 yield target(integration, machine, Map.of("StackSetName", name, "TemplateBody", TEMPLATE),
-                        "cloudformation:CreateStackSet", ANY_RESOURCE, "CloudFormation.AccessDeniedException", null,
+                        "cloudformation:CreateStackSet", ANY_RESOURCE, "CloudFormation.CloudFormationException", null,
                         () -> assertEquals(200, cloudFormation("DescribeStackSet", Map.of("StackSetName", name)).statusCode()),
                         () -> assertEquals(404, cloudFormation("DescribeStackSet", Map.of("StackSetName", name)).statusCode()),
                         "arn:aws:iam::" + ACCOUNT + ":role/AWSCloudFormationStackSetAdministrationRole");
@@ -1052,25 +1047,28 @@ class StepFunctionsControlTaskIamIntegrationTest {
                         null, connectionGrants(connection));
             }
             case "aws-sdk:ec2:describeRegions" -> target(integration, machine, Map.of(), "ec2:DescribeRegions", ANY_RESOURCE,
-                    "Ec2.AccessDeniedException", null, NOTHING_TO_READ, NOTHING_TO_READ);
+                    "Ec2.Ec2Exception", null, NOTHING_TO_READ, NOTHING_TO_READ);
             case "aws-sdk:lambda:listEventSourceMappings" -> target(integration, machine, Map.of(),
-                    "lambda:ListEventSourceMappings", ANY_RESOURCE, "Lambda.AccessDeniedException", null,
+                    "lambda:ListEventSourceMappings", ANY_RESOURCE, "Lambda.LambdaException", null,
                     NOTHING_TO_READ, NOTHING_TO_READ);
             case "aws-sdk:lambda:updateEventSourceMapping" -> {
                 String uuid = UUID.randomUUID().toString();
                 yield target(integration, machine, Map.of("Uuid", uuid, "BatchSize", 1), "lambda:UpdateEventSourceMapping",
                         "arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":event-source-mapping:" + uuid,
-                        "Lambda.AccessDeniedException", "Lambda.ResourceNotFoundException", NOTHING_TO_READ, NOTHING_TO_READ);
+                        "Lambda.LambdaException", "Lambda.ResourceNotFoundException", NOTHING_TO_READ, NOTHING_TO_READ);
             }
             case "aws-sdk:secretsmanager:describeSecret" -> {
                 String name = "sfn-control-" + UUID.randomUUID();
                 yield target(integration, machine, Map.of("SecretId", name), "secretsmanager:DescribeSecret", secret(name),
-                        "SecretsManager.AccessDeniedException", null, NOTHING_TO_READ, NOTHING_TO_READ);
+                        "SecretsManager.SecretsManagerException", null, NOTHING_TO_READ, NOTHING_TO_READ);
             }
-            case "aws-sdk:sfn:startExecution" -> childTarget(integration, machine, "states:StartExecution", "Sfn.", "STANDARD");
-            case "aws-sdk:sfn:startSyncExecution" -> childTarget(integration, machine, "states:StartSyncExecution", "Sfn.", "EXPRESS");
+            case "aws-sdk:sfn:startExecution" -> childTarget(integration, machine, "states:StartExecution",
+                    "Sfn.SfnException", "STANDARD");
+            case "aws-sdk:sfn:startSyncExecution" -> childTarget(integration, machine,
+                    "states:StartSyncExecution", "Sfn.SfnException", "EXPRESS");
             case "states:startExecution", "states:startExecution.sync", "states:startExecution.sync:2" ->
-                    childTarget(integration, machine, "states:StartExecution", "StepFunctions.", "STANDARD");
+                    childTarget(integration, machine, "states:StartExecution",
+                            "StepFunctions.AWSStepFunctionsException", "STANDARD");
             case "aws-sdk:sfn:sendTaskSuccess" -> callbackTarget(integration, machine, "states:SendTaskSuccess",
                     Map.of("Output", "{}"), "SUCCEEDED");
             case "aws-sdk:sfn:sendTaskFailure" -> callbackTarget(integration, machine, "states:SendTaskFailure",
@@ -1078,21 +1076,21 @@ class StepFunctionsControlTaskIamIntegrationTest {
             case "aws-sdk:sfn:describeMapRun" -> {
                 String mapRun = "arn:aws:states:" + REGION + ":" + ACCOUNT + ":mapRun:" + machine + "/label:" + UUID.randomUUID();
                 yield target(integration, machine, Map.of("MapRunArn", mapRun), "states:DescribeMapRun", mapRun,
-                        "Sfn.AccessDeniedException", "Sfn.ResourceNotFoundException", NOTHING_TO_READ, NOTHING_TO_READ);
+                        "Sfn.SfnException", "Sfn.ResourceNotFoundException", NOTHING_TO_READ, NOTHING_TO_READ);
             }
             default -> throw new IllegalArgumentException(integration);
         };
     }
 
-    private Target childTarget(String integration, String machine, String action, String prefix, String type) {
+    private Target childTarget(String integration, String machine, String action, String error, String type) {
         String child = "sfn-control-child-" + UUID.randomUUID();
         String arn = machineWithDefinition(child, CHILD_DEFINITION, role(STATES_TRUST, READ_ONLY), type);
         Check notStarted = () -> assertEquals(0, executions(arn));
         Check started = () -> assertEquals(1, executions(arn));
         return "EXPRESS".equals(type)
-                ? target(integration, machine, Map.of("StateMachineArn", arn), action, arn, prefix + "AccessDeniedException",
+                ? target(integration, machine, Map.of("StateMachineArn", arn), action, arn, error,
                         null, NOTHING_TO_READ, NOTHING_TO_READ)
-                : target(integration, machine, Map.of("StateMachineArn", arn), action, arn, prefix + "AccessDeniedException",
+                : target(integration, machine, Map.of("StateMachineArn", arn), action, arn, error,
                         null, started, notStarted);
     }
 
@@ -1110,7 +1108,7 @@ class StepFunctionsControlTaskIamIntegrationTest {
         task.then().statusCode(200);
         Map<String, Object> request = new LinkedHashMap<>(arguments);
         request.put("TaskToken", task.jsonPath().getString("taskToken"));
-        return target(integration, machine, request, action, activityArn, "Sfn.AccessDeniedException", null,
+        return target(integration, machine, request, action, activityArn, "Sfn.SfnException", null,
                 () -> assertEquals(finished, terminal(waiting).jsonPath().getString("status")),
                 () -> assertEquals("RUNNING", request("DescribeExecution", Map.of("executionArn", waiting))
                         .jsonPath().getString("status")));

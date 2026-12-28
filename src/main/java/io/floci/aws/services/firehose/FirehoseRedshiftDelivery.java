@@ -68,8 +68,8 @@ public class FirehoseRedshiftDelivery {
 
     /**
      * Refuses a load whose staged object the destination's {@code RoleARN} may not read. Firehose assumes that role to
-     * load the batch, so it has to trust {@code firehose.amazonaws.com} for this stream and allow {@code s3:GetObject}
-     * on the object.
+     * load the batch, so it has to trust {@code firehose.amazonaws.com} for this stream, with its account as the
+     * {@code sts:ExternalId}, and allow {@code s3:GetObject} on the object.
      *
      * @throws IllegalStateException when the role may not read the object
      */
@@ -80,7 +80,8 @@ public class FirehoseRedshiftDelivery {
         List<Permission> permissions = role.isBlank() ? List.of()
                 : List.of(new Permission(IamAuthorizedActions.actionFor("s3", "GetObject"),
                         RedshiftRoleAccess.objectArn(role, bucket, key)));
-        Optional<String> refusal = roleAuthorizer.refusal(role, accountId, FIREHOSE_PRINCIPAL, streamArn, permissions);
+        Optional<String> refusal = roleAuthorizer.refusalWithRequestKeys(role, accountId, FIREHOSE_PRINCIPAL,
+                streamArn, accountId, assumed(role, accountId, streamArn).requestKeys(), permissions);
         if (refusal.isPresent()) {
             throw new IllegalStateException("Firehose cannot load s3://" + bucket + "/" + key + ": "
                     + refusal.get());
@@ -142,7 +143,7 @@ public class FirehoseRedshiftDelivery {
         if (secrets != null && Boolean.TRUE.equals(secrets.getEnabled())) {
             String role = secrets.getRoleArn() != null ? secrets.getRoleArn() : destination.getRoleArn();
             DatabaseSecretCredentials credentials = jdbcTargets.credentialsFromSecret(
-                    new ServiceRole(role, accountId, FIREHOSE_PRINCIPAL, streamArn), secrets.getSecretArn(), region);
+                    assumed(role, accountId, streamArn), secrets.getSecretArn(), region);
             return new String[] {credentials.username(), credentials.password()};
         }
         if (destination.getPassword() == null) {
@@ -151,6 +152,11 @@ public class FirehoseRedshiftDelivery {
         }
         String user = destination.getUsername() != null ? destination.getUsername() : backend.defaultUser();
         return new String[] {user, destination.getPassword()};
+    }
+
+    /** {@code role} as Firehose assumes every role of a stream, with the stream's account as the external ID. */
+    private static ServiceRole assumed(String role, String accountId, String streamArn) {
+        return new ServiceRole(role, accountId, FIREHOSE_PRINCIPAL, streamArn, accountId);
     }
 
     /**

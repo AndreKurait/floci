@@ -224,7 +224,10 @@ public class AthenaCfnProvisioner extends ApiCfnLifecycle {
                         parameters.put(parameter.getKey(), JsonNodes.asText(parameter.getValue())));
                 athena.updateDataCatalog(region, physicalId, text(held, "Type"), text(held, "Description"), parameters);
             }
-            case PREPARED_STATEMENT -> statements.restore(region, MAPPER.convertValue(held, PreparedStatement.class));
+            case PREPARED_STATEMENT -> {
+                requireHeld(resourceType, physicalId, region);
+                statements.restore(region, MAPPER.convertValue(held, PreparedStatement.class));
+            }
             case WORK_GROUP -> athena.restoreWorkGroup(region, physicalId, text(held, "Description"),
                     text(held, "State"), MAPPER.convertValue(held.get("Configuration"), WorkGroupConfiguration.class));
             default -> throw new IllegalArgumentException("Unhandled resource type " + resourceType);

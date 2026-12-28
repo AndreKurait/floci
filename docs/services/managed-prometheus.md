@@ -1123,6 +1123,7 @@ workspace.
 With IAM enforcement on, the stack's role, or who runs the stack operation without one, needs what the direct requests
 need for a workspace's `KmsKeyArn`, for the `logs:` delivery action of each logging configuration, for a scraper's
 `SourceRoleArn` (`iam:PassRole`), and `aps:PutResourcePolicy` and `aps:DeleteResourcePolicy` for a resource policy.
+The rollback of an update needs the delivery action that undoes what the update did to a logging configuration.
 
 ## Supported Operations
 

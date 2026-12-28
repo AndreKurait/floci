@@ -69,6 +69,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.LambdaTenancy;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sqs.SqsQueryHandler;
@@ -157,6 +158,7 @@ public class ApiGatewayExecuteController {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final String DEFAULT_STAGE = "$default";
     private static final String XRAY_TRACE_HEADER = "X-Amzn-Trace-Id";
+    private static final String TENANT_PARAMETER = "integration.request.header." + LambdaTenancy.TENANT_HEADER;
     private static final int EXECUTE_API_PREFIX_SEGMENTS = 2;
     private static final Set<String> V2_TEXT_CONTENT_TYPES = Set.of(
             MediaType.TEXT_PLAIN,
@@ -1202,8 +1204,8 @@ public class ApiGatewayExecuteController {
         }
 
         try {
-            InvokeResult result = lambdaService.invokeTarget(region, functionName, eventJson.getBytes(),
-                    InvocationType.RequestResponse);
+            InvokeResult result = invokeFunction(region, functionName, eventJson.getBytes(),
+                    mappedTenant(scope, integration, requestId, authorizerResult));
             Response response = buildProxyResponse(result, false);
             if (response.getStatus() == 502 && isGatewayGeneratedProxyFailure(result)) {
                 // A function error or a payload that is not a proxy response is answered by the
@@ -1219,6 +1221,33 @@ public class ApiGatewayExecuteController {
             }
             throw e;
         }
+    }
+
+    /**
+     * The tenant a Lambda integration's request parameters name for a function with tenant isolation, or null. Only the
+     * mapping says it: a client's own {@code X-Amz-Tenant-Id} header is data of the request, not of the invocation.
+     */
+    private String mappedTenant(GatewayResponseScope scope, Integration integration, String requestId,
+                                AuthorizerResult authorizerResult) {
+        Map<String, String> mappings = integration.getRequestParameters();
+        if (mappings == null) {
+            return null;
+        }
+        for (Map.Entry<String, String> mapping : mappings.entrySet()) {
+            if (TENANT_PARAMETER.equalsIgnoreCase(mapping.getKey())) {
+                List<String> values = resolveRequestParameter(mapping.getValue(), scope,
+                        gatewayRequestPathParams(scope), httpRequestMappingContext(scope, requestId, authorizerResult));
+                return values == null ? null : String.join(",", values);
+            }
+        }
+        return null;
+    }
+
+    /** Runs a Lambda integration's function, for the tenant its mapping names or, with null, for none. */
+    private InvokeResult invokeFunction(String region, String functionName, byte[] payload, String tenantId) {
+        return tenantId == null
+                ? lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse)
+                : lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse, tenantId);
     }
 
     private String resolvedLambdaIntegrationTarget(GatewayResponseScope scope, String reference) {
@@ -2815,7 +2844,8 @@ public class ApiGatewayExecuteController {
                     return permissionError;
                 }
                 byte[] payload = transformedBody != null ? transformedBody.getBytes(StandardCharsets.UTF_8) : new byte[0];
-                InvokeResult invokeResult = lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse);
+                InvokeResult invokeResult = invokeFunction(region, functionName, payload,
+                        mappedTenant(scope, integration, requestId, authorizerResult));
                 String lambdaResponseBody = invokeResult.getPayload() != null
                         ? new String(invokeResult.getPayload(), StandardCharsets.UTF_8) : "{}";
                 int lambdaStatus = invokeResult.getStatusCode() > 0 ? invokeResult.getStatusCode() : 200;

@@ -5856,7 +5856,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (longTermKey) {
                 credential.setServiceCredentialAlias(
                         credentialAliasFor(userName, version, credential.getCreateDate()));
-                credential.setServiceCredentialSecret(randomSecret(40));
+                credential.setServiceCredentialSecret(apiKeySecret(serviceName));
                 if (credentialAgeDays != null) {
                     credential.setExpirationDate(
                             credential.getCreateDate().plus(Duration.ofDays(credentialAgeDays)));
@@ -6003,6 +6003,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
+    /** A new secret for a long-term API key; the CloudWatch Logs guide shows its keys as {@code ACWL<token>}. */
+    private String apiKeySecret(String serviceName) {
+        return ServicePrincipals.of("logs").equals(serviceName) ? "ACWL" + randomSecret(36) : randomSecret(40);
+    }
+
     /**
      * Replaces the secret half and returns the new one. The credential keeps its id, its service
      * and its service user name or alias: only what authenticates with it changes.
@@ -6013,7 +6018,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (serviceCredentialLock) {
             ServiceSpecificCredential credential = userServiceCredential(userName, credentialId);
             if (LONG_TERM_API_KEY_SERVICES.contains(credential.getServiceName())) {
-                credential.setServiceCredentialSecret(randomSecret(40));
+                credential.setServiceCredentialSecret(apiKeySecret(credential.getServiceName()));
             } else {
                 credential.setServicePassword(randomSecret(40));
             }
@@ -7215,7 +7220,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /**
      * The usable long-term API key credential with this id in this account, read in place: one for a service whose
      * key is presented as a bearer token AWS reads as its user, as the generated {@code bearerTokens} section lists
-     * (Amazon Bedrock's), and no other service's long-term key, which stands for nobody here.
+     * (Amazon Bedrock's and CloudWatch Logs'), and no other service's long-term key, which stands for nobody here.
      */
     private Optional<ServiceSpecificCredential> apiKeyCredential(String credentialId) {
         if (credentialId == null || !credentialId.startsWith(SERVICE_CREDENTIAL_ID_PREFIX)) {

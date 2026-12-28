@@ -142,7 +142,8 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
     /** The settings of a domain are changed before its tags. */
     @Override
     public boolean leavesUndoToTheStack(StackResource resource) {
-        return resource.getAttributes().containsKey(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
+        return resource.getAttributes().containsKey(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR)
+                || MovedTags.recorded(resource);
     }
 
     @Override
@@ -179,9 +180,12 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
             String snapshot = domainSnapshot(existing, ctx.region());
             provisioned = ctx.changesTagsAlone(r) ? existing
                     : apiGatewayService.replaceV2DomainConfiguration(ctx.region(), domainName, request);
-            r.getAttributes().put(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR, snapshot);
+            if (!ctx.changesTagsAlone(r)) {
+                r.getAttributes().put(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR, snapshot);
+            }
             MovedTags.move(r, tags, ctx, domainName, this::tagCalls);
         } else {
+            ctx.requireCreate(r, props);
             provisioned = apiGatewayService.createV2DomainName(ctx.region(), request);
         }
         r.setPhysicalId(domainName);
@@ -251,7 +255,7 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         String rawSnapshot = resource.getAttributes().get(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
         JsonNode snapshot = rawSnapshot == null ? null : readSnapshot(resource, rawSnapshot);
         if (snapshot == null) {
-            return false;
+            return MovedTags.restore(resource, this::tagCalls);
         }
         String region = JsonNodes.asText(snapshot.path("region"));
         String domainName = JsonNodes.asText(snapshot.path("domainName"));

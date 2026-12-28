@@ -341,6 +341,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
      * fails, or a later resource that fails the stack update, puts it back.
      */
     private void updateInPlace(StackResource r, ProvisionContext ctx, ObjectNode snapshot, Runnable steps) {
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> {
             r.getAttributes().put(SNAPSHOT, snapshot.toString());
             steps.run();
@@ -359,7 +360,7 @@ public class OrganizationsCfnProvisioner implements CfnResourceProvisioner {
         }
         String caller = CfnRollback.snapshotText(snapshot, "caller");
         String id = r.getPhysicalId();
-        List<Runnable> steps = switch (r.getResourceType()) {
+        List<Runnable> steps = CfnRollback.takeTagsAlone(snapshot) ? List.of() : switch (r.getResourceType()) {
             case ORGANIZATIONAL_UNIT -> List.of(() -> organizationsService.updateOrganizationalUnit(
                     caller, id, CfnRollback.snapshotText(snapshot, "name")));
             case POLICY -> List.of(
