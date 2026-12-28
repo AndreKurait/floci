@@ -1,13 +1,18 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -19,6 +24,9 @@ class S3ObjectLockIntegrationTest {
     private static final String PLAIN_BUCKET = "object-lock-plain";
     private static final String NO_LOCK_BUCKET = "object-lock-disabled";
     private static final String LOCK_BUCKET = "object-lock-enabled";
+
+    @Inject
+    S3Service s3Service;
 
     // --- plain bucket (no object-lock header) ---
 
@@ -267,14 +275,10 @@ class S3ObjectLockIntegrationTest {
     @Test
     @Order(17)
     void putObjectWithExpiredComplianceRetention() {
-        given()
-            .header("x-amz-object-lock-mode", "COMPLIANCE")
-            .header("x-amz-object-lock-retain-until-date", "2020-01-01T00:00:00Z")
-            .body("expired compliance object")
-        .when()
-            .put("/" + LOCK_BUCKET + "/expired-compliance-object.txt")
-        .then()
-            .statusCode(200);
+        // A request can't ask for a date that has passed, so the retention that has run out is stored directly.
+        s3Service.putObject(LOCK_BUCKET, "expired-compliance-object.txt", "expired".getBytes(StandardCharsets.UTF_8),
+                "text/plain", null, new PutObjectOptions().withObjectLockMode("COMPLIANCE")
+                        .withRetainUntilDate(Instant.parse("2020-01-01T00:00:00Z")));
     }
 
     @Test
@@ -450,8 +454,8 @@ class S3ObjectLockIntegrationTest {
     @Test
     @Order(24)
     void objectLockHeadersAreCheckedOnEveryObjectCreation() {
-        // The errors S3 was recorded answering: a mode and a date come together, and the mode is one
-        // S3 knows. The unparseable date was not recorded, and is refused the same way.
+        // The errors S3 was recorded answering: a mode and a date come together, the mode is one S3
+        // knows, and the date is a timestamp in the future.
         String copySource = "/" + LOCK_BUCKET + "/copy-lock-source.txt";
         for (String[] request : new String[][] {{"put", null}, {"copy", copySource}, {"upload", null}}) {
             assertInvalidLockHeaders(request[0], request[1], "GOVERNANCE", null,
@@ -461,7 +465,11 @@ class S3ObjectLockIntegrationTest {
             assertInvalidLockHeaders(request[0], request[1], "BAD-VALUE", "2099-01-01T00:00:00Z",
                     "x-amz-object-lock-mode", "BAD-VALUE", "Unknown wormMode directive.");
             assertInvalidLockHeaders(request[0], request[1], "GOVERNANCE", "next-week",
-                    "x-amz-object-lock-retain-until-date", "next-week", "ISO 8601");
+                    "x-amz-object-lock-retain-until-date", "next-week",
+                    "The retain until date must be provided in ISO 8601 format");
+            assertInvalidLockHeaders(request[0], request[1], "GOVERNANCE", "2020-01-01T00:00:00Z",
+                    "x-amz-object-lock-retain-until-date", "2020-01-01T00:00:00Z",
+                    "The retain until date must be in the future!");
         }
     }
 
@@ -775,6 +783,40 @@ class S3ObjectLockIntegrationTest {
         }
         given().when().get("/" + bucket + "?uploads").then().statusCode(200)
                 .body(not(containsString("<UploadId>")));
+    }
+
+    @Test
+    @Order(40)
+    void aRetentionThatHoldsNothingKeepsTheOneInPlace() {
+        String bucket = "object-lock-retention-values";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String path = "/" + bucket + "/kept.txt";
+        given().header("x-amz-object-lock-mode", "GOVERNANCE")
+                .header("x-amz-object-lock-retain-until-date", "2099-01-01T00:00:00Z")
+                .body("x").when().put(path).then().statusCode(200);
+
+        putRetention(path, "<Mode>GOVERNANCE</Mode><RetainUntilDate>2000-01-01T00:00:00.000Z</RetainUntilDate>")
+                .then().statusCode(400)
+                .body("Error.Code", equalTo("InvalidArgument"))
+                .body("Error.Message", equalTo("The retain until date must be in the future!"))
+                .body("Error.ArgumentName", equalTo("RetainUntilDate"))
+                .body("Error.ArgumentValue", equalTo("Fri Dec 31 16:00:00 PST 1999"));
+        putRetention(path, "<EventHold>ON</EventHold><EventHoldDuration><Days>1</Days></EventHoldDuration>")
+                .then().statusCode(501).body("Error.Code", equalTo("NotImplemented"));
+        assertMalformed(putRetention(path, "<RetainUntilDate>2000-01-01T00:00:00.000Z</RetainUntilDate>"));
+        putRetention("/" + bucket + "/missing.txt", "<EventHold>ON</EventHold>")
+                .then().statusCode(404).body("Error.Code", equalTo("NoSuchKey"));
+        given().when().get(path + "?retention").then().statusCode(200)
+                .body("Retention.Mode", equalTo("GOVERNANCE"))
+                .body("Retention.RetainUntilDate", startsWith("2099-01-01"));
+
+        putRetention(path, "").then().statusCode(200);
+        given().when().get(path + "?retention").then().statusCode(404);
+    }
+
+    private static Response putRetention(String path, String retention) {
+        return given().header("x-amz-bypass-governance-retention", "true")
+                .body("<Retention>" + retention + "</Retention>").when().put(path + "?retention");
     }
 
     private static Response putDefaultRetention(String bucket, String retention) {
