@@ -224,8 +224,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                     prior.deploymentConfiguration(), prior.region());
         }
         ecsService.awaitServiceStable(restored);
-        applyTags(prior.arn(), ecsService.listTagsForResource(prior.arn()),
-                prior.tags() == null ? Map.of() : prior.tags(), true);
+        if (prior.tags() != null) {
+            applyTags(prior.arn(), ecsService.listTagsForResource(prior.arn()), prior.tags(), true);
+        }
     }
 
     private void restoreSettingsSnapshot(StackResource resource) {
@@ -563,7 +564,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             // Built before updateService, which changes this same model in place.
             EcsServiceModel prior = ecsService.serviceByArn(ctx.priorPhysicalId());
             restore = priorService(update, prior, ctx,
-                    deploymentConfiguration != null || clearDeploymentConfiguration);
+                    deploymentConfiguration != null || clearDeploymentConfiguration, ctx.leavesTags(r));
             if (prior != null) {
                 ObjectNode snapshot = MAPPER.createObjectNode();
                 snapshot.set("service", MAPPER.valueToTree(restore));
@@ -617,7 +618,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 }
                 ecsService.awaitServiceStable(svc);
                 // After the wait, so a service put back by a failed update keeps its tags.
-                applyTags(svc.getServiceArn(), svc.getTags(), tags, true);
+                if (!ctx.leavesTags(r)) {
+                    applyTags(svc.getServiceArn(), svc.getTags(), tags, true);
+                }
             } catch (RuntimeException failure) {
                 restoreInPlace(r, ctx, failure, () -> {
                     restoreService(before);
@@ -661,6 +664,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * What puts a service updated in place back.
      *
+     * @param tags null where the update left them
      * @param restoresDeploymentConfiguration whether the update set or dropped the deployment configuration,
      *     which UpdateService cannot put back to none
      */
@@ -670,9 +674,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static PriorService priorService(UpdateServiceRequest update, EcsServiceModel prior, ProvisionContext ctx,
-                                             boolean changesDeploymentConfiguration) {
+                                             boolean changesDeploymentConfiguration, boolean leavesTags) {
         return new PriorService(ctx.priorPhysicalId(), ctx.region(), restoreRequest(update, prior),
-                prior == null || prior.getTags() == null ? Map.of() : new LinkedHashMap<>(prior.getTags()),
+                leavesTags ? null
+                        : prior == null || prior.getTags() == null ? Map.of() : new LinkedHashMap<>(prior.getTags()),
                 prior != null && changesDeploymentConfiguration,
                 prior == null ? null : prior.getDeploymentConfiguration());
     }

@@ -579,11 +579,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Gives a load balancer or a target group that the stack keeps the template's tags. Its create took them already. A
-     * tag added outside the stack stays.
+     * Gives a load balancer or a target group that the stack keeps the template's tags where the update changes them.
+     * Its create took them already. A tag added outside the stack stays.
      */
     private void reconcileTags(StackResource r, Map<String, String> tags, ProvisionContext ctx) {
         List<String> arn = List.of(r.getPhysicalId());
+        if (ctx.leavesTags(r)) {
+            return;
+        }
         if (ctx.reusesPriorEntity(r.getPhysicalId())) {
             Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
             Map<String, String> current = elbV2Service.describeTags(arn).get(r.getPhysicalId());

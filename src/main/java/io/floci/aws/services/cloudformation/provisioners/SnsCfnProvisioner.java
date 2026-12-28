@@ -454,7 +454,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         // The recorded keys are those of the topic the update started from, not of one it adopts.
         Set<String> ownedTagKeys = ctx.isUpdate() && topic.getTopicArn().equals(ctx.priorPhysicalId())
                 ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
-        boolean changesTags = ctx.isUpdate() && !created
+        boolean changesTags = ctx.isUpdate() && !created && !ctx.leavesTags(r)
                 && Ec2Tags.changesOwned(ownedTagKeys, tags, topic.getTags());
         ObjectNode tagSnapshot = changesTags ? MAPPER.createObjectNode() : null;
         if (changesTags) {

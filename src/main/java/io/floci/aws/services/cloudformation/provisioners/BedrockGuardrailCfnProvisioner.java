@@ -93,17 +93,20 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
         String id = current.getGuardrailId();
         // Before the snapshot: a refused update changed nothing, and undoing it would ask for the same right.
         requireUpdate(id, request, region);
+        boolean leavesTags = ctx.leavesTags(r);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)
                 .put("ownedTagKeys", r.getAttributes().get(TAG_KEYS_ATTR));
         snapshot.set("guardrail", MAPPER.valueToTree(current));
-        CfnRollback.putTagSnapshot(snapshot, Ec2Tags.touched(owned, tags),
+        CfnRollback.putTagSnapshot(snapshot, leavesTags ? Set.of() : Ec2Tags.touched(owned, tags),
                 bedrock.listTags(current.getGuardrailArn(), region));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> {
             Guardrail updated = bedrock.updateGuardrail(id, request, region);
-            reconcileTags(updated.getGuardrailArn(), owned, tags, region);
-            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+            if (!leavesTags) {
+                reconcileTags(updated.getGuardrailArn(), owned, tags, region);
+                Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+            }
             publish(r, updated);
         });
     }

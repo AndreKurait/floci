@@ -12,10 +12,15 @@ AWS::Batch::JobDefinition	stack tag rollback	replaced	An update registers a new 
 AWS::Batch::JobDefinition	stack tag rollback	system tags: 	An update registers a new revision and leaves the one before as it was.
 AWS::Batch::JobQueue	stack tag	left: stack in [batch-compute-environments 	The compute environment beside it can have no other tags than it was made with.
 AWS::Batch::JobQueue	stack tag rollback	left: stack in [batch-compute-environments 	The compute environment beside it can have no other tags than it was made with.
+AWS::CodePipeline::Webhook	other change	missing: kept	The tags of the template are a part of the definition that PutWebhook writes.
 AWS::EC2::EC2Fleet	change	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	drop	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	rollback	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	stack tag	left: 	A deleted fleet is still described for a while, with its tags.
 AWS::EC2::EC2Fleet	stack tag rollback	left: 	A deleted fleet is still described for a while, with its tags.
+AWS::ElastiCache::ParameterGroup	other change	missing: kept	gap: An update takes the tags away that the resource has beside those of the template before.
+AWS::RDS::DBCluster	other change	missing: kept	gap: An update takes the tags away that the resource has beside those of the template before.
+AWS::RDS::DBInstance	other change	missing: kept	gap: An update takes the tags away that the resource has beside those of the template before.
+AWS::RDS::DBSubnetGroup	other change	missing: kept	gap: An update takes the tags away that the resource has beside those of the template before.
 AWS::RedshiftServerless::Snapshot	stack tag	left: next in [redshiftserverless-namespaces 	The namespace beside it is given the new tag, which a snapshot cannot be.
 AWS::RedshiftServerless::Snapshot	stack tag rollback	left: next in [redshiftserverless-namespaces 	The namespace beside it is given the new tag, which a snapshot cannot be.

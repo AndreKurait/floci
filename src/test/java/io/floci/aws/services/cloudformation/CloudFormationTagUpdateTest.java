@@ -6,6 +6,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * nothing about any type. {@code {S}} in a case is the name of the stack, and {@code {N}} one that every template of it
  * has of its own, for a type that must be named and whose tags only a new resource can have.
  *
+ * <p>An update that changes something else, and gives the resource the tags of the template before, leaves what tags
+ * the resource has, as a skipped rollback can have left it others.
+ *
  * <p>{@code update-tags/not-made.tsv} has the types this test cannot make, each with the reason, and
  * {@code update-tags/known-gaps.tsv} has what is not so: a type, the step, what was found, and the reason. A reason
  * that begins with "gap:" is still to be repaired. The file only shrinks.
@@ -78,9 +82,14 @@ class CloudFormationTagUpdateTest {
     private static final Pattern OF_REQUEST = Pattern.compile("request(Tags|Parameters)|creation(Tags|Parameters)|"
             + "createRequest");
     private static final String SYSTEM_TAG = "aws:cloudformation:stack-name";
+    private static final String OTHER_CHANGE = "other change";
 
-    /** The cases with the outputs of the common stack filled in. */
+    /** The outputs of the common stack, and the cases with them filled in. */
+    private static Map<String, String> commonOutputs;
     private static Map<String, JsonNode> deployableCases;
+
+    @Inject
+    CloudFormationService stacks;
 
     @ConfigProperty(name = "floci.storage.persistent-path")
     String storage;
@@ -135,13 +144,111 @@ class CloudFormationTagUpdateTest {
             own.add(types.get(number));
             update(types.get(number), number, deployableCases.get(types.get(number)), found);
         }
-        List<Gap> known = knownGaps();
+        compareWithKnown(found, knownGaps().stream().filter(gap -> !OTHER_CHANGE.equals(gap.step))
+                .filter(gap -> own.contains(gap.type)).toList());
+    }
+
+    private static void compareWithKnown(List<Gap> found, List<Gap> known) {
         assertEquals(List.of(), found.stream().filter(gap -> known.stream().noneMatch(one -> one.covers(gap)))
                 .map(gap -> String.join("\t", gap.type, gap.step, gap.found)).toList(),
                 "An update left a resource other tags than the template has, or a case could not be deployed");
-        assertEquals(List.of(), known.stream().filter(gap -> own.contains(gap.type))
-                        .filter(gap -> found.stream().noneMatch(gap::covers)).toList(),
+        assertEquals(List.of(), known.stream().filter(gap -> found.stream().noneMatch(gap::covers)).toList(),
                 "These gaps are gone, so their rows in known-gaps.tsv go, too");
+    }
+
+    /**
+     * An update whose rollback was skipped leaves its tags to the resource, while the template the stack is back at has
+     * none. The next update changes another property and leaves them: it was not asked to take them away, and nobody
+     * was asked for the right to. A type that has no other property to change in place has no case.
+     */
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void anUpdateOfAnotherPropertyLeavesTheTags(int part) throws IOException {
+        deployTheCommonStackOnce();
+        Map<String, JsonNode> cases = otherChanges();
+        List<String> types = List.copyOf(cases.keySet());
+        List<Gap> found = new ArrayList<>();
+        Set<String> own = new TreeSet<>();
+        for (int number = part; number < types.size(); number += PARTS) {
+            own.add(types.get(number));
+            updateAnotherProperty(types.get(number), 1000 + number, cases.get(types.get(number)), found);
+        }
+        compareWithKnown(found, knownGaps().stream().filter(gap -> OTHER_CHANGE.equals(gap.step))
+                .filter(gap -> own.contains(gap.type)).toList());
+    }
+
+    /** The first case of each type in {@code update-audit/cases.json} that changes another property than the tags. */
+    private static Map<String, JsonNode> otherChanges() throws IOException {
+        Map<String, JsonNode> changes = new TreeMap<>();
+        MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/cases.json", commonOutputs)).forEach(one -> {
+            String type = one.get("type").asString();
+            if (deployableCases.containsKey(type) && !changes.containsKey(type)) {
+                ObjectNode after = keptInPlace(type, one);
+                ObjectNode before = (ObjectNode) one.get("a").deepCopy();
+                String holder = CfnHandlerRequests.tagPointer(type).split("/")[1];
+                if (!after.without(holder).equals(before.without(holder))) {
+                    changes.put(type, ((ObjectNode) one.deepCopy()).set("b", after));
+                }
+            }
+        });
+        return changes;
+    }
+
+    /** The properties {@code one} has after its update, those only another resource can have as they were before. */
+    private static ObjectNode keptInPlace(String type, JsonNode one) {
+        ObjectNode after = MAPPER.createObjectNode();
+        one.get("b").properties().stream().filter(property -> !CfnCreateOnlyProperties.isCreateOnly(type,
+                property.getKey())).forEach(property -> after.set(property.getKey(), property.getValue()));
+        one.get("a").properties().stream().filter(property -> CfnCreateOnlyProperties.isCreateOnly(type,
+                property.getKey())).forEach(property -> after.set(property.getKey(), property.getValue()));
+        return after;
+    }
+
+    private void updateAnotherProperty(String type, int number, JsonNode one, List<Gap> found) throws IOException {
+        String stack = "tags" + number;
+        String value = "v" + number;
+        ObjectNode before = (ObjectNode) one.deepCopy();
+        ObjectNode after = (ObjectNode) one.deepCopy();
+        after.set("a", one.get("b"));
+        JsonNode tagCase = deployableCases.get(type);
+        String pointer = CfnHandlerRequests.tagPointer(type);
+        if (given(one, pointer) == null && given(tagCase, pointer) != null) {
+            ((ObjectNode) before.get("a")).set(pointer.split("/")[1], given(tagCase, pointer));
+        }
+        if (tagCase.has("tags")) {
+            before.set("tags", tagCase.get("tags"));
+        }
+        String tagged = template(type, before, stack, OTHER_CHANGE, tags("Kept", value + "kept"), false);
+        String untagged = template(type, before, stack, OTHER_CHANGE, Map.of(), false);
+        String changed = template(type, after, stack, OTHER_CHANGE, Map.of(), false);
+        try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(one)) {
+            try {
+                String id = client.createStack(request -> request.stackName(stack).templateBody(tagged)).stackId();
+                CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
+                String resource = resource(client, stack);
+                deployedFrom(untagged, stack, one);
+                CfnStackWaits.updateStack(client, stack, changed, "UPDATE_COMPLETE");
+                if (held(value).values().isEmpty() && resource.equals(resource(client, stack))) {
+                    found.add(new Gap(type, OTHER_CHANGE, "missing: kept", ""));
+                }
+                delete(client, stack, id);
+            } catch (RuntimeException | AssertionError failure) {
+                found.add(new Gap(type, OTHER_CHANGE, "failed: " + failure.getMessage().replaceAll("\\s+", " ")
+                        + failures(client, stack), ""));
+            }
+        }
+    }
+
+    /** Makes {@code template} the one {@code stack} is back at, as after a rollback that skipped the resource. */
+    private void deployedFrom(String template, String stack, JsonNode one) {
+        stacks.describeStacks(stack, one.path("region").asString("us-east-1"),
+                one.path("account").asString("000000000000")).forEach(deployed -> {
+                    deployed.setTemplateBody(template);
+                    deployed.setOriginalTemplateBody(template);
+                    if (deployed.getDeployedTemplateBody() != null) {
+                        deployed.setDeployedTemplateBody(template);
+                    }
+                });
     }
 
     @Test
@@ -197,7 +304,8 @@ class CloudFormationTagUpdateTest {
 
     private void deployTheCommonStackOnce() throws IOException {
         if (deployableCases == null) {
-            deployableCases = cases(CloudFormationUpdateAuditTest.deployTheCommonStack());
+            commonOutputs = CloudFormationUpdateAuditTest.deployTheCommonStack();
+            deployableCases = cases(commonOutputs);
         }
     }
 
@@ -214,8 +322,8 @@ class CloudFormationTagUpdateTest {
             try {
                 String template = template(type, one, stack, step, first, false);
                 int before = held(value).systemTags();
-                client.createStack(request -> request.stackName(stack).templateBody(template)
-                        .tags(tag -> tag.key("Stack").value(stackTag)));
+                String id = client.createStack(request -> request.stackName(stack).templateBody(template)
+                        .tags(tag -> tag.key("Stack").value(stackTag))).stackId();
                 CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
                 Held created = held(value);
                 compare(type, step, first, stackTag, created, created, 0, found);
@@ -254,11 +362,18 @@ class CloudFormationTagUpdateTest {
                 if (!resource.equals(resource(client, stack))) {
                     found.add(new Gap(type, step, "replaced", ""));
                 }
+                delete(client, stack, id);
             } catch (RuntimeException | AssertionError failure) {
                 found.add(new Gap(type, step, "failed: " + failure.getMessage().replaceAll("\\s+", " ")
                         + failures(client, stack), ""));
             }
         }
+    }
+
+    /** An account has one of some types. A resource that is protected, or a repository without its registry, stays. */
+    private static void delete(CloudFormationClient client, String stack, String id) {
+        client.deleteStack(request -> request.stackName(stack));
+        CfnStackWaits.awaitTerminal(client, id);
     }
 
     private static void updateTheTagOfTheStack(CloudFormationClient client, String stack, String template, String value,

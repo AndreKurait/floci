@@ -264,7 +264,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     });
                 }
             }
-            if (!createdUser || !tags.isEmpty()) {
+            if (createdUser ? !tags.isEmpty() : !ctx.leavesTags(r)) {
                 changeTags(resolvedUserName, userId, tags, tagsBefore, tagChanges);
             }
             // Last, so the one write that can be refused for the password alone (the account's password

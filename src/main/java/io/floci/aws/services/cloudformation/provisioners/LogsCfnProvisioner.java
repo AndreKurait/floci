@@ -257,7 +257,8 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             String heldKey = hasKey || keyDropped ? logsService.logGroupKey(name, ctx.region()) : null;
             String key = hasKey
                     ? keys.requireDeclared(kmsKeyId, heldKey, logsService.buildArn(name, ctx.region())) : null;
-            r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey, tags,
+            Map<String, String> writtenTags = ctx.leavesTags(r) ? null : tags;
+            r.getAttributes().put(SNAPSHOT, snapshot(name, held, heldKey, writtenTags,
                     new Writes(hasKey || keyDropped, deletionProtection != null || protectionDropped,
                             resourcePolicy != null || policyDropped,
                             indexes && fieldIndexPolicy != null || indexDropped, protectsData),
@@ -274,7 +275,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             } else if (keyDropped) {
                 logsService.disassociateKmsKey(name, ctx.region());
             }
-            reconcileLogGroup(name, retentionInDays, tags, ctx.region());
+            reconcileLogGroup(name, retentionInDays, writtenTags, ctx.region());
             // A removed DeletionProtectionEnabled is the schema default, false.
             if (deletionProtection != null) {
                 logsService.putLogGroupDeletionProtection(name, deletionProtection, ctx.region());
@@ -499,8 +500,11 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             snapshot.put(RETENTION, held.getRetentionInDays());
         }
         Map<String, String> current = logsService.listTagsLogGroup(name, region);
-        Set<String> managed = new HashSet<>(current.keySet());
-        managed.addAll(desiredTags.keySet());
+        Set<String> managed = new HashSet<>();
+        if (desiredTags != null) {
+            managed.addAll(current.keySet());
+            managed.addAll(desiredTags.keySet());
+        }
         CfnRollback.putTagSnapshot(snapshot, managed, current);
         if (writes.key()) {
             putText(snapshot, KMS_KEY, heldKey);
@@ -553,12 +557,16 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         }, "ResourceNotFoundException");
     }
 
+    /** @param tags those of the template, or null where the update leaves them */
     private void reconcileLogGroup(String name, Integer retentionInDays, Map<String, String> tags,
                                    String region) {
         if (retentionInDays != null) {
             logsService.putRetentionPolicy(name, retentionInDays, region);
         } else {
             logsService.deleteRetentionPolicy(name, region);
+        }
+        if (tags == null) {
+            return;
         }
         Map<String, String> existingTags = logsService.listTagsLogGroup(name, region);
         List<String> tagsToRemove = existingTags.keySet().stream()

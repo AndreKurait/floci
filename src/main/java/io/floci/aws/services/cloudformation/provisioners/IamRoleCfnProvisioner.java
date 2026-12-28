@@ -125,7 +125,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
         IamRole role;
         boolean createdRole = false;
-        // The tag keys the previous deployment recorded as the stack's, set only on the adoption path.
+        // The tag keys the previous deployment recorded as the stack's, set only on the adoption path, where the
+        // update changes the tags.
         Set<String> ownedTagKeys = null;
         // The adopted role's values before this attempt, which tell what the attempt changes.
         String priorPermissionsBoundary = null;
@@ -172,8 +173,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // write, closing the gap between the check above and this call: a role deleted and
             // recreated under the same name in between would otherwise silently receive an update
             // meant for the role this stack actually owns.
-            ownedTagKeys = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
-            Set<String> touchedTagKeys = Ec2Tags.touched(ownedTagKeys, tags);
+            ownedTagKeys = ctx.leavesTags(r) ? null : Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+            Set<String> touchedTagKeys = ownedTagKeys == null ? Set.of() : Ec2Tags.touched(ownedTagKeys, tags);
             // CloudFormation counts a resource whose rollback was skipped as updated, so this update goes back to
             // what it finds and not to what the skipped one replaced.
             String earlier = r.getAttributes().remove(DURATION_SNAPSHOT_ATTR);
