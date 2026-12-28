@@ -379,6 +379,7 @@ class IamUserCfnProvisionerTest {
         r.getAttributes().put("__FlociManagedPolicyArns", "arn:aws:iam::aws:policy/Keep\narn:aws:iam::aws:policy/Drop");
         r.getAttributes().put("__FlociInlinePolicyNames", "keep-inline\ndrop-inline");
 
+        TagFixtures.gave(r, "drop-tag");
         provisioner.provision(r, props("""
                 {
                   "UserName": "my-user",
@@ -943,6 +944,7 @@ class IamUserCfnProvisionerTest {
         r.getAttributes().put("__FlociGroups", "keep-group\ndrop-group");
         r.getAttributes().put("__FlociManagedPolicyArns", KEEP_POLICY + "\n" + DROP_POLICY);
         r.getAttributes().put("__FlociInlinePolicyNames", "keep-inline\ndrop-inline");
+        TagFixtures.gave(r, "keep-tag", "drop-tag");
 
         provisioner.provision(r, props("""
                 {
@@ -1366,6 +1368,7 @@ class IamUserCfnProvisionerTest {
                 Map.of("keep-tag", "old", "drop-tag", "restore-me"));
         r.getAttributes().put("__FlociGroups", "drop-group");
         r.getAttributes().put("__FlociManagedPolicyArns", DROP_POLICY);
+        TagFixtures.gave(r, "keep-tag", "drop-tag");
         when(iam.getLoginProfile("my-user")).thenReturn(new LoginProfile("my-user", "0ld$ecret!", false));
         doThrow(new AwsException("PasswordPolicyViolation", "reused", 400))
                 .when(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
@@ -1415,6 +1418,7 @@ class IamUserCfnProvisionerTest {
                 Map.of("keep-tag", "old", "drop-tag", "restore-me"));
         r.getAttributes().put("__FlociGroups", "drop-group");
         r.getAttributes().put("__FlociManagedPolicyArns", DROP_POLICY);
+        TagFixtures.gave(r, "keep-tag", "drop-tag");
         provisioner.provision(r, props("""
                 {"UserName": "my-user", "Groups": ["new-group"], "ManagedPolicyArns": ["%s"],
                  "Tags": [{"Key": "keep-tag", "Value": "new"}, {"Key": "add-tag", "Value": "added"}]}
@@ -1838,15 +1842,17 @@ class IamUserCfnProvisionerTest {
             "\"LoginProfile\": {\"Password\": \"0ld$ecret!\", \"PasswordResetRequired\": true}";
     private static final String NEW_PASSWORD = "\"LoginProfile\": {\"Password\": \"N3w$ecret!\"}";
 
-    /** The update writes the tag under its old key, and fails before it removes that key. */
+    /** The update writes the tag under its old key, and fails after that. */
     @Test
     void failedUpdateRestoresATagWhoseKeyChangedCase() {
         StackResource r = resource();
         owner.provision(r, appUser(TEAM.formatted("before")), ctx());
-        failOnce().when(realIam).untagUser("app-user", List.of("team"));
+        TagFixtures.gave(r, "team");
+        failOnce().when(realIam).createLoginProfile(eq("app-user"), anyString(), anyBoolean());
 
         AwsException failure = assertThrows(AwsException.class, () -> owner.provision(r,
-                appUser("\"Tags\": [{\"Key\": \"TEAM\", \"Value\": \"after\"}]"), updateCtx("app-user")));
+                appUser("\"Tags\": [{\"Key\": \"TEAM\", \"Value\": \"after\"}], " + NEW_PASSWORD),
+                updateCtx("app-user")));
 
         assertEquals(0, failure.getSuppressed().length);
         assertEquals(Map.of("team", "before"), realIam.getUser("app-user").getTags());

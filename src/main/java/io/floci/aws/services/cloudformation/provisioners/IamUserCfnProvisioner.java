@@ -279,7 +279,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             if (createdUser ? !tags.isEmpty() : !ctx.leavesTags(r)) {
-                changeTags(resolvedUserName, userId, tags, tagsBefore, tagChanges);
+                changeTags(resolvedUserName, userId, tags, MovedTags.owned(r, ctx), tagsBefore, tagChanges);
+                MovedTags.record(r, tags);
             }
             // Last, so the one write that can be refused for the password alone (the account's password
             // policy) leaves every earlier change to be rolled back by the handler below.
@@ -365,9 +366,12 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
-    /** Makes the user's tags {@code desired}, and records what that replaces and writes after each call. */
-    private void changeTags(String userName, String userId, Map<String, String> desired, Map<String, String> before,
-                            Map<String, String> written) {
+    /**
+     * Gives the user the tags {@code desired} in place of those the stack gave it, {@code owned}, and records what that
+     * replaces and writes after each call. A tag given outside the stack stays.
+     */
+    private void changeTags(String userName, String userId, Map<String, String> desired, Set<String> owned,
+                            Map<String, String> before, Map<String, String> written) {
         iam.withVerifiedUser(userName, userId, user -> {
             Map<String, String> live = new HashMap<>(user.getTags());
             Map<String, String> updates = new HashMap<>();
@@ -376,7 +380,9 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     updates.put(key, value);
                 }
             });
-            List<String> removals = live.keySet().stream().filter(key -> !desired.containsKey(key)).toList();
+            // IAM keeps one tag for keys that differ in case alone.
+            List<String> removals = live.keySet().stream().filter(key -> owned.stream().anyMatch(key::equalsIgnoreCase)
+                    && desired.keySet().stream().noneMatch(key::equalsIgnoreCase)).toList();
             if (!updates.isEmpty()) {
                 iam.tagUser(userName, updates);
                 updates.forEach((key, value) -> {
