@@ -605,7 +605,11 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     /**
      * Rows measured with dry-run launches on AWS, each from the request's own mapping and from a launch template's:
      * the type must be one AWS knows, in lower case; io2 needs Iops, and gp2 refuses it, as does a mapping naming no
-     * type (measured from the request alone); the IOPS range is not checked at launch.
+     * type (measured from the request alone).
+     *
+     * <p>The last two rows are the edge of Floci's own check: a dry run on AWS doesn't check the IOPS range (measured
+     * with 5001), and what its launch then answers isn't measured. Floci's launch makes no volume that CreateVolume
+     * refuses, and its dry run answers as that launch does.
      */
     @ParameterizedTest(name = "{0} Iops {1}")
     @CsvSource(nullValues = "-", value = {
@@ -616,7 +620,8 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         "gp2,     300,  InvalidParameterCombination, The parameter iops is not supported for gp2 volumes.",
         "-,       300,  InvalidParameterCombination, The parameter iops is not supported for standard volumes.",
         "gp3a,    -,    DryRunOperation,             -",
-        "gp3,     5001, DryRunOperation,             -"
+        "gp3,     5000, DryRunOperation,             -",
+        "gp3,     5001, InvalidParameterValue,       Iops is outside the supported range for gp3"
     })
     void aLaunchRefusesTheMappingsAwsRefusesFromTheRequestAndFromATemplate(String volumeType, String iops,
                                                                           String code, String message) {

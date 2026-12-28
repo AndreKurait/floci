@@ -2882,7 +2882,8 @@ way, and so does an instance of a stack. A mapping naming a `VolumeType` AWS doe
 lower case (`GP3A`), fails with `UnknownVolumeType`, though `CreateVolume` takes a type in any case.
 `RunInstances` also refuses, with `InvalidParameterCombination`, an io1, io2 or io2a mapping without
 `Iops`, and a gp2, st1, sc1, standard or untyped mapping with it, as on AWS (measured with dry-run
-launches); gp3 and gp3a take `Iops` or not, and the launch checks no IOPS range. It checks the
+launches); gp3 and gp3a take `Iops` or not. IOPS outside a type's range are refused as `CreateVolume`
+refuses them, by a dry run too, though a dry run on AWS doesn't check the range (measured). The `Iops` check reads the
 request's entries and the template's each on their own: a request entry naming no type for a device the
 template maps takes the template's type unchecked. The launches of `CreateFleet`, Auto Scaling and stacks
 don't get the `Iops` check yet. A mapping with `NoDevice` set creates no device, so it is not checked.
