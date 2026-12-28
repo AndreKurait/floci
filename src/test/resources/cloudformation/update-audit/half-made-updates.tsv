@@ -24,7 +24,7 @@ AWS::ECS::Cluster	cwlogs-groups >>	the service makes the log group of Container 
 AWS::EFS::FileSystem	efs-lifecycle >>	an empty list for none
 AWS::EKS::Cluster	eks-clusters.k3sVersion	Floci's own note of the k3s that runs, which no API answers
 AWS::EKS::Cluster	eks-clusters.version	a stack's rollback does not lower the version of a cluster, https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html
-AWS::EMR::Studio	emr-studios.subnetIds	UpdateStudio takes no subnet away, https://docs.aws.amazon.com/emr/latest/APIReference/API_UpdateStudio.html
+AWS::EMR::Studio	emr-studios.subnetIds[] = <id>	UpdateStudio takes no subnet away, https://docs.aws.amazon.com/emr/latest/APIReference/API_UpdateStudio.html
 AWS::ElasticLoadBalancingV2::LoadBalancer	elbv2-load-balancers.<R>.attributes	written out as the default a resource has that never named it
 AWS::ElasticLoadBalancingV2::TargetGroup	elbv2-target-groups.<R>.attributes	written out as the default a resource has that never named it
 AWS::IAM::ManagedPolicy	iam-policies.versions	the update and its undo each give a policy its next version, https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreatePolicyVersion.html

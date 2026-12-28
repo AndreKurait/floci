@@ -22,7 +22,7 @@ DatabaseStorage	ab	rds-instances.engineVersion	stays, as on AWS: its handler sen
 ECSCapacityProvider	both	ecs-capacity-providers.updateStatus	the status names the last change
 EMRServerlessApplication	ab	emr-serverless-applications.autoStopConfiguration	UpdateApplication takes no setting away
 EMRServerlessApplication	ab	emr-serverless-applications.maximumCapacity	UpdateApplication takes no setting away
-EMRStudio	ab	emr-studios.subnetIds	UpdateStudio takes no subnet away
+EMRStudio	ab	emr-studios.subnetIds[] = <id>	UpdateStudio takes no subnet away
 EksClusterOneWay	ab	eks-clusters.version	the version of a cluster is not lowered
 EndpointServicePayer	ab	ec2-vpc-endpoint-services.payerResponsibility	written out as the default a resource has that never named it
 Fleet	both	ec2-fleets	a fleet keeps an entry for each of its changes
