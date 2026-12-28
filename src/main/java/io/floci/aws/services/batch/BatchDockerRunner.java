@@ -16,6 +16,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchKeyValue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
@@ -76,6 +77,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
     private final RunTimer timer;
     /** Authorizes private ECR image pulls; null only where a test builds the runner without enforcement. */
     private final BatchImagePullService imagePulls;
+    private final BatchContainerSettings containerSettings;
 
     @Inject
     public BatchDockerRunner(ContainerBuilder containerBuilder,
@@ -125,6 +127,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         this.runContainers = new RunLabelledContainers(lifecycleManager, config, SERVICE, RUN_LABEL, LOG);
         this.timer = timer;
         this.imagePulls = imagePulls;
+        this.containerSettings = new BatchContainerSettings(config);
     }
 
     /** The wall clock run results are stamped with, and how a run waits for its container to exit. */
@@ -165,8 +168,8 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         return runContainer(job, job.getJobId(), containerName, logStreamName,
                 "batch:" + job.getJobName() + ":" + job.getJobId(),
                 job.getContainerImage(), "Job definition container image is missing",
-                job.getResolvedCommand(), buildEnvironment(job, attemptNumber), job.getResourceRequirements(),
-                subnet, null);
+                job.getResolvedCommand(), buildEnvironment(job, attemptNumber), job.getContainerProperties(),
+                job.getResourceRequirements(), subnet, null);
     }
 
     // A distinct inFlightContainers key per node, since nodes of one job run concurrently.
@@ -179,13 +182,14 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
         return runContainer(job, inFlightKey, containerName, logStreamName,
                 "batch:" + job.getJobName() + ":" + job.getJobId() + ":node" + node.getNodeIndex(),
                 node.getContainerImage(), "Node " + node.getNodeIndex() + " container image is missing",
-                node.getResolvedCommand(), buildNodeEnvironment(job, attemptNumber, node), node.getResourceRequirements(),
-                subnet, node.getExecutionRoleArn());
+                node.getResolvedCommand(), buildNodeEnvironment(job, attemptNumber, node),
+                node.getContainerProperties(), node.getResourceRequirements(), subnet, node.getExecutionRoleArn());
     }
 
     private BatchRunResult runContainer(BatchJob job, String inFlightKey, String containerName, String logStreamName,
                                         String logSourceLabel, String image, String missingImageMessage,
                                         List<String> command, List<String> env,
+                                        BatchContainerProperties container,
                                         List<BatchResourceRequirement> resourceRequirements, JobSubnet subnet,
                                         String executionRoleArn) {
         long startedAt = timer.currentTimeMillis();
@@ -223,7 +227,7 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             if (command != null && !command.isEmpty()) {
                 builder.withCmd(command);
             }
-            applyResourceRequirements(builder, resourceRequirements, job.getJobId());
+            containerSettings.apply(builder, job.getJobId(), container, resourceRequirements);
 
             ContainerSpec spec = builder.build();
             // Job state does not outlive the process, so a crash's job containers have nothing left to finish.
@@ -479,25 +483,6 @@ public class BatchDockerRunner implements ContainerTeardown, VpcDependencyProvid
             return config.hostname().orElse(EmbeddedDnsServer.DEFAULT_SUFFIX);
         }
         return "host.docker.internal";
-    }
-
-    private void applyResourceRequirements(ContainerBuilder.Builder builder,
-                                           List<BatchResourceRequirement> resourceRequirements, String jobId) {
-        if (resourceRequirements == null) {
-            return;
-        }
-        for (BatchResourceRequirement requirement : resourceRequirements) {
-            if (!"MEMORY".equalsIgnoreCase(requirement.getType()) || requirement.getValue() == null) {
-                continue;
-            }
-            try {
-                builder.withMemoryMb(Integer.parseInt(requirement.getValue()));
-            } catch (NumberFormatException e) {
-                LOG.warnv("Ignoring invalid Batch MEMORY resource value for job {0}: {1}",
-                        jobId, requirement.getValue());
-            }
-            return;
-        }
     }
 
     private Duration timeout(BatchJob job) {

@@ -269,7 +269,7 @@ public final class EcsLinuxParameters {
      * @param memoryLimitMb the hard memory limit the container runs under, which {@code maxSwap}
      *        is added to; without one Docker cannot limit swap, so {@code maxSwap} is not applied
      */
-    static void apply(ContainerBuilder.Builder spec, ContainerDefinition def, Integer memoryLimitMb) {
+    public static void apply(ContainerBuilder.Builder spec, ContainerDefinition def, Integer memoryLimitMb) {
         Map<?, ?> parameters = of(def);
         if (parameters == null) {
             return;

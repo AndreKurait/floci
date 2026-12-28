@@ -22,6 +22,7 @@ public class BatchNodeExecution {
     private List<BatchResourceRequirement> resourceRequirements = new ArrayList<>();
     private BatchAttemptContainer container;
     private Map<String, Object> consumableResourceProperties;
+    private BatchContainerProperties containerProperties;
 
     public int getNodeIndex() {
         return nodeIndex;
@@ -93,5 +94,13 @@ public class BatchNodeExecution {
 
     public void setConsumableResourceProperties(Map<String, Object> consumableResourceProperties) {
         this.consumableResourceProperties = consumableResourceProperties;
+    }
+
+    public BatchContainerProperties getContainerProperties() {
+        return containerProperties;
+    }
+
+    public void setContainerProperties(BatchContainerProperties containerProperties) {
+        this.containerProperties = containerProperties;
     }
 }

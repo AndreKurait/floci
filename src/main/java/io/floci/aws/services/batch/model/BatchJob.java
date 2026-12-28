@@ -28,6 +28,8 @@ public class BatchJob {
     private Long stoppedAt;
     private Map<String, String> parameters = new HashMap<>();
     private BatchContainerOverrides containerOverrides;
+    /** The container of the job definition, with the vcpus, memory and instance type the job overrides. */
+    private BatchContainerProperties containerProperties;
     private List<String> resolvedCommand = new ArrayList<>();
     private List<BatchKeyValue> resolvedEnvironment = new ArrayList<>();
     private List<BatchResourceRequirement> resourceRequirements = new ArrayList<>();
@@ -213,6 +215,14 @@ public class BatchJob {
 
     public void setContainerOverrides(BatchContainerOverrides containerOverrides) {
         this.containerOverrides = containerOverrides;
+    }
+
+    public BatchContainerProperties getContainerProperties() {
+        return containerProperties;
+    }
+
+    public void setContainerProperties(BatchContainerProperties containerProperties) {
+        this.containerProperties = containerProperties;
     }
 
     public List<String> getResolvedCommand() {

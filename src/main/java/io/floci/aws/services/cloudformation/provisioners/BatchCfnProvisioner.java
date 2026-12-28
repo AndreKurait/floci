@@ -42,6 +42,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     private static final int PRIORITY_MAX = 1000;
 
     private static final String COMPUTE_ENVIRONMENT = "AWS::Batch::ComputeEnvironment";
+    private static final String JOB_DEFINITION = "AWS::Batch::JobDefinition";
     private static final String COMPUTE_RESOURCES = "ComputeResources";
     private static final String REPLACES = "ReplaceComputeEnvironment";
     private static final String CAPACITY_TAGS = "CapacityTags";
@@ -533,36 +534,19 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         // Decided before the register call overwrites the recorded name below.
         boolean sameDefinition = reusesPriorEntity(r, ctx, name, "JobDefinitionName");
         String type = ctx.resolveOptional(props, "Type");
-        require("AWS::Batch::JobDefinition", "Type", type);
+        require(JOB_DEFINITION, "Type", type);
 
         ObjectNode req = JsonNodeFactory.instance.objectNode();
         req.put("jobDefinitionName", name);
         req.put("type", type);
         putResolvedArray(req, "platformCapabilities", props, "PlatformCapabilities", ctx);
-        if (props != null && props.has("ContainerProperties")) {
-            req.set("containerProperties",
-                    containerProperties(ctx.engine().resolveNode(props.get("ContainerProperties"))));
+        for (String structure : List.of("ContainerProperties", "NodeProperties", "EcsProperties", "EksProperties",
+                "ConsumableResourceProperties", "RetryStrategy", "Timeout")) {
+            putJobDefinitionStructure(req, props, structure, ctx);
         }
-        if (props != null && props.hasNonNull("NodeProperties")) {
-            req.set("nodeProperties", nodeProperties(ctx.engine().resolveNode(props.get("NodeProperties"))));
-        }
-        putResolvedStructure(req, "ecsProperties", props, "EcsProperties", ctx);
-        putResolvedStructure(req, "eksProperties", props, "EksProperties", ctx);
-        putResolvedStructure(req, "consumableResourceProperties", props, "ConsumableResourceProperties", ctx);
         putResolvedScalar(req, "schedulingPriority", props, "SchedulingPriority", ctx);
         putResolvedScalar(req, "propagateTags", props, "PropagateTags", ctx);
         putStringMapFromObject(req, "parameters", props, "Parameters", ctx);
-        if (props != null && props.has("RetryStrategy")) {
-            req.set("retryStrategy", retryStrategy(ctx.engine().resolveNode(props.get("RetryStrategy"))));
-        }
-        if (props != null && props.has("Timeout")) {
-            ObjectNode timeout = JsonNodeFactory.instance.objectNode();
-            JsonNode resolved = ctx.engine().resolveNode(props.get("Timeout"));
-            if (resolved.has("AttemptDurationSeconds")) {
-                timeout.set("attemptDurationSeconds", resolved.get("AttemptDurationSeconds"));
-            }
-            req.set("timeout", timeout);
-        }
         putTags(req, props, ctx);
 
         String priorArn = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
@@ -579,7 +563,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             // Rolling the update back is the snapshot's job: deregister the revision this update
             // registered and name the prior one again.
             ObjectNode snapshot = JsonNodeFactory.instance.objectNode();
-            snapshot.put("type", "AWS::Batch::JobDefinition");
+            snapshot.put("type", JOB_DEFINITION);
             snapshot.put("physicalId", priorArn);
             r.getAttributes().put(CfnRollback.BATCH_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             return;
@@ -759,74 +743,18 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** A multinode job definition's node ranges, each with the container its nodes run. */
-    private ObjectNode nodeProperties(JsonNode resolved) {
-        ObjectNode nodes = JsonNodeFactory.instance.objectNode();
-        if (resolved == null || !resolved.isObject()) {
-            return nodes;
+    /** A structure of a job definition under the API's member names, its numbers and flags in the schema's types. */
+    private static void putJobDefinitionStructure(ObjectNode req, JsonNode props, String property,
+                                                  ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull(property)) {
+            return;
         }
-        copyIfPresent(nodes, "numNodes", resolved, "NumNodes");
-        copyIfPresent(nodes, "mainNode", resolved, "MainNode");
-        if (resolved.get("NodeRangeProperties") instanceof ArrayNode ranges) {
-            ArrayNode out = nodes.putArray("nodeRangeProperties");
-            for (JsonNode item : ranges) {
-                ObjectNode range = out.addObject();
-                copyIfPresent(range, "targetNodes", item, "TargetNodes");
-                if (item.hasNonNull("Container")) {
-                    range.set("container", containerProperties(item.get("Container")));
-                }
-                if (item.hasNonNull("ConsumableResourceProperties")) {
-                    range.set("consumableResourceProperties",
-                            BatchCfnKeys.camelCased(item.get("ConsumableResourceProperties")));
-                }
-            }
+        ObjectNode structure = JsonNodeFactory.instance.objectNode();
+        structure.set(property, ctx.engine().resolveNodeOmittingNoValue(props.get(property)));
+        JsonNode typed = CfnPropertyCoercion.coerce(JOB_DEFINITION, structure).path(property);
+        if (typed.isObject()) {
+            req.set(BatchCfnKeys.camelCase(property), BatchCfnKeys.camelCased(typed));
         }
-        return nodes;
-    }
-
-    private ObjectNode containerProperties(JsonNode resolved) {
-        ObjectNode container = JsonNodeFactory.instance.objectNode();
-        if (resolved == null || !resolved.isObject()) {
-            return container;
-        }
-        copyIfPresent(container, "image", resolved, "Image");
-        copyIfPresent(container, "command", resolved, "Command");
-        copyIfPresent(container, "jobRoleArn", resolved, "JobRoleArn");
-        copyIfPresent(container, "executionRoleArn", resolved, "ExecutionRoleArn");
-        copyIfPresent(container, "logConfiguration", resolved, "LogConfiguration");
-        copyIfPresent(container, "networkConfiguration", resolved, "NetworkConfiguration");
-        copyIfPresent(container, "ephemeralStorage", resolved, "EphemeralStorage");
-        if (resolved.has("ResourceRequirements") && resolved.get("ResourceRequirements").isArray()) {
-            ArrayNode resources = container.putArray("resourceRequirements");
-            for (JsonNode item : resolved.get("ResourceRequirements")) {
-                ObjectNode requirement = resources.addObject();
-                requirement.put("type", JsonNodes.asText(item.path("Type"), null));
-                requirement.put("value", JsonNodes.asText(item.path("Value"), null));
-            }
-        }
-        if (resolved.has("Environment") && resolved.get("Environment").isArray()) {
-            ArrayNode env = container.putArray("environment");
-            for (JsonNode item : resolved.get("Environment")) {
-                ObjectNode entry = env.addObject();
-                entry.put("name", JsonNodes.asText(item.path("Name"), null));
-                entry.put("value", JsonNodes.asText(item.path("Value"), null));
-            }
-        }
-        return container;
-    }
-
-    private ObjectNode retryStrategy(JsonNode resolved) {
-        ObjectNode retry = JsonNodeFactory.instance.objectNode();
-        if (resolved == null || !resolved.isObject()) {
-            return retry;
-        }
-        if (resolved.has("Attempts")) {
-            retry.set("attempts", resolved.get("Attempts"));
-        }
-        if (resolved.has("EvaluateOnExit")) {
-            retry.set("evaluateOnExit", resolved.get("EvaluateOnExit"));
-        }
-        return retry;
     }
 
     private MovedTags.Calls tagCalls(String arn, String region) {
@@ -897,11 +825,5 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode out = JsonNodeFactory.instance.objectNode();
         resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         req.set(target, out);
-    }
-
-    private void copyIfPresent(ObjectNode target, String targetName, JsonNode source, String sourceName) {
-        if (source.has(sourceName) && !source.get(sourceName).isNull()) {
-            target.set(targetName, source.get(sourceName));
-        }
     }
 }

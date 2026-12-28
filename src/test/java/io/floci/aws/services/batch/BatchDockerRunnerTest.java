@@ -17,6 +17,7 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchJob;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
@@ -443,6 +444,57 @@ class BatchDockerRunnerTest {
         assertEquals(0, result.exitCode());
         verify(lifecycleManager).createWithCredentials(spec, null, source);
         verify(lifecycleManager, never()).create(any());
+    }
+
+    @Test
+    void theContainerOfAJobAndOfANodeGetsWhatTheJobDefinitionSaysAboutIt() {
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        BatchDockerRunner runner = settingsRunner(lifecycleManager, builder);
+        BatchJob job = job();
+        job.setContainerProperties(user("1000"));
+        BatchNodeExecution node = node(0);
+        node.setContainerProperties(user("2000"));
+
+        assertEquals(0, runner.run(job, 1, JobSubnet.NONE).exitCode());
+        assertEquals(0, runner.run(job, 1, node, JobSubnet.NONE).exitCode());
+
+        InOrder users = inOrder(builder);
+        users.verify(builder).withUser("1000");
+        users.verify(builder).withUser("2000");
+    }
+
+    @Test
+    void aJobWhoseContainerTheOperatorDoesNotAllowFailsWithTheReasonAndCreatesNone() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        BatchDockerRunner runner = settingsRunner(lifecycleManager,
+                mock(ContainerBuilder.Builder.class, RETURNS_SELF));
+        BatchJob job = job();
+        BatchContainerProperties privileged = new BatchContainerProperties();
+        privileged.setPrivileged(true);
+        job.setContainerProperties(privileged);
+
+        BatchRunResult result = runner.run(job, 1, JobSubnet.NONE);
+
+        assertEquals(1, result.exitCode());
+        assertTrue(result.reason().contains("floci.services.batch.allow-privileged-containers"), result.reason());
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    private BatchDockerRunner settingsRunner(ContainerLifecycleManager lifecycleManager,
+                                             ContainerBuilder.Builder builder) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                batchConfig(), mock(ContainerDetector.class), null, null);
+    }
+
+    private static BatchContainerProperties user(String user) {
+        BatchContainerProperties container = new BatchContainerProperties();
+        container.setUser(user);
+        return container;
     }
 
     @Test

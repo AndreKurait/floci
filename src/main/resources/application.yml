@@ -1472,6 +1472,10 @@ floci:
       enabled: true
       runner-mode: immediate
       # docker-network: floci-network
+      # What jobs in docker mode may use of the Docker host, by default nothing.
+      host-volume-roots: []                    # FLOCI_SERVICES_BATCH_HOST_VOLUME_ROOTS
+      allow-unsafe-host-volumes: false         # FLOCI_SERVICES_BATCH_ALLOW_UNSAFE_HOST_VOLUMES
+      allow-privileged-containers: false       # FLOCI_SERVICES_BATCH_ALLOW_PRIVILEGED_CONTAINERS
     codedeploy:
       enabled: true
     codepipeline:
