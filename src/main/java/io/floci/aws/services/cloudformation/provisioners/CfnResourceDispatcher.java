@@ -35,7 +35,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -353,7 +353,8 @@ public class CfnResourceDispatcher {
         resource.setAttributes(new HashMap<>(existingAttributes));
         resource.getAttributes().remove(CfnRollback.ROLLBACK_DELETED_ATTR);
         boolean unfinished = CfnHandlerWork.begin(resource);
-        AtomicBoolean begun = new AtomicBoolean();
+        // The attributes that its provisioner finds, once that runs.
+        AtomicReference<Map<String, String>> found = new AtomicReference<>();
 
         try {
             // First, as a provisioner takes back what the resource still owes a delete.
@@ -375,7 +376,7 @@ public class CfnResourceDispatcher {
                     CfnStackTags.requireTemplateTags(resourceType, properties, engine);
                 }
                 CfnHandlerWork handlerWork = new CfnHandlerWork(access, handlers, owner, restores);
-                handlerWork.follows(existingAttributes);
+                handlerWork.follows(existingPhysicalId, existingAttributes);
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine,
                         updatePolicy, priorUpdatePolicy, new CfnPassedRoles(access, restores), handlerWork,
@@ -386,7 +387,10 @@ public class CfnResourceDispatcher {
                 String chosenId = ctx.isUpdate() ? null
                         : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
                 Runnable provision = () -> {
-                    begun.set(true);
+                    if (ctx.isUpdate()) {
+                        ReplacementCleanup.endRollbackRetry(resource);
+                    }
+                    found.set(new HashMap<>(resource.getAttributes()));
                     ChosenResourceId.during(chosenId, () -> provision(owner, resource, properties, ctx, restores));
                 };
                 boolean asksForWork = handlerWork.asks(resourceType);
@@ -494,15 +498,34 @@ public class CfnResourceDispatcher {
             resource.setStatus("CREATE_FAILED");
             resource.setStatusReason(e.getMessage());
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
-            if (!begun.get() && !restores && ProvisionContext.isUpdate(existingPhysicalId)) {
-                // This update wrote nothing. What an earlier one left, and undoing that needs, is not for its rollback.
+            if (!restores && ProvisionContext.isUpdate(existingPhysicalId)
+                    && wroteNothing(resource, existingPhysicalId, found.get())) {
+                // What an earlier update left is there as before, and to undo that takes what that one did, not this.
                 resource.setAttributes(new HashMap<>(existingAttributes));
-                resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+                resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, CfnRollback.WROTE_NOTHING);
             }
             CfnHandlerWork.failed(resource, existingPhysicalId);
         }
+        if (!restores && handlers.enforces() && ProvisionContext.isUpdate(existingPhysicalId)
+                && !CfnRollback.WROTE_NOTHING.equals(
+                        resource.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR))) {
+            CfnHandlerWork.keepRecords(resource, existingPhysicalId, existingAttributes);
+        }
         ReplacementCleanup.keepIdentities(resource, accountId, identities);
         return resource;
+    }
+
+    /**
+     * Whether a failed update is known to have written nothing: its provisioner did not run, or keeps a record of what
+     * it changes before it does, and has none but that of an earlier update.
+     *
+     * @param found what the provisioner found, or null where it did not run
+     */
+    private boolean wroteNothing(StackResource resource, String existingPhysicalId, Map<String, String> found) {
+        return found == null || existingPhysicalId.equals(resource.getPhysicalId())
+                && registry.forType(resource.getResourceType())
+                        .filter(owner -> owner.retainsFailedUpdateState(resource)).isPresent()
+                && CfnHandlerWork.recordedNothing(resource, found);
     }
 
     private static void provision(CfnResourceProvisioner owner, StackResource resource, JsonNode properties,
@@ -510,9 +533,6 @@ public class CfnResourceDispatcher {
         ObjectNode told = CfnHandlerAccess.told(resource.getResourceType(), properties,
                 value -> ctx.engine().resolveNode(value));
         ctx.handlerWork().names(told);
-        if (ctx.isUpdate()) {
-            ReplacementCleanup.endRollbackRetry(resource);
-        }
         // After every check of what the stack's role or the caller may do: CloudFormation gives these, not they.
         Map<String, String> ownTags = CfnStackTags.own(resource.getResourceType(), ctx.stackOwnTags(resource));
         JsonNode given = CfnStackTags.merged(resource.getResourceType(), properties, ownTags, ctx.engine());
@@ -1285,10 +1305,9 @@ public class CfnResourceDispatcher {
         if (!Objects.equals(previous.getResourceType(), attempted.getResourceType())) {
             return;
         }
-        CfnHandlerWork.carry(previous, attempted);
         // Provisioners that track their own generated sub-resources (ApiGatewayV2's Api body
         // routes, integrations and authorizers) carry that tracking forward themselves.
-        registry.forType(previous.getResourceType())
-                .ifPresent(owner -> owner.mergeFailedUpdateResourceTracking(previous, attempted));
+        CfnHandlerWork.carry(previous, attempted, () -> registry.forType(previous.getResourceType())
+                .ifPresent(owner -> owner.mergeFailedUpdateResourceTracking(previous, attempted)));
     }
 }

@@ -55,6 +55,12 @@ public final class CfnRollback {
     /** The value of the marker above where no provisioner says so, but none keeps anything to restore from either. */
     public static final String RESTORED_AS_FAR_AS_KNOWN = "unknown";
 
+    /** Its value where the update wrote nothing of the resource, which may owe the undo of an earlier one as before. */
+    public static final String WROTE_NOTHING = "wroteNothing";
+
+    /** Why the rollback of an update that wrote nothing could not undo an earlier one, until the stack has said so. */
+    public static final String EARLIER_UNDO_FAILURE_ATTR = "__FlociEarlierUndoFailure";
+
     /**
      * Carries the reason a provisioner's own restoration attempt did not complete after a failed
      * update, so the rollback walker of {@code CloudFormationService} reports UPDATE_ROLLBACK_FAILED

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
@@ -248,6 +249,79 @@ class LogsMetricFilterCfnProvisionerTest {
         assertNotEquals(expected, MAPPER.valueToTree(filter(GROUP, "errors")), "mutation precedes rollback");
         assertTrue(provisioner.rollbackUpdate(r));
         assertEquals(expected, MAPPER.valueToTree(filter(GROUP, "errors")));
+    }
+
+    /** The rollback of the update before was skipped, so what undoes that one is still there. */
+    @ParameterizedTest
+    @CsvSource({"errors, errors", "errors, next", "renamed, renamed", "renamed, next"})
+    void theNextUpdateIsUndoneToWhatItFound(String skipped, String next) {
+        StackResource r = create(props());
+        update(r, props().put("FilterName", skipped).put("FilterPattern", "SKIPPED"));
+        assertTrue(r.getAttributes().containsKey(SNAPSHOT));
+        JsonNode found = configuration(filter(GROUP, skipped));
+
+        update(r, props().put("FilterName", next).put("FilterPattern", "NEXT"));
+        assertEquals("NEXT", filter(GROUP, next).getFilterPattern());
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(found, configuration(filter(GROUP, skipped)));
+        assertEquals(skipped, r.getPhysicalId());
+        assertFalse(r.getAttributes().containsKey(SNAPSHOT));
+        provisioner.delete(r, REGION);
+        assertTrue(store.keys().isEmpty());
+    }
+
+    @Test
+    void aFilterOfUnknownOwnerStaysSoInTheUpdateAfterASkippedUndo() {
+        StackResource r = create(props());
+        store.failAfter = "errors";
+        store.failInspection = true;
+        assertThrows(AwsException.class, () -> update(r, props().put("FilterPattern", "SKIPPED")));
+        store.clearMutationFaults();
+
+        assertThrows(IllegalStateException.class, () -> update(r, props().put("FilterPattern", "NEXT")));
+
+        assertEquals("SKIPPED", filter(GROUP, "errors").getFilterPattern());
+        assertThrows(IllegalStateException.class, () -> provisioner.delete(r, REGION));
+        assertNotNull(filter(GROUP, "errors"));
+    }
+
+    /** The replacement could not be deleted, so that is the stack's one filter, and the update moves it back. */
+    @Test
+    void theUpdateAfterAnUndoThatDeletedNothingReplacesTheRenamedFilter() {
+        StackResource r = create(props());
+        update(r, props().put("FilterName", "renamed"));
+        store.failDelete = true;
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        store.clearMutationFaults();
+
+        update(r, props().put("FilterPattern", "NEXT"));
+
+        assertEquals("NEXT", filter(GROUP, "errors").getFilterPattern());
+        assertEquals("errors", r.getPhysicalId());
+        assertTrue(service.findMetricFilter(GROUP, "renamed", REGION).isEmpty());
+    }
+
+    /** The undo may have made the filter of the old name again, so an update could leave that one to nobody. */
+    @Test
+    void anUpdateWaitsWhereTheUndoMayHaveLeftAnotherFilter() {
+        StackResource r = create(props());
+        ObjectNode renamed = props().put("FilterName", "renamed");
+        update(r, renamed);
+        store.failAfter = "errors";
+        store.failInspection = true;
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        store.clearMutationFaults();
+        Map<String, String> before = Map.copyOf(r.getAttributes());
+        List<String> written = List.copyOf(store.operations);
+
+        assertThrows(IllegalStateException.class, () -> update(r, renamed.put("FilterPattern", "NEXT")));
+
+        assertEquals(before, r.getAttributes());
+        assertEquals(written, store.operations);
+        service.deleteMetricFilter(GROUP, "errors", REGION);
+        update(r, renamed);
+        assertEquals("NEXT", filter(GROUP, "renamed").getFilterPattern());
     }
 
     @ParameterizedTest

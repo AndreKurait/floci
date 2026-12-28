@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -55,9 +56,6 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
                 throw new AwsException("ValidationError", "Composite action suppression is not supported", 400);
             }
         }
-        if (resource.getAttributes().containsKey(SNAPSHOT)) {
-            throw new AwsException("ResourceConflictException", "Alarm update cleanup is still pending", 400);
-        }
         NamedChange change = ctx.changes(TYPE, props, ctx.resolveOptional(props, "AlarmName"),
                 resource.getLogicalId(), 255, false, UnaryOperator.identity());
         String name = change.name();
@@ -73,9 +71,9 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
         actions(props, "OKActions", ctx, alarm.getOkActions());
         actions(props, "InsufficientDataActions", ctx, alarm.getInsufficientDataActions());
         Map<String, String> desiredTags = Map.copyOf(alarm.getTags());
-        Map<String, String> priorAttributes = Map.copyOf(resource.getAttributes());
+        Map<String, String> priorAttributes = new HashMap<>(resource.getAttributes());
+        String earlier = priorAttributes.remove(SNAPSHOT);
         boolean inPlace = ctx.isUpdate() && !change.replaces();
-        String updateSnapshot = null;
         CompositeAlarm held = null;
         if (inPlace) {
             ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region()).put("name", name);
@@ -88,18 +86,25 @@ public class CloudWatchCompositeAlarmCfnProvisioner implements CfnResourceProvis
             Set<String> changedKeys = new TreeSet<>(desiredTags.keySet());
             changedKeys.addAll(tagKeys(resource.getAttributes().get(TAG_KEYS)));
             snapshot.set("changedTagKeys", MAPPER.valueToTree(changedKeys));
-            updateSnapshot = snapshot.toString();
+            resource.getAttributes().put(SNAPSHOT, snapshot.toString());
         }
         if (held != null && ctx.changesTagsAlone(resource)) {
             alarm = held;
         } else {
-            service.putCompositeAlarm(alarm, ctx.region(), inPlace);
+            try {
+                service.putCompositeAlarm(alarm, ctx.region(), inPlace);
+            } catch (AwsException refused) {
+                // An alarm is refused before it is written, so there is nothing of this update to undo.
+                resource.getAttributes().computeIfPresent(SNAPSHOT, (key, own) -> earlier);
+                throw refused;
+            }
         }
         if (inPlace) {
-            resource.getAttributes().put(SNAPSHOT, updateSnapshot);
             if (!ctx.leavesTags(resource)) {
                 reconcileTags(alarm.getAlarmArn(), tagKeys(priorAttributes.get(TAG_KEYS)), desiredTags, ctx.region());
             }
+        } else {
+            resource.getAttributes().remove(SNAPSHOT);
         }
         resource.getAttributes().put(TAG_KEYS, MAPPER.valueToTree(desiredTags.keySet()).toString());
         resource.setPhysicalId(name);

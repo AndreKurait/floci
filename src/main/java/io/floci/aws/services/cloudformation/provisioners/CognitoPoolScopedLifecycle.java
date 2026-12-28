@@ -81,15 +81,18 @@ final class CognitoPoolScopedLifecycle {
         // delete the last rollback could not make.
         ReplacementCleanup.endRollbackRetry(resource);
         if (retainsFailedUpdateState(resource)) {
-            try {
-                ctx.finishUndo(resource, () -> rollbackUpdate(resource));
-                resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-                resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
-            } catch (RuntimeException failure) {
-                resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, failure.getMessage());
-                throw new IllegalStateException("Could not finish the previous " + label + " update rollback",
-                        failure);
-            }
+            // One that is refused has undone nothing, so only one that fails is the failure of a rollback.
+            ctx.finishUndo(resource, () -> {
+                try {
+                    rollbackUpdate(resource);
+                } catch (RuntimeException failure) {
+                    resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, failure.getMessage());
+                    throw new IllegalStateException("Could not finish the previous " + label + " update rollback",
+                            failure);
+                }
+            });
+            resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+            resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
         }
     }
 
@@ -138,7 +141,10 @@ final class CognitoPoolScopedLifecycle {
 
     private void setIdentity(StackResource resource, Identity identity) {
         resource.setPhysicalId(identity.name());
-        resource.getAttributes().put(poolAttr, identity.poolId());
+        // An equal value stays the same string, which CfnHandlerWork.recordedNothing takes as nothing new.
+        if (!identity.poolId().equals(resource.getAttributes().get(poolAttr))) {
+            resource.getAttributes().put(poolAttr, identity.poolId());
+        }
     }
 
     /** The name in an address of {@link #encode}, or what is given where that is none. */

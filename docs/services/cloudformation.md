@@ -3847,7 +3847,13 @@ with `ValidationError` (`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can 
   other resource rolled back, the stack reaches `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and outputs
   from before the failed update, and takes updates again. Where the skipped resource's own update had failed, Floci
   writes it again with the next update of the stack, also when the template gives it nothing new. If that update is
-  rolled back, the one after it does so.
+  rolled back, the one after it does so. If that update fails before it writes the resource, its rollback makes up for
+  the skipped one where the caller may make those requests. Otherwise the resource stays as it is, and the stack's
+  `StackStatusReason` says `The following resource(s) are still as an earlier update left them: [<LogicalId>].` with
+  what kept the rollback from it. If that update does write the resource, its rollback undoes that update alone. Where
+  it undoes the skipped one with it, as for a state machine that one replaced, it takes the permissions of both. A log
+  filter of which a skipped rollback may have left a second one, under the name the failed update gave or took away,
+  takes no other update until that one is deleted.
 
 A replacement that the rollback cannot delete does not fail it: the original is the resource again, the stack ends in
 `UPDATE_ROLLBACK_COMPLETE`, and a `DELETE_FAILED` event names the replacement and the reason. It is deleted by the next
@@ -3919,7 +3925,7 @@ there later: once the group is skipped, or a later update commits, they stay in 
 `StackStatusReason` and the reason of its `UPDATE_ROLLBACK_COMPLETE` event are `One or more
 resources were skipped during UpdateRollback. These resources were not rolled back and may have
 drifted from the template. Run drift detection (DetectStackDrift) to review their current state
-before your next update.` A rollback completed with `ResourcesToSkip` has no stack reason, as on
+before your next update.` A rollback completed with `ResourcesToSkip` has no such stack reason, as on
 AWS.
 
 As on AWS, a malformed `ContinueUpdateRollback` is refused with `ValidationError` before the stack

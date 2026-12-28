@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -38,9 +39,6 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
 
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
-        if (resource.getAttributes().containsKey(SNAPSHOT)) {
-            throw new AwsException("ResourceConflictException", "Insight rule update cleanup is pending.", 400);
-        }
         String name = required(props, "RuleName", ctx);
         String definition = required(props, "RuleBody", ctx);
         String state = required(props, "RuleState", ctx);
@@ -48,7 +46,8 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
         if (transformed != null && !"true".equals(transformed) && !"false".equals(transformed)) {
             throw new AwsException("ValidationError", "ApplyOnTransformedLogs must be a boolean.", 400);
         }
-        Map<String, String> priorAttributes = Map.copyOf(resource.getAttributes());
+        Map<String, String> priorAttributes = new HashMap<>(resource.getAttributes());
+        priorAttributes.remove(SNAPSHOT);
         String owner = priorAttributes.getOrDefault(OWNER, UUID.randomUUID().toString());
         String arn = service.arn(name, ctx.region());
         boolean inPlace = ctx.isUpdate() && arn.equals(ctx.priorPhysicalId());
@@ -70,6 +69,9 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
                         resource.getAttributes().put(SNAPSHOT, snapshot.toString());
                     }
                 }, ctx.region());
+        if (!inPlace) {
+            resource.getAttributes().remove(SNAPSHOT);
+        }
         resource.setPhysicalId(rule.arn());
         resource.getAttributes().put("Arn", rule.arn());
         resource.getAttributes().put("RuleName", rule.name());

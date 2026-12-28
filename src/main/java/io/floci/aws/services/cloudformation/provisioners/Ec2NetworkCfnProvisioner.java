@@ -306,9 +306,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    /** The snapshot for this resource, created on first use so the fields of several changes accumulate. */
+    /** The snapshot for this update, created on first use so the fields of several changes accumulate. */
     private static ObjectNode inPlacePrior(StackResource r, String entityId, ProvisionContext ctx) {
-        String existing = r.getAttributes().get(IN_PLACE_PRIOR_ATTR);
+        String existing = ctx.recorded(r, IN_PLACE_PRIOR_ATTR);
         try {
             ObjectNode node = existing == null ? MAPPER.createObjectNode() : (ObjectNode) MAPPER.readTree(existing);
             node.put("region", ctx.region());

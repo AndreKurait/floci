@@ -405,6 +405,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                 : handlerWork.removalRefusal(resource, physicalId, known, region);
     }
 
+    /** The undo record {@code key} this update began, or null ({@link CfnHandlerWork#recorded}). */
+    String recorded(StackResource resource, String key) {
+        return handlerWork == null ? resource.getAttributes().get(key) : handlerWork.recorded(resource, key);
+    }
+
     /**
      * Runs {@code undo}, with which a provisioner finishes the rollback of an earlier update before it goes on with
      * this one, once what that takes is required ({@link CfnHandlerWork#finishUndo}).

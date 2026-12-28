@@ -235,6 +235,37 @@ class RedshiftServerlessCfnProvisionerTest {
         assertEquals(ADMIN_SECRET_ARN, restored.getValue().namespace().getAdminPasswordSecretArn());
     }
 
+    /** The rollback of the update before was skipped; since then the password was changed outside the stack. */
+    @Test
+    void theNextNamespaceUpdateIsUndoneToThePasswordItFound() throws Exception {
+        Namespace first = namespace("existing-ns");
+        first.setAdminUserPassword("Original123!");
+        Namespace found = namespace("existing-ns");
+        found.setAdminUserPassword("Outside123!");
+        when(service.getNamespace("existing-ns", REGION)).thenReturn(found);
+        when(service.snapshotNamespaceUpdate("existing-ns", REGION)).thenReturn(
+                new NamespaceUpdateSnapshot(first, null), new NamespaceUpdateSnapshot(found, null));
+        when(service.reconcileNamespace(eq("existing-ns"), any(), any(), any(), any(), anyList(), anyList(),
+                eq(false), any(), eq(REGION), isNull())).thenReturn(found);
+        StackResource resource = resource(NAMESPACE_TYPE, "existing-ns");
+        JsonNode props = mapper.readTree("""
+                {"NamespaceName":"existing-ns", "LogExports":["userlog"]}
+                """);
+        provisioner.provision(resource, props, namedNamespaceContext("existing-ns"));
+        String skipped = resource.getAttributes().get(CfnRollback.REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
+
+        provisioner.provision(resource, props, namedNamespaceContext("existing-ns"));
+        String own = resource.getAttributes().get(CfnRollback.REDSHIFT_SERVERLESS_NAMESPACE_UPDATE_SNAPSHOT_ATTR);
+        assertTrue(skipped.contains("Original123!"));
+        assertFalse(own.contains("Original123!"));
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        ArgumentCaptor<NamespaceUpdateSnapshot> restored = ArgumentCaptor.forClass(NamespaceUpdateSnapshot.class);
+        verify(service).restoreNamespaceUpdate(restored.capture(), eq(REGION));
+        assertEquals("Outside123!", restored.getValue().namespace().getAdminUserPassword());
+        assertFalse(provisioner.retainsFailedUpdateState(resource));
+    }
+
     @Test
     void committedNamespaceUpdateClearsRollbackSnapshot() throws Exception {
         Namespace previous = namespace("existing-ns");

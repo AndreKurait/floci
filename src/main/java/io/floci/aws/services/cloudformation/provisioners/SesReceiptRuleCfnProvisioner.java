@@ -49,7 +49,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         // The dispatcher reconstructs resource metadata without its prior UPDATE_FAILED status.
         if (resource.getAttributes().containsKey(UPDATE_ATTR)) {
-            rollbackUpdate(resource);
+            ctx.finishUndo(resource, () -> rollbackUpdate(resource));
         }
         JsonNode props = ctx.engine().resolveNodeOmittingNoValue(properties);
         if (props == null || !props.isObject()) {

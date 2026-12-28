@@ -64,10 +64,8 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
         JsonNode resolved = ctx.engine().resolveNode(markNoValue(properties));
         SubscriptionFilter definition = definition(resolved);
         String explicitName = string(resolved, "FilterName", false, 1, 512, "[^:*]+");
-        if (resource.getAttributes().containsKey(SNAPSHOT)) {
-            throw new IllegalStateException("Subscription filter update still needs rollback or commit");
-        }
         Identity prior = ctx.priorPhysicalId() == null ? null : identity(resource, ctx.priorPhysicalId());
+        dropEarlier(resource, prior, ctx.region());
         String name = explicitName != null ? explicitName
                 : prior != null && "generated".equals(resource.getAttributes().get(NAME_MODE)) ? prior.name()
                 : ctx.generatePhysicalName(resource.getLogicalId(), 512, false);
@@ -135,6 +133,33 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
         if (replacement) {
             report(ctx.progress(), target.name(), "CREATE_COMPLETE", null);
         }
+    }
+
+    /**
+     * Drops what undoes an earlier update that a rollback skipped, as this one writes the whole filter. That one may
+     * have left the write of {@code current} uncertain, which stays so. Where it may have left a filter under another
+     * name too, the resource waits for its undo.
+     */
+    private void dropEarlier(StackResource resource, Identity current, String region) {
+        ObjectNode earlier = read(resource, SNAPSHOT);
+        if (earlier == null) {
+            return;
+        }
+        ObjectNode held = targetState(earlier);
+        if (earlier.path("replacement").asBoolean()) {
+            ObjectNode other = priorState(earlier);
+            if (!address(held).equals(current)) {
+                other = held;
+                held = priorState(earlier);
+            }
+            Identity left = address(other);
+            if (ownership(other) == Ownership.OWNED || ownership(other) == Ownership.UNKNOWN
+                    && !filters.confirmSubscriptionFilterAbsent(left.group(), left.name(), region, () -> { })) {
+                throw new IllegalStateException("Subscription filter update still needs rollback or commit");
+            }
+        }
+        saveCurrent(resource, held);
+        resource.getAttributes().remove(SNAPSHOT);
     }
 
     private void mutate(ObjectNode state, Operation requested, SubscriptionFilter definition,

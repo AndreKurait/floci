@@ -9,10 +9,12 @@ import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -103,6 +105,65 @@ class CloudWatchCompositeAlarmCfnProvisionerTest {
         assertEquals("current", resource.getPhysicalId());
         verify(service, times(3)).deleteAlarms(List.of("displaced"), "us-east-1");
         verify(service, never()).deleteAlarms(List.of("current"), "us-east-1");
+    }
+
+    /** The rollback of the update before was skipped, so what undoes that one is still there. */
+    @ParameterizedTest
+    @ValueSource(strings = {"notes", "renamed"})
+    void theNextUpdateIsUndoneToWhatItFound(String name) {
+        CloudWatchMetricsService service = mock(CloudWatchMetricsService.class);
+        List<CompositeAlarm> stored = new ArrayList<>();
+        doAnswer(call -> {
+            CompositeAlarm alarm = call.getArgument(0);
+            alarm.setAlarmArn("arn:aws:cloudwatch:us-east-1:000000000000:alarm:" + alarm.getAlarmName());
+            stored.add(alarm);
+            return null;
+        }).when(service).putCompositeAlarm(any(), eq(REGION), anyBoolean());
+        when(service.describeCompositeAlarms(List.of("notes"), null, REGION))
+                .thenAnswer(call -> List.of(stored.getLast()));
+        CloudWatchCompositeAlarmCfnProvisioner provisioner = new CloudWatchCompositeAlarmCfnProvisioner(service);
+        StackResource resource = resource(TYPE, "Alarm");
+        ObjectNode first = JacksonConfig.jsonMapper().createObjectNode().put("AlarmName", "notes")
+                .put("AlarmRule", "TRUE");
+        provisioner.provision(resource, first, ctx());
+        provisioner.provision(resource, first.deepCopy().put("AlarmRule", "FALSE"), ctx("notes", first));
+        assertTrue(provisioner.retainsFailedUpdateState(resource));
+
+        provisioner.provision(resource, first.deepCopy().put("AlarmName", name).put("AlarmDescription", "b"),
+                ctx("notes", first));
+        assertEquals(name, resource.getPhysicalId());
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals("notes", resource.getPhysicalId());
+        assertFalse(provisioner.retainsFailedUpdateState(resource));
+        verify(service, times("notes".equals(name) ? 1 : 0)).putCompositeAlarm(
+                argThat(alarm -> "FALSE".equals(alarm.getAlarmRule())), eq(REGION));
+        verify(service, times("notes".equals(name) ? 0 : 1)).deleteAlarms(List.of("renamed"), REGION);
+        verify(service, never()).putCompositeAlarm(argThat(alarm -> "TRUE".equals(alarm.getAlarmRule())), eq(REGION));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, skipped", "false, "})
+    void whatUndoesASkippedUpdateStaysWhereTheNextIsRefusedAndNotWhereItMayHaveWritten(boolean refused, String kept) {
+        CloudWatchMetricsService service = mock(CloudWatchMetricsService.class);
+        RuntimeException failure = refused ? new AwsException("LimitExceeded", "too many", 400)
+                : new IllegalStateException("store failed");
+        doThrow(failure).when(service).putCompositeAlarm(any(), eq(REGION), eq(true));
+        CloudWatchCompositeAlarmCfnProvisioner provisioner = new CloudWatchCompositeAlarmCfnProvisioner(service);
+        StackResource resource = resource(TYPE, "Alarm");
+        resource.setPhysicalId("notes");
+        resource.getAttributes().put("FlociCompositeAlarmSnapshot", "skipped");
+        ObjectNode props = JacksonConfig.jsonMapper().createObjectNode().put("AlarmName", "notes")
+                .put("AlarmRule", "TRUE");
+
+        assertThrows(failure.getClass(), () -> provisioner.provision(resource, props, ctx("notes", props)));
+
+        String record = resource.getAttributes().get("FlociCompositeAlarmSnapshot");
+        if (kept != null) {
+            assertEquals(kept, record);
+        } else {
+            assertTrue(record.contains("\"name\":\"notes\""), record);
+        }
     }
 
     private static final AlarmActionConfiguration PROPAGATION = new AlarmActionConfiguration(

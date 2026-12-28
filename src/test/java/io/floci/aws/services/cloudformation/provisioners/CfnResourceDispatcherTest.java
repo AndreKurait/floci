@@ -557,7 +557,7 @@ class CfnResourceDispatcherTest {
         attempted.setResourceType(TYPE);
         attempted.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "Refused by the test");
 
-        CfnHandlerWork.carry(previous, attempted);
+        CfnHandlerWork.carry(previous, attempted, () -> { });
         assertFalse(CfnHandlerWork.owesUndo(previous));
         CfnHandlerWork.endOwedUndo(previous);
 
@@ -576,7 +576,8 @@ class CfnResourceDispatcherTest {
                 "us-east-1", "000000000000", "my-stack", "real-repo", kept.getAttributes());
 
         assertEquals("CREATE_FAILED", resource.getStatus());
-        assertEquals("true", resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
+        assertEquals(CfnRollback.WROTE_NOTHING,
+                resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
         assertEquals(kept.getAttributes(), resource.getAttributes());
     }
 

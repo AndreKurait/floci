@@ -40,7 +40,7 @@ public class SesEventDestinationCfnProvisioner implements CfnResourceProvisioner
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         if (resource.getAttributes().containsKey(UPDATE_ATTR)) {
-            rollbackUpdate(resource);
+            ctx.finishUndo(resource, () -> rollbackUpdate(resource));
             ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(properties);

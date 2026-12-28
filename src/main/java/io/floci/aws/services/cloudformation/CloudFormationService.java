@@ -6684,11 +6684,12 @@ public class CloudFormationService implements ResourceProvider {
                 stack.setStatus("UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS");
             }
             // Reason and event before the status, which is the volatile publishing write.
-            stack.setStatusReason(completionReason);
+            String settledReason = withEarlierLeft(stack, completionReason);
+            stack.setStatusReason(settledReason);
             // The update before the undone one is still left failed, and only its retry or rollback settles that.
             String settled = stack.getDeployedTemplateBody() == null || keepsRemoved(stack)
                     ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_FAILED";
-            addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, settled, completionReason);
+            addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, settled, settledReason);
             stack.setStatus(settled);
             LOG.infov("Stack {0} update rolled back ({1})", stack.getStackName(), settled);
         } else {
@@ -6769,10 +6770,11 @@ public class CloudFormationService implements ResourceProvider {
         recordDeployed(stack, previousState, reached, notUndone, region);
         stack.setUpdateRollbackSnapshot(null);
         stack.setUpdateRollbackResourceIds(null);
-        stack.setStatusReason(reason);
+        String settledReason = withEarlierLeft(stack, reason);
+        stack.setStatusReason(settledReason);
         stack.setLastUpdatedTime(now());
         String status = isRollingBack(stack) ? "UPDATE_ROLLBACK_FAILED" : "UPDATE_FAILED";
-        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, status, reason);
+        addEvent(stack, stack.getStackName(), stack.getStackId(), STACK_TYPE, status, settledReason);
         stack.setStatus(status);
         persistStack(stack);
     }
@@ -7267,7 +7269,11 @@ public class CloudFormationService implements ResourceProvider {
     private boolean putBack(Stack stack, StackResource resource, StackResource previous, String region,
                             RollbackDeployment deployment, Continuation continuation) {
         boolean restoredByPreviousProperties = false;
-        if (resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR) == null
+        boolean undoneEarlier = false;
+        String restored = resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
+        if (CfnRollback.WROTE_NOTHING.equals(restored)) {
+            undoneEarlier = undoEarlier(stack, resource, region, deployment);
+        } else if (restored == null
                 && !rollbackNestedStack(resource, previous, region, ownerAccount(stack), continuation)
                 && !rollbackUpdate(stack, resource, region, deployment)) {
             restoredByPreviousProperties = restoreByPreviousProperties(stack, resource, previous, deployment, region);
@@ -7275,7 +7281,7 @@ public class CloudFormationService implements ResourceProvider {
                 return false;
             }
         }
-        if (restoredByPreviousProperties) {
+        if (restoredByPreviousProperties || undoneEarlier) {
             CfnStackTags.remember(resource, CfnStackTags.given(previous));
         } else {
             // What an earlier update left half done, as where a rollback skipped the resource, is so again.
@@ -7284,15 +7290,58 @@ public class CloudFormationService implements ResourceProvider {
             CfnStackTags.restore(resource, previous);
         }
         boolean recoveredPendingUpdate = dispatcher.requiresUpdateRecovery(previous);
-        resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties ? "UPDATE_COMPLETE"
-                : previous.getStatus());
-        resource.setStatusReason(recoveredPendingUpdate ? null : previous.getStatusReason());
+        resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties || undoneEarlier
+                ? "UPDATE_COMPLETE" : previous.getStatus());
+        resource.setStatusReason(recoveredPendingUpdate || undoneEarlier ? null : previous.getStatusReason());
         resource.setDeletionPolicy(previous.getDeletionPolicy());
         resource.setDeletionPolicyByDefault(previous.isDeletionPolicyByDefault());
         resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
         restoreTemplateUses(resource, previous);
         CfnResolvedChanges.restore(resource, previous);
         return true;
+    }
+
+    /**
+     * Undoes what an earlier update left of a resource that the one rolled back did not write, as where a rollback
+     * skipped the resource. Only who may undo that update has it done. For anyone else the resource stays as it was,
+     * and the stack says so ({@link #withEarlierLeft}).
+     *
+     * @return whether an earlier update was undone, and none before that is still to be
+     */
+    private boolean undoEarlier(Stack stack, StackResource resource, String region, RollbackDeployment deployment) {
+        if (!dispatcher.retainsFailedUpdateState(resource)) {
+            return false;
+        }
+        String failure = null;
+        try {
+            if (rollbackUpdate(stack, resource, region, deployment) && !dispatcher.requiresUpdateRecovery(resource)) {
+                return true;
+            }
+            if (dispatcher.requiresUpdateRecovery(resource)) {
+                failure = "Only an update of " + resource.getLogicalId() + " can undo it.";
+            }
+        } catch (RuntimeException e) {
+            failure = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+        }
+        if (failure != null) {
+            LOG.warnv("The earlier update of {0} is not undone: {1}", resource.getLogicalId(), failure);
+            resource.getAttributes().put(CfnRollback.EARLIER_UNDO_FAILURE_ATTR, failure);
+        }
+        return false;
+    }
+
+    /** {@code reason}, with which resources are still as an earlier update left them, and why. */
+    private static String withEarlierLeft(Stack stack, String reason) {
+        Map<String, String> left = new LinkedHashMap<>();
+        for (StackResource resource : stack.resourcesSnapshot().values()) {
+            String failure = resource.getAttributes().remove(CfnRollback.EARLIER_UNDO_FAILURE_ATTR);
+            if (failure != null) {
+                left.put(resource.getLogicalId(), failure);
+            }
+        }
+        return left.isEmpty() ? reason : (reason == null ? "" : reason + " ")
+                + "The following resource(s) are still as an earlier update left them: ["
+                + String.join(", ", left.keySet()) + "]. " + String.join(" ", left.values());
     }
 
     /**

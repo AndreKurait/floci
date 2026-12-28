@@ -742,9 +742,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             boolean replacement,
             String replacementArn,
             String replacementRevisionId) {
-        if (resource.getAttributes().containsKey(SFN_UPDATE_SNAPSHOT_ATTR)) {
+        if (hasReplacementUpdate(resource)) {
+            // A rollback skipped the resource: only this tells which state machine it displaced.
             return;
         }
+        resource.getAttributes().remove(SFN_UPDATE_SNAPSHOT_ATTR);
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("physicalId", resource.getPhysicalId());
         snapshot.put("replacement", replacement);

@@ -180,7 +180,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR)) {
             // A previous rollback did not finish: put the last committed options back before
             // this update snapshots them again.
-            restoreConfigurationSet(resource);
+            ctx.finishUndo(resource, () -> restoreConfigurationSet(resource));
             resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
         }
 

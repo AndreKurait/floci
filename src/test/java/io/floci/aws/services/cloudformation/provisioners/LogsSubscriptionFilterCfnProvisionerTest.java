@@ -19,6 +19,7 @@ import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
@@ -214,6 +215,76 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(resource));
         assertEquals(before, snapshot(GROUP, "filter"));
         assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
+    }
+
+    /** The rollback of the update before was skipped, so what undoes that one is still there. */
+    @ParameterizedTest
+    @CsvSource({"filter, filter", "filter, next", "renamed, renamed", "renamed, next"})
+    void theNextUpdateIsUndoneToWhatItFound(String skipped, String next) {
+        StackResource resource = create();
+        provision(resource, properties().put("FilterName", skipped).put("FilterPattern", "SKIPPED"));
+        assertTrue(resource.getAttributes().containsKey(SNAPSHOT));
+
+        provision(resource, properties().put("FilterName", next).put("FilterPattern", "NEXT"));
+        assertEquals("NEXT", snapshot(GROUP, next).path("filterPattern").asString());
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        assertEquals("SKIPPED", snapshot(GROUP, skipped).path("filterPattern").asString());
+        assertEquals(skipped, resource.getPhysicalId());
+        assertFalse(resource.getAttributes().containsKey(SNAPSHOT));
+        provisioner.delete(resource, REGION);
+        assertTrue(store.keys().isEmpty());
+    }
+
+    @Test
+    void aFilterOfUnknownOwnerStaysSoInTheUpdateAfterASkippedUndo() {
+        StackResource resource = create();
+        store.putFailure = Fault.UNINSPECTABLE;
+        assertThrows(IllegalStateException.class,
+                () -> provision(resource, properties().put("FilterPattern", "SKIPPED")));
+        store.failReads = false;
+
+        assertThrows(IllegalStateException.class, () -> provision(resource, properties().put("FilterPattern", "NEXT")));
+
+        assertEquals("SKIPPED", snapshot(GROUP, "filter").path("filterPattern").asString());
+        assertThrows(IllegalStateException.class, () -> provisioner.delete(resource, REGION));
+        assertEquals("SKIPPED", snapshot(GROUP, "filter").path("filterPattern").asString());
+    }
+
+    /** The replacement could not be deleted, so that is the stack's one filter, and the update moves it back. */
+    @Test
+    void theUpdateAfterAnUndoThatDeletedNothingReplacesTheRenamedFilter() {
+        StackResource resource = create();
+        provision(resource, properties().put("FilterName", "renamed"));
+        store.deleteFailure = true;
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
+
+        provision(resource, properties().put("FilterPattern", "NEXT"));
+
+        assertEquals("NEXT", snapshot(GROUP, "filter").path("filterPattern").asString());
+        assertEquals("filter", resource.getPhysicalId());
+        assertTrue(filters.findSubscriptionFilter(GROUP, "renamed", REGION).isEmpty());
+    }
+
+    /** The undo may have made the filter of the old name again, so an update could leave that one to nobody. */
+    @Test
+    void anUpdateWaitsWhereTheUndoMayHaveLeftAnotherFilter() {
+        StackResource resource = create();
+        ObjectNode renamed = properties().put("FilterName", "renamed");
+        provision(resource, renamed);
+        store.putFailure = Fault.UNINSPECTABLE;
+        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(resource));
+        store.failReads = false;
+        Map<String, String> before = Map.copyOf(resource.getAttributes());
+        List<String> written = List.copyOf(store.mutations);
+
+        assertThrows(IllegalStateException.class, () -> provision(resource, renamed.put("FilterPattern", "NEXT")));
+
+        assertEquals(before, resource.getAttributes());
+        assertEquals(written, store.mutations);
+        filters.deleteSubscriptionFilter(GROUP, "filter", REGION, outcome -> { });
+        provision(resource, renamed);
+        assertEquals("NEXT", snapshot(GROUP, "renamed").path("filterPattern").asString());
     }
 
     @ParameterizedTest
