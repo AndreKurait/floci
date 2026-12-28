@@ -6,6 +6,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Decision;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -92,8 +93,18 @@ public class KinesisKeyAuthorizer {
             case Decision.Allowed allowed -> Optional.empty();
             case Decision.Refused refused -> Optional.of(new AwsException(ACCESS_DENIED, refused.message(), 400));
             case Decision.NoSuchKey missing -> Optional.of(new AwsException(NOT_FOUND,
-                    "Key '" + missing.name() + "' does not exist", 400));
+                    "Key '" + keyArn(missing.name(), streamArn) + "' does not exist", 400));
         };
+    }
+
+    /** The key as KMS names one it does not hold: by its ARN, in the stream's account and Region for a bare key ID. */
+    private static String keyArn(String name, String streamArn) {
+        if (AwsArnUtils.isArn(name) || name.startsWith(KmsResourceType.ALIAS.prefix())) {
+            return name;
+        }
+        AwsArnUtils.Arn stream = AwsArnUtils.parse(streamArn);
+        return new AwsArnUtils.Arn(stream.partition(), "kms", stream.region(), stream.accountId(),
+                KmsResourceType.KEY.prefix() + name).toString();
     }
 
     /**

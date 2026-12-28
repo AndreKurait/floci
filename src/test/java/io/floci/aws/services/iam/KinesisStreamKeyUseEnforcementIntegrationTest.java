@@ -23,6 +23,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * A read or write of a stream encrypted under a customer managed key has Kinesis use the key as the caller, so its
@@ -157,7 +158,9 @@ class KinesisStreamKeyUseEnforcementIntegrationTest {
         read(user, allowed, allowed).statusCode(200);
         read(user, other, allowed).statusCode(400).body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString("kinesis:GetRecords on resource: " + streamArn(other)));
-        assertRefused(read(user, encrypted, allowed), "kms:Decrypt", key);
+        read(user, encrypted, allowed).statusCode(400).body("__type", equalTo("InvalidArgumentException"))
+                .body("Records", nullValue());
+        assertRefused(read(user, encrypted, encrypted), "kms:Decrypt", key);
     }
 
     private static void assertRefused(ValidatableResponse response, String action, String key) {
