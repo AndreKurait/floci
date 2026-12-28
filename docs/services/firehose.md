@@ -70,7 +70,7 @@ how AWS answers it.
 With [IAM enforcement](iam.md) on, Firehose writes to a stream's own S3 destination as that destination's `RoleARN`, as
 on AWS: the role must trust `firehose.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against
 the delivery stream ARN, `aws:SourceAccount` and `sts:ExternalId` against the stream's account, as a [role in AWS's
-evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/firehose/check_update_destination_gzip_applies_to_records_delivered_after_it.py)
+evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/firehose/check_update_destination_gzip_applies_to_records_delivered_after_it.py)
 that Firehose delivers with asks for it; and its identity policies, permissions boundary, the account's SCPs and the
 bucket's policy must allow `s3:PutObject` on each object written: the delivered data, a dynamic partition's object, a converted Parquet object and the error output
 of a conversion or a transformation. A refused write delivers nothing, keeps the records buffered and tries again at
