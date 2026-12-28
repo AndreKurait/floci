@@ -1205,7 +1205,7 @@ class EcsCfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(r));
 
         InOrder order = inOrder(ecs);
-        order.verify(ecs).tagResource(SERVICE_ARN, notedAll ? before : Map.of("team", "core", "env", "dev"));
+        order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "core", "env", "dev"));
         order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
         verify(ecs, never()).untagResource(any(), any());
     }
@@ -2722,8 +2722,7 @@ class EcsCfnProvisionerTest {
         props.remove("Tags");
         withTag(props, "a", "2");
         props.put("EnableECSManagedTags", false);
-        ObjectNode prior = serviceProps();
-        withTag(prior, "a", "1");
+        ObjectNode prior = withTag(withTag(serviceProps(), "a", "1"), "gone", "x");
 
         provisioner.provision(existingService(), props, ctx(SERVICE_ARN, prior));
 
