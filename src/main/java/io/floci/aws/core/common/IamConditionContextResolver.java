@@ -7,6 +7,7 @@ import io.floci.aws.services.acmpca.AcmPcaResourceType;
 import io.floci.aws.services.acmpca.AcmPcaService;
 import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.apigateway.ApiGatewayDocumentationIamConditions;
+import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
 import io.floci.aws.services.athena.AthenaBatchQueryService;
 import io.floci.aws.services.athena.AthenaPreparedStatementService;
 import io.floci.aws.services.batch.BatchSchedulingPolicyService;
@@ -151,6 +152,8 @@ public class IamConditionContextResolver {
     private static final Logger LOG = Logger.getLogger(IamConditionContextResolver.class);
     /** Reads the JSON document a request member holds as a string (an EventBridge rule's event pattern). */
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.jsonMapper();
+    /** The service taking API Gateway v2's calls by their {@code X-Amz-Target}, named as its botocore model is. */
+    private static final String API_GATEWAY_V2 = "apigatewayv2";
     private static final BiFunction<String, String, JsonNode> JSON_DOCUMENTS = (member, text) -> jsonDocument(text);
     /** A member's place in a format of members the request condition key table gives ({@code {VPC.VPCId}}). */
     private static final Pattern MEMBER_PLACE = Pattern.compile("\\{([^}]+)}");
@@ -2491,8 +2494,9 @@ public class IamConditionContextResolver {
         RequestConditionSpelling spelling = requestConditionSpelling(namespace);
         // An action whose members the table reads for some APIs alone is read in the protocol of the API the request
         // reached the service by: SES's SendEmail in v1's Query form or in v2's JSON body.
-        Predicate<String> reads = operation == null ? null
-                : apiReads(RequestConditionKeys.entryApis(entry), RequestResources.requestApi(operation, ctx), ctx);
+        boolean v2Target = isApiGatewayV2Target(ctx);
+        Predicate<String> reads = operation == null ? null : apiReads(RequestConditionKeys.entryApis(entry),
+                v2Target ? RequestResources.restApi(API_GATEWAY_V2) : RequestResources.requestApi(operation, ctx), ctx);
         String protocol = reads == null ? RequestConditionKeys.protocol(entry)
                 : RequestConditionKeys.protocol(entry, reads);
         List<String> bodyMembers = Stream.concat(keys.stream()
@@ -2525,7 +2529,9 @@ public class IamConditionContextResolver {
             body = member -> read.getOrDefault(member, List.of());
             raw = body;
         } else if ("json".equals(protocol) || "rest-json".equals(protocol) || cbor) {
-            JsonNode sent = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
+            JsonNode read = bodyMembers.isEmpty() ? null : PassedRoles.jsonBody(ctx);
+            JsonNode sent = read == null || !v2Target ? read
+                    : ApiGatewayV2JsonHandler.restNamed(DOCUMENT_MAPPER, read);
             JsonNode json = sent == null || spelling == null ? sent : spelling.requestBody(sent);
             if (json == null && !bodyMembers.isEmpty()) {
                 return null;
@@ -2625,6 +2631,17 @@ public class IamConditionContextResolver {
                 storedResourceFinder(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
         ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each), resources));
         return each.getFirst().isEmpty() ? null : each.getFirst();
+    }
+
+    /**
+     * Whether the request is an API Gateway v2 call sent by its {@code X-Amz-Target} rather than to its REST route.
+     * Its handler runs it as the REST call whose members it carries, spelled as botocore names them
+     * ({@link ApiGatewayV2JsonHandler#restNamed}), so its keys are read as that call's.
+     */
+    private static boolean isApiGatewayV2Target(ContainerRequestContext ctx) {
+        return ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                && claim.protocol() != WireProtocol.REST && claim.service() != null
+                && API_GATEWAY_V2.equals(claim.service().externalKey());
     }
 
     /**

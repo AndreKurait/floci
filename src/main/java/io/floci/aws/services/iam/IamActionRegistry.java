@@ -652,6 +652,11 @@ public class IamActionRegistry {
                 ctx.getHeaders(), routedLabels(ctx));
     }
 
+    /** The latest API version of a botocore model AWS gives REST routes; null for any other. */
+    public static String restApiVersion(String model) {
+        return IamRestRoutes.vendored().apiVersion(model);
+    }
+
     /** The route a request of the operation matches, {@link RouteMembers#NONE} for one it matches none of. */
     public static RouteMembers routeMembers(String operation, ContainerRequestContext ctx) {
         int separator = operation.indexOf(':');

@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -365,6 +366,13 @@ final class IamRestRoutes {
      */
     String signedScope(String scope) {
         return scope == null || routes.containsKey(scope) ? scope : modelScopes.getOrDefault(scope, scope);
+    }
+
+    /** The latest API version of a botocore model, by the model's name; null for one the file routes nothing of. */
+    String apiVersion(String model) {
+        return routes.getOrDefault(modelScopes.getOrDefault(model, model), Map.of()).values().stream()
+                .flatMap(List::stream).filter(route -> model.equals(route.modelKey())).map(Route::apiVersion)
+                .filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     /** The vendored routes. */
