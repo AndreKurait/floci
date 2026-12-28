@@ -467,6 +467,30 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
         deleteStack(root);
     }
 
+    @Test
+    void anInstanceGoesBackToItsHostOnlyByWhoMayPlaceItThere() {
+        List<String> hosts = ec2.allocateHosts(request -> request.instanceType("m5.large")
+                .availabilityZone("us-east-1a").quantity(2)).hostIds();
+        cleanup.register(() -> ec2.releaseHosts(request -> request.hostIds(hosts)));
+        String template = resource("AWS::EC2::Instance", "\"ImageId\":\"ami-12345678\",\"InstanceType\":\"m5.large\","
+                + "\"AvailabilityZone\":\"us-east-1a\",\"Tenancy\":\"host\",\"HostId\":\"%s\"");
+        String place = "ec2:ModifyInstancePlacement";
+        String former = arn("dedicated-host/" + hosts.getFirst());
+        deploy("CreateStack", root, template.formatted(hosts.getFirst()), "CREATE_COMPLETE");
+        String id = ec2.describeInstances().reservations().getFirst().instances().getFirst().instanceId();
+        String mayMove = allow(place, "ec2:StopInstances", "ec2:StartInstances");
+
+        deploy("UpdateStack", deployer(mayMove, statement("Deny", place, former)),
+                failingAfter("Resource", template.formatted(hosts.getLast())), "UPDATE_ROLLBACK_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + place + " on resource: " + former));
+        assertEquals(hosts.getLast(), hostOf(id));
+
+        cfn("ContinueUpdateRollback", deployer(mayMove)).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertEquals(hosts.getFirst(), hostOf(id));
+        deleteStack(root);
+    }
+
     /** A volume, and a document, may be another team's: each is joined to the instance only as its caller may. */
     @Test
     void anInstanceIsJoinedToAVolumeAndADocumentOnlyByWhoMayJoinThem() {
@@ -540,6 +564,11 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
     private String hostnameType(String instanceId) {
         return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
                 .getFirst().privateDnsNameOptions().hostnameTypeAsString();
+    }
+
+    private String hostOf(String instanceId) {
+        return ec2.describeInstances(request -> request.instanceIds(instanceId)).reservations().getFirst().instances()
+                .getFirst().placement().hostId();
     }
 
     private String tenancy(String instanceId) {

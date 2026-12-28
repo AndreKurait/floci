@@ -310,6 +310,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             if (restarts) {
                 requireRestart(r, prior, ctx);
             }
+            if (move != null) {
+                ctx.undoneBy(r, "ec2:ModifyInstancePlacement",
+                        placementRequest(prior.getInstanceId(), placedAs(prior.getPlacement())));
+            }
             ObjectNode joinsBefore = Ec2InstanceJoins.read(attributesBefore.get(DECLARED_JOINS_ATTR));
             ObjectNode joinsAfter = Ec2InstanceJoins.after(joinsBefore, declaredJoins,
                     ctx.changes(INSTANCE, props).written());
@@ -897,6 +901,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         return new InstancePlacementRequest(tenancy, placed.getHostId(),
                 Objects.requireNonNullElse(placed.getAffinity(), "default"), null, null, null);
+    }
+
+    private static ObjectNode placementRequest(String instanceId, InstancePlacementRequest placement) {
+        ObjectNode request = MAPPER.createObjectNode().put("InstanceId", instanceId)
+                .put("Tenancy", placement.tenancy());
+        if (placement.hostId() != null) {
+            request.put("HostId", placement.hostId()).put("Affinity", placement.affinity());
+        }
+        return request;
     }
 
     /** Gives a stopped instance the kernel and the RAM disk that are not null. */
