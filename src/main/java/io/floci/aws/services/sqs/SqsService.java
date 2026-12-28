@@ -1236,9 +1236,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
 
             Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
-            // Add computed attributes. The ARN names the queue's owner, which a caller in another account is not.
-            String owner = queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId();
-            attrs.put("QueueArn", regionResolver.buildArn("sqs", region, owner, queue.getQueueName()));
+            // Add computed attributes.
+            attrs.put("QueueArn", ownedQueueArn(queue, region));
             attrs.put("CreatedTimestamp", String.valueOf(queue.getCreatedTimestamp().getEpochSecond()));
             attrs.put("LastModifiedTimestamp", String.valueOf(queue.getLastModifiedTimestamp().getEpochSecond()));
 
@@ -2176,9 +2175,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 for (Message msg : dlqCandidates) {
                     msg.setVisibleAt(null);
                     msg.setReceiptHandle(null);
-                    // Remember where the message came from so StartMessageMoveTask
-                    // with no DestinationArn can put it back.
-                    msg.setOriginalSourceQueueUrl(queue.getQueueUrl());
+                    msg.setReceiveCountOnArrival(msg.getReceiveCount());
+                    // Also where StartMessageMoveTask with no DestinationArn puts the message back.
+                    msg.setDeadLetterQueueSourceArn(ownedQueueArn(queue, region));
                     if (queue.isFifo()) {
                         msg.setRetentionStartTimestamp(timing.clock().instant());
                     }
@@ -2202,17 +2201,18 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         return claimResult.claimed();
     }
 
-    private record DlqMessageState(Message message, Instant visibleAt, String receiptHandle,
-                                   String originalSourceQueueUrl, Instant retentionStartTimestamp) {
+    private record DlqMessageState(Message message, Instant visibleAt, String receiptHandle, int receiveCountOnArrival,
+                                   String deadLetterQueueSourceArn, Instant retentionStartTimestamp) {
         DlqMessageState(Message message) {
-            this(message, message.getVisibleAt(), message.getReceiptHandle(),
-                    message.getOriginalSourceQueueUrl(), message.getRetentionStartTimestamp());
+            this(message, message.getVisibleAt(), message.getReceiptHandle(), message.getReceiveCountOnArrival(),
+                    message.getDeadLetterQueueSourceArn(), message.getRetentionStartTimestamp());
         }
 
         void restore() {
             message.setVisibleAt(visibleAt);
             message.setReceiptHandle(receiptHandle);
-            message.setOriginalSourceQueueUrl(originalSourceQueueUrl);
+            message.setReceiveCountOnArrival(receiveCountOnArrival);
+            message.setDeadLetterQueueSourceArn(deadLetterQueueSourceArn);
             message.setRetentionStartTimestamp(retentionStartTimestamp);
         }
     }
@@ -2579,13 +2579,14 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             notifyReceivers(destKey);
             return true;
         }
-        if (msg.getOriginalSourceQueueUrl() != null) {
+        String sourceUrl = deadLetterSourceUrl(msg, region);
+        if (sourceUrl != null) {
             // canDeliverMovedMessage() already confirmed the original source queue exists.
             // The in-memory messagesByQueue map is keyed by the full URL (which carries
             // the account), so addAll on the right storage key lands the message in
             // the queue any future receive will see.
-            moved.setKmsKey(queueKey(msg.getOriginalSourceQueueUrl(), region).map(QueueKey::keyArn).orElse(null));
-            String originKey = regionKey(region, msg.getOriginalSourceQueueUrl());
+            moved.setKmsKey(queueKey(sourceUrl, region).map(QueueKey::keyArn).orElse(null));
+            String originKey = regionKey(region, sourceUrl);
             getOrCreateQueue(originKey).addAll(List.of(moved));
             notifyReceivers(originKey);
             return true;
@@ -2596,8 +2597,15 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** The move worker runs outside any request scope, so the queue lookup must take the
      *  account from the target URL instead of the (absent) request context. */
     private boolean canDeliverMovedMessage(Message msg, String destUrl, String region) {
-        String targetUrl = destUrl != null ? destUrl : msg.getOriginalSourceQueueUrl();
+        String targetUrl = destUrl != null ? destUrl : deadLetterSourceUrl(msg, region);
         return targetUrl != null && getQueueByUrl(regionKey(region, targetUrl), targetUrl).isPresent();
+    }
+
+    /** The queue {@code msg} was dead-lettered from; null when it was sent straight to the dead-letter queue. */
+    String deadLetterSourceUrl(Message msg, String region) {
+        return msg.getDeadLetterQueueSourceArn() != null
+                ? queueUrlFromArn(msg.getDeadLetterQueueSourceArn(), region)
+                : msg.getOriginalSourceQueueUrl();
     }
 
     /**
@@ -2849,6 +2857,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         return getQueueByUrl(regionKey(region, queueUrl), queueUrl).map(queue -> AwsArnUtils.Arn.of("sqs", region,
                 queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId(),
                 queue.getQueueName()).toString());
+    }
+
+    /** The {@code QueueArn} of {@code queue}. It names the queue's owner, which a caller in another account is not. */
+    private String ownedQueueArn(Queue queue, String region) {
+        String owner = queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId();
+        return regionResolver.buildArn("sqs", region, owner, queue.getQueueName());
     }
 
     /**
@@ -3239,8 +3253,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             if (message.getKmsKey() != null) {
                 keys.add(message.getKmsKey());
             }
-            if (message.getOriginalSourceQueueUrl() != null) {
-                origins.add(message.getOriginalSourceQueueUrl());
+            String origin = deadLetterSourceUrl(message, region);
+            if (origin != null) {
+                origins.add(origin);
             }
         }
         return new MoveSource(new ReceiveKeys(queueArnOf(queue, region),

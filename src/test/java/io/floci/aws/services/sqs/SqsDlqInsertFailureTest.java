@@ -36,6 +36,7 @@ import static org.mockito.Mockito.spy;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SqsDlqInsertFailureTest {
     private static final String REGION = "us-east-1";
+    private static final String ARN_PREFIX = "arn:aws:sqs:us-east-1:000000000000:";
     private static final TypeReference<Map<String, List<Message>>> MESSAGES = new TypeReference<>() {};
 
     @TempDir
@@ -107,7 +108,8 @@ class SqsDlqInsertFailureTest {
             List<Message> moved = fixture.service.peekMessages(fixture.destination.getQueueUrl(), REGION);
             assertEquals(List.of("first", "second"), moved.stream().map(Message::getBody).toList());
             assertEquals(fixture.first.getMessageId(), moved.getFirst().getMessageId());
-            assertEquals(fixture.source.getQueueUrl(), moved.getFirst().getOriginalSourceQueueUrl());
+            assertEquals(ARN_PREFIX + fixture.source.getQueueName(), moved.getFirst().getDeadLetterQueueSourceArn());
+            assertEquals(3, moved.getFirst().getReceiveCountOnArrival());
             assertNull(moved.getFirst().getReceiptHandle());
             assertNull(moved.getFirst().getVisibleAt());
             if (fifo) {
@@ -189,7 +191,9 @@ class SqsDlqInsertFailureTest {
             destinationKey = REGION + "::" + URI.create(destination.getQueueUrl()).getPath();
             first = service.sendMessage(source.getQueueUrl(), "first", null, "group", "first", REGION);
             first.setRetentionStartTimestamp(retention);
-            first.setOriginalSourceQueueUrl("previous-source");
+            first.setDeadLetterQueueSourceArn(ARN_PREFIX + "previous-source");
+            first.setReceiveCount(2);
+            first.setReceiveCountOnArrival(2);
             service.sendMessage(source.getQueueUrl(), "second", null, "group", "second", REGION);
             List<Message> received = service.receiveMessage(source.getQueueUrl(), 10, 0, 0, REGION);
             assertEquals(2, received.size());
@@ -215,7 +219,8 @@ class SqsDlqInsertFailureTest {
             assertEquals(receipt, disk.getFirst().getReceiptHandle());
             assertEquals(visible, disk.getFirst().getVisibleAt());
             assertEquals(retention, disk.getFirst().getRetentionStartTimestamp());
-            assertEquals("previous-source", disk.getFirst().getOriginalSourceQueueUrl());
+            assertEquals(ARN_PREFIX + "previous-source", disk.getFirst().getDeadLetterQueueSourceArn());
+            assertEquals(2, disk.getFirst().getReceiveCountOnArrival());
             assertEquals(expectedBodies, service.peekMessages(source.getQueueUrl(), REGION)
                     .stream().map(Message::getBody).toList());
         }

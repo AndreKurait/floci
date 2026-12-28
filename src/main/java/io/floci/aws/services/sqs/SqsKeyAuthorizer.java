@@ -215,9 +215,11 @@ public class SqsKeyAuthorizer {
         }
         if (destinationArn != null) {
             sqsService.queueKeyByArn(destinationArn, region).ifPresent(key -> requireWritable(caller, key));
-        } else if (message.getOriginalSourceQueueUrl() != null) {
-            sqsService.queueKey(message.getOriginalSourceQueueUrl(), region)
-                    .ifPresent(key -> requireWritable(caller, key));
+            return;
+        }
+        String originalQueueUrl = sqsService.deadLetterSourceUrl(message, region);
+        if (originalQueueUrl != null) {
+            sqsService.queueKey(originalQueueUrl, region).ifPresent(key -> requireWritable(caller, key));
         }
     }
 
