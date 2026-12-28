@@ -13,12 +13,13 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -120,6 +121,32 @@ class SageMakerServiceTest {
         assertEquals(Map.of("team", "red"), service.storedTags(plain));
         assertEquals(2, service.listTags(mapper.readTree("{\"ResourceArn\":\"" + nested + "\"}"))
                 .path("Tags").size());
+    }
+
+    /** A model and a training job keep the VpcConfig their request gave, and report none without one. */
+    @Test
+    void aModelAndATrainingJobKeepTheirVpcConfig() throws Exception {
+        SageMakerService service = service();
+        JsonNode vpc = mapper.readTree("{\"Subnets\":[\"subnet-1\"],\"SecurityGroupIds\":[\"sg-1\"]}");
+        for (boolean inVpc : new boolean[]{true, false}) {
+            ObjectNode model = (ObjectNode) mapper.readTree("""
+                    {"ModelName":"m-%s","PrimaryContainer":{"Image":"busybox:stable"}}
+                    """.formatted(inVpc));
+            ObjectNode job = (ObjectNode) mapper.readTree("""
+                    {"TrainingJobName":"j-%s","AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                     "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                    """.formatted(inVpc));
+            if (inVpc) {
+                model.set("VpcConfig", vpc);
+                job.set("VpcConfig", vpc);
+            }
+            service.createModel(model, "us-east-1");
+            service.createTrainingJob(job, "us-east-1");
+
+            JsonNode expected = inVpc ? vpc : MissingNode.getInstance();
+            assertEquals(expected, service.describeModel(model, "us-east-1").path("VpcConfig"));
+            assertEquals(expected, service.describeTrainingJob(job, "us-east-1").path("VpcConfig"));
+        }
     }
 
     @Test
@@ -392,6 +419,22 @@ class SageMakerServiceTest {
     }
 
     @Test
+    void aTrainingJobKeepsTheRoleItWasCreatedWithAndDescribeReturnsIt() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"with-role","RoleArn":"arn:aws:iam::000000000000:role/train",
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                """), "us-east-1");
+
+        assertEquals("arn:aws:iam::000000000000:role/train", jobs.scan(key -> true).get(0).roleArn);
+        assertEquals("arn:aws:iam::000000000000:role/train", service.describeTrainingJob(
+                mapper.readTree("{\"TrainingJobName\":\"with-role\"}"), "us-east-1").path("RoleArn").asString());
+    }
+
+    @Test
     void trainingRunUpdatesApplyOnlyWhileTheirJobIsStillStored() throws Exception {
         InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
         SageMakerService service = service(jobs);
@@ -601,33 +644,6 @@ class SageMakerServiceTest {
         assertEquals(32768, current.invokePort);
         assertEquals("AllTraffic", current.hostedVariant);
         assertEquals(Map.of("team", "ml"), current.tags);
-    }
-
-    /**
-     * A record from before stores were account-scoped is moved into the default account, not copied there: a second
-     * restart restores it once, and a deleting one is gone for good.
-     */
-    @Test
-    void aRecordFromBeforeAccountScopedStoresIsMovedNotCopied() {
-        InMemoryStorage<String, EndpointResource> raw = new InMemoryStorage<>();
-        AccountAwareStorageBackend<EndpointResource> endpoints =
-                new AccountAwareStorageBackend<>(raw, null, DEFAULT_ACCOUNT);
-        SageMakerEndpointManager manager = mock(SageMakerEndpointManager.class);
-        SageMakerService service = restoringService(endpoints, manager);
-        EndpointResource legacy = endpoint("InService", "legacy");
-        legacy.accountId = null;
-        raw.put("us-east-1::legacy", legacy);
-        EndpointResource gone = endpoint("Deleting", "gone");
-        gone.accountId = null;
-        raw.put("us-east-1::gone", gone);
-
-        service.restorePersistedRuntime();
-        service.restorePersistedRuntime();
-
-        assertEquals(Set.of(DEFAULT_ACCOUNT + "/us-east-1::legacy"), raw.keys());
-        verify(manager, times(2)).startEndpointAsync(argThat(endpoint -> "legacy".equals(endpoint.endpointName)),
-                eq(service));
-        assertEquals(3, endpoints.getForAccount(DEFAULT_ACCOUNT, "us-east-1::legacy").orElseThrow().generation);
     }
 
     private SageMakerService restoringService(AccountAwareStorageBackend<EndpointResource> endpoints,

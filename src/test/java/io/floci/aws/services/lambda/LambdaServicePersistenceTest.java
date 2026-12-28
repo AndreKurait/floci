@@ -59,6 +59,27 @@ class LambdaServicePersistenceTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void aRecreatedFunctionGoesOnWithTheNextVersionNumber(boolean restarted) {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        LambdaFunctionStore store = new LambdaFunctionStore(storage);
+        LambdaService service = serviceWithStorage(store, storage);
+        service.createFunction(REGION, baseRequest("recreated-fn"));
+        assertEquals("1", service.publishVersion(REGION, "recreated-fn", "one").getVersion());
+        assertEquals("2", service.publishVersion(REGION, "recreated-fn", "two").getVersion());
+        service.deleteFunction(REGION, "recreated-fn", "2");
+        assertEquals("3", service.publishVersion(REGION, "recreated-fn", "three").getVersion());
+
+        service.deleteFunction(REGION, "recreated-fn");
+        LambdaService later = restarted ? serviceWithStorage(store, storage) : service;
+        later.createFunction(REGION, baseRequest("recreated-fn"));
+
+        assertEquals("4", later.publishVersion(REGION, "recreated-fn", "four").getVersion());
+        assertEquals(List.of("$LATEST", "4"), store.listVersions(REGION, "recreated-fn").stream()
+                .map(LambdaFunction::getVersion).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void publishVersionContinuesNumberingAfterDeleteAndRecreate(boolean restartInBetween) {
         SharedStorageFactory storage = new SharedStorageFactory();
         LambdaFunctionStore store = new LambdaFunctionStore(storage);
@@ -163,6 +184,36 @@ class LambdaServicePersistenceTest {
 
         LambdaService reloaded = serviceWithStorage(store, storage);
         assertThrows(Exception.class, () -> reloaded.getEventInvokeConfig(REGION, "gone-fn", null));
+    }
+
+    @Test
+    void deletingFunctionRemovesAllQualifiedSettingsAcrossRestartWithoutTouchingOtherFunctions() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        LambdaFunctionStore store = new LambdaFunctionStore(storage);
+        LambdaService first = serviceWithStorage(store, storage);
+        first.createFunction(REGION, baseRequest("gone-fn"));
+        first.createFunction(REGION, baseRequest("gone-fn-neighbor"));
+        first.createFunction("eu-west-1", baseRequest("gone-fn"));
+        String version = first.publishVersion(REGION, "gone-fn", null).getVersion();
+        first.createAlias(REGION, "gone-fn", "production", version, null, null);
+        for (String qualifier : List.of("$LATEST", version, "production")) {
+            first.putEventInvokeConfig(REGION, "gone-fn", qualifier,
+                    new HashMap<>(Map.of("MaximumRetryAttempts", 1)));
+        }
+        first.putEventInvokeConfig(REGION, "gone-fn-neighbor", null,
+                new HashMap<>(Map.of("MaximumRetryAttempts", 2)));
+        first.putEventInvokeConfig("eu-west-1", "gone-fn", null,
+                new HashMap<>(Map.of("MaximumRetryAttempts", 0)));
+
+        first.deleteFunction(REGION, "gone-fn");
+
+        LambdaService reloaded = serviceWithStorage(store, storage);
+        reloaded.createFunction(REGION, baseRequest("gone-fn"));
+        assertTrue(reloaded.listEventInvokeConfigs(REGION, "gone-fn").isEmpty());
+        assertEquals(2, reloaded.getEventInvokeConfig(REGION, "gone-fn-neighbor", null)
+                .getMaximumRetryAttempts());
+        assertEquals(0, reloaded.getEventInvokeConfig("eu-west-1", "gone-fn", null)
+                .getMaximumRetryAttempts());
     }
 
     private static LambdaService serviceWithStorage(LambdaFunctionStore store, StorageFactory storage) {

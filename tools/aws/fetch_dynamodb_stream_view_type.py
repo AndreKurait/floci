@@ -38,6 +38,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import vendored_sources
 
 GUIDE = "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html"
@@ -55,7 +56,7 @@ GLOBAL_TABLE_CHANGE = "You can only modify this value for a AWS::DynamoDB::Globa
 
 
 def fetch_url(url: str) -> str:
-    return vendored_sources.fetch_bytes(url).decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def text(fragment: str) -> str:
@@ -98,4 +99,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

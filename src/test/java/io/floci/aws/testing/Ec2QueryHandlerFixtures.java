@@ -8,6 +8,8 @@ import io.floci.aws.services.ec2.Ec2EbsEncryptionService;
 import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2QueryHandler;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2VpnConnectionService;
+import io.floci.aws.services.ec2.Ec2VpnGatewayService;
 import io.floci.aws.services.ec2.FlowLogService;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -36,7 +38,8 @@ public final class Ec2QueryHandlerFixtures {
     public static Ec2QueryHandler queryHandler(Ec2Service service) {
         return new Ec2QueryHandler(service, mock(EmulatorConfig.class), mock(FlowLogService.class),
                 mock(Ec2EbsEncryptionService.class), mock(Ec2BlockPublicAccessService.class),
-                mock(Ec2IpamService.class), new RegionResolver(REGION, Ec2ServiceFixtures.ACCOUNT));
+                mock(Ec2IpamService.class), new RegionResolver(REGION, Ec2ServiceFixtures.ACCOUNT), null, null, null,
+                null, mock(Ec2VpnGatewayService.class), mock(Ec2VpnConnectionService.class));
     }
 
     /** Sends {@code action} with {@code params}, given as name and value pairs, and returns the answer. */
@@ -50,7 +53,7 @@ public final class Ec2QueryHandlerFixtures {
         for (int i = 0; i < params.length; i += 2) {
             form.add(params[i], params[i + 1]);
         }
-        return handler.handle(action, form, region);
+        return handler.handle(action, form, region, null);
     }
 
     /** As {@link #send}, asserting that the call succeeds, and returns the response body. */

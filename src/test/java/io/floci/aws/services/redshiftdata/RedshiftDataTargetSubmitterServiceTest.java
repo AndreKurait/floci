@@ -69,7 +69,7 @@ class RedshiftDataTargetSubmitterServiceTest {
         verify(dataService).batchExecuteStatement(request.capture(), eq(REGION), eq(ROLE));
         assertEquals(WORKGROUP, request.getValue().path("WorkgroupName").asString());
         assertEquals(2, request.getValue().path("Sqls").size());
-        verify(dataService, never()).executeStatement(any(), any(), any());
+        verify(dataService, never()).executeStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -81,7 +81,7 @@ class RedshiftDataTargetSubmitterServiceTest {
                 ACCOUNT, REGION, AS_IS, permissions -> Optional.of("not trusted")));
 
         assertEquals("AccessDeniedException", denied.getErrorCode());
-        verify(dataService, never()).batchExecuteStatement(any(), any(), any());
+        verify(dataService, never()).batchExecuteStatement(any(), any(), any(String.class));
     }
 
     @Test
@@ -109,37 +109,34 @@ class RedshiftDataTargetSubmitterServiceTest {
         submitter.submit("arn:aws:redshift:us-east-1:000000000000:snapshot:s1", statement, ROLE, ACCOUNT, REGION,
                 AS_IS, permissions -> Optional.empty());
 
-        verify(dataService, never()).executeStatement(any(), any(), any());
-        verify(dataService, never()).batchExecuteStatement(any(), any(), any());
+        verify(dataService, never()).executeStatement(any(), any(), any(String.class));
+        verify(dataService, never()).batchExecuteStatement(any(), any(), any(String.class));
     }
 
+    /** What the statement signs in with is decided where the Data API gets it as the role. */
     @Test
-    void permissionsFollowTheCredentialsTheStatementUses() {
+    void theRoleIsAskedForTheDataApiActionWhateverTheStatementSignsInWith() {
         AtomicReference<List<Permission>> asked = new AtomicReference<>();
         RedshiftDataTargetSubmitter.RoleCheck roleCheck = permissions -> {
             asked.set(permissions);
             return Optional.empty();
         };
+        String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
 
         submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
                 "dev", "admin", null, "SELECT 1", null, null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
-        assertEquals(List.of("redshift-data:ExecuteStatement", "redshift:GetClusterCredentials",
-                "redshift:GetClusterCredentials"), asked.get().stream().map(Permission::action).toList());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER)), asked.get());
 
         submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
                 "dev", " ", null, "SELECT 1", null, null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
-        assertEquals(List.of("redshift-data:ExecuteStatement", "redshift:GetClusterCredentialsWithIAM"),
-                asked.get().stream().map(Permission::action).toList());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", CLUSTER)), asked.get());
 
-        String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
         submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
                 "dev", null, secret, null, List.of("SELECT 1"), null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
-        assertEquals(List.of("redshift-data:BatchExecuteStatement", "secretsmanager:GetSecretValue"),
-                asked.get().stream().map(Permission::action).toList());
+        assertEquals(List.of(new Permission("redshift-data:BatchExecuteStatement", CLUSTER)), asked.get());
 
         submitter.submit(WORKGROUP, new RedshiftDataTargetSubmitter.Statement(
                 "dev", null, null, "SELECT 1", null, null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
-        assertEquals(List.of("redshift-data:ExecuteStatement", "redshift-serverless:GetCredentials"),
-                asked.get().stream().map(Permission::action).toList());
+        assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", WORKGROUP)), asked.get());
     }
 }

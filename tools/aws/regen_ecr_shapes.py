@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Vendor ECR request constraints from botocore's Apache-2.0 service model.
 
-`EcrRequestShapes` checks the registry setting, repository, template, image listing and lifecycle preview actions against
+`EcrRequestShapes` checks the registry setting, repository, template, image, layer and lifecycle preview actions against
 the vendored file through the shared `RequestConstraintCheck`: member types, required members, lengths and counts, patterns and
 enum values, as the model states them.
 
@@ -20,6 +20,7 @@ from request_shapes import REPO_ROOT
 OUTPUT = REPO_ROOT / "src/main/resources/aws/ecr-request-shapes.json"
 MODEL = Path("ecr/2015-09-21")
 OPERATIONS = (
+    "StartLifecyclePolicyPreview", "GetLifecyclePolicyPreview",
     "GetAccountSetting", "PutAccountSetting",
     "RegisterPullTimeUpdateExclusion", "DeregisterPullTimeUpdateExclusion", "ListPullTimeUpdateExclusions",
     "PutRegistryPolicy", "GetRegistryPolicy", "DeleteRegistryPolicy",
@@ -30,7 +31,12 @@ OPERATIONS = (
     "CreateRepositoryCreationTemplate", "UpdateRepositoryCreationTemplate",
     "DescribeRepositoryCreationTemplates", "DeleteRepositoryCreationTemplate",
     "ListImages", "DescribeImages",
-    "StartLifecyclePolicyPreview", "GetLifecyclePolicyPreview",
+    "DeleteRepository", "PutImageScanningConfiguration",
+    "SetRepositoryPolicy", "GetRepositoryPolicy", "DeleteRepositoryPolicy",
+    "PutLifecyclePolicy", "GetLifecyclePolicy", "DeleteLifecyclePolicy",
+    "PutImage", "BatchGetImage", "BatchDeleteImage",
+    "BatchCheckLayerAvailability", "GetDownloadUrlForLayer",
+    "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
 )
 
 

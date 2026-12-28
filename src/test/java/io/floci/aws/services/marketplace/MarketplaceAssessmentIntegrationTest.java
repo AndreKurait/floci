@@ -26,7 +26,7 @@ class MarketplaceAssessmentIntegrationTest {
     @Test
     void saasMeteringPassesOnceEveryDimensionIsMetered() {
         String account = "111100000001";
-        String product = change(account, "CreateProduct", "@1",
+        String product = change(account, "CreateProduct", null,
                 "\"DetailsDocument\":{\"Description\":{\"ProductCode\":\"assess-meter\"}}");
         change(account, "AddDimensions", product,
                 "\"DetailsDocument\":[{\"Key\":\"requests\",\"Types\":[\"ExternallyMetered\"]}]");
@@ -65,7 +65,7 @@ class MarketplaceAssessmentIntegrationTest {
     @Test
     void theCallFrameworksPassAfterTheirCalls() {
         String account = "111100000002";
-        String product = change(account, "CreateProduct", "@1", "\"DetailsDocument\":{\"ProductCode\":\"assess-calls\"}");
+        String product = change(account, "CreateProduct", null, "\"DetailsDocument\":{\"ProductCode\":\"assess-calls\"}");
         for (String framework : new String[] {"SaaSResolveCustomerSellerTesting", "SaaSEntitlementSellerTesting",
                 "ContainerHourlyMeteringSellerTesting"}) {
             describe(account, start(account, product, framework, "")).body("AssessmentResult", equalTo("FAIL"));
@@ -83,7 +83,7 @@ class MarketplaceAssessmentIntegrationTest {
     @Test
     void selfAttestedResultsCarryOverAndTheClientTokenIsIdempotent() {
         String account = "111100000003";
-        String product = change(account, "CreateProduct", "@1", "\"DetailsDocument\":{}");
+        String product = change(account, "CreateProduct", null, "\"DetailsDocument\":{}");
         start(account, product, "SelfAttestedSellerTesting",
                 ",\"Controls\":[{\"ControlId\":\"one\",\"Input\":\"PASS\"},{\"ControlId\":\"two\",\"Input\":\"FAIL\"}]");
         String extra = ",\"ClientToken\":\"t-1\",\"Controls\":[{\"ControlId\":\"two\",\"Input\":\"PASS\"}],"
@@ -107,7 +107,7 @@ class MarketplaceAssessmentIntegrationTest {
     @Test
     void dimensionChangesUpdateTheProductsDetails() {
         String account = "111100000005";
-        String product = change(account, "CreateProduct", "@1", "\"Details\":\"{\\\"ProductTitle\\\":\\\"Kept\\\"}\"");
+        String product = change(account, "CreateProduct", null, "\"Details\":\"{\\\"ProductTitle\\\":\\\"Kept\\\"}\"");
         change(account, "AddDimensions", product, "\"DetailsDocument\":["
                 + "{\"Key\":\"seats\",\"Name\":\"Old\",\"Types\":[\"Entitled\"]},"
                 + "{\"Key\":\"spare\",\"Types\":[\"Entitled\"]}]");
@@ -141,9 +141,11 @@ class MarketplaceAssessmentIntegrationTest {
                 .statusCode(422).body("__type", containsString("ValidationException"));
     }
 
+    /** Starts a change of {@code entity}, null for one that makes its entity, and gives the entity's ID. */
     private static String change(String account, String type, String entity, String details) {
+        String identifier = entity == null ? "" : ",\"Identifier\":\"" + entity + "\"";
         String id = post(account, "/StartChangeSet", "\"ChangeSet\":[{\"ChangeType\":\"" + type
-                + "\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"" + entity + "\"}," + details + "}]")
+                + "\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"" + identifier + "}," + details + "}]")
                 .statusCode(200).extract().path("ChangeSetId");
         return given().header("Authorization", auth(account, "aws-marketplace"))
                 .get("/DescribeChangeSet?catalog=AWSMarketplace&changeSetId=" + id)

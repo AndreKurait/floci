@@ -37,7 +37,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -51,7 +53,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>With fine-grained access control opted in, a domain that enables it runs the OpenSearch Security plugin: its
  * master user is enforced, and the roles and role mappings made through the plugin's API outlive the restart too. An
- * IAM master role's signed requests reach the plugin as that role, at an endpoint the restart keeps.
+ * IAM master role's signed requests reach the plugin as that role, at an endpoint the restart keeps. Both answer on
+ * Floci's own port at the domain's host in AWS's form as well.
  *
  * <p>An Elasticsearch domain and an OpenSearch 1.0 one also keep their documents across an upgrade to OpenSearch 1.3.
  *
@@ -115,6 +118,8 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                 String endpoint = awaitReady(client, name);
                 assertEquals(201, send(endpoint, "PUT", DOCUMENT + "?refresh=true", "{\"kept\":true}").statusCode());
                 Domain running = openSearchService.describeDomain(name, REGION);
+                given().header("Host", OpenSearchDomainHost.of(running)).when().get(DOCUMENT)
+                        .then().statusCode(200).body("_source.kept", equalTo(true));
                 String container = running.getContainerId();
 
                 dockerClient.removeContainerCmd(container).withForce(true).exec();
@@ -211,6 +216,11 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
 
                 assertEquals(401, send(endpoint, "GET", "/", null, null).statusCode());
                 assertEquals(200, signedSend(endpoint, master, "GET", "/_cluster/health", null).statusCode());
+                String host = OpenSearchDomainHost.of(openSearchService.describeDomain(name, REGION));
+                given().header("Host", host).when().get("/_cluster/health").then().statusCode(401);
+                given().header("Host", host).headers(master.headersFor("GET",
+                                URI.create("https://" + host + "/_cluster/health"), Map.of(), new byte[0]))
+                        .when().get("/_cluster/health").then().statusCode(200);
                 assertEquals(201, signedSend(endpoint, master, "PUT", ROLE, role).statusCode());
                 HttpResponse<String> refused = signedSend(endpoint, unmapped, "GET", "/", null);
                 assertEquals(403, refused.statusCode(), refused.body());

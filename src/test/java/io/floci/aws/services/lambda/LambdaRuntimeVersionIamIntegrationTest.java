@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -18,9 +17,9 @@ import software.amazon.awssdk.services.lambda.model.LambdaException;
 import software.amazon.awssdk.services.lambda.model.UpdateRuntimeOn;
 
 import java.net.URI;
-import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -81,7 +80,7 @@ class LambdaRuntimeVersionIamIntegrationTest {
     }
 
     private void create(LambdaClient owner, String name) {
-        String role = AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/runtimes").toString();
+        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
         LambdaFunctionFixtures.createNodeJsFunction(owner, name, role);
         // The cleanup runs after the test has closed `owner`, so it opens a client of its own.
         cleanup.register(() -> {
@@ -96,9 +95,5 @@ class LambdaRuntimeVersionIamIntegrationTest {
         assertEquals(403, e.statusCode());
         String message = e.awsErrorDetails().errorMessage();
         assertTrue(message.contains("is not authorized to perform: lambda:AssociateRuntimeVersion"), message);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

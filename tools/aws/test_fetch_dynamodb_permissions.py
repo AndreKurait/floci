@@ -35,6 +35,15 @@ TRANSACTIONS = ('<html><body><p>You can use AWS Identity and Access Management (
                 '"Effect": "Allow", "Action": "dynamodb:ConditionCheckItem", "Resource": "arn:aws:dynamodb:*:*:'
                 'table/t", "Condition": { "ForAnyValue:StringEquals": { "dynamodb:EnclosingOperation": '
                 '[ "TransactWriteItems" ] } } } ] }</code></pre></body></html>')
+CONDITIONS = ('<html><body><p>The following permissions policy limits access.</p><pre class="programlisting">'
+              '<code class="json "><span>{</span>"Statement":[<span>{</span>"Action":["dynamodb:GetItem"],'
+              '"Resource":["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores"]}]}</code></pre>'
+              '<p>The following permissions policy allows queries on a secondary index (<code class="code">TopIndex'
+              '</code>) by using a key.</p><p>To require it, the policy also has a condition.</p><dl><dd>'
+              '<pre class="programlisting"><div class="code-btn-container"></div><!--DEBUG: cli (json)-->'
+              '<code class="json "><span>{</span>\n   "Statement":[\n      <span>{</span>"Action":["dynamodb:Query"],'
+              '"Resource":["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopIndex"]}\n   ]\n}</code>'
+              '</pre></dd></dl></body></html>')
 COPY = ('<div class="code-btn-container"><div class="btn-copy-code" title="Copy"><awsui-icon name="copy"></awsui-icon>'
         '</div></div>')
 BUCKET_POLICY = ('{ "Version": "2012-10-17", "Statement": [ { "Effect": "Allow", "Principal": { "AWS": '
@@ -228,6 +237,12 @@ def test_the_transactions_page_gives_each_sentence_with_its_kinds_and_actions():
          "code": ["Put", "Update", "Get", "PutItem", "UpdateItem", "GetItem"]},
         {"text": "For the ConditionCheck action, you can use the dynamodb:ConditionCheckItem permission in IAM "
                  "policies.", "code": ["ConditionCheck", "dynamodb:ConditionCheckItem"]}]
+
+
+def test_the_conditions_page_gives_the_actions_and_resources_of_its_index_policy():
+    read = f.read_index(CONDITIONS)
+    assert read["actions"] == ["dynamodb:Query"]
+    assert read["resources"] == ["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopIndex"]
 
 
 def test_the_bulk_page_gives_each_action_with_its_scope_and_description():
@@ -552,30 +567,36 @@ def test_a_page_whose_layout_changed_is_refused():
         f.read_partiql(PARTIQL.replace('<code class="code">dynamodb:PartiQLDelete</code>', "dynamodb:PartiQLDelete"))
     with pytest.raises(ValueError, match="no paragraph"):
         f.read_transactions("<html><body><p>Nothing here.</p></body></html>")
+    with pytest.raises(ValueError, match="no policy"):
+        f.read_index("<html><body><p>Nothing here.</p></body></html>")
+    with pytest.raises(ValueError, match="2 statements"):
+        f.read_index(CONDITIONS.replace("TopIndex\"]}", "TopIndex\"]}, <span>{</span>}"))
 
 
 def test_the_file_is_stale_when_a_page_says_something_else():
-    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
+    pages = (PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT,
+             CONDITIONS)
     vendored = f.build(*pages)
     assert not f.stale(vendored, *pages)
-    assert f.stale(vendored, *pages[:-1], EXPORT.replace('"s3:PutObjectAcl" ]', '"s3:GetObjectAcl" ]'))
+    assert f.stale(vendored, *pages[:-2], EXPORT.replace('"s3:PutObjectAcl" ]', '"s3:GetObjectAcl" ]'), CONDITIONS)
+    assert f.stale(vendored, *pages[:-1], CONDITIONS.replace("/index/TopIndex", ""))
     assert f.stale(vendored, PARTIQL, TRANSACTIONS.replace("ConditionCheckItem", "ConditionItem"), BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT, CONDITIONS)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK.replace("The target table", "The table"), BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT, CONDITIONS)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS,
                    BULK.replace("s3:GetObject</code> on", "s3:GetObjectVersion</code> on"), BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT, CONDITIONS)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP.replace('"dynamodb:GetItem"', '"dynamodb:Query"'),
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT, CONDITIONS)
     assert f.stale(vendored, PARTIQL.replace('"Effect": "Deny"', '"Effect": "Allow"'), TRANSACTIONS, BULK, BACKUP,
-                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT)
+                   CONTRIBUTOR_INSIGHTS, REQUESTING, KINESIS_STREAMING, IMPORT, EXPORT, CONDITIONS)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP,
                    CONTRIBUTOR_INSIGHTS.replace("kms:Decrypt permissions", "kms:Encrypt permissions"), REQUESTING,
-                   KINESIS_STREAMING, IMPORT, EXPORT)
+                   KINESIS_STREAMING, IMPORT, EXPORT, CONDITIONS)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS,
                    REQUESTING.replace("dynamodb:BulkPutItems</code> on", "dynamodb:PutItem</code> on"),
-                   KINESIS_STREAMING, IMPORT, EXPORT)
+                   KINESIS_STREAMING, IMPORT, EXPORT, CONDITIONS)
     assert f.stale(vendored, PARTIQL, TRANSACTIONS, BULK, BACKUP, CONTRIBUTOR_INSIGHTS, REQUESTING,
                    KINESIS_STREAMING.replace("kinesisreplication.dynamodb.amazonaws.com\" } }",
-                                             "dynamodb.amazonaws.com\" } }"), IMPORT, EXPORT)
+                                             "dynamodb.amazonaws.com\" } }"), IMPORT, EXPORT, CONDITIONS)

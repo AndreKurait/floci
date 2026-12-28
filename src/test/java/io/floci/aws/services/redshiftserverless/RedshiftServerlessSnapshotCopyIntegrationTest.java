@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.services.redshift.model.Endpoint;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,8 +17,8 @@ import software.amazon.awssdk.services.redshiftserverless.model.Snapshot;
 
 import java.net.URI;
 import java.time.Instant;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.unique;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -39,20 +40,18 @@ class RedshiftServerlessSnapshotCopyIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        when(runtime.generatePassword()).thenReturn("Generated123");
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class, mock -> {
+            when(mock.generatePassword()).thenReturn("Generated123");
+            when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                    any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
+                    .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        });
     }
 
     private RedshiftServerlessClient client(Region region) {
         return RedshiftServerlessClient.builder().endpointOverride(endpoint).region(region)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
                 .build();
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
 
     /** The application is shared with other tests, so what a test made is removed, not left for later sweeps. */

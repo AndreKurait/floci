@@ -173,6 +173,20 @@ class RumDataServiceTest {
     }
 
     @Test
+    void aDeleteByIdLeavesTheMonitorMadeSinceUnderTheName() {
+        data.deleteAppMonitor(REGION, NAME, monitorId);
+        assertCode("ResourceNotFoundException", () -> data.deleteAppMonitor(REGION, NAME, monitorId));
+
+        String later = monitors.createAppMonitor(REGION, mapper.createObjectNode().put("Name", NAME)
+                .put("Domain", "example.com")).getId();
+        data.putRumEvents(REGION, later, batch(event("page_view", NOW, "{}")));
+        data.deleteAppMonitor(REGION, NAME, monitorId);
+
+        assertEquals(later, monitors.getAppMonitor(REGION, NAME).getId());
+        assertEquals(1, read(mapper.createObjectNode()).items().size());
+    }
+
+    @Test
     void tagsAreChangedByTheMonitorsOwnArn() {
         String arn = monitors.findAppMonitorArn(REGION, monitorId).orElseThrow();
         assertEquals("arn:aws:rum:us-east-1:000000000000:appmonitor/shop", arn);

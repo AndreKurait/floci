@@ -1,6 +1,7 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ChosenResourceId;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -137,6 +138,38 @@ class KmsServiceTest {
         assertTrue(key.getArn().contains("key/"));
         assertEquals("my test key", key.getDescription());
         assertEquals("Enabled", key.getKeyState());
+    }
+
+    @Test
+    void aKeyWithTheChosenIdOfOneThatWaitsForItsDeletionTakesNothingOverFromIt() {
+        String id = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+        ChosenResourceId.during(id, () -> kmsService.createKey("before", REGION));
+        kmsService.createGrant(id, "arn:aws:iam::000000000000:role/reader", List.of("Decrypt"), REGION);
+        kmsService.createAlias("alias/before", id, REGION);
+        kmsService.encrypt(id, "secret".getBytes(StandardCharsets.UTF_8), REGION);
+        assertNotNull(kmsService.getKeyLastUsage(id, REGION).lastUse());
+        kmsService.scheduleKeyDeletion(id, 7, REGION);
+
+        ChosenResourceId.during(id, () -> kmsService.createKey("after", REGION));
+
+        assertEquals("after", kmsService.describeKey(id, REGION).getDescription());
+        assertEquals(List.of(), kmsService.listGrants(id, REGION, null, null, null, null).get("Grants"));
+        assertEquals(List.of(), kmsService.listAliases(id, REGION));
+        assertNull(kmsService.getKeyLastUsage(id, REGION).lastUse());
+    }
+
+    @Test
+    void aTagDoesNotGiveTheIdOfAKeyThatWaitsForItsDeletion() {
+        Map<String, String> tag = Map.of("floci:override-id", "fixed-key");
+        kmsService.createKey("before", null, tag, REGION);
+        kmsService.scheduleKeyDeletion("fixed-key", 7, REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> kmsService.createKey("after", null, tag, REGION));
+
+        assertEquals("AlreadyExistsException", refused.getErrorCode());
+        kmsService.cancelKeyDeletion("fixed-key", REGION);
+        assertEquals("before", kmsService.describeKey("fixed-key", REGION).getDescription());
     }
 
     @Test
@@ -393,6 +426,20 @@ class KmsServiceTest {
                 kmsService.replicateKey(key.getKeyId(), null, null, Map.of(), "us-west-2", REGION));
 
         assertEquals("UnsupportedOperationException", exception.getErrorCode());
+        assertEquals(key.getArn() + " is not a multi-region key.", exception.getMessage());
+    }
+
+    @Test
+    void replicateReplicaIsRejected() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        KmsKey replica = kmsService.replicateKey(primary.getKeyId(), null, null, Map.of(), "us-west-2", REGION);
+
+        AwsException exception = assertThrows(AwsException.class, () ->
+                kmsService.replicateKey(replica.getKeyId(), null, null, Map.of(), "eu-west-1", "us-west-2"));
+
+        assertEquals("UnsupportedOperationException", exception.getErrorCode());
+        assertEquals(replica.getArn() + " is not a multi-Region primary key.", exception.getMessage());
     }
 
     @Test
@@ -431,14 +478,29 @@ class KmsServiceTest {
     }
 
     @Test
-    void replicateToPrimaryRegionIsReportedAsAlreadyExisting() {
+    void replicateToPrimaryRegionIsRejected() {
         KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
                 null, Map.of(), null, true, REGION);
 
         AwsException exception = assertThrows(AwsException.class, () ->
                 kmsService.replicateKey(primary.getKeyId(), null, null, Map.of(), REGION, REGION));
 
+        assertEquals("ValidationException", exception.getErrorCode());
+        assertEquals(REGION + " cannot have a replica because it contains the primary.", exception.getMessage());
+    }
+
+    @Test
+    void replicateTwiceToOneRegionIsRejected() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        kmsService.replicateKey(primary.getKeyId(), null, null, Map.of(), "us-west-2", REGION);
+
+        AwsException exception = assertThrows(AwsException.class, () ->
+                kmsService.replicateKey(primary.getKeyId(), null, null, Map.of(), "us-west-2", REGION));
+
         assertEquals("AlreadyExistsException", exception.getErrorCode());
+        assertEquals("You can create only one replica of each primary key in each AWS Region.",
+                exception.getMessage());
     }
 
     @Test
@@ -497,6 +559,24 @@ class KmsServiceTest {
         // count this test is about is the customer-managed one.
         assertEquals(2, customerKeys(REGION).size());
         assertEquals(1, customerKeys("eu-west-1").size());
+    }
+
+    /**
+     * A grant token is returned by CreateGrant only, so ListGrants does not list it, though authorization still finds
+     * the grant's key by it.
+     */
+    @Test
+    void grantListingsDoNotExposeGrantTokens() {
+        KmsKey key = kmsService.createKey("retirement grant", REGION);
+        KmsGrant grant = kmsService.createGrant(key.getKeyId(),
+                "arn:aws:iam::000000000000:user/grantee", List.of("RetireGrant"), REGION);
+        assertEquals(Optional.of(key.getArn()), kmsService.findGrantKeyArn(grant.getGrantToken(), null, REGION));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> listed = (List<Map<String, Object>>) kmsService
+                .listGrants(key.getKeyId(), REGION, null, null, null, null).get("Grants");
+        assertEquals(1, listed.size());
+        assertFalse(listed.getFirst().containsKey("GrantToken"));
+        assertFalse(listed.getFirst().containsValue(grant.getGrantToken()));
     }
 
     @Test
@@ -4430,8 +4510,8 @@ class KmsServiceTest {
         }
 
         /**
-         * The aliases and the keys live in different files, and PersistentStorage quarantines an
-         * unreadable one and starts that store empty on its own. Gating minting on the alias alone
+         * The aliases and the keys live in different files, and one can be moved away without the
+         * other. Gating minting on the alias alone
          * left every alias dangling for the life of the instance: ListAliases advertised
          * alias/aws/s3 while DescribeKey on it reported NotFoundException. The catalog is in the
          * repository, so this is the one part of a damaged store that can rebuild itself.
@@ -4570,6 +4650,19 @@ class KmsServiceTest {
         // Another service's ARN naming the same alias is not a KMS alias ARN.
         assertThrows(AwsException.class, () -> kmsService.describeKey(
                 "arn:aws:sns:" + REGION + ":000000000000:alias/team:payments", REGION));
+    }
+
+    @Test
+    void createAliasRefusesANameThatAlreadyExists() {
+        KmsKey keyA = kmsService.createKey(null, REGION);
+        KmsKey keyB = kmsService.createKey(null, REGION);
+        kmsService.createAlias("alias/taken", keyA.getKeyId(), REGION);
+
+        AwsException ex = assertThrows(AwsException.class, () ->
+                kmsService.createAlias("alias/taken", keyB.getKeyId(), REGION));
+
+        assertEquals("AlreadyExistsException", ex.getErrorCode());
+        assertEquals(keyA.getKeyId(), customerAliases(REGION).getFirst().getTargetKeyId());
     }
 
     /**

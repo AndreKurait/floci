@@ -157,9 +157,11 @@ class KmsKeyArnEnforcementIntegrationTest {
     }
 
     /**
-     * A same-account missing key has no key policy, so an identity policy allowing the request
-     * reaches KMS and its handler returns NotFoundException. A caller without the action and a
-     * cross-account request without a key-policy grant remain denied.
+     * A key the account does not hold has no key policy to grant or refuse anything, so a caller
+     * whose own policy allows the action on the account's keys reaches the handler and gets the
+     * NotFoundException KMS answers, whether the key is named by id, by ARN, by alias or by alias ARN. A caller
+     * whose policy does not allow the action is still refused, and so is a call on another account's
+     * missing key that no grant could admit, since no key policy admits it across accounts.
      */
     @Test
     void aMissingKeyAnswersNotFoundToACallerAllowedOnTheAccountsKeys() {
@@ -170,7 +172,7 @@ class KmsKeyArnEnforcementIntegrationTest {
                   {"Effect":"Allow","Action":"kms:DescribeKey","Resource":"%s*"}]}"""
                 .formatted(KEY_ARN_PREFIX));
 
-        for (String keyId : new String[] {missingId, KEY_ARN_PREFIX + missingId, missingAlias,
+        for (String keyId : new String[]{missingId, KEY_ARN_PREFIX + missingId, missingAlias,
                 ALIAS_ARN_PREFIX + missingAlias.substring("alias/".length())}) {
             keyCall(allowed, "DescribeKey", "{\"KeyId\": \"" + keyId + "\"}")
                     .then().statusCode(400).body("__type", equalTo("NotFoundException"));
@@ -361,23 +363,35 @@ class KmsKeyArnEnforcementIntegrationTest {
         keyCall(onBoth, "UpdatePrimaryRegion", update).then().statusCode(200);
     }
 
-    /**
-     * A RetireGrant naming its grant by its token alone names no key the table reads, so it is
-     * checked on {@code *}: a policy granting retirement on every resource allows it, one scoped
-     * to the grant's key does not.
-     */
+    /** The grant token identifies the key whose retirement permissions and denies must be evaluated. */
     @Test
-    void aTokenOnlyRetireGrantIsCheckedOnStar() {
+    void aTokenOnlyRetireGrantIsAuthorizedAgainstTheKeyItsGrantBelongsTo() {
         String keyArn = createKey();
-        Grant refused = createGrantOn(keyArn);
-        Grant retired = createGrantOn(keyArn);
+        String otherArn = createKey();
+        Grant grant = createGrantOn(keyArn);
         Session onTheGrantsKey = assumeRoleWith(grantOperationOn("kms:RetireGrant", keyArn));
-        Session onEverything = assumeRoleWith(grantOperationOn("kms:RetireGrant", "*"));
+        Session onAnotherKey = assumeRoleWith(grantOperationOn("kms:RetireGrant", otherArn));
 
-        keyCall(onTheGrantsKey, "RetireGrant", "{\"GrantToken\": \"" + refused.token() + "\"}")
+        keyCall(onAnotherKey, "RetireGrant", "{\"GrantToken\": \"" + grant.token() + "\"}")
                 .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
-        keyCall(onEverything, "RetireGrant", "{\"GrantToken\": \"" + retired.token() + "\"}")
+        keyCall(onTheGrantsKey, "RetireGrant", "{\"GrantToken\": \"" + grant.token() + "\"}")
                 .then().statusCode(200);
+        accountCall("ListGrants", "{\"KeyId\": \"" + keyArn + "\"}")
+                .then().statusCode(200).body("Grants.size()", equalTo(0));
+    }
+
+    @Test
+    void aDenyOnTheGrantsKeyFiresForATokenOnlyRetireGrant() {
+        String keyArn = createKey();
+        Grant grant = createGrantOn(keyArn);
+        Session session = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:RetireGrant","Resource":"%s*"},
+                  {"Effect":"Deny","Action":"kms:RetireGrant","Resource":"%s"}]}"""
+                .formatted(KEY_ARN_PREFIX, keyArn));
+
+        keyCall(session, "RetireGrant", "{\"GrantToken\": \"" + grant.token() + "\"}")
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
         accountCall("ListGrants", "{\"KeyId\": \"" + keyArn + "\"}")
                 .then().statusCode(200).body("Grants.size()", equalTo(1));
     }
@@ -421,6 +435,26 @@ class KmsKeyArnEnforcementIntegrationTest {
                 "{\"AliasName\": \"" + aliasName + "\", \"TargetKeyId\": \"" + currentArn + "\"}")
                 .then().statusCode(200);
         keyCall(withKeys, "DeleteAlias", "{\"AliasName\": \"" + aliasName + "\"}").then().statusCode(200);
+    }
+
+    @Test
+    void aDenyOnAnAliasHoldsForTheCallsThatNameIt() {
+        String keyArn = createKey();
+        String aliasName = "alias/" + UUID.randomUUID().toString().substring(0, 8);
+        Session denied = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:*","Resource":"*"},
+                  {"Effect":"Deny","Action":"*","Resource":"%s"}]}"""
+                .formatted(ALIAS_ARN_PREFIX + aliasName.substring("alias/".length())));
+        String named = "{\"AliasName\": \"" + aliasName + "\", \"TargetKeyId\": \"" + keyArn + "\"}";
+
+        keyCall(denied, "CreateAlias", named)
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        createAlias(aliasName, keyArn);
+        keyCall(denied, "UpdateAlias", named)
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        keyCall(denied, "DeleteAlias", "{\"AliasName\": \"" + aliasName + "\"}")
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
     }
 
     /** ReplicateKey also needs kms:CreateKey, which the permissions table lists beside kms:ReplicateKey. */

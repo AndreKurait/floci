@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.services.redshift.RedshiftDataStatements.awaitDataStatement;
+import static io.floci.aws.testing.TestCallers.SIGNER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -184,7 +185,7 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
         request.put("Database", "dev");
         request.put("DbUser", RedshiftTestCluster.MASTER_USER);
         request.put("Sql", "SELECT predict_churn('eve', 30)");
-        String statementId = redshiftDataService.executeStatement(request, REGION).get("Id").asString();
+        String statementId = redshiftDataService.executeStatement(request, REGION, SIGNER).get("Id").asString();
         ObjectNode described = awaitDataStatement(redshiftDataService, statementId);
         assertEquals("FINISHED", described.get("Status").asString(), described.toString());
         ObjectNode result = redshiftDataService.getStatementResult(JSON.createObjectNode().put("Id", statementId));

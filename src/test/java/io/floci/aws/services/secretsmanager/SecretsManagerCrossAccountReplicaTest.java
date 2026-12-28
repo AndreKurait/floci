@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.secretsmanager.CrossAccountReplicator.Association;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.Secret.CrossAccountPrimary;
@@ -54,6 +55,9 @@ class SecretsManagerCrossAccountReplicaTest {
         when(kms.findKeyArnOfAccount(anyString(), anyString(), anyString()))
                 .thenAnswer(call -> Optional.of(call.<String>getArgument(0)));
         when(kms.isEnabledKey(anyString())).thenReturn(true);
+        KmsKey enabled = new KmsKey();
+        enabled.setEnabled(true);
+        when(kms.describeKey(anyString(), anyString())).thenReturn(enabled);
         when(access.keyRefusal(any(), any(), any(), any())).thenReturn(Optional.empty());
         service = new SecretsManagerService(store, 30, new RegionResolver(REGION, PRIMARY_ACCOUNT), null,
                 JacksonConfig.jsonMapper(), kms, List.of(), access);
@@ -108,7 +112,7 @@ class SecretsManagerCrossAccountReplicaTest {
         assertEquals("two", current(replica()));
         assertEquals(primary().getVersions().keySet(), replica().getVersions().keySet());
         assertEquals(KEY, replica().getKmsKeyId());
-        replica().getVersions().values().forEach(version -> assertEquals(KEY, version.getEncryptionKeyArn()));
+        replica().getVersions().values().forEach(version -> assertEquals(KEY, version.getKmsKey()));
     }
 
     @Test
@@ -155,11 +159,12 @@ class SecretsManagerCrossAccountReplicaTest {
         String first = "arn:aws:kms:us-east-1:000000000000:key/first";
         String second = "arn:aws:kms:us-east-1:000000000000:key/second";
         Secret stored = primary();
-        SecretVersion old = SecretsManagerService.copyVersion(stored.getVersions().values().iterator().next());
+        SecretVersion current = stored.getVersions().values().iterator().next();
+        SecretVersion old = SecretsManagerService.copyVersion(current, current.getKmsKey(), current);
         old.setVersionId("old");
         old.setVersionStages(List.of());
-        old.setEncryptionKeyArn(first);
-        stored.getVersions().values().forEach(version -> version.setEncryptionKeyArn(second));
+        old.setKmsKey(first);
+        stored.getVersions().values().forEach(version -> version.setKmsKey(second));
         stored.getVersions().put("old", old);
         service.putSecret(REGION, stored);
         assertEquals(Set.of(first, second), CrossAccountReplicator.keysOfValues(primary()));
@@ -278,7 +283,8 @@ class SecretsManagerCrossAccountReplicaTest {
     @Test
     void aReplicaIsCreatedWithNoValueUnderACustomerManagedKeyForAnotherAccountsSecret() {
         String of = "arn:aws:secretsmanager:us-east-1:444455556666:secret:theirs-AbCdEf";
-        Secret created = service.createCrossAccountReplica("mine", of, "alias/mine", null, null, REGION);
+        Secret created = service.createCrossAccountReplica("mine", of, "alias/mine", null, null, REGION,
+                SecretKeyAccess.UNCHECKED);
         assertTrue(created.getVersions().isEmpty());
         assertEquals(new CrossAccountPrimary(of, "Pending", null), created.getCrossAccountPrimary());
         assertEquals(Optional.of(of), service.recorded(created.getArn(), "CrossAccountPrimary"));
@@ -286,12 +292,13 @@ class SecretsManagerCrossAccountReplicaTest {
 
         for (String unmanaged : new String[] {null, "alias/aws/secretsmanager"}) {
             refused("InvalidParameterException",
-                    () -> service.createCrossAccountReplica("other", of, unmanaged, null, null, REGION));
+                    () -> service.createCrossAccountReplica("other", of, unmanaged, null, null, REGION,
+                            SecretKeyAccess.UNCHECKED));
         }
         refused("InvalidParameterException", () -> service.createCrossAccountReplica("other", primary.getArn(),
-                "alias/mine", null, null, REGION));
+                "alias/mine", null, null, REGION, SecretKeyAccess.UNCHECKED));
         refused("InvalidParameterException", () -> service.createCrossAccountReplica("other", "theirs",
-                "alias/mine", null, null, REGION));
+                "alias/mine", null, null, REGION, SecretKeyAccess.UNCHECKED));
     }
 
     @Test

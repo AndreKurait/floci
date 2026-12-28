@@ -1,21 +1,22 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -52,10 +53,24 @@ final class LambdaFunctionUrlFixtures {
         return function;
     }
 
+    /** A role Lambda can assume in {@code account}, as a function's execution role must be, deleted after the test. */
+    private static String lambdaRole(String account, Region region, URI endpoint, PartitionCleanup cleanup) {
+        String roleName = "url-list-" + UUID.randomUUID().toString().substring(0, 8);
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), account, region, endpoint)) {
+            String arn = iam.createRole(request -> request.roleName(roleName)
+                    .assumeRolePolicyDocument(IamTestPolicies.LAMBDA_TRUST_POLICY)).role().arn();
+            cleanup.register(() -> {
+                try (IamClient owner = AwsTestClients.create(IamClient.builder(), account, region, endpoint)) {
+                    owner.deleteRole(request -> request.roleName(roleName));
+                }
+            });
+            return arn;
+        }
+    }
+
     static String createFunction(LambdaClient client, String name, String account, Region region,
                                  URI endpoint, PartitionCleanup cleanup) throws IOException {
-        String role = AwsArnUtils.Arn.global(AwsRegions.partitionFor(region.id()),
-                "iam", account, "role/url-list").toString();
+        String role = lambdaRole(account, region, endpoint, cleanup);
         String arn = LambdaFunctionFixtures.createNodeJsFunction(client, name, role,
                 "exports.handler = async () => ({statusCode: 200, body: 'ok'});");
         cleanup.register(() -> {

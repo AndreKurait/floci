@@ -35,6 +35,7 @@ import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -42,6 +43,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -541,6 +543,77 @@ class IamRestRouteEnforcementIntegrationTest {
             policy(user, allow(route[0], route[2]));
             as(user, "eks").urlEncodingEnabled(false).get(route[1]).then().statusCode(200);
         }
+    }
+
+    @Test
+    void anEksUpdateIsCheckedOnTheNodegroupOrClusterItIsMadeTo() {
+        // Catches: a node group update made or read with a grant on another node group, and a cluster's version
+        // changed with a grant on a node group.
+        String user = user("route-eks-ng");
+        String name = "route-ng-" + suffix();
+        String base = "/clusters/" + name + "/node-groups";
+        eksCluster(name);
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String group = "ng-" + i;
+            arns[i] = eks().body("{\"nodegroupName\":\"" + group + "\",\"subnets\":[\"subnet-1\"],\"nodeRole\":"
+                    + "\"arn:aws:iam::" + ACCOUNT + ":role/route-node\"}").post(base).then().statusCode(200)
+                    .extract().path("nodegroup.nodegroupArn");
+            cleanup.register(() -> eks().delete(base + "/" + group));
+        }
+        String[][] routes = {{"eks:UpdateNodegroupConfig", "/update-config", "{\"scalingConfig\":{\"maxSize\":5}}"},
+            {"eks:UpdateNodegroupVersion", "/update-version", "{}"}};
+        for (String[] route : routes) {
+            policy(user, allow(route[0], arns[1]));
+            refused(as(user, "eks").body(route[2]).post(base + "/ng-0" + route[1]).then(), route[0]);
+            policy(user, allow(route[0], arns[0]));
+            as(user, "eks").body(route[2]).post(base + "/ng-0" + route[1]).then().statusCode(200);
+        }
+        String updates = "/clusters/" + name + "/updates";
+        String cluster = arns[0].replace(":nodegroup/", ":cluster/").replaceAll("/ng-0/.*", "");
+        policy(user, allow("eks:UpdateClusterVersion", arns[0]));
+        refused(as(user, "eks").body("{\"version\":\"1.30\"}").post(updates).then(), "eks:UpdateClusterVersion");
+        policy(user, allow("eks:UpdateClusterVersion", cluster));
+        as(user, "eks").body("{\"version\":\"1.30\"}").post(updates).then().statusCode(200);
+        List<String> ids = eks().queryParam("nodegroupName", "ng-0").get(updates).then().statusCode(200)
+                .extract().path("updateIds");
+        String[][] reads = {{"eks:ListUpdates", updates}, {"eks:DescribeUpdate", updates + "/" + ids.getFirst()}};
+        for (String[] read : reads) {
+            policy(user, allow(read[0], arns[1]));
+            refused(as(user, "eks").queryParam("nodegroupName", "ng-0").get(read[1]).then(), read[0]);
+        }
+    }
+
+    @Test
+    void anEksIdentityProviderIsCheckedByTheNameInTheBody() {
+        // Catches: an identity provider read, or taken from its cluster, with a grant on another of the cluster's.
+        String user = user("route-eks-idp");
+        String name = "route-idp-" + suffix();
+        String base = "/clusters/" + name + "/identity-provider-configs";
+        cleanup.register(() -> eks().delete("/clusters/" + name));
+        eks().body("{\"name\":\"" + name + "\",\"version\":\"1.33\",\"roleArn\":\"arn:aws:iam::" + ACCOUNT
+                + ":role/route-eks\"}").post("/clusters").then().statusCode(200);
+        String[] arns = new String[2];
+        for (int i = 0; i < 2; i++) {
+            policy(user, allow("eks:AssociateIdentityProviderConfig", "arn:aws:eks:*:" + ACCOUNT + ":cluster/" + name));
+            as(user, "eks").body("{\"oidc\":{\"identityProviderConfigName\":\"idp-" + i + "\",\"clientId\":\"kube\","
+                    + "\"issuerUrl\":\"https://idp-" + i + ".example.com\"}}").post(base + "/associate")
+                    .then().statusCode(200);
+            arns[i] = eks().body(provider("idp-" + i)).post(base + "/describe").then().statusCode(200)
+                    .extract().path("identityProviderConfig.oidc.identityProviderConfigArn");
+        }
+        for (String[] route : new String[][] {{"eks:DescribeIdentityProviderConfig", "/describe"},
+            {"eks:DisassociateIdentityProviderConfig", "/disassociate"}}) {
+            policy(user, allow(route[0], arns[1]));
+            refused(as(user, "eks").body(provider("idp-0")).post(base + route[1]).then(), route[0]);
+            refused(as(user, "eks").body(provider("missing")).post(base + route[1]).then(), route[0]);
+            policy(user, allow(route[0], arns[0]));
+            as(user, "eks").body(provider("idp-0")).post(base + route[1]).then().statusCode(200);
+        }
+    }
+
+    private static String provider(String name) {
+        return "{\"identityProviderConfig\":{\"type\":\"oidc\",\"name\":\"" + name + "\"}}";
     }
 
     @Test
@@ -1050,18 +1123,29 @@ class IamRestRouteEnforcementIntegrationTest {
      */
     @Test
     void appConfigDataCallsAreCheckedByTheirModeledRoutes() {
+        String application = adminOf("appconfig").body("{\"Name\":\"route-data-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
+        String environment = adminOf("appconfig").body("{\"Name\":\"route-data-env\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = adminOf("appconfig")
+                .body("{\"Name\":\"route-data-profile\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        String session = "{\"ApplicationIdentifier\":\"" + application + "\",\"EnvironmentIdentifier\":\""
+                + environment + "\",\"ConfigurationProfileIdentifier\":\"" + profile + "\"}";
+        String token = adminOf("appconfig").body(session).post("/configurationsessions")
+                .then().statusCode(201).extract().path("InitialConfigurationToken");
         String user = user("route-appconfigdata");
-        refused(as(user, "appconfig").queryParam("configuration_token", "token").get("/configuration").then(),
+        refused(as(user, "appconfig").queryParam("configuration_token", token).get("/configuration").then(),
                 "appconfig:GetLatestConfiguration");
-        refused(as(user, "appconfig").queryParam("configuration_token", "token").get("/_appconfigdata/configuration")
+        refused(as(user, "appconfig").queryParam("configuration_token", token).get("/_appconfigdata/configuration")
                 .then(), "appconfig:GetLatestConfiguration");
-        refused(as(user, "appconfig").body("{\"ApplicationIdentifier\":\"a\",\"EnvironmentIdentifier\":\"e\","
-                + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then(),
+        refused(as(user, "appconfig").body(session).post("/configurationsessions").then(),
                 "appconfig:StartConfigurationSession");
-        refused(as(user, "appconfigdata").body("{\"ApplicationIdentifier\":\"a\",\"EnvironmentIdentifier\":\"e\","
-                + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then(),
+        refused(as(user, "appconfigdata").body(session).post("/configurationsessions").then(),
                 "appconfig:StartConfigurationSession");
-        refused(as(user, "appconfigdata").queryParam("configuration_token", "token").get("/configuration").then(),
+        refused(as(user, "appconfigdata").queryParam("configuration_token", token).get("/configuration").then(),
                 "appconfig:GetLatestConfiguration");
     }
 
@@ -1096,32 +1180,58 @@ class IamRestRouteEnforcementIntegrationTest {
         as(user, "appconfig").queryParam("configuration_token", token).get("/configuration").then().statusCode(200);
     }
 
-    /**
-     * AppConfig Data's {@code StartConfigurationSession} is checked on the application its {@code ApplicationIdentifier}
-     * names, by its id or its name, as AWS's refusal names it by its id: a grant on that application lets the request
-     * through to AppConfig Data either way, and a grant on another application does not.
-     */
+    /** A session grant names the full configuration, resolved from either names or IDs. */
     @Test
-    void startConfigurationSessionIsCheckedOnTheApplicationItNames() {
+    void startConfigurationSessionIsCheckedOnTheConfigurationItNames() {
         String name = "route-session-" + suffix();
         String application = adminOf("appconfig").body("{\"Name\":\"" + name + "\"}")
                 .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
         String otherApplication = adminOf("appconfig").body("{\"Name\":\"route-session-" + suffix() + "\"}")
                 .post("/applications").then().statusCode(201).extract().path("Id");
-        cleanup.register(() -> adminOf("appconfig").delete("/applications/" + application));
         cleanup.register(() -> adminOf("appconfig").delete("/applications/" + otherApplication));
+        String environmentName = "route-session-environment";
+        String profileName = "route-session-profile";
+        String environment = adminOf("appconfig").body("{\"Name\":\"" + environmentName + "\"}")
+                .post("/applications/" + application + "/environments").then().statusCode(201).extract().path("Id");
+        String profile = adminOf("appconfig").body("{\"Name\":\"" + profileName
+                        + "\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
+                .post("/applications/" + application + "/configurationprofiles").then().statusCode(201)
+                .extract().path("Id");
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String configuration = applicationArn + "/environment/" + environment + "/configuration/" + profile;
         String user = user("route-appconfig-session");
-        policy(user, allow("appconfig:StartConfigurationSession",
-                "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application));
+        String byId = "{\"ApplicationIdentifier\":\"" + application + "\",\"EnvironmentIdentifier\":\""
+                + environment + "\",\"ConfigurationProfileIdentifier\":\"" + profile + "\"}";
+        String byName = "{\"ApplicationIdentifier\":\"" + name + "\",\"EnvironmentIdentifier\":\""
+                + environmentName + "\",\"ConfigurationProfileIdentifier\":\"" + profileName + "\"}";
 
-        // Past the check, AppConfig Data answers that the application has no such environment.
-        for (String identifier : new String[] {application, name}) {
-            as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + identifier + "\",\"EnvironmentIdentifier\":\"e\","
-                    + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then().statusCode(404);
+        for (String deniedResource : List.of(applicationArn,
+                configuration.replace(":application/" + application, ":application/" + otherApplication),
+                applicationArn + "/environment/other/configuration/" + profile,
+                applicationArn + "/environment/" + environment + "/configuration/other")) {
+            policy(user, allow("appconfig:StartConfigurationSession", deniedResource));
+            for (String request : List.of(byId, byName)) {
+                refused(as(user, "appconfig").body(request).post("/configurationsessions").then(),
+                        "appconfig:StartConfigurationSession");
+            }
+        }
+        policy(user, allow("appconfig:StartConfigurationSession", configuration));
+        for (String request : List.of(byId, byName)) {
+            as(user, "appconfig").body(request).post("/configurationsessions").then().statusCode(201)
+                    .body("InitialConfigurationToken", notNullValue())
+                    .body("InitialConfigurationToken", not(equalTo("")));
         }
         refused(as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + otherApplication
                 + "\",\"EnvironmentIdentifier\":\"e\",\"ConfigurationProfileIdentifier\":\"p\"}")
                 .post("/configurationsessions").then(), "appconfig:StartConfigurationSession");
+
+        // A broad grant reaches service validation; a scoped configuration grant does not grant missing targets.
+        policy(user, allow("appconfig:StartConfigurationSession", "*"));
+        for (String identifier : List.of(application, name)) {
+            as(user, "appconfig").body("{\"ApplicationIdentifier\":\"" + identifier + "\",\"EnvironmentIdentifier\":\"e\","
+                    + "\"ConfigurationProfileIdentifier\":\"p\"}").post("/configurationsessions").then().statusCode(404);
+        }
     }
 
     /**
@@ -1416,12 +1526,65 @@ class IamRestRouteEnforcementIntegrationTest {
     }
 
     /**
-     * A {@code CopyPackageVersions} is checked as the CodeArtifact user guide says: as {@code ReadFromRepository} on
-     * its source repository and as {@code CopyPackageVersions} on its destination repository. The two grants that way
-     * round let the copy through to CodeArtifact, and the same two the other way round are refused.
+     * A {@code CopyPackageVersions} is checked as AWS measured it, not as the CodeArtifact user guide words it: as
+     * {@code ReadFromRepository} on its source repository and as {@code CopyPackageVersions} on the destination
+     * <em>package</em> ({@code package/<domain>/<repository>/<format>/<namespace>/<package>}, the namespace empty for
+     * an unscoped npm package), before either is looked up (measured on AWS, recorded in
+     * {@code tools/aws/sources/measured/codeartifact-copy-package-versions.json}). The two grants that way round let
+     * the copy through to CodeArtifact, which looks for the package in a container of its own;
+     * {@link #aCopyGrantedOnAnyOtherResourceIsRefused} has the refusals, which need none.
+     *
+     * <p>Test divergence: this test used to grant {@code CopyPackageVersions} on the destination repository and
+     * expect 200 past the check for a package the empty source repository does not hold. AWS refuses that grant
+     * (its denial names the destination package) and answers a copy of a package the source repository lacks with
+     * 404 {@code ResourceNotFoundException} "The npm package 'left-pad' does not exist in repository 'source'.".
+     * The assertions below are stricter than before: the status, the error type and the message are all checked.
      */
     @Test
-    void aCopyIsCheckedAsReadOnItsSourceAndCopyOnItsDestination() {
+    void aCopyIsCheckedAsReadOnItsSourceAndCopyOnItsDestinationPackage() {
+        String domain = domainToCopyIn();
+        String repositories = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":repository/" + domain + "/";
+        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/";
+        String user = user("route-copy");
+
+        policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
+                + allow("codeartifact:CopyPackageVersions", packages + "destination/npm//left-pad"));
+        // Past the check, CodeArtifact answers that the source repository holds no such package.
+        copy(user, domain).statusCode(404).body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("The npm package 'left-pad' does not exist in repository 'source'."));
+        // The grant AWS accepts for the destination is on its packages: a wildcard under the repository does too.
+        policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
+                + allow("codeartifact:CopyPackageVersions", packages + "destination/*"));
+        copy(user, domain).statusCode(404);
+    }
+
+    @Test
+    void aCopyGrantedOnAnyOtherResourceIsRefused() {
+        String domain = domainToCopyIn();
+        String repositories = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":repository/" + domain + "/";
+        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/";
+        String user = user("route-copy");
+
+        // The grants the other way round are refused: Read on the destination, Copy on the source's package.
+        policy(user, allow("codeartifact:ReadFromRepository", repositories + "destination") + ","
+                + allow("codeartifact:CopyPackageVersions", packages + "destination/npm//left-pad"));
+        refused(copy(user, domain), "codeartifact:ReadFromRepository");
+        policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
+                + allow("codeartifact:CopyPackageVersions", packages + "source/npm//left-pad"));
+        refused(copy(user, domain), "codeartifact:CopyPackageVersions");
+        // The grant the user guide names for the destination, CopyPackageVersions on the destination REPOSITORY, no
+        // longer lets a copy through: AWS refuses it and names the destination package in its denial (probed on
+        // 2026-12-16, tools/aws/sources/measured/codeartifact-copy-package-versions.json, last probe).
+        policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
+                + allow("codeartifact:CopyPackageVersions", repositories + "destination"));
+        refused(copy(user, domain), "codeartifact:CopyPackageVersions");
+        // Authorization comes before existence: Copy alone is refused for the source repository's read.
+        policy(user, allow("codeartifact:CopyPackageVersions", packages + "destination/npm//left-pad"));
+        refused(copy(user, domain), "codeartifact:ReadFromRepository");
+    }
+
+    /** Creates a CodeArtifact domain with the repositories {@link #copy} copies between, all removed afterwards. */
+    private String domainToCopyIn() {
         String domain = "route-copy-" + suffix();
         adminOf("codeartifact").queryParam("domain", domain).body("{}").post("/v1/domain").then().statusCode(200);
         cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain).delete("/v1/domain"));
@@ -1431,16 +1594,7 @@ class IamRestRouteEnforcementIntegrationTest {
             cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain)
                     .queryParam("repository", repository).delete("/v1/repository"));
         }
-        String repositories = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":repository/" + domain + "/";
-        String user = user("route-copy");
-
-        policy(user, allow("codeartifact:ReadFromRepository", repositories + "source") + ","
-                + allow("codeartifact:CopyPackageVersions", repositories + "destination"));
-        // Past the check, CodeArtifact answers which of the versions it could not copy.
-        copy(user, domain).statusCode(200);
-        policy(user, allow("codeartifact:ReadFromRepository", repositories + "destination") + ","
-                + allow("codeartifact:CopyPackageVersions", repositories + "source"));
-        refused(copy(user, domain), "codeartifact:ReadFromRepository");
+        return domain;
     }
 
     private ValidatableResponse copy(String user, String domain) {
@@ -1453,11 +1607,33 @@ class IamRestRouteEnforcementIntegrationTest {
     /**
      * A CodeArtifact request naming a package with no {@code namespace}, as a PyPI or an unscoped npm package is, is
      * checked on the package with its namespace empty, as the CodeArtifact user guide writes its ARN
-     * ({@code package/my_domain/my_repo/npm//react}): a grant on that ARN lets the request through, and one on the
-     * package under a namespace does not.
+     * ({@code package/my_domain/my_repo/npm//react}): a grant on that ARN lets the request through to CodeArtifact,
+     * which looks for the package in a container of its own, and one on the package under a namespace does not
+     * ({@link #aGrantOnANamespaceDoesNotReachAPackageWithNone}).
      */
     @Test
     void aPackageWithNoNamespaceIsCheckedWithItsNamespaceEmpty() {
+        String domain = domainWithAPythonRepository();
+        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/python/pypi/";
+        String user = user("route-pypi");
+
+        policy(user, allow("codeartifact:DescribePackage", packages + "/requests"));
+        // Past the check, CodeArtifact answers that the repository holds no such package.
+        describePackage(user, domain).statusCode(404);
+    }
+
+    @Test
+    void aGrantOnANamespaceDoesNotReachAPackageWithNone() {
+        String domain = domainWithAPythonRepository();
+        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/python/pypi/";
+        String user = user("route-pypi");
+
+        policy(user, allow("codeartifact:DescribePackage", packages + "scope/requests"));
+        refused(describePackage(user, domain), "codeartifact:DescribePackage");
+    }
+
+    /** Creates a CodeArtifact domain with the repository {@link #describePackage} reads, both removed afterwards. */
+    private String domainWithAPythonRepository() {
         String domain = "route-pypi-" + suffix();
         adminOf("codeartifact").queryParam("domain", domain).body("{}").post("/v1/domain").then().statusCode(200);
         cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain).delete("/v1/domain"));
@@ -1465,14 +1641,7 @@ class IamRestRouteEnforcementIntegrationTest {
                 .post("/v1/repository").then().statusCode(200);
         cleanup.register(() -> adminOf("codeartifact").queryParam("domain", domain).queryParam("repository", "python")
                 .delete("/v1/repository"));
-        String packages = "arn:aws:codeartifact:us-east-1:" + ACCOUNT + ":package/" + domain + "/python/pypi/";
-        String user = user("route-pypi");
-
-        policy(user, allow("codeartifact:DescribePackage", packages + "scope/requests"));
-        refused(describePackage(user, domain), "codeartifact:DescribePackage");
-        policy(user, allow("codeartifact:DescribePackage", packages + "/requests"));
-        // Past the check, CodeArtifact answers that the repository holds no such package.
-        describePackage(user, domain).statusCode(404);
+        return domain;
     }
 
     private ValidatableResponse describePackage(String user, String domain) {
@@ -2312,10 +2481,10 @@ class IamRestRouteEnforcementIntegrationTest {
         String action = "ram:CreateResourceShare";
         String shares = "arn:aws:ram:us-east-1:" + ACCOUNT + ":resource-share/*";
         String permission = "arn:aws:ram::aws:permission/AWSRAMDefaultPermissionSubnet";
-        String named = "{\"permissionArns\":[\"" + permission + "\"]}";
+        String named = "{\"name\":\"share\",\"permissionArns\":[\"" + permission + "\"]}";
 
         policy(user, allow(action, shares));
-        madeShare(request(user, "ram", "POST", "/createresourceshare", "{}"));
+        madeShare(request(user, "ram", "POST", "/createresourceshare", "{\"name\":\"share\"}"));
         refused(request(user, "ram", "POST", "/createresourceshare", named), action);
 
         policy(user, allow(action, shares) + "," + allow(action, permission));
@@ -2327,7 +2496,7 @@ class IamRestRouteEnforcementIntegrationTest {
         // Its tags go on the share it makes.
         policy(user, allow(action, shares) + "," + allow("ram:TagResource", shares));
         madeShare(request(user, "ram", "POST", "/createresourceshare",
-                "{\"tags\":[{\"key\":\"team\",\"value\":\"red\"}]}"));
+                "{\"name\":\"share\",\"tags\":[{\"key\":\"team\",\"value\":\"red\"}]}"));
     }
 
     @Test
@@ -2525,7 +2694,8 @@ class IamRestRouteEnforcementIntegrationTest {
                 "resource-explorer-2:TagResource", team -> "{\"Tags\":{\"team\":\"" + team + "\"}}",
                 refusedByTheService);
         createIsCheckedWithItsTags("ram", "/createresourceshare", "ram:CreateResourceShare", "ram:TagResource",
-                team -> "{\"tags\":[{\"key\":\"team\",\"value\":\"" + team + "\"}]}", this::madeShare);
+                team -> "{\"name\":\"share\",\"tags\":[{\"key\":\"team\",\"value\":\"" + team + "\"}]}",
+                this::madeShare);
     }
 
     /**
@@ -2537,7 +2707,7 @@ class IamRestRouteEnforcementIntegrationTest {
         String user = user("route-tags-" + service);
 
         policy(user, allow(action, "*"));
-        passed.accept(request(user, service, "POST", path, "{}"));
+        passed.accept(request(user, service, "POST", path, "{\"name\":\"share\"}"));
         refused(request(user, service, "POST", path, body.apply("red")), tagging);
 
         policy(user, allow(action, "*") + "," + allow(tagging, "*") + ",{\"Effect\":\"Deny\",\"Action\":\"" + action
@@ -2906,7 +3076,7 @@ class IamRestRouteEnforcementIntegrationTest {
                 + "\"Details\":{\"AmiDeliveryOptionDetails\":{\"AmiSource\":{\"AmiId\":\"ami-1234567890abcdef0\","
                 + "\"AccessRoleArn\":\"" + role + "\",\"UserName\":\"ec2-user\"}}}}]}";
         String change = "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"AddDeliveryOptions\","
-                + "\"Entity\":{\"Type\":\"AmiProduct@1.0\",\"Identifier\":\"prod-route-ami\"},";
+                + "\"Entity\":{\"Type\":\"AmiProduct@1.0\",\"Identifier\":\"" + marketplaceProduct("AmiProduct") + "\"},";
         List<String> bodies = List.of(change + "\"DetailsDocument\":" + details + "}]}",
                 change + "\"Details\":\"" + details.replace("\"", "\\\"") + "\"}]}");
         String start = allow("aws-marketplace:StartChangeSet", "*");
@@ -2930,7 +3100,7 @@ class IamRestRouteEnforcementIntegrationTest {
     void aMarketplaceChangeSetIsCheckedWithEachChangesType() {
         String user = user("route-marketplace-change-type");
         String update = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
-                + "\"Identifier\":\"prod-route-type\"},\"DetailsDocument\":{}}";
+                + "\"Identifier\":\"" + marketplaceProduct("SaaSProduct") + "\"},\"DetailsDocument\":{}}";
         String release = update.replace("UpdateInformation", "ReleaseProduct");
         policy(user, "{\"Effect\":\"Allow\",\"Action\":\"aws-marketplace:StartChangeSet\",\"Resource\":\"*\","
                 + "\"Condition\":{\"StringEquals\":{\"catalog:ChangeType\":\"UpdateInformation\"}}}");
@@ -2964,9 +3134,16 @@ class IamRestRouteEnforcementIntegrationTest {
     /** Starts a change set creating a product as the account's admin, tagged with {@code team}, and returns its id. */
     private String marketplaceChangeSet(String team) {
         return adminOf("aws-marketplace").body(changeSet(",\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
-                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
-                        + "\"Identifier\":\"@1\"},\"DetailsDocument\":{}}"))
+                        + "\"}]", "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"},"
+                        + "\"DetailsDocument\":{}}"))
                 .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId");
+    }
+
+    /** The id of a new product of {@code type}, which the account's admin creates. */
+    private String marketplaceProduct(String type) {
+        return marketplaceEntity(adminOf("aws-marketplace").body(changes("{\"ChangeType\":\"CreateProduct\","
+                        + "\"Entity\":{\"Type\":\"" + type + "@1.0\"},\"DetailsDocument\":{}}"))
+                .post("/StartChangeSet").then().statusCode(200).extract().path("ChangeSetId"));
     }
 
     /** The id of the product a change set creates, read back as the account's admin once the change set is applied. */
@@ -3417,6 +3594,42 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, allow("rum:CreateAppMonitor", arn + tagged) + "," + allow("rum:TagResource", arn + tagged));
         as(user, "rum").body(taggedBody).post("/appmonitor").then().statusCode(200);
         cleanup.register(() -> adminOf("rum").delete("/appmonitor/" + tagged));
+    }
+
+    /**
+     * Deleting an app monitor's resource policy and listing where it sends its metrics are checked on that monitor, as
+     * writing and reading them are: a grant on it alone or on every resource lets them through, one on another monitor
+     * does not, and a deny on it applies.
+     */
+    @Test
+    void aRumPolicyAndMetricsDestinationsAreCheckedOnTheirAppMonitor() {
+        String user = user("route-rum-parts");
+        String data = rumAppMonitor("route-rum-parts-data-" + suffix(), "data");
+        String web = rumAppMonitor("route-rum-parts-web-" + suffix(), "web");
+        String arn = "arn:aws:rum:us-east-1:" + ACCOUNT + ":appmonitor/";
+        String metrics = "/rummetrics/%s/metricsdestination";
+
+        policy(user, allow("rum:ListRumMetricsDestinations", arn + data));
+        as(user, "rum").get(metrics.formatted(data)).then().statusCode(200);
+        refused(as(user, "rum").get(metrics.formatted(web)).then(), "rum:ListRumMetricsDestinations");
+        policy(user, allow("rum:ListRumMetricsDestinations", "*") + ","
+                + deny("rum:ListRumMetricsDestinations", arn + data));
+        refused(as(user, "rum").get(metrics.formatted(data)).then(), "rum:ListRumMetricsDestinations");
+        as(user, "rum").get(metrics.formatted(web)).then().statusCode(200);
+
+        for (String name : List.of(data, web)) {
+            String document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
+                    + "\"Action\":\"rum:PutRumEvents\",\"Resource\":\"" + arn + name + "\"}]}";
+            adminOf("rum").body("{\"PolicyDocument\":\"" + document.replace("\"", "\\\"") + "\"}")
+                    .put("/appmonitor/" + name + "/policy").then().statusCode(200);
+        }
+        policy(user, allow("rum:DeleteResourcePolicy", arn + data));
+        refused(as(user, "rum").delete("/appmonitor/" + web + "/policy").then(), "rum:DeleteResourcePolicy");
+        as(user, "rum").delete("/appmonitor/" + data + "/policy").then().statusCode(200);
+        policy(user, allow("rum:DeleteResourcePolicy", "*") + "," + deny("rum:DeleteResourcePolicy", arn + web));
+        refused(as(user, "rum").delete("/appmonitor/" + web + "/policy").then(), "rum:DeleteResourcePolicy");
+        policy(user, allow("rum:DeleteResourcePolicy", "*"));
+        as(user, "rum").delete("/appmonitor/" + web + "/policy").then().statusCode(200);
     }
 
     /** Creates a RUM app monitor tagged with the team as the admin, removed afterwards, and returns its name. */
@@ -4014,8 +4227,8 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, allow("iot:StartCommandExecution", commandArn) + ","
                 + allow("iot:StartCommandExecution", thingArn));
         // Allowed on both, the request reaches the data plane, which has no such command.
-        as(user, "iot-jobs-data").body(body).post("/command-executions").then().statusCode(400)
-                .body(containsString("was not found"));
+        as(user, "iot-jobs-data").body(body).post("/command-executions").then().log().ifValidationFails()
+                .statusCode(400).body(containsString("was not found"));
     }
 
     @Test
@@ -4091,9 +4304,5 @@ class IamRestRouteEnforcementIntegrationTest {
             request.body("{}");
         }
         return request.request(method, path).then();
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 }

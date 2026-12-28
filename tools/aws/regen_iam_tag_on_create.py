@@ -70,6 +70,11 @@ Each of those operations is read for its tags, the keys of the tags it removes, 
   request's tags: Elastic Beanstalk's `UpdateTagsForResource` has both, adding its `TagsToAdd` and removing its
   `TagsToRemove`. A list of structures each holding nothing but its key gives that member as `key`: Elastic Load
   Balancing's 2012-06-01 `RemoveTags` sends `Tags.member.N.Key`.
+- `checkedAs`: the actions an operation reading both is checked as in place of its own, where the Service
+  Authorization Reference says its own grants nothing and names them: `UpdateTagsForResource` "Doesn't grant
+  permission to update tags. To grant permission to add tags [...], remove tags, and to update tag values, specify
+  elasticbeanstalk:AddTags and elasticbeanstalk:RemoveTags" (`tools/aws/sources/service-authorization-tagging-actions.json`).
+  Floci checks `tags` with the tags the request adds and `tagKeys` with the keys of those it removes.
 - `notRead`: the model has no tag member nor list of tag keys, the model lacks the operation, or its tags are nested deeper than this file
   reads (`RequestSpotFleet`'s are in its `SpotFleetRequestConfig`), or no AWS page says which of its tagging actions they need
   (`NOT_READ`). An unreadable protocol or opaque payload gets its
@@ -88,6 +93,14 @@ it as the first when none may. Where the reference lists no tagging action for a
 must have the s3:TagResource permission to create a general purpose bucket with tags", its `tagging` names the ones of
 its own namespace the sentence names, and Floci checks them as it checks those the reference lists.
 
+The resource a create makes may have no ID yet when AWS checks its tags. Where a managed policy AWS writes grants the
+create's tagging action on the path of the create's own request, the operation's `taggedOn` is that ARN, and Floci checks
+the tags there: AmazonSageMakerHyperPodObservabilityAdminAccess lets its user tag the workspace a `POST /workspaces` of
+Amazon Managed Service for Prometheus makes by `aps:TagResource` on `arn:aws:aps:*:*:/workspaces`. Its statement also
+asks for `aws:ResourceTag/SageMaker`, so `taggedOn` names that key, and Floci gives it the tags of the request there: the
+IAM User Guide says of `aws:ResourceTag` that it is in the context "in requests that create a resource with an attached
+tag".
+
 An operation whose tagging action takes the namespace's `CreateAction` condition key, as EC2's
 `ec2:CreateTags` does, is marked `createAction`, and Floci gives that key the operation's name. One
 whose own action takes `aws:RequestTag/${TagKey}` or `aws:TagKeys`, for the action or for a resource
@@ -95,6 +108,33 @@ it acts on, is marked `requestTags`, and Floci checks that action with the reque
 checks the tagging action. Its own action is the one of the operation's name, in any case
 (MemoryDB's `CreateACL` is `memorydb:CreateAcl`), or else the other actions of its namespace that
 the reference lists for it (Budgets' `CreateBudget` is `budgets:ModifyBudget`).
+
+The reference lists those keys for the action itself, which then takes them on every resource, or for some of the
+resource types it acts on: `ec2:CreateSubnet` takes them on the subnet, not on the VPC it is made in. The IAM User Guide
+says a key might be supported "with an action and a specific resource", and to "pay close attention to whether the key is
+in the same row as a specific resource type". Where the types differ, the operation's `requestTagTypes` gives each type
+the keys it takes, `aws:RequestTag/` and `aws:TagKeys`, and Floci checks a resource with those of its type alone, unless
+it checks none of a type that takes them. An action that only tags is left out, as its tags go to the resource it names.
+
+A new resource has the tags of its create as its own when AWS decides on it. The IAM User Guide says of
+`aws:ResourceTag/tag-key` that it is in the request context "in requests that create a resource with an attached tag"
+too, and the AWS evaluation suite records a Deny on one refusing a CreateStateMachine that carries the tag
+(`behavioral/stepfunctions/check_create_state_machine_request_tags_evaluated_as_resource_tag.py`). An operation's `made`
+gives the resource types it makes, as the request table's `makes` or its name says, that the reference gives that key:
+`own` those its own action takes it on, and `tagged` those its tagging actions do. The action may be checked on a
+resource of the type that is there already, whose tags are the ones it has: with `mayExist`, by the operation's verb, as
+it creates or updates one, and with `namesExisting` where the request names one beside the new one, as a copy does. A
+type the own action acts on without that key is left out, as EC2's creates do on nearly every type they make, as are an
+S3 bucket, whose tags count "only after you enable ABAC on your bucket", an own action that takes none of the request's
+tags, and an operation with `madeTagKeys`, `taggedOn` or `requestTagNames`.
+
+A service may have a key of its own for a resource's tags, as Secrets Manager's `secretsmanager:ResourceTag/tag-key`.
+`ownKeys` and `taggedKeys` give the ones, of the type's in the request table's `resourceTagKeys`, that the reference
+lists for the type made on the own action and on the tagging actions. No page says that such a key holds a create's tags
+as `aws:ResourceTag` does. Where a managed policy of AWS's allows the create, and its tagging actions with it, only
+under such a key (`AmazonRedshiftQueryEditor` allows `secretsmanager:CreateSecret` and `secretsmanager:TagResource`
+where `secretsmanager:ResourceTag/RedshiftQueryOwner` is the caller), AWS reads it at that create, and `keysGranted`
+says so. Anywhere else Floci checks the create with the key and without it, and both must be allowed.
 
 A tagging action takes some keys of the request its operation's own action takes as well: the reference gives
 `sts:TagSession` an AssumeRole's `sts:TransitiveTagKeys`. For each tagging action the reference gives keys of the
@@ -109,12 +149,22 @@ operation's `requestTagKeys` names it, and Floci gives it each tag of the reques
 User Guide says of `s3tables:TableBucketTag` that "When you create a table bucket with tags, this condition key acts on
 the tags in the request".
 
+A request may give tags to several resources it makes, those of the ones its entries make in each entry. Where a vendored
+source (`MADE_TAG_SOURCES`), copied from an AWS page, says so, the member of each entry the page names is read beside the
+request's own, and the operation's `madeTagKeys` names the key the page's policy compares with the tags of what the
+request makes: the AWS Marketplace guide says of StartChangeSet that it "adds tags to both the entity resource and change
+set resource created with this request by including the tags in the EntityTags and ChangeSetTags properties", and of a
+policy on `aws:ResourceTag` that it "must match both the tag on the newly created entity and the tag on the newly created
+change set". Floci gives each resource the request makes the tags it gives that resource under the key, and a resource
+that is there already the tags its service holds.
+
 A service can name a key of its own for the tags of a request, beside `aws:RequestTag`. Where a vendored source
 (`REQUEST_TAG_ACTION_SOURCES`), copied from an AWS page, says a key holds them, `requestTagActions` gives, for the start
 of that key, every action of the file the reference lists it on, and Floci gives it each tag of the request on a check
 of one of those actions alone: the Service Authorization Reference says `rds:req-tag/${TagKey}` filters by "the set of
 tag keys and values that can be used to tag a resource", and the reference lists it on `rds:AddTagsToResource` and on
-most creates, but not on `rds:CreateDBProxy`.
+most creates, but not on `rds:CreateDBProxy`. The DMS User Guide says a policy limits "the tag keys and values that can
+be applied to a given resource" by a key whose "tag prefix is "req"": `dms:req-tag/${TagKey}`.
 
 A tag specification names the type of the resource its tags go to, as EC2's `ResourceType` does, so
 its member says which of the specification's members that is (`resourceType`), and `resourceArns`
@@ -132,11 +182,12 @@ byte-identical. The two gates split along the sources:
   Its namespaces, the reasons it gives for those it does not read, and its other namespaces must be
   the generator's, so a namespace taken out of `NAMESPACES` without the file regenerated fails.
 - `--verify` is online and stdlib-only. Every operation the file carries must still list the same
-  tagging actions, with the same `createAction`, `requestTags` and `sharedKeys`, for the same SDK clients, and
+  tagging actions, with the same `createAction`, `requestTags`, `requestTagTypes`, `made` and `sharedKeys`, for the same
+  SDK clients, and
   every resource type in `resourceArns` must still have its ARN, every vendored source
   (`TAG_ACTION_SOURCES`, `REQUEST_TAG_KEY_SOURCES`, `REQUEST_TAG_ACTION_SOURCES`, `TAG_MEMBER_DESCRIPTIONS`,
   `QUERY_NAMES`) must still say what its
-  page or release does, and the
+  page or release does (`make iam-request-resources-verify` asks it of the `MADE_TAG_SOURCES`), and the
   reference must still give each create the key its source names. An operation AWS has added
   is reported without failing: until the next sync it tags on creation unchecked, which is where it
   was before this file existed.
@@ -159,16 +210,19 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
+import fetch_dms_tag_keys
 import fetch_query_member_names
 import fetch_rds_conditions
 import fetch_rds_tag_actions
 import fetch_s3_access_points
 import fetch_s3_object_tag_keys
+import fetch_s3_tag_inheritance
 import fetch_s3express_permissions
 import fetch_s3tables_tag_keys
 import fetch_tag_member_descriptions
+import http_fetch
 from regen_iam_authorized_actions import fetch_references
-from regen_iam_request_resources import API_RE, apis_of
+from regen_iam_request_resources import API_RE, CREATING_RE, apis_of, created_kind, kinds_named
 from regen_iam_passed_roles import (BODY_LOCATIONS, MEMBER_PATH_RE, NAMESPACE_RE, OPERATION_RE, _shown, load_models,
                                     namespace_of, namespace_problems, rest_operations, serialized_name,
                                     verify_vendored_sources)
@@ -177,15 +231,26 @@ from regen_query_services import SERVICES as QUERY_SERVICES
 from regen_query_services import client_of
 from regen_rest_routes import scopes as rest_scopes
 from request_shapes import reached, referred
-from served_namespaces import reference_namespaces
+from served_namespaces import UNLISTED_SERVED, reference_namespaces
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
+# The generated table of the resources each request names (`make iam-request-resources-sync`), for what a create makes.
+REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
+
+# An explicitly bounded REST addition must not enable unrelated creation operations on regeneration.
+PARTIAL_NAMESPACES = {
+    "appconfig": [
+        "CreateApplication", "CreateConfigurationProfile", "CreateDeploymentStrategy", "CreateEnvironment",
+        "CreateExperimentDefinition", "CreateExtension", "CreateExtensionAssociation", "StartDeployment",
+        "StartExperimentRun", "TagResource", "UntagResource",
+    ],
+}
 
 # Namespaces whose operations list a tagging action but are not read here yet, each with why.
 # `TagOnCreateNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
 # one added since the file was generated.
-NOT_COVERED: dict[str, str] = {}
+NOT_COVERED: dict[str, str] = dict(UNLISTED_SERVED)
 
 # The IAM namespaces whose operations this file reads: every one AWS's Service Reference lists
 # (`reference_namespaces`), whether Floci serves it or not, but those `NOT_COVERED` names, so a service Floci adds finds
@@ -223,6 +288,30 @@ VALUE_NAMES = {"value", "tagvalue"}
 CREATE_ACTION = "CreateAction"
 # The condition keys that give an action the tags a request carries.
 REQUEST_TAG_KEYS = {"aws:RequestTag/${TagKey}", "aws:TagKeys"}
+RESOURCE_TAG_KEY = "aws:ResourceTag/${TagKey}"
+# The start of a key of a service's own for a resource's tags, as `made` gives it.
+MADE_KEY_RE = re.compile(r"^(?!aws:)[a-z0-9-]+:[A-Za-z0-9-]+/$")
+# The condition operators that hold only for a request having the key: no negated one, which a request without it meets,
+# none with `IfExists`, no `Null` and no `ForAllValues`.
+REQUIRING_RE = re.compile(r"^(ForAnyValue:)?(String|Arn)(Equals(IgnoreCase)?|Like)$")
+# The creating verbs of an operation that also acts on a resource of the type that is there already, which keeps its own
+# tags: CloudWatch's PutMetricAlarm "creates or updates an alarm", ACM's ImportCertificate reimports one it is given.
+EXISTING_RE = re.compile(r"^(Put|Register|Enable|Add|Import)")
+# The operations whose request names one beside the one it makes: a copy, checked on the snapshot it copies, and others
+# by the member naming it, as a hierarchy group is made under its parent and a rule group from another.
+COPYING_RE = re.compile(r"^Copy")
+NAMING_EXISTING = {
+    "connect:CreateIntegrationAssociation": "IntegrationArn",
+    "connect:CreateSecurityProfile": "AllowedAIAgents[].Arn",
+    "connect:CreateUserHierarchyGroup": "ParentGroupId",
+    "network-firewall:CreateRuleGroup": "SourceMetadata.SourceArn",
+    "sagemaker:CreateClusterSchedulerConfig": "ClusterArn",
+}
+# The types whose tags AWS reads as `aws:ResourceTag` only once a setting of the resource turns it on, which a new one
+# doesn't have, with the vendored source that says so (`abac`): S3's of a bucket.
+UNTAGGED_WHEN_MADE = {"s3:bucket": fetch_s3_tag_inheritance.OUTPUT}
+# Those keys as the file gives them, each tag's by its start.
+REQUEST_TAG_NAMES = {"aws:RequestTag/${TagKey}": "aws:RequestTag/", "aws:TagKeys": "aws:TagKeys"}
 # A condition key naming a family of keys rather than one a request names: a variable after its prefix, as the reference
 # spells one (`aws:ResourceTag/${TagKey}`, `s3:ExistingObjectTag/<key>`, `secretsmanager:ResourceTag/tag-key`).
 KEY_FAMILY_RE = re.compile(r"/(?:<\w+>|\$\{\w+}|tag-key)$")
@@ -293,16 +382,27 @@ REQUEST_TAG_KEY_FETCHERS = {
     "s3tables": fetch_s3tables_tag_keys,
 }
 
+# What a guide says of the tags a request gives what it makes: the members holding them, one of the request and one of
+# each entry that makes a resource, and the key a policy compares them by. The request-resources generator reads the same
+# file, written by tools/aws/fetch_marketplace_change_permissions.py, and verifies it against its page.
+MADE_TAG_SOURCES: dict[str, Path] = {
+    "aws-marketplace": REPO_ROOT / "tools/aws/sources/aws-marketplace-change-permissions.json",
+}
+
 # The vendored sources giving a key of a namespace's own for the tags of a request (`requestTagKey`), each granted for
 # the namespace its page is about. Granted for RDS: its row in the Service Authorization Reference says
 # `rds:req-tag/${TagKey}` "Filters access by the set of tag keys and values that can be used to tag a resource";
-# tools/aws/fetch_rds_conditions.py vendors that page. Which actions take the key is the Service Reference's to say, and
-# is not stated here.
+# tools/aws/fetch_rds_conditions.py vendors that page. Granted for DMS: its User Guide says "policies can also be
+# written to limit the tag keys and values that can be applied to a given resource. In this case, the tag prefix is
+# "req"", of the format `dms:{resource type}-tag/{tag key}`; tools/aws/fetch_dms_tag_keys.py vendors that page. Which
+# actions take the key is the Service Reference's to say, and is not stated here.
 REQUEST_TAG_ACTION_SOURCES: dict[str, Path] = {
+    "dms": REPO_ROOT / "tools/aws/sources/dms-tag-keys.json",
     "rds": REPO_ROOT / "tools/aws/sources/rds-condition-keys.json",
 }
 # The script that writes each namespace's source, whose pages `verify_vendored_sources` reads it against.
 REQUEST_TAG_ACTION_FETCHERS = {
+    "dms": fetch_dms_tag_keys,
     "rds": fetch_rds_conditions,
 }
 
@@ -318,6 +418,13 @@ TAG_MEMBER_DESCRIPTIONS = fetch_tag_member_descriptions.OUTPUT
 # reference lists no tagging action for CreateBucket. An operation the reference lists none for needs the actions of its
 # own namespace the sentence names (`with_stated_tagging`), and Floci checks them.
 STATED_TAGGING_NAMESPACES = ("s3",)
+# The Service Authorization Reference's descriptions of the tagging actions, which
+# tools/aws/fetch_service_authorization_tagging.py copies unchanged. One of an action that grants nothing names the
+# actions that grant what its operation does instead (`checked_as`).
+TAGGING_ACTIONS = REPO_ROOT / "tools/aws/sources/service-authorization-tagging-actions.json"
+CHECKED_AS_RE = re.compile(r"^Doesn't grant permission to update tags\. To grant permission to add tags [^,.]*, remove "
+                           r"tags, and to update tag values, specify (?P<tags>[a-z0-9-]+:Add[A-Za-z]+) and "
+                           r"(?P<tagKeys>[a-z0-9-]+:Remove[A-Za-z]+)$")
 # The names request members go by in the Query protocol, for each client Floci serves over Query whose pinned model no
 # longer speaks it, from the last botocore release whose model does: tools/aws/fetch_query_member_names.py copies them.
 QUERY_NAMES = fetch_query_member_names.OUTPUT
@@ -332,6 +439,12 @@ MEASURED_ON_OPERATION: dict[str, tuple[str, str]] = {
         "naming the table bucket. https://github.com/floci-io/floci/issues/11031#issuecomment-7805545423",
     ),
 }
+
+# The documents of the managed policies AWS writes, which tools/aws/regen_managed_policies.py copies. One granting a
+# create's tagging action on the path of the create's own request, which is the ARN of no resource type, says what AWS
+# checks the tags on while the resource has no ID (`tagged_on`).
+MANAGED_POLICIES = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
+OWN_TAGS = "aws:ResourceTag/"
 
 NO_TAGS = "no member of the request carries tags"
 # For a request whose only tags are in a member nested deeper than the ones this file reads.
@@ -372,6 +485,12 @@ def _resource_keys(documents: list[dict]) -> dict[str, list[str]]:
             if isinstance(resource, dict) and isinstance(resource.get("Name"), str):
                 keys[f"{document['Name']}:{resource['Name']}"] = resource.get("ConditionKeys") or []
     return keys
+
+
+def _formats(document: dict) -> dict[str, str]:
+    """The first ARN format of each resource type of a namespace."""
+    return {resource["Name"]: resource["ARNFormats"][0] for resource in document.get("Resources") or []
+            if resource.get("ARNFormats")}
 
 
 def _condition_keys(namespace: str, action: dict, resource_keys: dict[str, list[str]]) -> set[str]:
@@ -432,6 +551,162 @@ def _takes_request_tags(namespace: str, name: str, authorized: list[dict], actio
     return any(REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys)
                or typed_request_tag_keys(namespace, _condition_keys(namespace, action, resource_keys)) is not None
                for action in _own_actions(namespace, name, authorized, actions, lowered))
+
+
+def _request_tag_types(namespace: str, name: str, authorized: list[dict], actions: dict[str, dict],
+                       lowered: dict[str, dict], resource_keys: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Which of `REQUEST_TAG_NAMES` the operation's own action (`_own_actions`) takes on each resource type it acts on:
+    the ones the reference lists for the action on every type, and the ones it lists for a type on that type. Empty
+    where it takes the same on each, and for an action that only tags, whose tags go to the resource it names. Of
+    several actions the reference lists for the operation, those taking no such key say nothing of the one that does."""
+    types: dict[str, set[str]] = {}
+    for action in _own_actions(namespace, name, authorized, actions, lowered):
+        if _tagging_only(action) or not REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys):
+            continue
+        for resource in action.get("Resources") or []:
+            keys = _condition_keys(namespace, {**action, "Resources": [resource]}, resource_keys)
+            types.setdefault(resource["Name"], set()).update(REQUEST_TAG_KEYS & keys)
+    if len({frozenset(keys) for keys in types.values()}) < 2:
+        return {}
+    return {kind: sorted(REQUEST_TAG_NAMES[key] for key in keys) for kind, keys in sorted(types.items())}
+
+
+def _takes_resource_tags(namespace: str, action: dict, kind: str, resource_keys: dict[str, list[str]]) -> bool | None:
+    """Whether an action takes `RESOURCE_TAG_KEY` on a resource type it acts on; None for a type it doesn't act on."""
+    rows = [resource for resource in action.get("Resources") or [] if resource["Name"] == kind]
+    if not rows:
+        return None
+    return RESOURCE_TAG_KEY in _condition_keys(namespace, {**action, "Resources": rows}, resource_keys)
+
+
+def _untagged_when_made(kind: str) -> bool:
+    """Whether a vendored source says AWS reads the type's tags only once a setting turns it on."""
+    source = UNTAGGED_WHEN_MADE.get(kind)
+    return source is not None and bool(json.loads(source.read_text(encoding="utf-8"))["abac"])
+
+
+def _kinds_made(subject: str, formats: dict[str, str], acts_on: set[str]) -> list[str]:
+    """The resource types a create whose name gives `subject` past its verb makes (`created_kind`), of those its own
+    action acts on (`acts_on`) where it acts on any: the one of just that name where there is one, whatever its kinds
+    (`loadbalancer/app/`), as `CreateDetector` makes a `detector` and none of the filters below it."""
+    makes = created_kind(subject, formats)
+    kinds = [kind for kind in formats if makes(kind)]
+    kinds = [kind for kind in kinds if kind in acts_on] or kinds
+    whole = [kind for kind in kinds if kinds_named(subject, {kind.split("/")[0]: formats[kind]})]
+    return sorted(whole or kinds)
+
+
+@functools.cache
+def _kinds_the_request_table_makes() -> dict[str, list[str]]:
+    """The types of what each create makes beside the resources its action acts on, as the request table names them
+    (its `makes`): a `location` for DataSync's `CreateLocationS3`, by its response, where its name names none."""
+    operations = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["operations"]
+    return {operation: sorted({made["type"] for made in entry["makes"]})
+            for operation, entry in operations.items() if entry.get("makes")}
+
+
+@functools.cache
+def _service_tag_keys() -> dict[str, dict[str, list[str]]]:
+    """The keys of a namespace's own for the tags of each of its resource types, by their start, as the request table
+    names them (its `resourceTagKeys`) beside `aws:ResourceTag`."""
+    types = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["resourceTagKeys"]
+    return {namespace: {kind: [key for key in keys if key != OWN_TAGS] for kind, keys in kinds.items()}
+            for namespace, kinds in types.items()}
+
+
+@functools.cache
+def _policies_on_tags() -> list[tuple[frozenset[str], frozenset[str]]]:
+    """What AWS's managed policies allow only where a tag is on the resource: the actions each such statement names and
+    the start of the keys it requires, all in lower case."""
+    listed = lambda value: value if isinstance(value, list) else [value]
+    found = []
+    for document in json.loads(MANAGED_POLICIES.read_text(encoding="utf-8")).values():
+        for statement in listed(document["Statement"]):
+            required = {key.partition("/")[0].lower() + "/" for operator, keys in statement.get("Condition", {}).items()
+                        if REQUIRING_RE.match(operator) for key in keys if "/" in key}
+            if statement["Effect"] == "Allow" and required and "Action" in statement:
+                found.append((frozenset(action.lower() for action in listed(statement["Action"])),
+                              frozenset(required)))
+    return found
+
+
+def _service_keys_made(namespace: str, kinds: list[str], acting: list[dict],
+                       resource_keys: dict[str, list[str]]) -> list[str]:
+    """The keys of the namespace's own for the tags of the types `kinds` (`_service_tag_keys`) that the reference lists
+    on them for every action of `acting` acting on them. Fails where one type has other keys than the next, which the
+    table gives together."""
+    found = []
+    for kind in kinds:
+        rows = [{**action, "Resources": [resource]} for action in acting for resource in action.get("Resources") or []
+                if resource["Name"] == kind]
+        listed = [{key.lower() for key in _condition_keys(namespace, row, resource_keys)} for row in rows]
+        found.append([key for key in _service_tag_keys().get(namespace, {}).get(kind, [])
+                      if listed and all(any(each.startswith(key.lower()) for each in keys) for keys in listed)])
+    if any(keys != found[0] for keys in found):
+        raise ValueError(f"{namespace}: {kinds} are made with their tags under different keys, {found}")
+    return sorted(found[0]) if found else []
+
+
+def _keys_granted(own: list[dict], namespace: str, tagging: list[str], keys: list[str]) -> bool:
+    """Whether a managed policy of AWS's allows a create's own action and its tagging actions in one statement only
+    where each of `keys` holds a tag (`_policies_on_tags`), which none but the request's can be."""
+    needed = {f"{namespace}:{action['Name']}".lower() for action in own} | {action.lower() for action in tagging}
+    return any(needed <= allowed and {key.lower() for key in keys} <= required
+               for allowed, required in _policies_on_tags())
+
+
+def _made(namespace: str, name: str, authorized: list[dict], tagging: list[str], actions: dict[str, dict],
+          lowered: dict[str, dict], resource_keys: dict[str, list[str]], formats: dict[str, str]) -> dict:
+    """The resource types a create makes, as the request table says or else its name (`_kinds_made`), whose tags AWS
+    reads as `aws:ResourceTag` while it makes them: those its own action takes that key on beside the request's tags
+    (`own`) and those each of its tagging actions takes it on (`tagged`), but a type the own action acts on without it.
+    With `mayExist` for an operation that may update a resource of the type instead, and `namesExisting` for one whose
+    request may name another, and the keys of the namespace's own for those tags (`ownKeys`, `taggedKeys`), with
+    `keysGranted` where AWS reads them. Empty for an operation making none."""
+    verb = CREATING_RE.match(name)
+    if verb is None or not formats:
+        return {}
+    own = [action for action in _own_actions(namespace, name, authorized, actions, lowered)
+           if not _tagging_only(action)]
+    takes_tags = any(REQUEST_TAG_KEYS & _condition_keys(namespace, action, resource_keys) for action in own)
+    acts_on = {resource["Name"] for action in own for resource in action.get("Resources") or []}
+    subject = name[verb.end():]
+    kinds = (_kinds_the_request_table_makes().get(f"{namespace}:{name}")
+             or _kinds_made(subject, formats, acts_on)
+             or _kinds_made(re.sub(r"(?<=[a-z])V[0-9]+$", "", subject), formats, acts_on))
+    # A copy's name may say where it goes: CloudHSM's CopyBackupToRegion makes a backup.
+    if not kinds and COPYING_RE.match(name):
+        kinds = _kinds_made(re.sub(r"To[A-Z][a-z]+$", "", subject), formats, acts_on)
+    types: dict[str, list[str]] = {"own": [], "tagged": []}
+    for kind in kinds:
+        if _untagged_when_made(f"{namespace}:{kind}"):
+            continue
+        taken = {_takes_resource_tags(namespace, action, kind, resource_keys) for action in own}
+        if takes_tags and True in taken:
+            types["own"].append(kind)
+        if True not in taken and False in taken:
+            continue
+        if tagging and all(action in actions and _takes_resource_tags(namespace, actions[action], kind, resource_keys)
+                           for action in tagging):
+            types["tagged"].append(kind)
+    found = {place: made for place, made in types.items() if made}
+    names_existing = COPYING_RE.match(name) or f"{namespace}:{name}" in NAMING_EXISTING
+    keys = {f"{place}Keys": _service_keys_made(namespace, made, own if place == "own" else [
+        actions[action] for action in tagging], resource_keys) for place, made in found.items()}
+    keys = {place: names for place, names in keys.items() if names}
+    # The tagging actions alone may be granted for a resource that is there already.
+    granted = "ownKeys" in keys and _keys_granted(own, namespace, tagging,
+                                                  sorted({key for names in keys.values() for key in names}))
+    return {**found, **({"mayExist": True} if EXISTING_RE.match(name) else {}),
+            **({"namesExisting": True} if names_existing else {}), **keys,
+            **({"keysGranted": True} if granted else {})} if found else {}
+
+
+def _made_of(entry: dict, upstream: dict) -> dict:
+    """The upstream `made` of an operation, for its entry's other fields: none where a page or a policy of AWS's says
+    more exactly where its tags are (`madeTagKeys`, `taggedOn`), or where its actions take the tags under keys of its
+    namespace (`requestTagNames`) and so no `aws:RequestTag` for them."""
+    return {} if {"madeTagKeys", "taggedOn", "requestTagNames"} & set(entry) else upstream.get("made", {})
 
 
 def _request_tag_names(namespace: str, name: str, authorized: list[dict], tagging: list[str],
@@ -500,16 +775,22 @@ def tag_on_create_operations(documents: list[dict]) -> dict[str, dict]:
                        if isinstance(sdk, dict) and sdk.get("Package") == "Boto3" and isinstance(sdk.get("Name"), str)}
             key = f"{namespace}:{name}"
             entry = found.setdefault(key, {"tagging": set(), "createAction": False, "requestTags": False,
-                                           "clients": set(), "names": None})
+                                           "clients": set(), "names": None, "types": {}, "made": {}})
             entry["tagging"] |= set(tagging)
             entry["createAction"] = entry["createAction"] or create_action
             entry["requestTags"] = entry["requestTags"] or request_tags
             entry["clients"] |= clients
             entry["names"] = entry["names"] or _request_tag_names(namespace, name, authorized, tagging, actions,
                                                                   lowered, resource_keys)
+            entry["types"] = entry["types"] or _request_tag_types(namespace, name, authorized, actions, lowered,
+                                                                  resource_keys)
+            entry["made"] = entry["made"] or _made(namespace, name, authorized, tagging, actions, lowered,
+                                                   resource_keys, _formats(document))
     return {key: {"tagging": sorted(value["tagging"]), "createAction": value["createAction"],
                   "requestTags": value["requestTags"], "clients": sorted(value["clients"]),
-                  **({"requestTagNames": value["names"]} if value["names"] else {})}
+                  **({"requestTagNames": value["names"]} if value["names"] else {}),
+                  **({"requestTagTypes": value["types"]} if value["types"] else {}),
+                  **({"made": value["made"]} if value["made"] else {})}
             for key, value in sorted(found.items())}
 
 
@@ -525,6 +806,7 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
     actions = _actions(documents)
     lowered = {key.lower(): action for key, action in actions.items()}
     resource_keys = _resource_keys(documents)
+    formats = {document["Name"]: _formats(document) for document in documents}
     listed: set[str] = set()
     needing: dict[str, set[str]] = {}
     for document in documents:
@@ -554,6 +836,8 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
             if not tagging and not request_tags:
                 continue
             names = _request_tag_names(namespace, name, [], tagging, actions, lowered, resource_keys)
+            types = _request_tag_types(namespace, name, [], actions, lowered, resource_keys)
+            made = _made(namespace, name, [], tagging, actions, lowered, resource_keys, formats[namespace])
             found[operation] = {
                 "tagging": tagging,
                 "createAction": any(f"{namespace_of(tag)}:{CREATE_ACTION}"
@@ -561,6 +845,8 @@ def with_rest_operations(upstream: dict[str, dict], documents: list[dict], given
                 "requestTags": request_tags,
                 "clients": [client],
                 **({"requestTagNames": names} if names else {}),
+                **({"requestTagTypes": types} if types else {}),
+                **({"made": made} if made else {}),
             }
     return dict(sorted(found.items()))
 
@@ -972,6 +1258,54 @@ def tagged_through(operation: str, models: dict[str, dict], listed: Callable[[st
             for (action, through), (apis, clients) in sorted(found.items())]
 
 
+def checked_as(operation: str) -> dict[str, str] | None:
+    """The actions the Service Authorization Reference says grant what the operation does where its own action grants
+    nothing: `tags` adding tags and `tagKeys` removing them. None for an operation its own action grants."""
+    for action in json.loads(TAGGING_ACTIONS.read_text(encoding="utf-8"))["actions"]:
+        named = CHECKED_AS_RE.match(action["description"]) if action["action"] == operation else None
+        if named:
+            return named.groupdict()
+    return None
+
+
+@functools.cache
+def granted_paths(source: Path) -> dict[str, dict[str, set[str]]]:
+    """The paths the managed policies grant each action on, each as its ARN in the request's partition, Region and
+    account, with the keys of a resource's own tags the grants on it ask for, as prefixes (`aws:ResourceTag/`)."""
+    found: dict[str, dict[str, set[str]]] = {}
+    for document in json.loads(source.read_text(encoding="utf-8")).values():
+        for statement in listed_values(document["Statement"]):
+            own = {OWN_TAGS for keys in statement.get("Condition", {}).values() for key in keys
+                   if key.lower().startswith(OWN_TAGS.lower())}
+            for arn in listed_values(statement.get("Resource", [])) if statement["Effect"] == "Allow" else []:
+                path = arn.split(":", 5)[-1]
+                if path.startswith("/") and "*" not in path:
+                    granted = "arn:${Partition}:" + arn.split(":")[2] + ":${Region}:${Account}:" + path
+                    for action in listed_values(statement.get("Action", [])):
+                        found.setdefault(action, {}).setdefault(granted, set()).update(own)
+    return found
+
+
+def listed_values(value: object) -> list:
+    return value if isinstance(value, list) else [value]
+
+
+def tagged_on(operation: str, tagging: list[str], models: dict[str, dict]) -> dict | None:
+    """What AWS checks the tags of a create on whose resource has no ID yet: the path of the create's own request, where
+    a managed policy grants its tagging action on that. AmazonSageMakerHyperPodObservabilityAdminAccess lets its user
+    tag the workspace that `POST /workspaces` makes by `aps:TagResource` on `arn:aws:aps:*:*:/workspaces`, where its
+    `aws:ResourceTag/SageMaker` is `true`."""
+    name = operation.split(":", 1)[1]
+    paths = {model["operations"][name].get("http", {}).get("requestUri") for model in models.values()
+             if name in model["operations"]}
+    found = {arn: keys for action in tagging for arn, keys in granted_paths(MANAGED_POLICIES).get(action, {}).items()
+             if arn.split(":", 5)[-1] in paths}
+    if len(found) != 1:
+        return None
+    [(arn, keys)] = found.items()
+    return {"arn": arn, **({"tagKeys": sorted(keys)} if keys else {})}
+
+
 def entry_for(operation: str, upstream: dict, models: dict[str, dict],
               listed: Callable[[str], set[str]] | None = None) -> dict:
     """What the file says for one operation, from its tagging actions, the models of its namespace, and the actions
@@ -984,6 +1318,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
     keys = vendored_request_tag_keys(operation)
     if keys:
         head["requestTagKeys"] = keys
+    made = vendored_made_tags(operation)
+    if made:
+        head["madeTagKeys"] = [made["key"]]
     if upstream.get("requestTagNames"):
         head["requestTagNames"] = dict(upstream["requestTagNames"])
     if upstream.get("sharedKeys"):
@@ -1002,6 +1339,16 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
     for model in models.values():
         for member in header_tag_members(model, name):
             members.setdefault(member["member"], member)
+    if made:
+        if made["made"] not in {_steps(path)[0] for path in members}:
+            raise ValueError(f"{operation}: {MADE_TAG_SOURCES[namespace_of(operation)].name} gives the tags of what it "
+                             f"makes in {made['made']}, which this file does not read as them")
+        entries = {member["member"]: member for model in models.values()
+                   for member in entry_tag_members(model, name, made["entity"])}
+        if len(entries) != 1:
+            raise ValueError(f"{operation}: {MADE_TAG_SOURCES[namespace_of(operation)].name} gives the tags of what an "
+                             f"entry makes in {made['entity']}, which {len(entries)} lists of its request carry")
+        members.update(entries)
     # A tagging action checked only for one member is checked for that member's tags alone, wherever it sits, and the
     # others need the rest.
     scoped = {action: member for action, member in vendored_scoped(operation).items()
@@ -1033,6 +1380,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
         if upstream["tagging"] != [action]:
             raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from MEASURED_ON_OPERATION")
         head["onOperation"] = True
+    on = tagged_on(operation, upstream["tagging"], models)
+    if on is not None:
+        head["taggedOn"] = on
     # Which of several tagging actions checks the tags is a question only for tags the request carries.
     if len(upstream["tagging"]) > 1:
         needed, either = vendored_tagging(operation), vendored_either(operation)
@@ -1053,9 +1403,20 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
             # In the order the API reference names them, so a refusal names the action it names first.
             head["tagging"] = either
             head["anyTagging"] = True
+    if upstream.get("requestTagTypes"):
+        head["requestTagTypes"] = {kind: list(keys) for kind, keys in upstream["requestTagTypes"].items()}
+    if _made_of(head, upstream):
+        head["made"] = dict(upstream["made"])
     through = tagged_through(operation, models, listed) if listed is not None else []
+    if tag_keys and checked_as(operation):
+        head["checkedAs"] = checked_as(operation)
     return {**head, **({"taggedThrough": through} if through else {}),
             "tags": [members[path] for path in sorted(members)], **({"tagKeys": tag_keys} if tag_keys else {})}
+
+
+def in_partial_scope(operation: str, partial: dict[str, list[str]]) -> bool:
+    namespace, name = operation.split(":", 1)
+    return namespace not in partial or name in partial[namespace]
 
 
 def key_lists(operation: str, models: dict[str, dict]) -> list[dict]:
@@ -1325,10 +1686,35 @@ def vendored_request_tag_keys(operation: str) -> list[str]:
                   if entry.get("operation") == name)
 
 
+def vendored_made_tags(operation: str) -> dict | None:
+    """What the vendored source of the operation's namespace (`MADE_TAG_SOURCES`) says of the tags its request gives what
+    it makes: the members holding them (`made` of the request, `entity` of each entry) and the key a policy compares them
+    by; None for an operation it does not give."""
+    path = MADE_TAG_SOURCES.get(namespace_of(operation))
+    changes = json.loads(path.read_text(encoding="utf-8"))["changes"] if path is not None else {}
+    return changes["tags"] if changes.get("action") == operation else None
+
+
+def entry_tag_members(model: dict, operation: str, name: str) -> list[dict]:
+    """The tags each structure of a top-level list of the request holds in its member `name`."""
+    root = (model["operations"].get(operation) or {}).get("input", {}).get("shape")
+    found = []
+    for listed, member in (model["shapes"][root].get("members", {}).items() if root else []):
+        shape = model["shapes"][member["shape"]]
+        element = model["shapes"][shape["member"]["shape"]] if shape["type"] == "list" else {}
+        inner = element.get("members", {}).get(name)
+        collection = _collection(model, inner["shape"]) if inner is not None else None
+        if collection is not None:
+            path = (f"{serialized_name(listed, member, model)}[{shape['member'].get('locationName', '')}]."
+                    f"{serialized_name(name, inner, model)}{collection.pop('step')}")
+            found.append({"member": path, **collection})
+    return found
+
+
 def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -> list[str]:
-    """Where a vendored source (`REQUEST_TAG_KEY_SOURCES`) gives a key to an operation the reference does not list with
-    a tagging action whose own action takes the request's tags, or whose own action the reference does not give the
-    key."""
+    """Where a vendored source (`REQUEST_TAG_KEY_SOURCES`, `MADE_TAG_SOURCES`) gives a key to an operation the reference
+    does not list with a tagging action whose own action takes the request's tags, or whose own action the reference does
+    not give the key."""
     actions = {key.lower(): action for key, action in _actions(documents).items()}
     resource_keys = _resource_keys(documents)
     problems = []
@@ -1343,6 +1729,14 @@ def request_tag_key_problems(documents: list[dict], upstream: dict[str, dict]) -
             elif action is None or f"{key}${{TagKey}}" not in _condition_keys(namespace, action, resource_keys):
                 problems.append(f"REQUEST_TAG_KEY_SOURCES gives {operation} {key}, which the reference does not give "
                                 f"its action")
+    for namespace, path in sorted(MADE_TAG_SOURCES.items()):
+        changes = json.loads(path.read_text(encoding="utf-8"))["changes"]
+        operation, key = changes["action"], changes["tags"]["key"]
+        action = actions.get(operation.lower())
+        if not upstream.get(operation, {}).get("requestTags") or action is None \
+                or f"{key}${{TagKey}}" not in _condition_keys(namespace, action, resource_keys):
+            problems.append(f"MADE_TAG_SOURCES gives {operation} {key}, which the reference does not give its action "
+                            f"beside the request's tags")
     return problems
 
 
@@ -1387,7 +1781,9 @@ def covered_operations(documents: list[dict], data: Path) -> tuple[dict[str, dic
     upstream = with_shared_keys(with_stated_tagging(with_rest_operations(
         tag_on_create_operations(documents), documents, rest_operations(data, rest_scopes(data), NAMESPACES),
         rest_scopes(data)), documents), documents)
-    covered = {operation: value for operation, value in upstream.items() if namespace_of(operation) in NAMESPACES}
+    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
+    covered = {operation: value for operation, value in upstream.items()
+               if namespace_of(operation) in NAMESPACES and in_partial_scope(operation, partial)}
     namespaces: dict[str, list[str]] = {}
     for namespace in sorted(NAMESPACES):
         namespaces[namespace] = sorted({client for operation, value in covered.items()
@@ -1467,6 +1863,7 @@ def query_name_problems(namespaces: dict[str, list[str]], data: Path) -> list[st
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
     upstream, covered, namespaces = covered_operations(documents, data)
+    partial = {namespace: names for namespace, names in PARTIAL_NAMESPACES.items() if namespace in NAMESPACES}
     _check_overrides(covered)
     _check_scoped(covered)
     keyed = request_tag_key_problems(documents, covered) + stated_tagging_problems(documents, upstream)
@@ -1494,7 +1891,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     typed = {namespace_of(operation) for operation, entry in operations.items()
              for member in entry.get("tags", []) if "resourceType" in member}
     keyed_actions = request_tag_actions(documents, operations)
-    return {
+    document = {
         "_source": {
             "generator": "tools/aws/regen_iam_tag_on_create.py",
             "reference": provenance,
@@ -1510,6 +1907,9 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         **({"requestTagActions": keyed_actions} if keyed_actions else {}),
         "operations": operations,
     }
+    if partial:
+        document["partialNamespaces"] = partial
+    return document
 
 
 def stale_namespaces(document: dict) -> list[str]:
@@ -1525,6 +1925,7 @@ def _check_scoped(covered: dict[str, dict]) -> None:
              f"which the reference does not list for it"
              for entry in _descriptions().get("scopedTagging", [])
              if namespace_of(entry["operation"]) in NAMESPACES
+             and in_partial_scope(entry["operation"], PARTIAL_NAMESPACES)
              and entry["action"] not in covered.get(entry["operation"], {}).get("tagging", [])]
     if stale:
         raise ValueError("; ".join(stale))
@@ -1552,6 +1953,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "resourceArns"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
+    if "partialNamespaces" in document:
+        lines.append(f'  "partialNamespaces": {json.dumps(document["partialNamespaces"])},')
     if "requestTagActions" in document:
         lines.append(f'  "requestTagActions": {json.dumps(document["requestTagActions"])},')
     lines.append('  "operations": {')
@@ -1586,6 +1989,38 @@ def _through_holds(operation: str, entry: dict, kinds: list[str], clients: list[
 
     return (isinstance(through, list) and bool(through) and "tags" in kinds and entry.get("anyTagging") is not True
             and all(holds(item) for item in through))
+
+
+def _request_tag_types_hold(entry: dict) -> bool:
+    """Whether an entry reading tags its own action takes gives resource types, sorted, each the sorted keys of
+    `REQUEST_TAG_NAMES` it takes, not the same for all."""
+    types = entry["requestTagTypes"]
+    return (entry.get("requestTags") is True and "tags" in entry and isinstance(types, dict)
+            and list(types) == sorted(types) and all(
+                isinstance(keys, list) and keys == sorted(set(keys) & set(REQUEST_TAG_NAMES.values()))
+                for kind, keys in types.items())
+            and len({tuple(keys) for keys in types.values()}) > 1)
+
+
+def _made_holds(entry: dict) -> bool:
+    """Whether an entry reading tags gives the types it makes as its own action takes their tags, where it takes the
+    request's, and as its tagging actions do, where it has any, each sorted, `mayExist`, `namesExisting` and
+    `keysGranted` only as true, and keys of a namespace's own (`ownKeys`, `taggedKeys`) only for types it makes."""
+    made = entry["made"]
+    return (isinstance(made, dict) and set(made) & {"own", "tagged"} != set()
+            and set(made) <= {"own", "tagged", "mayExist", "namesExisting", "ownKeys", "taggedKeys", "keysGranted"}
+            and "tags" in entry
+            and all(made.get(flag, True) is True for flag in ("mayExist", "namesExisting", "keysGranted"))
+            and all(place in made and isinstance(made[f"{place}Keys"], list) and made[f"{place}Keys"]
+                    and made[f"{place}Keys"] == sorted(set(made[f"{place}Keys"]))
+                    and all(MADE_KEY_RE.match(key) for key in made[f"{place}Keys"])
+                    for place in ("own", "tagged") if f"{place}Keys" in made)
+            and ("keysGranted" not in made or "ownKeys" in made)
+            and ("own" not in made or entry.get("requestTags") is True)
+            and not {"madeTagKeys", "taggedOn", "requestTagNames"} & set(entry)
+            and ("tagged" not in made or bool(entry["tagging"]))
+            and all(isinstance(made[place], list) and made[place] and made[place] == sorted(set(made[place]))
+                    for place in ("own", "tagged") if place in made))
 
 
 def _shared_keys_hold(entry: dict) -> bool:
@@ -1630,6 +2065,20 @@ def validate(document: dict) -> list[str]:
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
         problems.append("operations is not sorted")
+    partial = document.get("partialNamespaces", {})
+    if not isinstance(partial, dict):
+        problems.append("partialNamespaces must be an object")
+        partial = {}
+    for namespace, names in partial.items():
+        if (namespace not in namespaces or not isinstance(names, list) or not names
+                or not all(isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", name) for name in names)
+                or len(set(names)) != len(names)):
+            problems.append(f"partialNamespaces has invalid operation names for {namespace!r}")
+            continue
+        permitted = {namespace + ":" + name for name in names}
+        present = {operation for operation in operations if namespace_of(operation) == namespace}
+        if permitted != present:
+            problems.append(f"partialNamespaces does not exactly match the operations read for {namespace}")
     arns = document.get("resourceArns", {})
     if not isinstance(arns, dict) or not all(
             namespace in namespaces and isinstance(types, dict) and types and all(
@@ -1666,12 +2115,15 @@ def validate(document: dict) -> list[str]:
             problems.append(f"{operation} gives {entry['sharedKeys']!r} as sharedKeys, not sorted keys of the request "
                             f"for tagging actions it checks")
             continue
-        if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "requestTagNames", "anyResource",
-                          "anyTagging", "onOperation", "taggedThrough", "sharedKeys", *kinds}
+        if (set(entry) - {"tagging", "createAction", "requestTags", "requestTagKeys", "madeTagKeys", "requestTagNames",
+                          "anyResource", "anyTagging", "onOperation", "taggedOn", "taggedThrough", "sharedKeys",
+                          "checkedAs", "requestTagTypes", "made", *kinds}
                 or entry.get("createAction", True) is not True or entry.get("requestTags", True) is not True
                 or entry.get("anyResource", True) is not True or entry.get("anyTagging", True) is not True):
             problems.append(f"{operation} carries an unknown field")
             continue
+        if entry.get("checkedAs") != (checked_as(operation) if {"tags", "tagKeys"} <= set(kinds) else None):
+            problems.append(f"{operation} is checked as {entry.get('checkedAs')!r}, not as {TAGGING_ACTIONS.name} says")
         if "requestTagNames" in entry:
             names = entry["requestTagNames"]
             pair = isinstance(names, dict) and set(names) == {"tag", "keys"} and all(
@@ -1683,14 +2135,29 @@ def validate(document: dict) -> list[str]:
             elif entry.get("requestTags") is not True:
                 problems.append(f"{operation} reads the request's tags under {names!r}, while its own action takes "
                                 f"no request tags")
+        if "requestTagTypes" in entry and not _request_tag_types_hold(entry):
+            problems.append(f"{operation} takes the request's tags on {entry['requestTagTypes']!r}, not on some of its "
+                            f"resource types, each with the keys it takes, beside tags it reads")
+        if "made" in entry and not _made_holds(entry):
+            problems.append(f"{operation} makes {entry['made']!r}, not the resource types whose tags its actions take "
+                            f"as the resource's own, beside tags it reads")
         if entry.get("requestTagKeys", []) != vendored_request_tag_keys(operation) or (
                 "requestTagKeys" in entry and not entry.get("requestTags")):
             problems.append(f"{operation} reads the request's tags as {entry.get('requestTagKeys', [])}, not the keys "
                             f"REQUEST_TAG_KEY_SOURCES gives an operation whose own action takes them")
+        made = vendored_made_tags(operation)
+        if entry.get("madeTagKeys", []) != ([made["key"]] if made else []) or made and not entry.get("requestTags"):
+            problems.append(f"{operation} gives what it makes its tags as {entry.get('madeTagKeys', [])}, not the key "
+                            f"MADE_TAG_SOURCES gives an operation whose own action takes the request's tags")
         measured = MEASURED_ON_OPERATION.get(operation)
         if (entry.get("onOperation", False) is not (measured is not None)
                 or measured is not None and (tagging != [measured[0]] or "tags" not in kinds)):
             problems.append(f"{operation} tagging scope differs from MEASURED_ON_OPERATION")
+        if "taggedOn" in entry and ("tags" not in kinds or "onOperation" in entry or entry["taggedOn"] not in [
+                {"arn": arn, **({"tagKeys": sorted(keys)} if keys else {})} for action in tagging
+                for arn, keys in granted_paths(MANAGED_POLICIES).get(action, {}).items()]):
+            problems.append(f"{operation} has its tags checked on {entry['taggedOn']!r}, no path with the keys a managed "
+                            f"policy grants its tagging action on")
         granted = (vendored_entry(operation) or {}).get("grantedOn") if "tags" in kinds else None
         if entry.get("anyResource", False) != (granted == "*"):
             problems.append(f"{operation} is {'' if entry.get('anyResource') else 'not '}checked on any resource, "
@@ -1850,6 +2317,8 @@ def derive(document: dict, data: Path) -> list[str]:
         upstream = {"tagging": all_tagging(entry), "createAction": entry.get("createAction", False),
                     "requestTags": entry.get("requestTags", False),
                     **({"requestTagNames": entry["requestTagNames"]} if "requestTagNames" in entry else {}),
+                    **({"requestTagTypes": entry["requestTagTypes"]} if "requestTagTypes" in entry else {}),
+                    **({"made": entry["made"]} if "made" in entry else {}),
                     **({"sharedKeys": entry["sharedKeys"]} if "sharedKeys" in entry else {})}
         # The actions the file says the operation needs as its tagging operation does, which the reference listed for
         # both, stand for what it lists, which --check does not read.
@@ -1927,6 +2396,14 @@ def verify_against(vendored: dict, upstream: dict[str, dict], arns: dict[str, di
             untrue.append(f"AWS's actions for {operation} take the request's tags under "
                           f"{actual.get('requestTagNames') or 'aws:RequestTag and aws:TagKeys'}, not "
                           f"{entry.get('requestTagNames') or 'aws:RequestTag and aws:TagKeys'}")
+        elif "tags" in entry and actual.get("requestTagTypes", {}) != entry.get("requestTagTypes", {}):
+            untrue.append(f"AWS's own action for {operation} takes the request's tags on "
+                          f"{actual.get('requestTagTypes') or 'every resource type alike'}, not on "
+                          f"{entry.get('requestTagTypes') or 'every resource type alike'}")
+        elif "tags" in entry and _made_of(entry, actual) != entry.get("made", {}):
+            untrue.append(f"AWS's actions for {operation} take the tags of what it makes on "
+                          f"{_made_of(entry, actual) or 'none of its types'}, not on "
+                          f"{entry.get('made') or 'none of its types'}")
         elif actual.get("sharedKeys", {}) != entry.get("sharedKeys", {}):
             untrue.append(f"AWS gives the tagging actions of {operation} the keys of its request "
                           f"{actual.get('sharedKeys') or 'none'}, not {entry.get('sharedKeys') or 'none'}")
@@ -1939,6 +2416,7 @@ def verify_against(vendored: dict, upstream: dict[str, dict], arns: dict[str, di
                               f"{through['operation']}")
     added = sorted(operation for operation in upstream
                    if namespace_of(operation) not in vendored.get("notCovered", {})
+                   and in_partial_scope(operation, vendored.get("partialNamespaces", {}))
                    and operation not in vendored["operations"])
     return untrue, added
 
@@ -2032,4 +2510,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

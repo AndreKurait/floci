@@ -1,5 +1,6 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -32,7 +33,8 @@ public final class RoleAccessMocks {
                 any(), any())).thenAnswer(call -> {
                     RoleResourceAccessAuthorizer.CheckDecision decision = call.getArgument(5);
                     return RequestChecks.of(call.<String>getArgument(0), call.<SentRequest>getArgument(1),
-                                    call.getArgument(2), call.getArgument(3), call.getArgument(4), null, null).stream()
+                                    call.getArgument(2), call.getArgument(3), call.getArgument(4), null,
+                                    new PassedRoleLookups(null, List.of())).stream()
                             .map(check -> decision.refusal(check, withKeys(check.context(), resourceContext.get())))
                             .flatMap(Optional::stream).findFirst();
                 });

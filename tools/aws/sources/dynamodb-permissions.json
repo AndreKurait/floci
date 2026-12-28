@@ -9,11 +9,12 @@
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/BulkPutItems.Requesting.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/kds_iam.html",
       "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataImport.Requesting.html",
-      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html"
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport_Requesting.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html"
     ],
     "fetcher": "tools/aws/fetch_dynamodb_permissions.py",
-    "retrieved": "2026-12-27",
-    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions and its sections on access with their lists and example policies, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, the Contributor Insights and Kinesis Data Streams pages' example policies with the sentence leading each and their sections on creating a service-linked role, the import and export pages' example policies in their sections on permissions, read alike with a bucket policy's principal, and the bulk put items running page's table of failure codes, copied as they stand."
+    "retrieved": "2026-12-28",
+    "note": "The PartiQL page's list of required permissions, the transactions page's paragraph on the permissions of each kind of item, sentence by sentence, each with the names the page sets as code, the bulk put items page's table of IAM actions and its sections on access with their lists and example policies, the backup page's example policies with an important note under them, the PartiQL and transactions pages' example policies with each statement's condition, the Contributor Insights and Kinesis Data Streams pages' example policies with the sentence leading each and their sections on creating a service-linked role, the import and export pages' example policies in their sections on permissions, read alike with a bucket policy's principal, the bulk put items running page's table of failure codes, and the actions and resources of the conditions page's policy for queries on an index, copied as they stand."
   },
   "partiql": {
     "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html",
@@ -625,6 +626,16 @@
           }
         ]
       }
+    ]
+  },
+  "index": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html",
+    "lead": "The following permissions policy allows queries on a secondary index",
+    "actions": [
+      "dynamodb:Query"
+    ],
+    "resources": [
+      "arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopScoreDateTimeIndex"
     ]
   },
   "examplePolicies": [

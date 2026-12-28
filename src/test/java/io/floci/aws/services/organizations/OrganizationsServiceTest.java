@@ -45,6 +45,7 @@ class OrganizationsServiceTest {
     private static final String MANAGEMENT_ACCOUNT = "100000000001";
     private static final RegionResolver REGION_RESOLVER = new RegionResolver("us-east-1", MANAGEMENT_ACCOUNT);
     private static final String OUTSIDER_ACCOUNT = "100000000009";
+    private static final String OTHER_OUTSIDER_ACCOUNT = "100000000008";
 
     private OrganizationsService service;
     private AccountAwareStorageBackend<Handshake> handshakes;
@@ -61,6 +62,26 @@ class OrganizationsServiceTest {
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
                 handshakes);
+    }
+
+    @Test
+    void organizationContextTracksTheMembersParentAndOmitsUnrelatedAccounts() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String root = organization.getRoot().getId();
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        OrganizationalUnit unit = service.createOrganizationalUnit(MANAGEMENT_ACCOUNT, root, "Unit", null);
+        assertEquals(organization.getId() + "/" + root + "/",
+                service.organizationContextOf(MANAGEMENT_ACCOUNT).orElseThrow().path());
+        assertEquals(organization.getId() + "/" + root + "/",
+                service.organizationContextOf(member).orElseThrow().path());
+        service.moveAccount(MANAGEMENT_ACCOUNT, member, root, unit.getId());
+        assertEquals(organization.getId() + "/" + root + "/" + unit.getId() + "/",
+                service.organizationContextOf(member).orElseThrow().path());
+        assertEquals(MANAGEMENT_ACCOUNT,
+                service.organizationContextOf(member).orElseThrow().descriptions().get("Organization")
+                        .get("MasterAccountId"));
+        assertTrue(service.organizationContextOf("222222222222").isEmpty());
     }
 
     @Test
@@ -1009,6 +1030,59 @@ class OrganizationsServiceTest {
         assertTrue(service.handshakeSentTo(handshake.getArn(), member));
         assertEquals(Optional.empty(), service.findHandshakeArn(OUTSIDER_ACCOUNT, handshake.getId()));
         assertFalse(service.handshakeSentTo(handshake.getArn(), OUTSIDER_ACCOUNT));
+    }
+
+    /**
+     * The account an invitation names is its invitee, and no other account is a party to it besides the management
+     * account that sent it: not a member of the organization, not an account outside it, not the claimant of an
+     * invitation by email naming no account, and not a handshake enabling all features, which invites no account.
+     */
+    @Test
+    void aHandshakeIsAddressedToTheAccountItInvitesAndToNoOtherAccount() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "CONSOLIDATED_BILLING");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        Handshake invitation = service.inviteAccountToOrganization(
+                MANAGEMENT_ACCOUNT, OUTSIDER_ACCOUNT, "ACCOUNT", null, null);
+        Handshake byEmail = service.inviteAccountToOrganization(
+                MANAGEMENT_ACCOUNT, "claim@example.com", "EMAIL", null, null);
+        Handshake enableAll = service.enableAllFeatures(MANAGEMENT_ACCOUNT);
+
+        assertTrue(service.handshakeAddressedTo(invitation.getArn(), OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(invitation.getArn(), member));
+        assertFalse(service.handshakeAddressedTo(invitation.getArn(), MANAGEMENT_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(invitation.getArn(), OTHER_OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(invitation.getArn(), null));
+        assertFalse(service.handshakeAddressedTo(byEmail.getArn(), OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(enableAll.getArn(), member));
+        assertFalse(service.handshakeAddressedTo(
+                invitation.getArn().replace(organization.getId(), "o-zzzzzzzzzz"), OUTSIDER_ACCOUNT));
+        assertFalse(service.handshakeAddressedTo(
+                service.describeAccount(MANAGEMENT_ACCOUNT, member).getArn(), OUTSIDER_ACCOUNT));
+    }
+
+    /** A member reads its organization as a delegated administrator of any service, and its own account as a member. */
+    @Test
+    void aMemberIsADelegatedAdministratorOfItsOwnOrganizationAlone() {
+        Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "member@example.com", "Member", null, false)
+                .getAccountId();
+        String root = organization.getRoot().getArn();
+        String memberArn = service.describeAccount(MANAGEMENT_ACCOUNT, member).getArn();
+
+        assertTrue(service.isMemberAccount(memberArn, member));
+        assertFalse(service.isMemberAccount(root, member));
+        assertFalse(service.isMemberAccount(memberArn, OUTSIDER_ACCOUNT));
+        assertFalse(service.isMemberAccount(memberArn, null));
+        assertFalse(service.administersOrganizationOf(root, member));
+
+        service.enableAWSServiceAccess(MANAGEMENT_ACCOUNT, "config.amazonaws.com");
+        service.registerDelegatedAdministrator(MANAGEMENT_ACCOUNT, member, "config.amazonaws.com");
+        assertTrue(service.administersOrganizationOf(root, member));
+        assertFalse(service.administersOrganizationOf(root, MANAGEMENT_ACCOUNT));
+        assertFalse(service.administersOrganizationOf(root, OUTSIDER_ACCOUNT));
+        assertFalse(service.administersOrganizationOf(root.replace(MANAGEMENT_ACCOUNT, OUTSIDER_ACCOUNT), member));
+        assertFalse(service.administersOrganizationOf("arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":root", member));
     }
 
     /**

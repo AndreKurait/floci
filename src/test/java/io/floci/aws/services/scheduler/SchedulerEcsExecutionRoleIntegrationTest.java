@@ -17,11 +17,11 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.DescribeTasksResponse;
+import software.amazon.awssdk.services.ecs.model.Resource;
 import software.amazon.awssdk.services.ecs.model.Task;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.FOR_DEFAULT_GROUP;
@@ -136,7 +136,7 @@ class SchedulerEcsExecutionRoleIntegrationTest extends SchedulerExecutionRoleTes
     }
 
     @Test
-    void roleNotTrustingScheduler_runsNothingAndSendsNoDeadLetter() {
+    void roleThatStopsTrustingScheduler_runsNothingAndSendsNoDeadLetter() {
         Resources resources = resources(false);
         Scenario scenario = schedule(resources, trust(SCHEDULER, null),
                 SEND_MESSAGE + "," + runTask(null) + "," + passRole(resources), overrideInput(resources));
@@ -159,6 +159,14 @@ class SchedulerEcsExecutionRoleIntegrationTest extends SchedulerExecutionRoleTes
                 ecs.stopTask(r -> r.cluster(cluster).task(taskArn));
             }
         });
+        // An EC2 task needs registered capacity: on an empty cluster RunTask fails, as on AWS, with "No Container
+        // Instances were found in your cluster."
+        String containerInstanceArn = ecs.registerContainerInstance(r -> r.cluster(clusterArn).totalResources(
+                        Resource.builder().name("CPU").type("INTEGER").integerValue(2048).build(),
+                        Resource.builder().name("MEMORY").type("INTEGER").integerValue(4096).build()))
+                .containerInstance().containerInstanceArn();
+        cleanup.register(() -> ecs.deregisterContainerInstance(r -> r.cluster(cluster)
+                .containerInstance(containerInstanceArn).force(true)));
 
         String taskRoleName = "sched-task-" + suffix;
         String taskRoleArn = iam.createRole(r -> r.roleName(taskRoleName)

@@ -2,6 +2,8 @@ package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3Service.ObjectRead;
 import io.floci.aws.services.s3.model.PutObjectOptions;
@@ -10,10 +12,13 @@ import io.floci.aws.services.sagemaker.SageMakerAsyncInference.Accepted;
 import io.floci.aws.services.sagemaker.SageMakerAsyncInference.Request;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Invocation;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
+import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.FakeSageMakerContainer;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.UnenforcedS3Access;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,12 +57,15 @@ class SageMakerAsyncInferenceTest {
     private static final String REGION = "us-east-1";
     private static final String SUCCESS = "arn:aws:sns:us-east-1:000000000000:done";
     private static final String ERROR = "arn:aws:sns:us-east-1:000000000000:failed";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/model";
     private static final long WAIT = 10_000;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SageMakerService service = mock(SageMakerService.class);
     private final S3Service s3 = mock(S3Service.class);
     private final SnsService sns = mock(SnsService.class);
+    private final ServiceRoleRequestAuthorizer roleRequests = mock(ServiceRoleRequestAuthorizer.class);
+    private final SnsKeyAuthorizer topicKeys = mock(SnsKeyAuthorizer.class);
     private final ManualClock clock = new ManualClock(Instant.parse("2026-12-27T10:00:00.120Z"));
     private FakeSageMakerContainer container;
     private EndpointResource endpoint;
@@ -73,12 +81,15 @@ class SageMakerAsyncInferenceTest {
         container.respond("0.7");
         endpoint = container.endpoint("churn");
         endpoint.accountId = ACCOUNT;
+        endpoint.region = REGION;
+        endpoint.hostedRoleArn = ROLE;
         when(service.endpoint(ACCOUNT, REGION, "churn")).thenReturn(Optional.of(endpoint));
         when(service.endpoint(REGION, "churn")).thenReturn(Optional.of(endpoint));
         when(service.asyncInferenceConfig(endpoint)).thenAnswer(call -> Optional.ofNullable(config));
         configure(4);
         invoker = new SageMakerRuntimeInvoker(service);
-        inference = new SageMakerAsyncInference(service, invoker, s3, sns, MAPPER, clock);
+        inference = new SageMakerAsyncInference(service, invoker, UnenforcedS3Access.over(s3), roleRequests, topicKeys,
+                sns, MAPPER, clock);
     }
 
     @AfterEach
@@ -319,7 +330,34 @@ class SageMakerAsyncInferenceTest {
     }
 
     @Test
+    void aTopicIsToldOnlyAsTheRoleTheEndpointServedWithMayPublish() {
+        ServiceRole role = new ServiceRole(ROLE, ACCOUNT, "sagemaker.amazonaws.com",
+                "arn:aws:sagemaker:us-east-1:000000000000:*");
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        when(roleRequests.refusal(eq(role), eq("sns:Publish"), request.capture(), eq(ACCOUNT), eq(REGION)))
+                .thenReturn(Optional.of("not allowed"), Optional.empty(), Optional.empty());
+        when(topicKeys.roleProducerRefusal(ROLE, SUCCESS)).thenReturn(Optional.of("no use of the key"),
+                Optional.empty());
+
+        invoke("refused", null, "1");
+        stored("out/refused.out");
+        verify(roleRequests, timeout(WAIT)).refusal(any(), any(), any(), any(), any());
+        invoke("key-refused", null, "2");
+        verify(topicKeys, timeout(WAIT)).roleProducerRefusal(ROLE, SUCCESS);
+        invoke("told", null, "3");
+
+        JsonNode message = notified(SUCCESS);
+        assertEquals("told", message.path("inferenceId").stringValue());
+        assertEquals(MAPPER.createObjectNode().put("TopicArn", SUCCESS).put("Message", message.toString()),
+                request.getValue());
+    }
+
+    @Test
     void aStartingEndpointSendsBothTopicsATest() {
+        ModelResource model = new ModelResource();
+        model.executionRoleArn = ROLE;
+        when(service.modelForEndpoint(endpoint)).thenReturn(model);
+
         inference.sendTestNotifications(REGION, "churn");
 
         JsonNode expected = MAPPER.readTree("""

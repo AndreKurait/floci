@@ -3983,36 +3983,6 @@
       "headerSentence": "This release changes the driver User-Agent header for Athena, AWS Glue, Amazon S3, and supported identity provider requests."
     }
   ],
-  "forwardedCallService": {
-    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html",
-    "sentence": "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated with the service principal of the service that initiated the FAS call.",
-    "keys": [
-      "aws:CalledVia",
-      "aws:CalledViaFirst",
-      "aws:CalledViaLast"
-    ]
-  },
-  "keyNameCase": {
-    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition.html",
-    "sentence": "Context key names are not case-sensitive."
-  },
-  "forwardedConnection": {
-    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html",
-    "notUsed": {
-      "sentence": "When a FAS request is made after an initial request is made through a VPC endpoint, the condition key values for aws:SourceVpce, aws:SourceVpc, and aws:VpcSourceIp from the initial request are not used in FAS requests.",
-      "keys": [
-        "aws:SourceVpce",
-        "aws:SourceVpc",
-        "aws:VpcSourceIp"
-      ]
-    },
-    "same": {
-      "sentence": "A FAS request can occur after an initial request reaches a public AWS service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value.",
-      "keys": [
-        "aws:SourceIp"
-      ]
-    }
-  },
   "simulatorContext": {
     "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html",
     "sentence": "The simulator populates the following principal and organization context keys for the evaluation:",
@@ -4135,6 +4105,36 @@
     "resource": {
       "resourceAccount": "Use this key to compare the requested resource owner's AWS account ID with ",
       "resourceTag": "Use this key to compare the tag key-value pair that you specify in the policy with the key-value pair attached to the resource."
+    }
+  },
+  "forwardedCallService": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html",
+    "sentence": "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition keys are populated with the service principal of the service that initiated the FAS call.",
+    "keys": [
+      "aws:CalledVia",
+      "aws:CalledViaFirst",
+      "aws:CalledViaLast"
+    ]
+  },
+  "keyNameCase": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition.html",
+    "sentence": "Context key names are not case-sensitive."
+  },
+  "forwardedConnection": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_forward_access_sessions.html",
+    "notUsed": {
+      "sentence": "When a FAS request is made after an initial request is made through a VPC endpoint, the condition key values for aws:SourceVpce, aws:SourceVpc, and aws:VpcSourceIp from the initial request are not used in FAS requests.",
+      "keys": [
+        "aws:SourceVpce",
+        "aws:SourceVpc",
+        "aws:VpcSourceIp"
+      ]
+    },
+    "same": {
+      "sentence": "A FAS request can occur after an initial request reaches a public AWS service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value.",
+      "keys": [
+        "aws:SourceIp"
+      ]
     }
   }
 }

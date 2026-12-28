@@ -8,6 +8,8 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -102,6 +104,35 @@ class OamIntegrationTest {
                 .body(Map.of("Identifier", linkArn))
             .when().post("/DeleteLink")
             .then().statusCode(200);
+
+        given().header("Authorization", MONITORING).contentType("application/json")
+                .body(Map.of("Identifier", sinkArn))
+            .when().post("/DeleteSink")
+            .then().statusCode(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"222222222222", "[[\"222222222222\"]]"})
+    void sinkPolicyDenyNamesAnAccountInANumberOrAnInnerList(String denied) {
+        String sinkArn = given().header("Authorization", MONITORING).contentType("application/json")
+                .body(Map.of("Name", "deny-" + denied.length()))
+            .when().post("/CreateSink")
+            .then().statusCode(200).extract().path("Arn");
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":"*","Action":"oam:CreateLink","Resource":"*"},
+                  {"Effect":"Deny","Principal":{"AWS":%s},"Action":"oam:CreateLink","Resource":"*"}]}
+                """.formatted(denied);
+        given().header("Authorization", MONITORING).contentType("application/json")
+                .body(Map.of("SinkIdentifier", sinkArn, "Policy", policy))
+            .when().post("/PutSinkPolicy")
+            .then().statusCode(200);
+
+        given().header("Authorization", SOURCE).contentType("application/json")
+                .body(Map.of("SinkIdentifier", sinkArn, "LabelTemplate", "denied",
+                        "ResourceTypes", List.of("AWS::CloudWatch::Metric")))
+            .when().post("/CreateLink")
+            .then().statusCode(400).body(containsString("explicitly denies"));
 
         given().header("Authorization", MONITORING).contentType("application/json")
                 .body(Map.of("Identifier", sinkArn))

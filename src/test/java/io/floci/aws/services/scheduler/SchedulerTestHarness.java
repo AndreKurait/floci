@@ -197,6 +197,14 @@ final class SchedulerTestHarness {
         return fireOnce(ACCOUNT, targetArn, roleArn, input, dlqName);
     }
 
+    /**
+     * As the four-argument form, running {@code beforeFire} once the schedule exists and before it fires, so a
+     * test can change the role the schedule was created with.
+     */
+    String fireOnce(String targetArn, String roleArn, String input, String dlqName, Runnable beforeFire) {
+        return fireOnce(ACCOUNT, targetArn, roleArn, input, dlqName, beforeFire);
+    }
+
     /** As the four-argument form, for a schedule and a dead-letter queue in {@code account}. */
     String fireOnce(String account, String targetArn, String roleArn, String input, String dlqName) {
         return fireOnce(account, targetArn, roleArn, input, dlqName, () -> { });
@@ -352,7 +360,8 @@ final class SchedulerTestHarness {
     Response waitForTerminalExecution(String executionArn) {
         await()
                 .atMost(Duration.ofSeconds(10))
-                .pollInterval(Duration.ofMillis(100))
+                .pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(10))
                 .until(() -> !"RUNNING".equals(describeExecution(executionArn).jsonPath().getString("status")));
         return describeExecution(executionArn);
     }

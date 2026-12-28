@@ -40,7 +40,6 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -225,6 +224,23 @@ class KinesisStreamingViewsTest {
         assertThat(error.sqlState(), equalTo("42501"));
         assertThat(error.getMessage(), equalTo("not authorized to perform: kms:Decrypt"));
         verify(kinesis, never()).getRecordsForAccount(anyString(), anyString(), anyInt(), anyString());
+        verify(backend, times(1)).execute(anyString());
+    }
+
+    @Test
+    void aRoleThatMayDecryptTheStreamsKeyLoadsTheRecords() {
+        KinesisViewBinding view = createView();
+        when(authorizer.enforces()).thenReturn(true);
+        when(kinesis.getShardIteratorForAccount(ACCOUNT, "events", SHARD, "TRIM_HORIZON", null, "us-west-2"))
+                .thenReturn("it-1");
+        page("it-1", List.of(record("1", "a")), "it-2");
+        page("it-2", List.of(), "it-3");
+
+        long loaded = views.refresh(view, SCHEMA, null, SESSION.roleCaller(), backend);
+
+        assertThat(loaded, equalTo(1L));
+        IamAuthorizedActions.HeldUse decrypt = IamAuthorizedActions.heldUses("kinesis:GetRecords").getFirst();
+        verify(roleAccess).heldUseRefusal(ROLE, decrypt, "arn:aws:kinesis:us-west-2:" + ACCOUNT + ":stream/events");
     }
 
     @Test
@@ -257,6 +273,9 @@ class KinesisStreamingViewsTest {
         assertThat(asked, hasSize(6));
         assertThat(asked.contains("kinesis:GetRecords " + stream), is(true));
         assertThat(asked.contains("kinesis:ListStreams *"), is(true));
+        // The call names no resource and the schema no source, so the stream's Region is given with it.
+        assertThat(permissions.getValue().getLast(),
+                is(new ServiceRoleAuthorizer.Permission("kinesis:ListStreams", "*", "us-west-2")));
     }
 
     @Test

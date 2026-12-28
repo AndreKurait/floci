@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.ws.rs.core.Response;
@@ -17,7 +18,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,9 +39,7 @@ class AslExecutorDynamoDbTaskRoleTest {
     @BeforeEach
     void setUp() throws Exception {
         dynamoDb = mock(DynamoDbJsonHandler.class);
-        when(dynamoDb.handleAsRole(anyString(), any(), anyString(), anyString()))
-                .thenAnswer(call -> Response.ok(mapper.createObjectNode()).build());
-        when(dynamoDb.handle(anyString(), any(), anyString()))
+        when(dynamoDb.handle(anyString(), any(), anyString(), any(Caller.class)))
                 .thenAnswer(call -> Response.ok(mapper.createObjectNode()).build());
         executor = AslExecutorFixture.builder().objectMapper(mapper).dynamoDbJsonHandler(dynamoDb).build();
     }
@@ -51,8 +50,8 @@ class AslExecutorDynamoDbTaskRoleTest {
                 "{\"InputFormat\":\"CSV\"}");
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
-        verify(dynamoDb).handleAsRole(eq("ImportTable"), any(JsonNode.class), eq(REGION), eq(ROLE));
-        verify(dynamoDb, never()).handle(anyString(), any(), anyString());
+        verify(dynamoDb).handle(eq("ImportTable"), any(JsonNode.class), eq(REGION), eq(Caller.role(ROLE)));
+        verify(dynamoDb, times(1)).handle(anyString(), any(), anyString(), any(Caller.class));
     }
 
     @Test
@@ -61,17 +60,17 @@ class AslExecutorDynamoDbTaskRoleTest {
                 "{\"TableName\":\"orders\",\"Key\":{\"id\":{\"S\":\"1\"}}}");
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
-        verify(dynamoDb).handleAsRole(eq("GetItem"), any(JsonNode.class), eq(REGION), eq(ROLE));
+        verify(dynamoDb).handle(eq("GetItem"), any(JsonNode.class), eq(REGION), eq(Caller.role(ROLE)));
     }
 
-    /** A state machine without a role calls DynamoDB as it did, with no role to decide what it reads. */
+    /** A state machine without a role calls DynamoDB as no role, never as the request that started it. */
     @Test
-    void aStateMachineWithoutARoleCallsDynamoDbAsBefore() throws Exception {
+    void aStateMachineWithoutARoleCallsDynamoDbAsNoRole() throws Exception {
         Execution execution = run(null, "arn:aws:states:::aws-sdk:dynamodb:importTable", "{\"InputFormat\":\"CSV\"}");
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
-        verify(dynamoDb).handle(eq("ImportTable"), any(JsonNode.class), eq(REGION));
-        verify(dynamoDb, never()).handleAsRole(anyString(), any(), anyString(), anyString());
+        verify(dynamoDb).handle(eq("ImportTable"), any(JsonNode.class), eq(REGION), eq(Caller.role(null)));
+        verify(dynamoDb, times(1)).handle(anyString(), any(), anyString(), any(Caller.class));
     }
 
     private Execution run(String roleArn, String resource, String parameters) {

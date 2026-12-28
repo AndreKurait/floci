@@ -4,14 +4,13 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.FreePorts;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
@@ -42,7 +41,7 @@ class SageMakerRuntimeControllerTest {
         endpoint.endpointName = "gone";
         endpoint.endpointStatus = "InService";
         endpoint.invokeHost = "127.0.0.1";
-        endpoint.invokePort = closedPort();
+        endpoint.invokePort = FreePorts.anyInterfacePort();
         when(service.endpoint("000000000000", "us-east-1", "gone")).thenReturn(Optional.of(endpoint));
 
         Response response = new SageMakerRuntimeController(new SageMakerRuntimeInvoker(service),
@@ -104,11 +103,5 @@ class SageMakerRuntimeControllerTest {
         assertEquals(400, response.getStatus());
         assertEquals(Map.of("__type", "ValidationError",
                 "message", "Endpoint missing of account 000000000000 not found."), response.getEntity());
-    }
-
-    private static int closedPort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
-        }
     }
 }

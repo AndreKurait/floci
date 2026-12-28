@@ -12,6 +12,7 @@ import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -19,13 +20,17 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.AliasListEntry;
 import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
 
 import java.util.List;
@@ -129,6 +134,35 @@ class SchedulerUniversalExecutionRoleIntegrationTest extends SchedulerExecutionR
         }
     }
 
+    /** One call is decided on its own action, the other on the role it passes too. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\","
+                    + "\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"true\"}}}",
+            "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"},"
+                    + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"*\","
+                    + "\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}"})
+    void actionCalledThroughItsWireProtocol_isSentOverTls(String statements) {
+        Role role = role(trust(SCHEDULER, null), statements);
+        String alias = "alias/" + uniqueName("sched-uni");
+        String family = uniqueName("sched-uni-task");
+        try (KmsClient kms = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.of(REGION));
+             EcsClient ecs = AwsTestClients.create(EcsClient.builder(), ACCOUNT, Region.of(REGION))) {
+            String key = kms.createKey().keyMetadata().keyId();
+            cleanup.register(() -> kms.scheduleKeyDeletion(r -> r.keyId(key).pendingWindowInDays(7)));
+
+            harness.fireOnce(UNIVERSAL_PREFIX + "kms:createAlias", role.arn(),
+                    "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + key + "\"}", null);
+            harness.fireOnce(UNIVERSAL_PREFIX + "ecs:registerTaskDefinition", role.arn(),
+                    "{\"Family\":\"" + family + "\",\"TaskRoleArn\":\"" + role.arn() + "\",\"ContainerDefinitions\":"
+                            + "[{\"Name\":\"app\",\"Image\":\"app\",\"Memory\":128}]}", null);
+
+            assertEquals(List.of(alias), kms.listAliases(r -> r.keyId(key)).aliases().stream()
+                    .map(AliasListEntry::aliasName).toList());
+            assertEquals(1, ecs.listTaskDefinitions(r -> r.familyPrefix(family)).taskDefinitionArns().size());
+        }
+    }
+
     @Test
     void roleAllowedToTag_tagsTheTopic() {
         Topic topic = snsService.createTopic(uniqueName("sched-uni-topic"), Map.of(), Map.of(), REGION);
@@ -149,9 +183,10 @@ class SchedulerUniversalExecutionRoleIntegrationTest extends SchedulerExecutionR
     @Test
     void roleAllowedOnItsOwnWorkgroup_reachesTheDataApiInAnotherAccount() {
         String other = "111111111111";
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        runtime = StubbedMocks.install(RedshiftServerlessRuntime.class,
+                mock -> when(mock.start(any(String.class), any(String.class), any(String.class), any(String.class),
+                        any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
+                        .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432)));
         String name = uniqueName("sched-wg");
         try (IamClient otherIam = AwsTestClients.create(IamClient.builder(), other, Region.AWS_GLOBAL);
              RedshiftServerlessClient serverless =
@@ -166,6 +201,8 @@ class SchedulerUniversalExecutionRoleIntegrationTest extends SchedulerExecutionR
             String roleName = "sched-uni-role-" + UUID.randomUUID().toString().substring(0, 8);
             String roleArn = createRole(otherIam, cleanup, roleName, trust(SCHEDULER, null),
                     "{\"Effect\":\"Allow\",\"Action\":\"redshift-data:ExecuteStatement\",\"Resource\":\""
+                            + workgroupArn + "\"},"
+                            + "{\"Effect\":\"Allow\",\"Action\":\"redshift-serverless:GetCredentials\",\"Resource\":\""
                             + workgroupArn + "\"},"
                             + "{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}");
 
@@ -189,7 +226,7 @@ class SchedulerUniversalExecutionRoleIntegrationTest extends SchedulerExecutionR
     }
 
     @Test
-    void roleNotTrustingScheduler_callsNothingAndSendsNoDeadLetter() {
+    void roleThatStopsTrustingScheduler_callsNothingAndSendsNoDeadLetter() {
         Topic topic = snsService.createTopic(uniqueName("sched-uni-topic"), Map.of(), Map.of(), REGION);
         try {
             String dlqName = uniqueName("sched-uni-dlq");

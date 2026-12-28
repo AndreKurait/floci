@@ -26,6 +26,7 @@ import java.util.Map;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -436,12 +437,14 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         // make it a copy whose tags come from a source.
         denied(f.user().header("x-amz-tagging", "env=a").header("x-amz-copy-source", f.bucket + "/a/source")
                 .queryParam("uploads", "").when().post(f.path("a/upload")).then(), "s3:PutObjectTagging");
-        denied(f.user().header("x-amz-acl", "private").queryParam("uploads", "")
-                .when().post(f.path("a/upload")).then(), "s3:PutObjectAcl");
+        String privateUploadId = f.user().header("x-amz-acl", "private").queryParam("uploads", "")
+                .when().post(f.path("a/upload")).then().statusCode(200)
+                .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        cleanup.register(() -> f.admin().queryParam("uploadId", privateUploadId).when().delete(f.path("a/upload")));
         denied(f.copy().header("x-amz-tagging-directive", "REPLACE").header("x-amz-tagging", "env=a")
                 .when().put(f.path("a/copy")).then(), "s3:PutObjectTagging");
-        denied(f.copy().header("x-amz-tagging-directive", "REPLACE").header("x-amz-acl", "private")
-                .when().put(f.path("a/copy")).then(), "s3:PutObjectAcl");
+        f.copy().header("x-amz-tagging-directive", "REPLACE").header("x-amz-acl", "private")
+                .when().put(f.path("a/copy")).then().statusCode(200);
         // Without REPLACE a copy puts the source's tags on the new object, so a tagged source needs
         // the tagging action too, and an untagged one does not, whatever tags the request sends.
         denied(f.copy().when().put(f.path("a/copy")).then(), "s3:PutObjectTagging");
@@ -459,6 +462,35 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         f.copy().when().put(f.path("a/copied-tags")).then().statusCode(200);
         f.admin().queryParam("tagging", "").when().get(f.path("a/copied-tags")).then()
                 .statusCode(200).body(containsString("<Value>a</Value>"));
+    }
+
+    @Test
+    void defaultPrivateAclDoesNotRequireAclPermissionButChangingTheAclStillDoes() {
+        Fixture f = new Fixture("private-acl", false);
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + ","
+                + f.allow("s3:PutObjectAcl").replace("\"Allow\"", "\"Deny\""));
+
+        f.user().header("x-amz-acl", "private").body("private data")
+                .when().put(f.path("a/source")).then().statusCode(200);
+        f.copyOf("a/source").header("x-amz-acl", "private")
+                .when().put(f.path("a/copy")).then().statusCode(200);
+        assertEquals("private data", f.user().when().get(f.path("a/copy"))
+                .then().statusCode(200).extract().asString());
+
+        String uploadId = f.user().header("x-amz-acl", "private").queryParam("uploads", "")
+                .when().post(f.path("a/upload")).then().statusCode(200)
+                .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        cleanup.register(() -> f.admin().queryParam("uploadId", uploadId).when().delete(f.path("a/upload")));
+        String etag = f.user().queryParam("uploadId", uploadId).queryParam("partNumber", 1).body("private part")
+                .when().put(f.path("a/upload")).then().statusCode(200).extract().header("ETag");
+        f.complete(new Upload("a/upload", uploadId, etag)).statusCode(200);
+        assertEquals("private part", f.user().when().get(f.path("a/upload"))
+                .then().statusCode(200).extract().asString());
+
+        denied(f.user().header("x-amz-acl", "private").queryParam("acl", "")
+                .when().put(f.path("a/source")).then(), "s3:PutObjectAcl");
+        denied(f.user().header("x-amz-acl", "private").header("x-amz-grant-read", "id=000000000000")
+                .body("grant").when().put(f.path("a/grant")).then(), "s3:PutObjectAcl");
     }
 
     @Test
@@ -751,7 +783,8 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         // The S3 user guide: a PutObject encrypting with an AWS KMS customer managed key needs kms:GenerateDataKey on
         // it, and a GetObject, or a copy, of an object encrypted with one kms:Decrypt, which S3 asks KMS for as the
         // caller, so kms:ViaService names S3's endpoint. The AWS managed key's policy lets the account use it through
-        // S3, so it needs neither of the caller, and a key KMS holds nothing under is left to S3.
+        // S3, so it needs neither of the caller; a key KMS does not hold is refused before an
+        // object is stored.
         Fixture f = new Fixture("kms-object", false);
         String keyArn = f.kmsKey();
         String throughS3 = f.allowKey(keyArn, "s3.us-east-1.amazonaws.com", "kms:GenerateDataKey", "kms:Decrypt");
@@ -761,7 +794,9 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         f.user().header("x-amz-server-side-encryption", "aws:kms").body("x")
                 .when().put(f.path("a/managed")).then().statusCode(200);
         f.user().when().get(f.path("a/managed")).then().statusCode(200);
-        f.encrypted("no-such-key").body("x").when().put(f.path("a/unheld")).then().statusCode(200);
+        f.encrypted("no-such-key").body("x").when().put(f.path("a/unheld")).then()
+                .statusCode(400).body(containsString("KMS.NotFoundException"));
+        f.admin().when().get(f.path("a/unheld")).then().statusCode(404);
 
         f.policy(f.allow("s3:PutObject", "s3:GetObject") + ","
                 + f.allowKey(keyArn, "sqs.us-east-1.amazonaws.com", "kms:GenerateDataKey"));
@@ -779,7 +814,10 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
 
         f.policy(f.allow("s3:PutObject", "s3:GetObject") + "," + throughS3);
         f.kmsCall("DisableKey", "{\"KeyId\": \"" + keyArn + "\"}");
-        denied(f.user().when().get(f.path("a/encrypted")).then(), "Access Denied");
+        f.user().when().get(f.path("a/encrypted")).then()
+                .statusCode(400).body(containsString("KMS.DisabledException"));
+        f.kmsCall("EnableKey", "{\"KeyId\": \"" + keyArn + "\"}");
+        f.user().when().get(f.path("a/encrypted")).then().statusCode(200).body(equalTo("x"));
     }
 
     @Test
@@ -803,8 +841,13 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         f.user().body("x").when().put(f.path("a/defaulted")).then().statusCode(200);
         String uploadId = f.user().queryParam("uploads", "").when().post(f.path("a/upload")).then()
                 .statusCode(200).extract().path("InitiateMultipartUploadResult.UploadId");
+        denied(f.user().queryParam("partNumber", 1).queryParam("uploadId", uploadId).body("part")
+                .when().put(f.path("a/upload")).then(), "kms:Decrypt");
+        f.policy(upload + "," + f.allowKey(keyArn, "s3.us-east-1.amazonaws.com", "kms:GenerateDataKey",
+                "kms:Decrypt"));
         String eTag = f.user().queryParam("partNumber", 1).queryParam("uploadId", uploadId).body("part")
                 .when().put(f.path("a/upload")).then().statusCode(200).extract().header("ETag");
+        f.policy(upload + "," + f.allowKey(keyArn, "s3.us-east-1.amazonaws.com", "kms:GenerateDataKey"));
         String complete = "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + eTag
                 + "</ETag></Part></CompleteMultipartUpload>";
         denied(f.user().queryParam("uploadId", uploadId).when().get(f.path("a/upload")).then(), "kms:Decrypt");
@@ -825,6 +868,22 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         f.policy(f.allow("s3:PutObject", "s3:GetObject"));
         f.copyOf("a/missing").when().put(f.path("a/copy")).then()
                 .statusCode(404).body(containsString("NoSuchKey"));
+    }
+
+    /**
+     * A read of a missing object is checked as a listing under the object's own key, so a grant to list one prefix tells
+     * the keys below it apart. Terraform documents such a policy for "only a single state object", and reads that
+     * object before it has written it.
+     */
+    @Test
+    void aGrantToListUnderTheKeyOfAMissingObjectTellsItApart() {
+        Fixture f = new Fixture("missing-prefix", false);
+        f.policy(f.allow("s3:GetObject") + ",{\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::"
+                + f.bucket + "\",\"Condition\":{\"StringLike\":{\"s3:prefix\":[\"a/state\",\"a/domain/*\"]}}}");
+
+        f.user().when().get(f.path("a/state")).then().statusCode(404).body(containsString("NoSuchKey"));
+        f.user().when().head(f.path("a/domain/index")).then().statusCode(404);
+        f.user().when().get(f.path("a/other")).then().statusCode(403).body(containsString("AccessDenied"));
     }
 
     @Test
@@ -886,6 +945,32 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
                 .header("x-amz-object-lock-legal-hold", "OFF");
         f.user().when().get(f.path("a/locked")).then().statusCode(200)
                 .header("x-amz-object-lock-legal-hold", "OFF");
+    }
+
+    @Test
+    void objectLockConditionKeysLimitWhatARequestMaySet() {
+        // The keys come from the retention and legal-hold bodies, and from an object creation's
+        // headers, which reach the extra actions it is checked as.
+        Fixture f = new Fixture("lock-keys", true);
+        f.seed("a/locked");
+        f.policy(f.allow("s3:PutObject", "s3:PutObjectRetention", "s3:PutObjectLegalHold") + ","
+                + "{\"Effect\":\"Deny\",\"Action\":\"s3:PutObjectRetention\",\"Resource\":\"arn:aws:s3:::"
+                + f.bucket + "/*\",\"Condition\":{\"DateGreaterThan\":"
+                + "{\"s3:object-lock-retain-until-date\":\"2035-01-01T00:00:00Z\"}}},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"s3:PutObjectLegalHold\",\"Resource\":\"arn:aws:s3:::"
+                + f.bucket + "/*\",\"Condition\":{\"StringEquals\":{\"s3:object-lock-legal-hold\":\"ON\"}}}");
+
+        denied(f.putRetention("a/locked", "2036-01-01T00:00:00Z"), "s3:PutObjectRetention");
+        f.putRetention("a/locked", "2031-01-01T00:00:00Z").statusCode(200);
+        denied(f.legalHold("a/locked", "ON"), "s3:PutObjectLegalHold");
+        f.legalHold("a/locked", "OFF").statusCode(200);
+
+        denied(f.user().header("x-amz-object-lock-mode", "GOVERNANCE")
+                .header("x-amz-object-lock-retain-until-date", "2036-01-01T00:00:00Z").body("locked")
+                .when().put(f.path("a/created")).then(), "s3:PutObjectRetention");
+        f.user().header("x-amz-object-lock-mode", "GOVERNANCE")
+                .header("x-amz-object-lock-retain-until-date", "2031-01-01T00:00:00Z").body("locked")
+                .when().put(f.path("a/created")).then().statusCode(200);
     }
 
     @Test
@@ -1240,6 +1325,12 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
                 request = request.header("x-amz-bypass-governance-retention", "true");
             }
             return request.when().put(path(key)).then();
+        }
+
+        ValidatableResponse legalHold(String key, String status) {
+            return user().queryParam("legal-hold", "")
+                    .body("<LegalHold><Status>" + status + "</Status></LegalHold>")
+                    .when().put(path(key)).then();
         }
 
         ValidatableResponse attributes(String key, String versionId) {

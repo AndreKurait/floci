@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -18,10 +17,10 @@ import software.amazon.awssdk.services.lambda.model.LambdaException;
 
 import java.net.URI;
 import java.util.Map;
-import java.util.UUID;
 
 import static io.floci.aws.services.lambda.LambdaLayerFixtures.publishLayerVersion;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -118,7 +117,7 @@ class LambdaFunctionLayersIamIntegrationTest {
     }
 
     private String create(LambdaClient owner, LambdaClient caller, String name, String layer, String team) {
-        String role = AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/layers").toString();
+        String role = EnforcementFixtures.createLambdaRole(cleanup, endpoint.getPort(), ACCOUNT);
         LambdaFunctionFixtures.createNodeJsFunction(caller, name, role, LambdaFunctionFixtures.OK_HANDLER, r -> {
             if (layer != null) {
                 r.layers(layer);
@@ -136,9 +135,5 @@ class LambdaFunctionLayersIamIntegrationTest {
         assertEquals(403, e.statusCode());
         String message = e.awsErrorDetails().errorMessage();
         assertTrue(message.contains("is not authorized to perform: lambda:GetLayerVersion"), message);
-    }
-
-    private static String suffix() {
-        return UUID.randomUUID().toString().substring(0, 8);
     }
 }

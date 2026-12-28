@@ -69,6 +69,16 @@ class S3OwnershipControlsIntegrationTest {
         .then()
             .statusCode(403)
             .body(containsString("<Code>AccessDenied</Code>"));
+
+        // Without Block Public Access a public ACL is refused for the ownership alone.
+        given().when().delete("/" + bucket + "?publicAccessBlock").then().statusCode(204);
+        given()
+            .header("x-amz-acl", "public-read")
+        .when()
+            .put("/" + bucket + "?acl")
+        .then()
+            .statusCode(400)
+            .body(containsString("AccessControlListNotSupported"));
     }
 
     @Test
@@ -138,6 +148,12 @@ class S3OwnershipControlsIntegrationTest {
             given().header("x-amz-object-ownership", "ObjectWriter")
                     .header("x-amz-acl", cannedAcl)
                     .when().put("/" + BUCKET + "-canned-" + cannedAcl)
+                    .then().statusCode(200);
+        }
+        // S3 ignores the canned ACLs for objects here, also while ACLs are disabled.
+        for (String cannedAcl : new String[] {"private", "bucket-owner-read", "bucket-owner-full-control"}) {
+            given().header("x-amz-acl", cannedAcl)
+                    .when().put("/" + BUCKET + "-enforced-" + cannedAcl)
                     .then().statusCode(200);
         }
         given().header("x-amz-object-ownership", "ObjectWriter")

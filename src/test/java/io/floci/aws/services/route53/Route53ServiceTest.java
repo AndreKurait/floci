@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -11,6 +12,7 @@ import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
 import io.floci.aws.services.route53.model.HostedZone;
+import io.floci.aws.services.route53.model.QueryLoggingConfig;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
@@ -46,11 +48,162 @@ class Route53ServiceTest {
 
     private final Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
 
+    @Test
+    void testDnsAnswerRejectsPrivateAndMissingZones() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("private.example", "answer-private", null,
+                new VpcAssociation("vpc-123", "us-east-1")).zone().getId();
+        AwsException privateError = assertThrows(AwsException.class, () ->
+                service.testDnsAnswer(zoneId, "private.example", "NS", null, null, null));
+        assertEquals("InvalidInput", privateError.getErrorCode());
+        AwsException missingError = assertThrows(AwsException.class, () ->
+                service.testDnsAnswer("ZMissing", "private.example", "NS", null, null, null));
+        assertEquals("NoSuchHostedZone", missingError.getErrorCode());
+    }
+
+    @Test
+    void testDnsAnswerUsesDelegationMetadataAndAcceptsZonePrefix() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("example.com", "answer-public", null, null).zone().getId();
+        Route53Service.TestDnsAnswerResult answer = service.testDnsAnswer("/hostedzone/" + zoneId,
+                "EXAMPLE.com", "NS", null, "2001:db8::1", null);
+        assertEquals("EXAMPLE.com", answer.recordName());
+        assertEquals(service.getAssignedNameServers(zoneId).getFirst(), answer.nameserver());
+        assertEquals(service.getAssignedNameServers(zoneId).stream().map(ns -> ns + ".").toList(), answer.recordData());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "\t"})
+    void testDnsAnswerAcceptsStoredSimpleRecordsWithBlankIdentifiers(String identifier) {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("example.com.", "answer-stored", null, null).zone().getId();
+        ResourceRecordSet legacy = aRecord("www.example.com.", 60, "192.0.2.81");
+        legacy.setSetIdentifier(identifier);
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<List<ResourceRecordSet>> recordStore =
+                (AccountAwareStorageBackend<List<ResourceRecordSet>>) stores.get("route53-records.json");
+        List<ResourceRecordSet> seeded = new ArrayList<>(recordStore.get(zoneId).orElseThrow());
+        seeded.add(legacy);
+        recordStore.put(zoneId, seeded);
+
+        Route53Service.TestDnsAnswerResult answer =
+                service.testDnsAnswer(zoneId, legacy.getName(), "A", null, null, null);
+        assertEquals("NOERROR", answer.responseCode());
+        assertEquals(List.of("192.0.2.81"), answer.recordData());
+        assertEquals(identifier, typeARecords(service, zoneId).getFirst().getSetIdentifier());
+    }
+
+    @Test
+    void testDnsAnswerStillRefusesNonblankSimpleRoutingIdentifiers() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("example.com.", "answer-identifier", null, null).zone().getId();
+        ResourceRecordSet record = aRecord("www.example.com.", 60, "192.0.2.82");
+        record.setSetIdentifier("unsupported");
+        service.changeResourceRecordSets(zoneId, List.of(change("CREATE", record)), null);
+
+        Route53Service.TestDnsAnswerResult answer =
+                service.testDnsAnswer(zoneId, record.getName(), "A", null, null, null);
+        assertEquals("REFUSED", answer.responseCode());
+        assertEquals(List.of(), answer.recordData());
+    }
+
+    /**
+     * Names persisted with octal escape codes are decoded for matching, so an escaped and a literal spelling name the
+     * same record (Route 53 Developer Guide, "DNS domain name format"); the stored spelling is not rewritten. Restores
+     * the escaped-name tests of fork commit c17697b7.
+     */
+    @ParameterizedTest
+    @CsvSource({"w.example.com.,w.example.com.", "\\127.Example.com.,w.example.com.",
+            "\\127.example.com.,\\127.example.com.", "*.example.com.,child.example.com.",
+            "\\052.example.com.,child.example.com.", "a\\056b.example.com.,a\\056b.example.com."})
+    void testDnsAnswerMatchesStoredNamesWithoutRewritingThem(String storedName, String queryName) {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("example.com.", "answer-escaped", null, null).zone().getId();
+        ResourceRecordSet stored = aRecord(storedName, 60, "192.0.2.84");
+        seedStoredRecords(zoneId, List.of(stored));
+
+        Route53Service.TestDnsAnswerResult answer =
+                service.testDnsAnswer(zoneId, queryName, "A", null, null, null);
+        assertEquals("NOERROR", answer.responseCode());
+        assertEquals(List.of("192.0.2.84"), answer.recordData());
+        assertEquals(storedName, typeARecords(service, zoneId).getFirst().getName());
+    }
+
+    @Test
+    void testDnsAnswerKeepsEscapedDotsWithinTheirLabel() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("example.com.", "answer-escaped-dot", null, null).zone().getId();
+        seedStoredRecords(zoneId, List.of(aRecord("a\\056b.example.com.", 60, "192.0.2.85")));
+
+        Route53Service.TestDnsAnswerResult answer =
+                service.testDnsAnswer(zoneId, "a.b.example.com.", "A", null, null, null);
+        assertEquals("NXDOMAIN", answer.responseCode());
+        assertEquals(List.of(), answer.recordData());
+    }
+
+    @Test
+    void testDnsAnswerBlocksWildcardsBelowStoredEscapedAncestors() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("example.com.", "answer-escaped-parent", null, null).zone().getId();
+        seedStoredRecords(zoneId, List.of(aRecord("*.example.com.", 60, "192.0.2.86"),
+                aRecord("child.\\127.example.com.", 60, "192.0.2.87")));
+
+        Route53Service.TestDnsAnswerResult answer =
+                service.testDnsAnswer(zoneId, "w.example.com.", "A", null, null, null);
+        assertEquals("NOERROR", answer.responseCode());
+        assertEquals(List.of(), answer.recordData());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void seedStoredRecords(String zoneId, List<ResourceRecordSet> records) {
+        AccountAwareStorageBackend<List<ResourceRecordSet>> recordStore =
+                (AccountAwareStorageBackend<List<ResourceRecordSet>>) stores.get("route53-records.json");
+        List<ResourceRecordSet> seeded = new ArrayList<>(recordStore.get(zoneId).orElseThrow());
+        seeded.addAll(records);
+        recordStore.put(zoneId, seeded);
+    }
+
+    @Test
+    void testDnsAnswerServesRecordsAndSameZoneAliasesBeneathAnExistingRootZone() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone(".", "answer-root", null, null).zone().getId();
+        ResourceRecordSet record = aRecord("www.example.", 60, "192.0.2.83");
+        ResourceRecordSet alias = aliasRecord("alias.example.", record.getName(), false);
+        alias.getAliasTarget().setHostedZoneId(zoneId);
+        service.changeResourceRecordSets(zoneId,
+                List.of(change("CREATE", record), change("CREATE", alias)), null);
+
+        for (String name : List.of(record.getName(), alias.getName())) {
+            Route53Service.TestDnsAnswerResult answer =
+                    service.testDnsAnswer(zoneId, name, "A", null, null, null);
+            assertEquals("NOERROR", answer.responseCode());
+            assertEquals(List.of("192.0.2.83"), answer.recordData());
+        }
+    }
+
+    @Test
+    void testDnsAnswerStillRefusesAliasCyclesInARootZone() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone(".", "answer-root-cycle", null, null).zone().getId();
+        ResourceRecordSet alias = aliasRecord("loop.example.", "loop.example.", false);
+        alias.getAliasTarget().setHostedZoneId(zoneId);
+        service.changeResourceRecordSets(zoneId, List.of(change("CREATE", alias)), null);
+
+        Route53Service.TestDnsAnswerResult answer =
+                service.testDnsAnswer(zoneId, alias.getName(), "A", null, null, null);
+        assertEquals("REFUSED", answer.responseCode());
+        assertEquals(List.of(), answer.recordData());
+    }
+
     private Route53Service newService() {
         return newService(".");
     }
 
     private Route53Service newService(String nameserverSuffix) {
+        return newService(nameserverSuffix, (logGroupArn, hostedZoneId) -> { });
+    }
+
+    private Route53Service newService(String nameserverSuffix, Route53QueryLogDestinations destinations) {
         StorageFactory storageFactory = Mockito.mock(StorageFactory.class);
         Mockito.when(storageFactory.create(Mockito.anyString(), Mockito.anyString(), Mockito.any()))
                 .thenAnswer(invocation -> {
@@ -76,7 +229,7 @@ class Route53ServiceTest {
         Ec2Service ec2Service = Mockito.mock(Ec2Service.class);
         RegionResolver regionResolver = new RegionResolver("us-east-1", ACCOUNT);
 
-        return new Route53Service(storageFactory, config, regionResolver, ec2Service);
+        return new Route53Service(storageFactory, config, regionResolver, ec2Service, destinations);
     }
 
     @Test
@@ -190,7 +343,12 @@ class Route53ServiceTest {
         Route53DnsRecordSource dns = new Route53DnsRecordSource(service);
         withTurkishLocale(() -> {
             String name = "API.INDIGO.EXAMPLE.";
-            DnsAnswer answer = (privateZone ? dns.resolve(name, 1) : dns.resolveAuthoritative(name, 1)).orElseThrow();
+            if (privateZone) {
+                assertTrue(dns.resolve(name, 1).isEmpty(), "Private zones require the querying VPC context");
+            }
+            DnsAnswer answer = (privateZone
+                    ? dns.resolvePrivate(name, 1, new ClientVpc(ACCOUNT, "us-east-1", "vpc-123"))
+                    : dns.resolveAuthoritative(name, 1)).orElseThrow();
             assertEquals(List.of("192.0.2.53"), answer.addresses());
         });
     }
@@ -717,34 +875,37 @@ class Route53ServiceTest {
     @Test
     void clear_resetsPrivateZoneNameCounts() {
         Route53Service service = newService();
+        ClientVpc origin = new ClientVpc(ACCOUNT, "us-east-1", "vpc-123");
         String zoneId = service.createHostedZone("corp.internal.", "ref-clear", null,
                 new VpcAssociation("vpc-123", "us-east-1")).zone().getId();
 
         service.changeResourceRecordSets(zoneId,
                 List.of(change("CREATE", aRecord("app.corp.internal.", 300, "10.0.0.1"))), null);
 
-        List<ResourceRecordSet> beforeClear = service.findPrivateRecordsForName("app.corp.internal.", null);
+        List<ResourceRecordSet> beforeClear = service.findPrivateRecordsForName("app.corp.internal.", origin);
         assertThat(beforeClear, hasSize(1));
 
         service.clear();
 
-        List<ResourceRecordSet> afterClear = service.findPrivateRecordsForName("app.corp.internal.", null);
+        List<ResourceRecordSet> afterClear = service.findPrivateRecordsForName("app.corp.internal.", origin);
         assertThat(afterClear, empty());
     }
 
     @Test
     void isCoveredByPrivateZone_matchesPrivateZoneDomainsOnly() {
         Route53Service service = newService();
+        ClientVpc origin = new ClientVpc(ACCOUNT, "us-east-1", "vpc-123");
         service.createHostedZone("corp.internal.", "ref-private", null,
                 new VpcAssociation("vpc-123", "us-east-1"));
         service.createHostedZone("public.com.", "ref-public", null, null);
 
-        assertTrue(service.isCoveredByPrivateZone("corp.internal", null));
-        assertTrue(service.isCoveredByPrivateZone("app.corp.internal.", null));
-        assertTrue(service.isCoveredByPrivateZone("sub.service.corp.internal", null));
-        assertFalse(service.isCoveredByPrivateZone("public.com", null));
-        assertFalse(service.isCoveredByPrivateZone("othercorp.internal", null));
-        assertFalse(service.isCoveredByPrivateZone("example.org", null));
+        assertTrue(service.isCoveredByPrivateZone("corp.internal", origin));
+        assertTrue(service.isCoveredByPrivateZone("app.corp.internal.", origin));
+        assertTrue(service.isCoveredByPrivateZone("sub.service.corp.internal", origin));
+        assertFalse(service.isCoveredByPrivateZone("corp.internal", null));
+        assertFalse(service.isCoveredByPrivateZone("public.com", origin));
+        assertFalse(service.isCoveredByPrivateZone("othercorp.internal", origin));
+        assertFalse(service.isCoveredByPrivateZone("example.org", origin));
     }
 
     private static HealthCheckConfig httpsCheck(String path) {
@@ -879,5 +1040,107 @@ class Route53ServiceTest {
         assertEquals(Map.of(), stored.storedTags("arn:aws:route53:::healthchecksource/src-1"));
         assertEquals(Map.of(), stored.storedTags("arn:aws:route53:::hostedzone/"));
         assertEquals(Map.of(), stored.storedTags("arn:aws:s3:::hostedzone/" + zone));
+    }
+
+    private static final String LOG_GROUP_ARN = "arn:aws:logs:us-east-1:000000000000:log-group:/aws/route53/example";
+
+    @Test
+    void queryLoggingConfigIsStoredReadListedAndDeleted() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("logged.example.com.", "logged", null, null).zone().getId();
+
+        QueryLoggingConfig created = service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN);
+
+        assertAll(
+                () -> assertEquals(zoneId, created.getHostedZoneId()),
+                () -> assertEquals(LOG_GROUP_ARN, created.getCloudWatchLogsLogGroupArn()),
+                () -> assertEquals(created.getId(), service.getQueryLoggingConfig(created.getId()).getId()),
+                () -> assertEquals(created.getId(), service.findQueryLoggingConfig(zoneId).orElseThrow().getId()),
+                () -> assertThat(service.pageQueryLoggingConfigs(zoneId, null, 100).items(), hasSize(1)));
+
+        service.deleteQueryLoggingConfig(created.getId());
+
+        assertAll(
+                () -> assertTrue(service.findQueryLoggingConfig(zoneId).isEmpty()),
+                () -> assertEquals("NoSuchQueryLoggingConfig", assertThrows(AwsException.class,
+                        () -> service.getQueryLoggingConfig(created.getId())).getErrorCode()),
+                () -> assertEquals("NoSuchQueryLoggingConfig", assertThrows(AwsException.class,
+                        () -> service.deleteQueryLoggingConfig(created.getId())).getErrorCode()));
+    }
+
+    @Test
+    void queryLoggingConfigOfAZoneThatHasOneIsRefused() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("twice.example.com.", "twice", null, null).zone().getId();
+        service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN + "-other"));
+
+        assertEquals("QueryLoggingConfigAlreadyExists", error.getErrorCode());
+        assertEquals(409, error.getHttpStatus());
+    }
+
+    @Test
+    void queryLoggingConfigOfAMissingZoneIsRefused() {
+        Route53Service service = newService();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createQueryLoggingConfig("ZMISSING", LOG_GROUP_ARN));
+
+        assertEquals("NoSuchHostedZone", error.getErrorCode());
+    }
+
+    @Test
+    void queryLoggingConfigStoresNothingWhenTheDestinationRefuses() {
+        List<String> asked = new ArrayList<>();
+        Route53Service service = newService(".", (logGroupArn, hostedZoneId) -> {
+            asked.add(logGroupArn + "@" + hostedZoneId);
+            throw new AwsException("InsufficientCloudWatchLogsResourcePolicy", "refused", 400);
+        });
+        String zoneId = service.createHostedZone("refused.example.com.", "refused", null, null).zone().getId();
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN));
+
+        assertEquals("InsufficientCloudWatchLogsResourcePolicy", error.getErrorCode());
+        assertEquals(List.of(LOG_GROUP_ARN + "@" + zoneId), asked);
+        assertTrue(service.findQueryLoggingConfig(zoneId).isEmpty());
+    }
+
+    @Test
+    void deletingAZoneDeletesItsQueryLoggingConfig() {
+        Route53Service service = newService();
+        String zoneId = service.createHostedZone("gone.example.com.", "gone", null, null).zone().getId();
+        String configId = service.createQueryLoggingConfig(zoneId, LOG_GROUP_ARN).getId();
+
+        service.deleteHostedZone(zoneId);
+
+        assertEquals("NoSuchQueryLoggingConfig", assertThrows(AwsException.class,
+                () -> service.getQueryLoggingConfig(configId)).getErrorCode());
+    }
+
+    @Test
+    void queryLoggingConfigsPageInIdOrderAndFilterByZone() {
+        Route53Service service = newService();
+        String first = service.createHostedZone("one.example.com.", "one", null, null).zone().getId();
+        String second = service.createHostedZone("two.example.com.", "two", null, null).zone().getId();
+        String third = service.createHostedZone("three.example.com.", "three", null, null).zone().getId();
+        service.createQueryLoggingConfig(first, LOG_GROUP_ARN);
+        service.createQueryLoggingConfig(second, LOG_GROUP_ARN);
+        service.createQueryLoggingConfig(third, LOG_GROUP_ARN);
+
+        Route53Pagination.Page<QueryLoggingConfig> page = service.pageQueryLoggingConfigs(null, null, 2);
+        Route53Pagination.Page<QueryLoggingConfig> rest = service.pageQueryLoggingConfigs(null, page.nextMarker(), 2);
+
+        assertAll(
+                () -> assertThat(page.items(), hasSize(2)),
+                () -> assertTrue(page.isTruncated()),
+                () -> assertThat(rest.items(), hasSize(1)),
+                () -> assertFalse(rest.isTruncated()),
+                () -> assertEquals(List.of(second), service.pageQueryLoggingConfigs(second, null, 100).items().stream()
+                        .map(QueryLoggingConfig::getHostedZoneId).toList()),
+                () -> assertEquals("NoSuchHostedZone", assertThrows(AwsException.class,
+                        () -> service.pageQueryLoggingConfigs("ZMISSING", null, 100)).getErrorCode()));
     }
 }

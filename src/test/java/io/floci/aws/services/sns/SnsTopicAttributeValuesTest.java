@@ -2,6 +2,7 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.testing.AllowingAuthorizers;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -9,6 +10,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -19,7 +21,8 @@ class SnsTopicAttributeValuesTest {
     private static final String REGION = "us-east-1";
 
     private final SnsService sns = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-            new RegionResolver(REGION, "000000000000"), null, null);
+            new RegionResolver(REGION, "000000000000"), null, null, allowServiceCalls(),
+            AllowingAuthorizers::allowQueueKeys);
 
     @ParameterizedTest
     @CsvSource({

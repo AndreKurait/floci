@@ -64,6 +64,8 @@ class ApplicationPolicyAuthorizerTest {
         assertFalse(allows(ROOT, statement("Allow", "{\"AWS\":\"999999999999\"}", "*")));
         assertFalse(allows(ROOT, statement("Allow", "\"*\"", "*") + ","
                 + statement("Deny", "{\"AWS\":\"" + ACCOUNT + "\"}", "sso-oauth:CreateTokenWithIAM")));
+        assertFalse(allows(ROOT, statement("Allow", "\"*\"", "*") + ","
+                + statement("Deny", "{\"AWS\":[[\"" + ACCOUNT + "\"]]}", "sso-oauth:CreateTokenWithIAM")));
         when(applications.iamActorPolicy(APPLICATION)).thenReturn(Optional.empty());
         assertFalse(authorizer.allows(APPLICATION, "CreateTokenWithIAM"));
     }

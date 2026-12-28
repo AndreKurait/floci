@@ -57,7 +57,7 @@ class RedshiftMlDdlPreparationTest {
                 new MskSchemaRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
                 new FederatedSchemaRegistry(AccountAwareStorageBackend.inMemory("000000000000")),
                 functions, models, evaluator, mock(ExternalTableMaterializer.class),
-                FederatedMaterializer.unconfigured(), parser, null, metadata,
+                FederatedMaterializer.unconfigured(), parser, null, null, metadata,
                 new ExternalCatalogLocks(), KinesisStreamingViews.inMemory(), MskStreamingViews.inMemory(),
                 (acc, id) -> "us-east-1",
                 (acc, id) -> defaultRole,

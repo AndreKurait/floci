@@ -129,6 +129,21 @@ class S3VectorsArnAddressingIntegrationTest {
         post("/ListVectorBuckets", "{}").statusCode(200).body("vectorBuckets.vectorBucketName", not(hasItem(name)));
     }
 
+    @Test
+    void aNameLeftOutIsRefusedOnCreate() {
+        String required = "1 validation error detected. Value at '/%s' failed to satisfy constraint: "
+                + "Member must not be null";
+        for (String without : new String[] {"{}", "{\"vectorBucketName\":null}"}) {
+            refused(post("/CreateVectorBucket", without), required.formatted("vectorBucketName"));
+        }
+        for (String without : new String[] {"", "\"indexName\":null,"}) {
+            refused(post("/CreateIndex", "{" + without + "\"vectorBucketName\":\"" + bucketName()
+                    + "\",\"dataType\":\"float32\",\"dimension\":2,\"distanceMetric\":\"cosine\"}"),
+                    required.formatted("indexName"));
+        }
+        post("/ListVectorBuckets", "{}").statusCode(200).body("vectorBuckets.vectorBucketName", not(hasItem("null")));
+    }
+
     /** A name of fewer than 3 or more than 63 characters gets the length message first (measured on AWS). */
     @ParameterizedTest
     @ValueSource(ints = {2, 64})

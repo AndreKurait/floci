@@ -136,9 +136,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import http_fetch
 
 GLOBAL_KEYS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"
 VARIABLES_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html"
@@ -196,7 +197,8 @@ ENDPOINT_VALUE_SOURCES = (("endpointId", ENDPOINT_ID), ("endpointVpc", ENDPOINT_
                           ("endpointOwner", ENDPOINT_OWNER), ("endpointOwnerOrganization", ENDPOINT_OWNER_ORGANIZATION),
                           ("endpointOwnerOrganizationPath", ENDPOINT_OWNER_ORGANIZATION_PATH))
 # What a key's entry says the principal that made the request gives its value, the service principal calling on a
-# resource's behalf and that resource, the temporary credentials of the request, and the resource it acts on.
+# resource's behalf and that resource, the services that made a call on the principal's behalf, the temporary
+# credentials of the request, and the resource it acts on.
 PRINCIPAL_VALUE_SOURCES = (
     ("principalArn", "Use this key to compare the Amazon Resource Name (ARN) of the principal that made the request "
                      "with "),
@@ -669,9 +671,7 @@ def build(fetch) -> dict:
 
 
 def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def stale(vendored: dict, built: dict) -> bool:
@@ -707,4 +707,4 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

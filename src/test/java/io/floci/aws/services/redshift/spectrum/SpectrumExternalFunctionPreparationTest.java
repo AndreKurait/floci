@@ -50,7 +50,8 @@ class SpectrumExternalFunctionPreparationTest {
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory(ACCOUNT)),
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory(ACCOUNT)), functions,
                 udfEvaluator, mock(ExternalTableMaterializer.class), new ExternalStatementParser(), glue,
-                new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()), new ExternalCatalogLocks(), views, mskViews,
+                mock(SpectrumGlueAccess.class), new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()),
+                new ExternalCatalogLocks(), views, mskViews,
                 (accountId, clusterIdentifier) -> null);
     }
 

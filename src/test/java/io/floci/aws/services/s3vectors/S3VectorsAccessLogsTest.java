@@ -2,7 +2,6 @@ package io.floci.aws.services.s3vectors;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -49,7 +48,7 @@ class S3VectorsAccessLogsTest {
     private final S3Service s3Service = mock(S3Service.class);
     private final ServiceCallAuthorizer authorizer = mock(ServiceCallAuthorizer.class);
     private final S3VectorsAccessLogs logs = new S3VectorsAccessLogs(service, s3Service,
-            mock(IamEnforcementFilter.class), authorizer, mock(RegionResolver.class),
+            authorizer, mock(RegionResolver.class),
             mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), Clock.fixed(NOW, ZoneOffset.UTC));
 
     @BeforeEach
