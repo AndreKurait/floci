@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -24,6 +25,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A Client VPN endpoint of a stack with its subnet, route and authorization rule, and who may change them. */
@@ -82,6 +84,26 @@ class CloudFormationEc2ClientVpnIntegrationTest extends CloudFormationEnforcemen
         assertEquals(List.of(), inAccount(() -> clientVpn.describeEndpoints(REGION, List.of())));
     }
 
+    /** Such an endpoint has only the tags that CloudFormation gives it, and its schema requires a list of them. */
+    @Test
+    void anEndpointWithoutTagsOfItsOwnIsMadeRolledBackAndChanged() {
+        Set<String> own = Set.of("aws:cloudformation:stack-name", "aws:cloudformation:stack-id",
+                "aws:cloudformation:logical-id");
+        deploy("CreateStack", root, untagged(template(OLD, "10.1.0.0/16", EVERYONE, "")), "CREATE_COMPLETE");
+        String id = endpoint().getClientVpnEndpointId();
+        assertEquals(own, tagKeys(id));
+
+        deploy("UpdateStack", root, untagged(template(NEW, "10.2.0.0/16", EVERYONE,
+                CfnStackWaits.failingResourceAfter("Route"))), "UPDATE_ROLLBACK_COMPLETE");
+        assertOld(id);
+        assertEquals(own, tagKeys(id));
+
+        deploy("UpdateStack", root, untagged(template(NEW, "10.2.0.0/16", EVERYONE, "")), "UPDATE_COMPLETE");
+        assertEquals(id, endpoint().getClientVpnEndpointId());
+        assertEquals("new", endpoint().getDescription());
+        assertEquals(own, tagKeys(id));
+    }
+
     @Test
     void anEndpointIsOpenedAndChangedOnlyByWhoMayDoItToThatOne() {
         deploy("CreateStack", root, template(OLD, "10.1.0.0/16", EVERYONE, ""), "CREATE_COMPLETE");
@@ -118,6 +140,17 @@ class CloudFormationEc2ClientVpnIntegrationTest extends CloudFormationEnforcemen
         assertEquals(List.of("10.1.0.0/16"), added(endpoint));
         assertEquals(1, endpoint.getAuthorizationRules().size());
         assertTrue(endpoint.getAuthorizationRules().getFirst().isAccessAll());
+    }
+
+    private Set<String> tagKeys(String id) {
+        return inAccount(() -> ec2.resourceTags(REGION, id)).stream().map(Tag::getKey).collect(Collectors.toSet());
+    }
+
+    /** {@code template} with no {@code TagSpecifications} for the endpoint. */
+    private static String untagged(String template) {
+        String untagged = template.replaceFirst("(?s),\\s*\"TagSpecifications\": .*?\\]\\}\\]", "");
+        assertNotEquals(template, untagged);
+        return untagged;
     }
 
     /** The routes that no association added. */
