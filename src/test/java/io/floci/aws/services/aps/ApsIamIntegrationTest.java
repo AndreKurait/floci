@@ -9,7 +9,7 @@ import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
-import io.floci.aws.services.iam.ServicePrincipalKeys;
+import io.floci.aws.services.iam.ServiceCallKey;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -90,9 +90,6 @@ class ApsIamIntegrationTest {
 
     @Inject
     IamService iam;
-
-    @Inject
-    ServicePrincipalKeys keys;
 
     @Inject
     ScraperCollectorManager collectors;
@@ -675,9 +672,10 @@ class ApsIamIntegrationTest {
             String topicArn = sns(snsAdmin, "CreateTopic", Map.of("Name", "alerts-" + workspaceId.substring(3, 11)))
                     .then().statusCode(200)
                     .extract().xmlPath().getString("CreateTopicResponse.CreateTopicResult.TopicArn");
+            ServiceCallKey key = iam.registerServiceCallKey("aps", "sns", Set.of("sns:Publish"), arn,
+                    AwsArnUtils.parse(arn).accountId());
             try {
                 Map<String, String> publish = Map.of("TopicArn", topicArn, "Message", "firing");
-                ServicePrincipalKeys.Key key = keys.issue("aps", arn, AwsArnUtils.parse(arn).accountId());
                 AwsRequestSigner amp = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "sns");
                 // "To use an SNS topic from a non-opt-in Region (such as us-east-1) with an opt-in Region (such as
                 // af-south-1), you need to use the Regional service principal format."
@@ -687,6 +685,7 @@ class ApsIamIntegrationTest {
                         ampMayPublish("af-south-1.aps.amazonaws.com", topicArn, "\"sns:Publish\"", arn));
                 sns(amp, "Publish", publish).then().statusCode(200);
             } finally {
+                iam.retireServiceCallKey(key.accessKeyId());
                 sns(snsAdmin, "DeleteTopic", Map.of("TopicArn", topicArn)).then().statusCode(200);
             }
         } finally {
