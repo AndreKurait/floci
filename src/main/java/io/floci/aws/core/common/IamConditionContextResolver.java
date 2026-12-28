@@ -5344,6 +5344,19 @@ public class IamConditionContextResolver {
                 : withEc2ArnContext(action, resource, region, accountId, form, context);
     }
 
+    /**
+     * The keys of the EC2 resource {@code resource} that hold what a request for {@code action} asks for
+     * ({@link RequestResourceMembers.ResourceKey#asked}) and that {@code parameters}, those known of it, give no value.
+     */
+    public static List<String> keysNotAskedFor(String action, String resource, Map<String, String> parameters) {
+        return !AwsArnUtils.isArn(resource) ? List.of()
+                : ec2ResourceKeys(AwsArnUtils.parse(resource).resourceType()).entrySet().stream()
+                .filter(key -> key.getValue().asked().containsKey(action))
+                .filter(key -> parameters.keySet().stream().noneMatch(given -> (given + ".")
+                        .startsWith(key.getValue().asked().get(action) + ".")))
+                .map(Map.Entry::getKey).toList();
+    }
+
     private Map<String, List<String>> withEc2ArnContext(String action, String resource, String region,
                                                         String accountId, Map<String, String> form,
                                                         Map<String, List<String>> context) {

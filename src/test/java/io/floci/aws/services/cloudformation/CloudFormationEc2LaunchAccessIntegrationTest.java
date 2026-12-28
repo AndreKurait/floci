@@ -210,6 +210,12 @@ class CloudFormationEc2LaunchAccessIntegrationTest extends CloudFormationEnforce
                 arn("network-interface/*"));
         deleteStack(root);
         deploy("CreateStack", launcher(closed), launch(named, "1", placed.formatted("false")), "CREATE_COMPLETE");
+        deleteStack(root);
+
+        // An instance without options of its own again takes its template's, not what it has.
+        version(data(groups.getFirst()).metadataOptions(options -> options.httpTokens("required")));
+        deploy("CreateStack", root, launch(named, "5", required.replace("required", "optional")), "CREATE_COMPLETE");
+        deploy("UpdateStack", keeping, launch(named, "5", ""), "UPDATE_COMPLETE");
     }
 
     /** By the profile a stack's instance names, or its template does. */
