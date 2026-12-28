@@ -481,7 +481,7 @@ import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lightsail.LightsailService;
-import io.floci.aws.services.memorydb.MemoryDbParameterGroupService;
+import io.floci.aws.services.memorydb.MemoryDbGroupService;
 import io.floci.aws.services.memorydb.MemoryDbService;
 import io.floci.aws.services.msk.MskScramSecretsService;
 import io.floci.aws.services.msk.MskService;
@@ -923,7 +923,7 @@ final class CfnProvisionerFixture {
             discovered.add(new S3TablesPolicyCfnProvisioner(
                     mock(S3TablesService.class), mock(CfnResourceAccess.class)));
             discovered.add(new MemoryDbCfnProvisioner(
-                    mock(MemoryDbService.class), mock(MemoryDbParameterGroupService.class)));
+                    mock(MemoryDbService.class), mock(MemoryDbGroupService.class)));
             discovered.add(new LakeFormationCfnProvisioner(
                     mock(LakeFormationService.class), mock(CfnResourceAccess.class)));
             discovered.add(new LakeFormationPermissionsCfnProvisioner(mock(LakeFormationService.class)));

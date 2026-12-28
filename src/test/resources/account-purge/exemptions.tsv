@@ -75,7 +75,7 @@ services.marketplace.MarketplaceEntitlementService	storage only
 services.marketplace.MarketplaceIntegrationCalls	storage only
 services.marketplace.MarketplaceMeteringService	storage only
 services.marketplace.MarketplaceService	storage only
-services.memorydb.MemoryDbParameterGroupService	storage only
+services.memorydb.MemoryDbGroupService	storage only
 services.observabilityadmin.ObservabilityAdminService	storage only
 services.organizations.OrganizationsPostClosureScheduler	no account state: a sweep over stored records
 services.paymentcryptography.PaymentCryptographyService	storage only

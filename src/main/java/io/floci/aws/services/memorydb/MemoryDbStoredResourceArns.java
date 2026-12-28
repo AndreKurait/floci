@@ -5,7 +5,6 @@ import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,12 +18,10 @@ import java.util.Optional;
 public class MemoryDbStoredResourceArns implements StoredResourceArns {
 
     private final MemoryDbService memoryDb;
-    private final MemoryDbParameterGroupService parameterGroups;
 
     @Inject
-    public MemoryDbStoredResourceArns(MemoryDbService memoryDb, MemoryDbParameterGroupService parameterGroups) {
+    public MemoryDbStoredResourceArns(MemoryDbService memoryDb) {
         this.memoryDb = memoryDb;
-        this.parameterGroups = parameterGroups;
     }
 
     @Override
@@ -32,7 +29,7 @@ public class MemoryDbStoredResourceArns implements StoredResourceArns {
         return "memorydb";
     }
 
-    /** A request names a cluster, a user, an ACL or a subnet group by the name its ARN ends in: nothing to find. */
+    /** A request names a cluster, a user, an ACL or a group by the name its ARN ends in: nothing to find. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
@@ -41,7 +38,7 @@ public class MemoryDbStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the caller's cluster, user, ACL or subnet group the ARN names, as {@code ListTags} reads them,
+     * <p>The tags of the caller's cluster, user, ACL or group the ARN names, as {@code ListTags} reads them,
      * under the monitor MemoryDB's tag changes hold; none for an ARN of another account or Region, or one naming no
      * resource it holds.
      */
@@ -50,8 +47,6 @@ public class MemoryDbStoredResourceArns implements StoredResourceArns {
         if (!AwsArnUtils.isArnFor(arn, "memorydb")) {
             return Map.of();
         }
-        Map<String, String> tags = new LinkedHashMap<>(StoredResourceArns.withEmptyValues(memoryDb.storedTags(arn)));
-        tags.putAll(parameterGroups.storedTags(arn));
-        return tags;
+        return StoredResourceArns.withEmptyValues(memoryDb.storedTags(arn));
     }
 }
