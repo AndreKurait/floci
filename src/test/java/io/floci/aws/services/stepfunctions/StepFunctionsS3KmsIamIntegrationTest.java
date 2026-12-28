@@ -76,7 +76,7 @@ class StepFunctionsS3KmsIamIntegrationTest {
         Map<String, Object> task = put(integration, Map.of("ServerSideEncryption", "aws:kms", "SSEKMSKeyId", kmsKey));
 
         Response refused = run(task, allow(objectArn, "s3:PutObject"));
-        assertFailed(refused, "S3.AccessDenied");
+        assertFailed(refused, "S3.S3Exception");
         String cause = refused.jsonPath().getString("cause");
         assertTrue(cause.contains(GENERATE) && cause.contains(kmsKey), cause);
         assertEquals(404, object().statusCode());
@@ -104,7 +104,7 @@ class StepFunctionsS3KmsIamIntegrationTest {
             assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
             assertEncryptedWith(kmsKey);
         } else {
-            assertFailed(completed, "S3.AccessDeniedException");
+            assertFailed(completed, "S3.S3Exception");
             assertEquals(404, object().statusCode());
         }
     }
@@ -130,7 +130,7 @@ class StepFunctionsS3KmsIamIntegrationTest {
         Response refused = runAs(put("s3:putObject", Map.of("ServerSideEncryption", "aws:kms", "SSEKMSKeyId", kmsKey)),
                 role);
 
-        assertFailed(refused, "S3.AccessDenied");
+        assertFailed(refused, "S3.S3Exception");
         assertTrue(refused.jsonPath().getString("cause").contains("explicit deny in a resource-based policy"),
                 refused.asString());
         assertEquals(404, object().statusCode());
@@ -150,7 +150,7 @@ class StepFunctionsS3KmsIamIntegrationTest {
         Map<String, Object> task = put("s3:putObject", Map.of());
 
         Response refused = run(task, allow(objectArn, "s3:PutObject"));
-        assertFailed(refused, "S3.AccessDenied");
+        assertFailed(refused, "S3.S3Exception");
         assertTrue(refused.jsonPath().getString("cause").contains(GENERATE), refused.asString());
         assertEquals(404, object().statusCode());
 
@@ -210,7 +210,7 @@ class StepFunctionsS3KmsIamIntegrationTest {
         String keylessTaskRole = role(trusting(generousExecutionRole), allow(objectArn, "s3:PutObject"));
         task.put("Credentials", Map.of("RoleArn", keylessTaskRole));
         Response refused = runAs(task, generousExecutionRole);
-        assertFailed(refused, "S3.AccessDenied");
+        assertFailed(refused, "S3.S3Exception");
         String cause = refused.jsonPath().getString("cause");
         assertTrue(cause.contains(keylessTaskRole.substring(keylessTaskRole.lastIndexOf('/') + 1)), cause);
         assertEquals(404, object().statusCode());
@@ -232,7 +232,7 @@ class StepFunctionsS3KmsIamIntegrationTest {
 
         Response refused = run(task, policy(List.of(Map.of("Effect", "Allow", "Action", "s3:*", "Resource", "*"))));
 
-        assertFailed(refused, "S3.AccessDenied");
+        assertFailed(refused, "S3.S3Exception");
         assertEquals(404, object().statusCode());
     }
 
@@ -251,7 +251,7 @@ class StepFunctionsS3KmsIamIntegrationTest {
             assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
             assertEquals(200, object().statusCode());
         } else {
-            assertFailed(completed, "S3.AccessDenied");
+            assertFailed(completed, "S3.S3Exception");
             assertTrue(completed.jsonPath().getString("cause").contains(GENERATE), completed.asString());
             assertEquals(404, object().statusCode());
         }

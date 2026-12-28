@@ -30,4 +30,19 @@ abstract class UntaggedCfnLifecycle extends InPlaceCfnLifecycle {
     void change(StackResource r, ProvisionContext ctx, Runnable write) {
         change(r, null, Map.of(), ctx, write);
     }
+
+    /**
+     * As above, for a type that gives its tags with {@link MovedTags} in {@code tags}. An update of the tags alone runs
+     * nothing else, and its rollback puts back what that records: the rest stays as it is by then.
+     */
+    void change(StackResource r, ProvisionContext ctx, Runnable write, Runnable tags) {
+        if (ctx.changesTagsAlone(r)) {
+            tags.run();
+            return;
+        }
+        change(r, ctx, () -> {
+            write.run();
+            tags.run();
+        });
+    }
 }

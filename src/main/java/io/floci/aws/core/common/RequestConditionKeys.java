@@ -486,14 +486,27 @@ final class RequestConditionKeys {
     }
 
     /**
+     * What a request for {@code action} holds in its structures that is checked on its own, as each entry of an
+     * {@link #entryList} is, each a path from the top level with {@code *} for each entry of a list: the containers of
+     * an AWS Batch job definition, {@code containerProperties} and {@code eksProperties.podProperties.containers.*}
+     * among them. Empty for an action of no such entries.
+     */
+    static List<String> nestedEntries(String action) {
+        List<String> entries = new ArrayList<>();
+        TABLE.path("nestedEntries").path(action).forEach(entry -> entries.add(JsonNodes.asText(entry)));
+        return entries;
+    }
+
+    /**
      * The keys of {@code action} read from a field of each entry of its {@link #entryList} ({@code events:source},
-     * from {@code Entries.*.Source}), which a check of one entry holds that entry's value of alone; empty for an action
-     * of no such list.
+     * from {@code Entries.*.Source}), which a check of one entry holds that entry's value of alone; every key of one
+     * with {@link #nestedEntries}, each read with what the structures around the entry hold. Empty for an action of
+     * neither.
      */
     static Set<String> entryKeys(String action) {
         String list = entryList(action);
         if (list == null) {
-            return Set.of();
+            return nestedEntries(action).isEmpty() ? Set.of() : Set.copyOf(requestKeys(action));
         }
         String field = list + ".*.";
         Set<String> keys = new LinkedHashSet<>();
@@ -532,8 +545,8 @@ final class RequestConditionKeys {
     }
 
     /**
-     * The botocore type of the request member at {@code member} of {@code action} ({@code boolean}); null when the
-     * table has none.
+     * The botocore type of the request member at {@code member} of {@code action} ({@code boolean}, an entry of a map
+     * of text that holds the text of one included); null when the table has none.
      */
     static String type(String action, String member) {
         JsonNode type = TABLE.path("memberTypes").path(action).path(member);

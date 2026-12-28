@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Collection;
 import java.util.List;
@@ -93,6 +94,29 @@ class IamEnforcementFilterUnitTest {
         assertEquals("DeleteDBInstances", instances.member());
         assertEquals(List.of("arn:aws:rds:eu-west-1:123456789012:db:i1", "arn:aws:rds:eu-west-1:123456789012:db:i2"),
                 IamEnforcementFilter.heldBy(instances, List.of(CLUSTER), SERVICES));
+    }
+
+    /** The record names the cluster itself beside its peers, and a request that gives no list takes none away. */
+    @Test
+    void aListThatTakesThePlaceOfTheRecordsNeedsTheActionOnWhatItLeavesOut() {
+        String cluster = "arn:aws:dsql:us-east-1:123456789012:cluster/own";
+        String kept = "arn:aws:dsql:us-east-2:123456789012:cluster/kept";
+        String gone = "arn:aws:dsql:us-west-2:123456789012:cluster/gone";
+        StoredResourceArns clusters = mock(StoredResourceArns.class);
+        when(clusters.recordedValues(cluster, List.of("multiRegionProperties.clusters")))
+                .thenReturn(Map.of("multiRegionProperties.clusters", List.of(kept, gone, cluster)));
+        IamAuthorizedActions.Companion removal = companion("dsql:UpdateCluster", "dsql:RemovePeerCluster");
+        Map<String, List<String>> leftOut = Map.of(
+                "{\"multiRegionProperties\":{\"clusters\":[\"" + kept + "\"]}}", List.of(gone),
+                "{\"multiRegionProperties\":{\"clusters\":[\"" + gone + "\",\"" + kept + "\"]}}", List.of(),
+                "{\"multiRegionProperties\":{\"clusters\":[]}}", List.of(kept, gone),
+                "{\"multiRegionProperties\":{\"witnessRegion\":\"us-west-2\"}}", List.of(),
+                "{\"multiRegionProperties\":{\"clusters\":null}}", List.of());
+        for (Map.Entry<String, List<String>> each : leftOut.entrySet()) {
+            assertEquals(each.getValue(), IamEnforcementFilter.leftOut(removal, List.of(cluster), service -> clusters,
+                    new ObjectMapper().readTree(each.getKey())), each.getKey());
+        }
+        assertEquals(List.of(), IamEnforcementFilter.leftOut(removal, List.of(cluster), service -> clusters, null));
     }
 
     /** Each Region the record names is checked, the resource's own only for another action than the request's. */

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendor what the Amazon Bedrock guide says using an API key needs into
+"""Vendor what the Amazon Bedrock and CloudWatch Logs guides say using an API key needs into
 tools/aws/sources/iam-bearer-token-permissions.json, a source of the IAM tables.
 
 An Amazon Bedrock API key is a bearer token: a client sends it in the Authorization header in place of a SigV4
@@ -20,7 +20,14 @@ controlling API keys says what a call made with one is checked for, in places th
 
       https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-permissions.html
 
-A page whose wording changed is refused rather than read short, so a refresh never drops a check. Nothing in the output
+A CloudWatch Logs API key is one kind alone, a service-specific credential, so its guide names no condition key. Its page
+on bearer tokens says which action controls the use of a key in one sentence, which is copied too:
+
+      The logs:CallWithBearerToken action controls the use of a CloudWatch Logs API key.
+
+      https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_HTTP_Endpoints_BearerTokenAuth.html
+
+A page whose wording changed, or one naming a condition key it had none of, is refused rather than read short, so a refresh never drops a check. Nothing in the output
 is written by hand: tools/aws/regen_iam_authorized_actions.py reads each action against the Service Reference's actions
 of its namespace and each condition key against the keys the reference lists for that action.
 
@@ -39,10 +46,15 @@ from pathlib import Path
 import http_fetch
 import vendored_sources
 
-# Each page that says what using a bearer token of a namespace needs.
-PAGES = (
+# Each page that says what using a bearer token of a namespace needs: those pairing its action with a condition key, and
+# those of a namespace whose keys are of one kind.
+KEYED_PAGES = (
     "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-permissions.html",
 )
+PLAIN_PAGES = (
+    "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_HTTP_Endpoints_BearerTokenAuth.html",
+)
+PAGES = KEYED_PAGES + PLAIN_PAGES
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-bearer-token-permissions.json"
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
@@ -57,6 +69,11 @@ PAIRS_RE = re.compile(rf"Use (?P<pairs>{NAME} with {NAME}(?: and {NAME} with {NA
 PAIR_RE = re.compile(rf"(?P<key>{NAME}) with (?P<action>{NAME})")
 # A sentence giving one value of the condition key, for the kind of key it names.
 VALUE_RE = re.compile(r"(?P<value>[A-Z][A-Z_]*) – Specifies (?P<term>short-term|long-term) .+ in the condition\.")
+
+# The sentence naming the action that controls the use of a key whose page names no condition key, and what a page naming
+# one would hold.
+CONTROLS_RE = re.compile(rf"The (?P<action>{NAME}) action controls the use of an? (?P<kind>[A-Z][A-Za-z ]+) API key\.")
+CONDITION_KEY = "bearerTokenType"
 
 
 def text(fragment: str) -> str:
@@ -99,11 +116,23 @@ def values(page: str, url: str) -> list[dict]:
     return found
 
 
+def controls(page: str, url: str) -> dict:
+    """The sentence naming the action that controls the use of a key of one kind, with that action, paired with no
+    condition key."""
+    found = [match for paragraph in paragraphs(page) for match in CONTROLS_RE.finditer(paragraph)]
+    if len(found) != 1 or CONDITION_KEY.lower() in page.lower():
+        raise ValueError(f"{url} names the action that controls the use of an API key in {len(found)} sentences, not "
+                         f"one, or a condition key for it: its wording changed")
+    return {"sentence": found[0].group(0), "pairs": [{"action": found[0].group("action")}]}
+
+
 def build(fetch) -> dict:
     entries = []
-    for url in PAGES:
+    for url in KEYED_PAGES:
         page = fetch(url)
         entries.append({"page": url, **pairs(page, url), "values": values(page, url)})
+    for url in PLAIN_PAGES:
+        entries.append({"page": url, **controls(fetch(url), url), "values": []})
     return {
         "_source": {
             "pages": list(PAGES),
@@ -111,7 +140,8 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "For each page saying what using a bearer token needs, its sentence pairing each action that "
                     "controls the use of a key with its condition key, and its sentences giving the values that "
-                    "condition key takes for short-term and long-term keys, copied as they stand.",
+                    "condition key takes for short-term and long-term keys, copied as they stand; or, for keys of one "
+                    "kind, its sentence naming the action alone.",
         },
         "bearerTokens": entries,
     }
@@ -128,7 +158,7 @@ def stale(vendored: dict, fetch=fetch_url) -> bool:
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the Amazon Bedrock guide", "iam-authorized-actions-sync",
+                                "the Amazon Bedrock and CloudWatch Logs guides", "iam-authorized-actions-sync",
                                 lambda built: f"{sum(len(entry['pairs']) for entry in built['bearerTokens'])} "
                                               f"actions")
 

@@ -79,6 +79,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -181,13 +182,17 @@ class RdsCfnProvisionerTest {
 
     /** As above, where {@code actions} may change between two checks. */
     private CfnResourceDispatcher dispatcherAllowing(Set<String> actions) {
+        return dispatcherAllowing(actions, "*");
+    }
+
+    private CfnResourceDispatcher dispatcherAllowing(Set<String> actions, String resource) {
         return CfnProvisionerFixture.builder()
                 .ssm(ssmService)
                 .secretsManager(secretsManagerService)
                 .objectMapper(mapper)
                 .rds(rdsService, operationCaller)
                 .access(CfnResourceAccesses.enforcing(() -> """
-                        {"Statement": {"Effect": "Allow", "Resource": "*", "Action": [%s]}}""".formatted(
+                        {"Statement": {"Effect": "Allow", "Resource": "%s", "Action": [%s]}}""".formatted(resource,
                         actions.stream().map(action -> "\"" + action + "\"").collect(Collectors.joining(",")))))
                 .build();
     }
@@ -1869,6 +1874,221 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
+        StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":["max_connections"]}
+                """);
+
+        assertEquals("Parameters must be a map of parameter names to values", r.getStatusReason());
+        verify(rdsService, never()).createDbParameterGroup(any(), any(), any(), anyMap(), any());
+    }
+
+    @Test
+    void aNewParameterGroupWhoseParametersAreRefusedIsDeletedAndTheRenamedOneKept() {
+        when(rdsService.createDbParameterGroup(any(), any(), any(), anyMap(), any())).thenReturn(
+                new DbParameterGroup("new-pg", "postgres16", "params"));
+        when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+
+        StackResource r = provisionExisting("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"new-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"max_connections":"300"}}
+                """, "us-east-1", "old-pg", Map.of());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).deleteDbParameterGroup("new-pg", "us-east-1");
+        verify(rdsService, never()).deleteDbParameterGroup("old-pg", "us-east-1");
+    }
+
+    @Test
+    void aFailedParameterUpdatePutsBackTheParametersItReset() {
+        when(rdsService.modifyDbParameterGroup("my-pg", Map.of("max_connections", "300"), null, "us-east-1"))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+
+        StackResource r = replaceWorkMemWithMaxConnections();
+
+        InOrder calls = inOrder(rdsService);
+        calls.verify(rdsService).resetDbParameterGroup("my-pg", false, List.of("work_mem"), "us-east-1");
+        calls.verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"),
+                Map.of("work_mem", "immediate"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociRdsParametersUndo"));
+    }
+
+    @Test
+    void aParameterRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
+                .thenThrow(new AwsException("InternalFailure", "write failed", 500));
+        StackResource r = replaceWorkMemWithMaxConnections();
+        clearInvocations(rdsService);
+        doReturn(null).when(rdsService).modifyDbParameterGroup(any(), any(), any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"),
+                Map.of("work_mem", "immediate"), "us-east-1");
+        verify(rdsService).resetDbParameterGroup("my-pg", false, List.of("max_connections"), "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociRdsParametersUndo"));
+    }
+
+    /** Upstream Floci keeps the parameters that its update changed in a record of its own. */
+    @ParameterizedTest
+    @ValueSource(strings = {"DBParameterGroup", "DBClusterParameterGroup"})
+    void theRollbackOfAnUpdateThatUpstreamFlociBeganPutsTheParametersBack(String kind) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Pg");
+        r.setResourceType("AWS::RDS::" + kind);
+        r.setPhysicalId("my-pg");
+        r.getAttributes().put("__FlociDbParameterGroupParameters", "{\"work_mem\":\"4096\"}");
+        r.getAttributes().put("__FlociDbParameterGroupSnapshot", """
+                {"region":"eu-west-1","touched":["work_mem","max_connections"],"tags":{"work_mem":"4096"},
+                 "tagKeys":"{\\"work_mem\\":\\"4096\\"}"}""");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        if (kind.equals("DBParameterGroup")) {
+            verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), Map.of(), "eu-west-1");
+            verify(rdsService).resetDbParameterGroup("my-pg", false, List.of("max_connections"), "eu-west-1");
+        } else {
+            verify(rdsService).modifyDbClusterParameterGroup("my-pg", Map.of("work_mem", "4096"), Map.of(),
+                    "eu-west-1");
+            verify(rdsService).resetDbClusterParameterGroup("my-pg", false, List.of("max_connections"), "eu-west-1");
+        }
+        assertFalse(r.getAttributes().containsKey("__FlociDbParameterGroupSnapshot"));
+        assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    /**
+     * The templates do not tell of {@code work_mem} changed outside the stack, which the update sets back. The previous
+     * template has {@code work_mem=1} and {@code log_statement=all}, the next one the {@code same}, {@code less}
+     * without the second, or {@code none}. The caller may do {@code actions} on the group.
+     */
+    @ParameterizedTest(name = "{0} holding work_mem={1}, next template {2}, may {3}")
+    @CsvSource({
+            "DBParameterGroup, 1, same, AddTagsToResource, ",
+            "DBParameterGroup, 9, same, AddTagsToResource, Modify",
+            "DBParameterGroup, , same, AddTagsToResource, Modify",
+            "DBParameterGroup, 9, same, AddTagsToResource ModifyDBParameterGroup, ",
+            "DBParameterGroup, 1, less, AddTagsToResource ResetDBParameterGroup, ",
+            "DBParameterGroup, 9, less, AddTagsToResource ResetDBParameterGroup, Modify",
+            "DBParameterGroup, 9, less, AddTagsToResource ModifyDBParameterGroup, Reset",
+            "DBParameterGroup, 9, less, AddTagsToResource ModifyDBParameterGroup ResetDBParameterGroup, ",
+            "DBParameterGroup, 9, none, AddTagsToResource, ",
+            "DBClusterParameterGroup, 9, same, AddTagsToResource, ",
+            "DBClusterParameterGroup, 9, less, AddTagsToResource ResetDBClusterParameterGroup, Modify",
+            "DBClusterParameterGroup, 9, less, "
+                    + "AddTagsToResource ModifyDBClusterParameterGroup ResetDBClusterParameterGroup, ",
+            "DBClusterParameterGroup, 9, none, AddTagsToResource, Reset",
+            "DBClusterParameterGroup, 9, none, AddTagsToResource ResetDBClusterParameterGroup, "})
+    void anUpdateNeedsTheRightToSendWhatItSends(String kind, String held, String next, String actions, String refused) {
+        StackResource r = updateOfTags(kind, held, next, actions);
+
+        if (refused == null) {
+            assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        } else {
+            assertRefusedFor(r, "rds:" + refused + kind);
+        }
+        verify(rdsService, times(refused == null ? 1 : 0)).replaceTags(any(), eq(Map.of("env", "prod")), any());
+        boolean cluster = kind.equals("DBClusterParameterGroup");
+        boolean sets = refused == null && !"1".equals(held)
+                && !next.equals("none") && !(cluster && next.equals("same"));
+        boolean resets = refused == null && (next.equals("less") || cluster && next.equals("none"));
+        Map<String, String> set = Map.of("work_mem", "1");
+        List<String> reset = List.of("log_statement");
+        verify(rdsService, times(sets && !cluster ? 1 : 0))
+                .modifyDbParameterGroup(any(), sets ? eq(set) : anyMap(), any(), any());
+        verify(rdsService, times(resets && !cluster ? 1 : 0))
+                .resetDbParameterGroup(any(), eq(false), resets ? eq(reset) : anyList(), any());
+        verify(rdsService, times(sets && cluster ? 1 : 0))
+                .modifyDbClusterParameterGroup(any(), sets ? eq(set) : anyMap(), any(), any());
+        verify(rdsService, times(resets && cluster ? 1 : 0))
+                .resetDbClusterParameterGroup(any(), eq(false), resets ? eq(reset) : anyList(), any());
+    }
+
+    /** The rollback sets {@code work_mem} to the value from outside the stack again, or resets it where it had none. */
+    @ParameterizedTest
+    @CsvSource({"9, ModifyDBParameterGroup, ResetDBParameterGroup", ", ResetDBParameterGroup, ModifyDBParameterGroup"})
+    void theRollbackNeedsTheRightToPutBackWhatTheUpdateSet(String held, String action, String other) {
+        StackResource r = updateOfTags("DBParameterGroup", held, "same", "AddTagsToResource ModifyDBParameterGroup");
+        clearInvocations(rdsService);
+
+        CfnResourceDispatcher refusing = dispatcherAllowing("rds:AddTagsToResource", "rds:" + other);
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> refusing.rollbackUpdate(r, "us-east-1", event -> { }));
+
+        assertEquals("AccessDenied", refusal.getErrorCode());
+        assertTrue(refusal.getMessage().contains("rds:" + action), refusal.getMessage());
+        verify(rdsService, never()).replaceTags(any(), anyMap(), anyList());
+        assertTrue(dispatcherAllowing("rds:AddTagsToResource", "rds:" + action)
+                .rollbackUpdate(r, "us-east-1", event -> { }));
+        verify(rdsService, times(held == null ? 0 : 1)).modifyDbParameterGroup("my-pg", Map.of("work_mem", "9"),
+                Map.of("work_mem", "immediate"), "us-east-1");
+        verify(rdsService, times(held == null ? 1 : 0)).resetDbParameterGroup("my-pg", false, List.of("work_mem"),
+                "us-east-1");
+    }
+
+    /** The group kept its parameters when the template dropped them all, so the rollback has none to put back. */
+    @Test
+    void theRollbackNeedsNoRightToParametersThatTheUpdateKept() {
+        StackResource r = updateOfTags("DBParameterGroup", "9", "none", "AddTagsToResource");
+
+        assertTrue(dispatcherAllowing("rds:AddTagsToResource").rollbackUpdate(r, "us-east-1", event -> { }));
+
+        verify(rdsService, times(2)).replaceTags(any(), anyMap(), anyList());
+        verify(rdsService, never()).modifyDbParameterGroup(any(), anyMap(), any(), any());
+        verify(rdsService, never()).resetDbParameterGroup(any(), anyBoolean(), anyList(), any());
+    }
+
+    /** An update of the tags to the template {@code next} of {@link #anUpdateNeedsTheRightToSendWhatItSends}. */
+    private StackResource updateOfTags(String kind, String held, String next, String actions) {
+        String arn = "arn:aws:rds:us-east-1:000000000000:"
+                + (kind.equals("DBClusterParameterGroup") ? "cluster-pg" : "pg") + ":my-pg";
+        Map<String, String> values = new HashMap<>(Map.of("log_statement", "all"));
+        if (held != null) {
+            values.put("work_mem", held);
+        }
+        DbParameterGroup group = mock(DbParameterGroup.class);
+        when(group.getDbParameterGroupName()).thenReturn("my-pg");
+        when(group.getDbParameterGroupArn()).thenReturn(arn);
+        when(group.getParameters()).thenReturn(values);
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(group);
+        DbClusterParameterGroup clusterGroup = mock(DbClusterParameterGroup.class);
+        when(clusterGroup.getDbClusterParameterGroupName()).thenReturn("my-pg");
+        when(clusterGroup.getDbClusterParameterGroupArn()).thenReturn(arn);
+        when(clusterGroup.getParameters()).thenReturn(values);
+        when(rdsService.getDbClusterParameterGroup("my-pg", "us-east-1")).thenReturn(clusterGroup);
+        when(rdsService.replaceTags(any(), anyMap(), anyList())).thenReturn(Map.of("env", "dev"));
+        String template = """
+                {"%sName": "my-pg", "Family": "postgres16", "Description": "params"%s,
+                 "Tags": [{"Key": "env", "Value": "%s"}]}""";
+        Map<String, String> parameters = Map.of(
+                "same", ", \"Parameters\": {\"work_mem\": \"1\", \"log_statement\": \"all\"}",
+                "less", ", \"Parameters\": {\"work_mem\": \"1\"}",
+                "none", "");
+        Set<String> allowed = Stream.of(actions.split(" ")).map(action -> "rds:" + action).collect(Collectors.toSet());
+
+        return dispatcherAllowing(allowed, arn).provision("Pg", "AWS::RDS::" + kind,
+                props(template.formatted(kind, parameters.get(next), "prod")), engine(), "us-east-1",
+                "000000000000", "my-stack", "my-pg", Map.of(kind + "Arn", arn), event -> { },
+                props(template.formatted(kind, parameters.get("same"), "dev")), null, null, engine());
+    }
+
+    /** An update, expected to fail, from {@code work_mem=4096} to {@code max_connections=300}. */
+    private StackResource replaceWorkMemWithMaxConnections() {
+        DbParameterGroup group = new DbParameterGroup("my-pg", "postgres16", "params");
+        group.getParameters().put("work_mem", "4096");
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(group);
+        String template = """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"%s":"%s"}}""";
+        StackResource r = dispatcherAllowing("rds:*").provision("Pg", "AWS::RDS::DBParameterGroup",
+                props(template.formatted("max_connections", "300")), engine(), "us-east-1", "000000000000", "my-stack",
+                "my-pg", Map.of(), event -> { }, props(template.formatted("work_mem", "4096")), null, null, engine());
+        assertEquals("CREATE_FAILED", r.getStatus());
+        return r;
+    }
+
+    @Test
     void updateStackNoOpsExistingDbParameterGroupInsteadOfRecreating() {
         // DBParameterGroupName/Family/Description are all immutable on real AWS, so an unchanged
         // re-apply must no-op rather than hit createDbParameterGroup's DBParameterGroupAlreadyExists.
@@ -2380,6 +2600,25 @@ class RdsCfnProvisionerTest {
 
         assertEquals(password, onFile.getMasterPassword());
         assertEquals(iamAuthentication, onFile.isIamDatabaseAuthenticationEnabled());
+    }
+
+    /** The rollback of the update before was skipped, and what undoes that one takes the password it replaced. */
+    @Test
+    void anUpdateThatIsRefusedBeforeItWritesLeavesWhatUndoesTheOneBefore() {
+        DbInstance onFile = instanceOnFile();
+        StackResource changed = changeTheSignIn(
+                "\"MasterUserPassword\":\"previous-Pw-1\",\"EnableIAMDatabaseAuthentication\":false");
+
+        StackResource refused = provisionExisting("Db", "AWS::RDS::DBInstance", """
+                {"DBInstanceIdentifier":"mydb","Engine":"postgres","MasterUserPassword":"current-Pw-2",
+                 "EnableIAMDatabaseAuthentication":true,"StorageEncrypted":true}
+                """, "us-east-1", "mydb", changed.getAttributes());
+
+        assertEquals("CREATE_FAILED", refused.getStatus());
+        assertEquals(changed.getAttributes().get(IN_PLACE_ATTR), refused.getAttributes().get(IN_PLACE_ATTR));
+        assertTrue(provisioner.rollbackUpdate(refused));
+        assertEquals("previous-Pw-1", onFile.getMasterPassword());
+        assertFalse(onFile.isIamDatabaseAuthenticationEnabled());
     }
 
     /** As for a cluster, a literal password is held in memory alone, so it is not known after a restart. */
@@ -3655,7 +3894,7 @@ class RdsCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(rdsService).setDbClusterRequestSettings("mycluster", "us-east-1", List.of(),
+        verify(rdsService).setDbClusterRequestSettings("mycluster", "us-east-1", null,
                 "03:00-04:00", "mon:05:00-mon:06:00");
     }
 
@@ -3890,9 +4129,34 @@ class RdsCfnProvisionerTest {
 
         verify(rdsService).modifyDbCluster("mycluster", null, null, null, null, null, null, null, null, false, false,
                 "us-east-1", null);
-        verify(rdsService).setDbClusterRequestSettings("mycluster", "us-east-1", List.of("sg-outside"), null, null);
+        verify(rdsService).setDbClusterRequestSettings("mycluster", "us-east-1", null, null, null);
         verify(rdsService).setClusterSnapshotAndLogSettings("us-east-1", "mycluster", false, null, null);
         verify(rdsService).setBackupRetentionPeriod("us-east-1", "mycluster", 7);
+    }
+
+    /** The security groups and the Data API may be changed outside the stack between the update and its rollback. */
+    @Test
+    void aRollbackOfAnUpdateOfAClustersTagsPutsBackTheTagsAlone() {
+        DbCluster onFile = mock(DbCluster.class);
+        when(onFile.getDbClusterArn()).thenReturn(CLUSTER_ARN);
+        when(onFile.getVpcSecurityGroupIds()).thenReturn(List.of("sg-declared"));
+        holdTags(CLUSTER_ARN, DEV);
+        String tagged = "{" + CLUSTER_BASE + ",\"VpcSecurityGroupIds\":[\"sg-declared\"],\"EnableHttpEndpoint\":false,"
+                + "\"Tags\":[{\"Key\":\"env\",\"Value\":\"%s\"},{\"Key\":\"team\",\"Value\":\"a\"}]}";
+        StackResource r = updateClusterInPlace(onFile, tagged.formatted("dev"), tagged.formatted("prod"));
+        assertEquals("prod", stored.get("env"));
+        DbCluster changedOutside = new DbCluster();
+        changedOutside.setVpcSecurityGroupIds(List.of("sg-outside"));
+        changedOutside.setHttpEndpointEnabled(true);
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(changedOutside);
+        Mockito.clearInvocations(rdsService);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(DEV, stored);
+        verify(rdsService, never()).setHttpEndpoint(any(), any(), anyBoolean());
+        assertEquals(List.of(), calls("setDbClusterRequestSettings")
+                .filter(call -> call.getArgument(2) != null).toList(), "the groups stay as they are");
     }
 
     private static String iam(Boolean declared) {

@@ -246,9 +246,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean leavesUndoToTheStack(StackResource resource) {
-        return Stream.of(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR, REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR,
-                SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, USER_UPDATE_SNAPSHOT_ATTR, USER_GROUP_UPDATE_SNAPSHOT_ATTR)
-                .anyMatch(resource.getAttributes()::containsKey);
+        return MovedTags.recorded(resource) || Stream.of(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR,
+                REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR, SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, USER_UPDATE_SNAPSHOT_ATTR,
+                USER_GROUP_UPDATE_SNAPSHOT_ATTR).anyMatch(resource.getAttributes()::containsKey);
     }
 
     @Override
@@ -946,7 +946,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         CacheSubnetGroup group;
         if (ctx.isUpdate() && !change.replaces()) {
             List<CacheSubnetGroup> existing = elastiCacheService.describeCacheSubnetGroups(id);
-            if (!existing.isEmpty()) {
+            if (!existing.isEmpty() && !ctx.changesTagsAlone(r)) {
                 CacheSubnetGroup prior = existing.getFirst();
                 SubnetGroupSnapshot snapshot = new SubnetGroupSnapshot(
                         prior.getName(),
@@ -995,7 +995,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     existing.getPasswords(),
                     existing.getAccessString(),
                     existing.getEngine());
-            r.getAttributes().put(USER_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
+            if (!ctx.changesTagsAlone(r)) {
+                r.getAttributes().put(USER_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
+            }
             // What the update leaves is not written again: it may have been changed outside the stack since.
             boolean authenticates = auth != null
                     && !ctx.leaves(USER, props, "AuthenticationMode", "Passwords", "NoPasswordRequired");
@@ -1042,7 +1044,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                     existing.getUserGroupId(),
                     existing.getEngine(),
                     new ArrayList<>(existing.getUserIds()));
-            r.getAttributes().put(USER_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
+            if (!ctx.changesTagsAlone(r)) {
+                r.getAttributes().put(USER_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
+            }
             // What the update leaves keeps the value the group has: it may have been changed outside the stack since.
             group = elastiCacheService.setUserGroupMembers(groupId,
                     ctx.leaves(USER_GROUP, props, "UserIds") ? List.copyOf(existing.getUserIds()) : userIds,

@@ -154,8 +154,7 @@ public class FirehoseCfnProvisioner extends UntaggedCfnLifecycle {
                     reconcileEncryption(name, props, ctx);
                 }
                 // UpdateDestination carries no tags.
-                MovedTags.move(r, props, ctx, name, this::tagCalls);
-            });
+            }, () -> MovedTags.move(r, props, ctx, name, this::tagCalls));
         } else {
             ctx.requireCreate(r, props);
             arn = create(name, s3, redshift, http, source, tags, props, ctx);

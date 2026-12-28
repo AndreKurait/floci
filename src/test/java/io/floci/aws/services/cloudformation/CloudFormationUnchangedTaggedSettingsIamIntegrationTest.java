@@ -1,18 +1,22 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnRequests;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -20,9 +24,13 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -40,6 +48,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
     /** The version of the resource, which some services take with a change. */
     private static final Pattern VERSION = Pattern.compile("\"(?:Version|currentVersion)\":\"([^\"]+)\"");
     private static final String MAP = ",'Tags':{'team':'red'}";
+    /** The types of which an update makes one that is gone again, and what puts it. */
+    private static final Map<String, String> GONE = Map.of("AWS::CloudWatch::Alarm", "MetricAlarm",
+            "AWS::CloudWatch::CompositeAlarm", "CompositeAlarm", "AWS::CloudWatch::InsightRule", "InsightRule");
+
+    /** The types of {@link #gone} that a rollback deletes again, and the action that does. */
+    private static final Map<String, String> TAKES = Map.of(
+            "AWS::ApplicationAutoScaling::ScalableTarget", "application-autoscaling:DeregisterScalableTarget",
+            "AWS::CloudWatch::CompositeAlarm", "cloudwatch:DeleteAlarms",
+            "AWS::CloudWatch::InsightRule", "cloudwatch:DeleteInsightRules",
+            "AWS::ServiceCatalog::PortfolioShare", "servicecatalog:DeletePortfolioShare");
 
     @ParameterizedTest
     @MethodSource({"stores", "watchers", "devices", "networks", "deployments", "gateways", "others"})
@@ -53,9 +71,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                   "Action":"sts:AssumeRole"}]}""", EnforcementFixtures.policyOf(allow("*")));
         Names names = new Names("kept-" + suffix.toLowerCase(), account, role, "");
         kept.before.forEach(call -> send(call, names));
-        String template = "{\"Resources\":{\"Resource\":{\"Type\":\"" + kept.type + "\",\"Properties\":{"
-                + names.in(kept.properties) + "}}" + names.in(kept.with) + "},\"Outputs\":{\"Id\":{\"Value\":"
-                + kept.id + "}}}";
+        String template = names.template(kept);
         deploy("CreateStack", root, template, "CREATE_COMPLETE");
         Names made = new Names(names.name, account, role, physicalId());
         Matcher version = VERSION.matcher(send(kept.read, made));
@@ -77,6 +93,222 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                     "UPDATE_COMPLETE");
             assertThat(send(kept.read, made), containsString(kept.outside));
         }
+    }
+
+    /** An update makes a resource that was deleted outside the stack again, which takes more than what it changes. */
+    @ParameterizedTest
+    @MethodSource("gone")
+    void aResourceThatIsGoneIsMadeAgainOnlyWithTheRightTo(Kept gone) {
+        Names names = new Names("gone-" + suffix.toLowerCase(), account, "", "");
+        String template = names.template(gone);
+        String changed = template.replace(names.in(gone.given), names.in(gone.changed));
+        assertTrue(!changed.equals(template));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        Names made = new Names(names.name, account, "", physicalId());
+        send(gone.change, made);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction)), changed, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: " + gone.action));
+        assertThat(send(gone.read, made), not(containsString(made.fill(gone.outside))));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(gone.tagAction, gone.action)), changed, "UPDATE_COMPLETE");
+        assertThat(send(gone.read, made), containsString(made.fill(gone.outside)));
+    }
+
+    /** The rollback of such an update deletes the resource again, which takes more than what the update did. */
+    @ParameterizedTest
+    @MethodSource("madeAgain")
+    void aResourceThatIsMadeAgainIsRolledBackOnlyByWhoMayDeleteIt(Kept gone) {
+        Names names = new Names("again-" + suffix.toLowerCase(), account, "", "");
+        String template = names.template(gone);
+        String changed = template.replace(names.in(gone.given), names.in(gone.changed));
+        assertTrue(!changed.equals(template));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        Names made = new Names(names.name, account, "", physicalId());
+        send(gone.change, made);
+        String there = made.fill(gone.outside);
+        assertThat(send(gone.read, made), not(containsString(there)));
+
+        assertUndoRefused(caller(allow("*"), statement("Deny", "sns:CreateTopic", "*"),
+                statement("Deny", gone.takes, "*")), changed, gone.takes);
+        assertThat(send(gone.read, made), containsString(there));
+
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(send(gone.read, made), not(containsString(there)));
+    }
+
+    /**
+     * AWS's page of {@code AWS::ApiGateway::Deployment} has "Update requires: No interruption" for its description, and
+     * the update handler of its public schema no {@code apigateway:POST}. For another stage, Floci makes another
+     * deployment and deletes the one before.
+     */
+    @Test
+    void anUpdateMakesAnotherDeploymentOnlyWithTheRightTo() {
+        String template = """
+                {"Resources":{"Api":{"Type":"AWS::ApiGateway::RestApi","Properties":{"Name":"api"}},
+                "Method":{"Type":"AWS::ApiGateway::Method","Properties":{"RestApiId":{"Ref":"Api"},
+                "ResourceId":{"Fn::GetAtt":["Api","RootResourceId"]},"HttpMethod":"GET","AuthorizationType":"NONE",
+                "Integration":{"Type":"MOCK"}}},
+                "Resource":{"Type":"AWS::ApiGateway::Deployment","DependsOn":"Method","Properties":{
+                "RestApiId":{"Ref":"Api"},"Description":"first","StageName":"live",
+                "StageDescription":{"Description":"before"}}}},
+                "Outputs":{"Id":{"Value":{"Ref":"Resource"}}}}""";
+        String described = template.replace("first", "second");
+        String changed = described.replace("before", "after");
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        String first = physicalId();
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH")), described, "UPDATE_COMPLETE");
+        assertEquals(first, physicalId());
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH", "apigateway:DELETE")), changed,
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: apigateway:POST"));
+        assertEquals(first, physicalId());
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("apigateway:PATCH", "apigateway:DELETE", "apigateway:POST")),
+                changed, "UPDATE_COMPLETE");
+        assertNotEquals(first, physicalId());
+    }
+
+    /** AWS has no update action for these types: a change puts the whole resource, or deletes it and makes it again. */
+    @ParameterizedTest
+    @MethodSource("withoutAnUpdateAction")
+    void aChangeOfAResourceWithoutAnUpdateActionNeedsWhatMakesIt(Kept kept) {
+        Names names = new Names("kept-" + suffix.toLowerCase(), account, "", "");
+        String template = names.template(kept);
+        String changed = template.replace(names.in(kept.given), names.in(kept.changed));
+        assertTrue(!changed.equals(template));
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        Names made = new Names(names.name, account, "", physicalId());
+
+        List<String> allowed = new ArrayList<>(List.of("sts:GetCallerIdentity"));
+        for (String action : kept.action.split(",")) {
+            deploy("UpdateStack", caller(STACKS_ONLY, allow(allowed.toArray(String[]::new))), changed,
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: " + action));
+            assertThat(send(kept.read, made), containsString(kept.outside));
+            allowed.add(action);
+        }
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow(allowed.toArray(String[]::new))), changed, "UPDATE_COMPLETE");
+        assertThat(send(kept.read, made), not(containsString(kept.outside)));
+    }
+
+    static Stream<Kept> withoutAnUpdateAction() {
+        return Stream.of(
+                kept("AWS::Glue::SecurityConfiguration", """
+                        'Name':'{name}','EncryptionConfiguration':{'S3Encryptions':[{'S3EncryptionMode':'SSE-S3'}]}""")
+                        .read(json("glue", "AWSGlue.GetSecurityConfiguration", "{'Name':'{name}'}"), "SSE-S3")
+                        .then("SSE-S3", "DISABLED",
+                                "glue:CreateSecurityConfiguration,glue:DeleteSecurityConfiguration"),
+                kept("AWS::CloudFront::MonitoringSubscription", """
+                        'DistributionId':{'Ref':'Site'},'MonitoringSubscription':{'RealtimeMetricsSubscriptionConfig':
+                        {'RealtimeMetricsSubscriptionStatus':'Enabled'}}""")
+                        .with("""
+                                'Site':{'Type':'AWS::CloudFront::Distribution','Properties':{'DistributionConfig':{
+                                'Enabled':true,'Origins':[{'Id':'site','DomainName':'site.s3.us-east-1.amazonaws.com',
+                                'S3OriginConfig':{}}],'DefaultCacheBehavior':{'TargetOriginId':'site',
+                                'ViewerProtocolPolicy':'allow-all','ForwardedValues':{'QueryString':false}}}}}""",
+                                "${Site}")
+                        .read(rest("cloudfront", "GET", "/2020-05-31/distributions/{ref}/monitoring-subscription",
+                                null), "Status>Enabled<")
+                        .then("'Enabled'}", "'Disabled'}", "cloudfront:CreateMonitoringSubscription"));
+    }
+
+    /** An update puts a dashboard's body without its tags, but gives them to one that it has to make again. */
+    @Test
+    void aDashboardThatIsGoneIsMadeAgainOnlyWithTheRightToGiveItsTags() {
+        Names names = new Names("gone-" + suffix.toLowerCase(), account, "", "");
+        String template = resource("AWS::CloudWatch::Dashboard", names.in(
+                "'DashboardName':'{name}','DashboardBody':'{\\'widgets\\':[]}'" + LIST));
+        String changed = template.replace("\\\"widgets", "\\\"start\\\":\\\"-PT9H\\\",\\\"widgets");
+        assertTrue(!changed.equals(template));
+        String watch = "GraniteServiceVersion20100801.";
+        Call list = json("monitoring", watch + "ListDashboards", "{'DashboardNamePrefix':'{name}'}");
+        String untagged = """
+                {"Effect":"Allow","Action":"cloudwatch:PutDashboard","Resource":"*",
+                "Condition":{"Null":{"aws:RequestTag/team":"true"}}}""";
+        deploy("CreateStack", root, template, "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(STACKS_ONLY, untagged), changed, "UPDATE_COMPLETE");
+        send(json("monitoring", watch + "DeleteDashboards", "{'DashboardNames':['{name}']}"), names);
+
+        deploy("UpdateStack", caller(STACKS_ONLY, untagged), template, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: cloudwatch:PutDashboard"));
+        assertThat(send(list, names), not(containsString(names.name)));
+
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("cloudwatch:PutDashboard", "cloudwatch:TagResource")),
+                template, "UPDATE_COMPLETE");
+        assertThat(send(list, names), containsString(names.name));
+    }
+
+    static Stream<Kept> gone() {
+        String watch = "GraniteServiceVersion20100801.";
+        String catalog = "AWS242ServiceCatalogService.";
+        return Stream.concat(watchers().filter(kept -> GONE.containsKey(kept.type)).map(kept -> kept.then("'red'",
+                "'blue'", "cloudwatch:Put" + GONE.get(kept.type)).read(kept.read, "{name}").change(json("monitoring",
+                        watch + (kept.type.endsWith("Rule") ? "DeleteInsightRules" : "DeleteAlarms"),
+                        kept.type.endsWith("Rule") ? "{'RuleNames':['{name}']}" : "{'AlarmNames':['{name}']}"))),
+                Stream.of(kept("AWS::ApiGatewayV2::DomainName", """
+                        'DomainName':'{name}.example.com','DomainNameConfigurations':[{'EndpointType':'REGIONAL',
+                        'CertificateArn':'arn:aws:acm:us-east-1:{account}:certificate/test'}]""" + MAP)
+                        .tags("apigateway:PATCH")
+                        .change(rest("apigateway", "DELETE", "/v2/domainnames/{ref}", null))
+                        .read(rest("apigateway", "GET", "/v2/domainnames", null), "{name}")
+                        .then("certificate/test", "certificate/other", "apigateway:POST"),
+                kept("AWS::ApplicationAutoScaling::ScalableTarget", """
+                        'ServiceNamespace':'ecs','ResourceId':'service/{name}/{name}',
+                        'ScalableDimension':'ecs:service:DesiredCount','MinCapacity':1,'MaxCapacity':9""" + MAP)
+                        .tags("application-autoscaling:TagResource")
+                        .change(json("application-autoscaling", "AnyScaleFrontendService.DeregisterScalableTarget", """
+                                {'ServiceNamespace':'ecs','ResourceId':'service/{name}/{name}',
+                                'ScalableDimension':'ecs:service:DesiredCount'}"""))
+                        .read(json("application-autoscaling", "AnyScaleFrontendService.DescribeScalableTargets",
+                                "{'ServiceNamespace':'ecs'}"), "service/{name}/{name}")
+                        .then("'red'", "'blue'", "application-autoscaling:RegisterScalableTarget"),
+                kept("AWS::ServiceCatalog::PortfolioShare", """
+                        'PortfolioId':{'Ref':'Shelf'},'AccountId':'222222222222','ShareTagOptions':true""")
+                        .with("""
+                                'Shelf':{'Type':'AWS::ServiceCatalog::Portfolio','Properties':{
+                                'DisplayName':'{name}','ProviderName':'p'}}""", "${Shelf}")
+                        .tags("servicecatalog:UpdatePortfolioShare")
+                        .change(json("servicecatalog", catalog + "DeletePortfolioShare",
+                                "{'PortfolioId':'{ref}','AccountId':'222222222222'}"))
+                        .read(json("servicecatalog", catalog + "ListPortfolioAccess", "{'PortfolioId':'{ref}'}"),
+                                "222222222222")
+                        .then("'ShareTagOptions':true", "'ShareTagOptions':false",
+                                "servicecatalog:CreatePortfolioShare")));
+    }
+
+    /** Those of {@link #gone} whose rollback does not put the settings before the update, and two an update puts. */
+    static Stream<Kept> madeAgain() {
+        String watch = "GraniteServiceVersion20100801.";
+        return Stream.concat(gone().filter(kept -> TAKES.containsKey(kept.type))
+                .map(kept -> kept.takes(TAKES.get(kept.type))), Stream.of(
+                kept("AWS::CloudWatch::Dashboard", "'DashboardName':'{name}','DashboardBody':'{}'")
+                        .change(json("monitoring", watch + "DeleteDashboards", "{'DashboardNames':['{name}']}"))
+                        .read(json("monitoring", watch + "ListDashboards", "{}"), "{name}")
+                        .then("'{}'", "'{\\\"widgets\\\":[]}'", "cloudwatch:PutDashboard")
+                        .takes("cloudwatch:DeleteDashboards"),
+                kept("AWS::AutoScaling::LifecycleHook", """
+                        'AutoScalingGroupName':{'Ref':'Group'},'LifecycleHookName':'{name}',
+                        'LifecycleTransition':'autoscaling:EC2_INSTANCE_LAUNCHING','HeartbeatTimeout':60""")
+                        .with("""
+                                'Launch':{'Type':'AWS::AutoScaling::LaunchConfiguration','Properties':{
+                                'ImageId':'ami-12345678','InstanceType':'t3.micro'}},
+                                'Group':{'Type':'AWS::AutoScaling::AutoScalingGroup','Properties':{
+                                'MinSize':'0','MaxSize':'0','AvailabilityZones':['us-east-1a'],
+                                'LaunchConfigurationName':{'Ref':'Launch'}}}""", "${Group}")
+                        .change(query("autoscaling", "DeleteLifecycleHook", "Version", "2011-01-01",
+                                "AutoScalingGroupName", "{ref}", "LifecycleHookName", "{name}"))
+                        .read(query("autoscaling", "DescribeLifecycleHooks", "Version", "2011-01-01",
+                                "AutoScalingGroupName", "{ref}"), "{name}")
+                        .then("'HeartbeatTimeout':60", "'HeartbeatTimeout':90", "autoscaling:PutLifecycleHook")
+                        .takes("autoscaling:DeleteLifecycleHook")));
     }
 
     private String physicalId() {
@@ -814,6 +1046,11 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         String in(String text) {
             return fill(text).replace('\'', '"');
         }
+
+        String template(Kept kept) {
+            return "{\"Resources\":{\"Resource\":{\"Type\":\"" + kept.type + "\",\"Properties\":{" + in(kept.properties)
+                    + "}}" + in(kept.with) + "},\"Outputs\":{\"Id\":{\"Value\":" + kept.id + "}}}";
+        }
     }
 
     /** A type with a setting that somebody changes outside the stack, and how it reads then. */
@@ -825,6 +1062,7 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
         private String id = "{\"Ref\":\"Resource\"}";
         private List<Call> before = List.of();
         private String tagAction;
+        private String takes;
         private Call change;
         private Call read;
         private String outside;
@@ -872,6 +1110,12 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
             given = before;
             changed = after;
             action = asked;
+            return this;
+        }
+
+        /** The action that deletes one that an update made again. */
+        private Kept takes(String deletes) {
+            takes = deletes;
             return this;
         }
 

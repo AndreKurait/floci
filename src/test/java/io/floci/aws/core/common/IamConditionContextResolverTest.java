@@ -532,6 +532,32 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * The Service Authorization Reference gives {@code eks:kubeApiServerConfig}, {@code eks:kubeControllerManagerConfig}
+     * and {@code eks:kubeSchedulerConfig} as "whether the kube-api-server configuration is present in the create /
+     * update cluster request" and the like: each is true where the request has the configuration of the key's name,
+     * and absent where it has none, or a null one.
+     */
+    @Test
+    void eksClusterRequestIsCheckedWithTheControlPlaneConfigurationsItCarries() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"name":"prod","kubeApiServerConfig":{"eventTtl":"10m"},"kubeControllerManagerConfig":null}"""));
+        for (String action : List.of("eks:CreateCluster", "eks:UpdateClusterConfig")) {
+            Map<String, List<String>> context = resolver.resolve("eks", action, request);
+            assertEquals(List.of("true"), context.get("eks:kubeApiServerConfig"), action);
+            assertFalse(context.containsKey("eks:kubeControllerManagerConfig"), String.valueOf(context));
+            assertFalse(context.containsKey("eks:kubeSchedulerConfig"), String.valueOf(context));
+        }
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"name":"prod",\
+                "kubeSchedulerConfig":{"nodeResourcesFit":{"scoringStrategy":{"type":"LeastAllocated"}}}}"""));
+        for (String action : List.of("eks:CreateCluster", "eks:UpdateClusterConfig")) {
+            assertEquals(Map.of("eks:kubeSchedulerConfig", List.of("true")), resolver.resolve("eks", action, request),
+                    action);
+        }
+    }
+
+    /**
      * The keys of an attestation document hold what the service's own reader gives of it, asked once for all of them;
      * one it refuses gives none.
      */
@@ -3565,7 +3591,7 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> firstTags = reading.resourceTags("ssm:SendCommand", first);
         assertEquals(List.of("first"), firstTags.get("ssm:resourceTag/Team"));
         assertEquals(List.of("first"), firstTags.get("aws:ResourceTag/Team"));
-        assertEquals(List.of("first"), firstTags.get("ec2:ResourceTag/Team"));
+        assertFalse(firstTags.containsKey("ec2:ResourceTag/Team"));
         String policy = """
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"ssm:SendCommand","Resource":"*",
@@ -3694,6 +3720,28 @@ class IamConditionContextResolverTest {
         }
         assertEquals(List.of(prefix + "-west"), stored.resourceTags(
                 "arn:aws:ec2:eu-west-1:" + targetAccount + ":vpc-endpoint/vpce-0123456789").get("aws:ResourceTag/Team"));
+    }
+
+    @Test
+    void anInstancesTagsAreReadUnderTheKeysOfTheActionsService() {
+        AccountAwareStorageBackend<List<Tag>> tags = AccountAwareStorageBackend.inMemory("123456789012");
+        tags.putForAccount("123456789012", "us-east-1::i-0123456789abcdef0", List.of(new Tag("Finance", "WebServer")));
+        AccountAwareStorageBackend<io.floci.aws.services.ec2.model.Instance> instances =
+                AccountAwareStorageBackend.inMemory("123456789012");
+        io.floci.aws.services.ec2.model.Instance running = new io.floci.aws.services.ec2.model.Instance();
+        running.setInstanceId("i-0123456789abcdef0");
+        instances.putForAccount("123456789012", "us-east-1::i-0123456789abcdef0", running);
+        IamConditionContextResolver stored = resolverWithStoredEc2Tags(tags, instances);
+        String instance = "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
+        for (String action : List.of("ssm:SendCommand", "ssm:StartSession")) {
+            assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
+                    "ssm:resourceTag/Finance", List.of("WebServer")), stored.resourceTags(action, instance), action);
+            assertEquals(List.of("aws:ResourceTag/", "ssm:resourceTag/"), stored.resourceTagPrefixes(action, instance));
+        }
+        for (String action : List.of("ec2:StopInstances", "ec2-instance-connect:SendSSHPublicKey")) {
+            assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
+                    "ec2:ResourceTag/Finance", List.of("WebServer")), stored.resourceTags(action, instance), action);
+        }
     }
 
     @Test
@@ -4413,6 +4461,42 @@ class IamConditionContextResolverTest {
                 contexts.stream().map(context -> context.get("events:source")).toList());
         assertEquals(List.of(List.of("first"), List.of("second")),
                 contexts.stream().map(context -> context.get("events:detail-type")).toList());
+    }
+
+    /**
+     * A job definition registered as a role gives each of its containers a set of its own, with what the pod says for
+     * it, and none hides that another gives no user behind its own.
+     */
+    @Test
+    void aJsonJobDefinitionGivesEachContainerItsOwnKeys() {
+        JsonNode nodes = json("""
+                {"jobDefinitionName":"j","type":"multinode","nodeProperties":{"nodeRangeProperties":[
+                  {"container":{"image":"a","user":"nobody","logConfiguration":{"logDriver":"awslogs",
+                                "options":{"awslogs-group":"/jobs","awslogs-create-group":"TRUE"}}}},
+                  {"ecsProperties":{"taskProperties":[{"containers":[{"image":"b"},{"image":"c","privileged":true}]}]}},
+                  {"eksProperties":{"podProperties":{"metadata":{"namespace":"jobs"},"containers":[{"image":"d"}],
+                                    "initContainers":[{"image":"e","securityContext":{"runAsUser":7}}]}}}]}}""");
+
+        assertEquals(List.of(
+                Map.of("batch:Image", List.of("a"), "batch:User", List.of("nobody"), "batch:LogDriver",
+                        List.of("awslogs"), "batch:AWSLogsGroup", List.of("/jobs"), "batch:AWSLogsCreateGroup",
+                        List.of("true")),
+                Map.of("batch:Image", List.of("b")),
+                Map.of("batch:Image", List.of("c"), "batch:Privileged", List.of("true")),
+                Map.of("batch:EKSImage", List.of("d"), "batch:EKSNamespace", List.of("jobs")),
+                Map.of("batch:EKSImage", List.of("e"), "batch:EKSNamespace", List.of("jobs"), "batch:EKSRunAsUser",
+                        List.of("7"))),
+                resolver.requestContexts("batch:RegisterJobDefinition", SentRequest.json(nodes), "*", "us-east-1",
+                        "000000000000"));
+        // Of two that Batch takes one of, the other doesn't say what the first leaves out.
+        assertEquals(List.of(Map.of("batch:Image", List.of("a")),
+                Map.of("batch:Image", List.of("b"), "batch:User", List.of("nobody"))),
+                resolver.requestContexts("batch:RegisterJobDefinition", SentRequest.json(json("""
+                        {"containerProperties":{"image":"a"},"nodeProperties":{"nodeRangeProperties":[
+                          {"container":{"image":"b","user":"nobody"}}]}}""")), "*", "us-east-1", "000000000000"));
+        assertEquals(List.of(Map.of("batch:Image", List.of("a"))), resolver.requestContexts(
+                "batch:RegisterJobDefinition", SentRequest.json(json("{\"containerProperties\":{\"image\":\"a\"}}")),
+                "*", "us-east-1", "000000000000"));
     }
 
     /** A bus is checked with the source of each entry sent to it alone, one no entry names with every entry's. */

@@ -1823,6 +1823,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/test_fetch_sagemaker_conditions.py \
 	tools/aws/sources/bedrock-agentcore-condition-keys.json tools/aws/fetch_bedrock_agentcore_conditions.py \
 	tools/aws/test_fetch_bedrock_agentcore_conditions.py \
+	tools/aws/sources/batch-condition-keys.json tools/aws/fetch_batch_conditions.py \
+	tools/aws/test_fetch_batch_conditions.py \
 	tools/aws/sources/emr-containers-condition-keys.json tools/aws/fetch_emr_containers_conditions.py \
 	tools/aws/test_fetch_emr_containers_conditions.py \
 	tools/aws/sources/ram-condition-keys.json tools/aws/fetch_ram_conditions.py tools/aws/test_fetch_ram_conditions.py \
@@ -1868,6 +1870,8 @@ DOCUMENTED_ROUTES_PATHS := src/main/resources/aws/rest-routes.json tools/aws/reg
 	tools/aws/fetch_bedrock_managed_agents_routes.py tools/aws/test_fetch_bedrock_managed_agents_routes.py \
 	tools/aws/fetch_required_resource_types.py tools/aws/sources/aps-prometheus-routes.json \
 	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
+	tools/aws/sources/logs-http-endpoints.json tools/aws/fetch_logs_http_endpoints.py \
+	tools/aws/test_fetch_logs_http_endpoints.py \
 	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py
 IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json \
 	tools/aws/served_namespaces.py tools/aws/test_served_namespaces.py \
@@ -1980,6 +1984,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/sources/bedrock-managed-agents-routes.json tools/aws/fetch_bedrock_managed_agents_routes.py \
 	tools/aws/test_fetch_bedrock_managed_agents_routes.py tools/aws/sources/aps-prometheus-routes.json \
 	tools/aws/fetch_aps_prometheus_routes.py tools/aws/test_fetch_aps_prometheus_routes.py \
+	tools/aws/sources/logs-http-endpoints.json tools/aws/fetch_logs_http_endpoints.py \
+	tools/aws/test_fetch_logs_http_endpoints.py \
 	src/main/resources/aws/aps-prometheus-apis.json tools/aws/regen_aps_prometheus_apis.py \
 	tools/aws/sources/cloudwatch-dataset-events.json tools/aws/fetch_cloudwatch_dataset_events.py \
 	tools/aws/test_fetch_cloudwatch_dataset_events.py
@@ -2584,6 +2590,7 @@ documented-routes-verify: ## CI gate (online): the vendored documented and legac
 	$(PYTHON) tools/aws/fetch_bedrock_responses_routes.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_bedrock_managed_agents_routes.py --verify || status=1; \
 	$(PYTHON) tools/aws/fetch_aps_prometheus_routes.py --verify || status=1; \
+	$(PYTHON) tools/aws/fetch_logs_http_endpoints.py --verify || status=1; \
 	$(PYTHON) tools/aws/regen_rest_routes.py --verify || status=1; \
 	exit $$status
 

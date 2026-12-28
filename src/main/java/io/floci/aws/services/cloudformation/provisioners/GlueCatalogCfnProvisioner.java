@@ -152,6 +152,7 @@ public class GlueCatalogCfnProvisioner extends GlueCfnLifecycle {
             putEncryptionSettings(held, region);
             return;
         }
+        requireHeld(resourceType, physicalId, region);
         Class<?> model = DATABASE.equals(resourceType) ? Database.class : UserDefinedFunction.class;
         glue.restore(MAPPER.convertValue(held, model), region);
     }

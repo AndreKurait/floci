@@ -14,6 +14,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -63,9 +64,12 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     private static final String[] POOL_NOT_UPDATED = {"EmailAuthenticationMessage", "EmailAuthenticationSubject",
             "EnabledMfas", "UserPoolTags", "WebAuthnFactorConfiguration", "WebAuthnRelyingPartyID",
             "WebAuthnUserVerification"};
+    private static final String MFA_MODE = "MfaConfiguration";
+    private static final String UPDATE_POOL = "cognito-idp:UpdateUserPool";
+    private static final String SET_POOL_MFA = "cognito-idp:SetUserPoolMfaConfig";
     /** What {@link #applyEnabledMfas} makes the factors of a user pool from, by SetUserPoolMfaConfig. */
     private static final List<String> POOL_FACTORS = List.of("EmailAuthenticationMessage",
-            "EmailAuthenticationSubject", "EnabledMfas", "MfaConfiguration");
+            "EmailAuthenticationSubject", "EnabledMfas", MFA_MODE);
     /** What the SMS factor of a user pool shares with the pool, which UpdateUserPool changes. */
     private static final List<String> POOL_SMS = List.of("SmsAuthenticationMessage", "SmsConfiguration");
 
@@ -201,11 +205,16 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         try {
-            switch (resource.getResourceType()) {
-                case USER_POOL -> cognitoService.restoreUserPoolSettings(MAPPER.readValue(raw, UserPool.class));
-                case USER_POOL_DOMAIN ->
-                        cognitoService.restoreUserPoolDomain(MAPPER.readValue(raw, UserPoolDomain.class));
-                default -> cognitoService.restoreUserPoolClientSettings(MAPPER.readValue(raw, UserPoolClient.class));
+            JsonNode snapshot = MAPPER.readTree(raw);
+            if (!CfnRollback.takeTagsAlone(snapshot)) {
+                switch (resource.getResourceType()) {
+                    case USER_POOL ->
+                            cognitoService.restoreUserPoolSettings(MAPPER.treeToValue(snapshot, UserPool.class));
+                    case USER_POOL_DOMAIN ->
+                            cognitoService.restoreUserPoolDomain(MAPPER.treeToValue(snapshot, UserPoolDomain.class));
+                    default -> cognitoService.restoreUserPoolClientSettings(
+                            MAPPER.treeToValue(snapshot, UserPoolClient.class));
+                }
             }
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the Cognito update snapshot for "
@@ -223,9 +232,11 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 keys -> cognitoService.untagResource(arn, keys), tags -> cognitoService.tagResource(arn, tags));
     }
 
-    private static void snapshot(StackResource r, Object settings) {
+    private static void snapshot(StackResource r, ProvisionContext ctx, Object settings) {
         try {
-            r.getAttributes().put(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(settings));
+            ObjectNode snapshot = MAPPER.valueToTree(settings);
+            CfnRollback.noteTagsAlone(snapshot, r, ctx);
+            r.getAttributes().put(CfnRollback.COGNITO_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not snapshot " + r.getLogicalId() + " before its update", e);
         }
@@ -256,21 +267,24 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         UserPool pool;
         if (ctx.isUpdate()) {
             req.put("UserPoolId", ctx.priorPhysicalId());
-            snapshot(r, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
+            if (!left.test(MFA_MODE)) {
+                requireMfaMode(r, enabledMfasManaged, req.get(MFA_MODE), ctx);
+            }
+            snapshot(r, ctx, cognitoService.userPoolSettings(ctx.priorPhysicalId()));
             putDefaultsOfDroppedSettings(req, ctx);
-            Object mode = req.get("MfaConfiguration");
+            Object mode = req.get(MFA_MODE);
             if (ctx.leavesAllBut(USER_POOL, props, POOL_NOT_UPDATED)) {
                 // The tags and the factors have actions of their own, so the settings stay as they are.
                 req.keySet().retainAll(Set.of("UserPoolId"));
             }
             req.remove("UserPoolTags");
             if (enabledMfasManaged) {
-                req.remove("MfaConfiguration");
+                req.remove(MFA_MODE);
                 // Required MFA goes out together with its factors in applyEnabledMfas, so the pool never pairs
                 // it with the old factors. Any other mode goes out here too: a pool takes one-time passwords as
                 // a first factor only once it no longer requires MFA.
-                if (setsMfas && !"ON".equals(mode)) {
-                    req.put("MfaConfiguration", mode == null ? "OFF" : mode);
+                if (setsMfas && mfaModeRequests(true, mode).contains(UPDATE_POOL)) {
+                    req.put(MFA_MODE, mode == null ? "OFF" : mode);
                 }
             }
             pool = cognitoService.updateUserPool(req, ctx.region());
@@ -324,6 +338,22 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
                 req.putIfAbsent(name, value);
             }
         });
+    }
+
+    /** Requires the requests that give the pool {@code mode}, and of the rollback those that give it back its own. */
+    private void requireMfaMode(StackResource r, boolean withFactors, Object mode, ProvisionContext ctx) {
+        JsonNode request = MAPPER.createObjectNode().put("UserPoolId", ctx.priorPhysicalId());
+        String former = cognitoService.describeUserPool(ctx.priorPhysicalId()).getMfaConfiguration();
+        mfaModeRequests(withFactors, mode).forEach(operation -> ctx.requireUpdateCall(r, operation, request));
+        mfaModeRequests(withFactors, former).forEach(operation -> ctx.undoneBy(r, operation, request));
+    }
+
+    /** The requests that change the mode of a pool, of which the stack gives it the factors too or does not. */
+    private static List<String> mfaModeRequests(boolean withFactors, Object mode) {
+        if (!withFactors) {
+            return List.of(UPDATE_POOL);
+        }
+        return "ON".equals(mode) ? List.of(SET_POOL_MFA) : List.of(UPDATE_POOL, SET_POOL_MFA);
     }
 
     private static boolean declaresEnabledMfas(JsonNode props, ProvisionContext ctx) {
@@ -419,7 +449,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         UserPoolClient client;
         if (prior != null && Objects.equals(userPoolId, prior.getUserPoolId())
                 && generateSecret == prior.isGenerateSecret()) {
-            snapshot(r, cognitoService.userPoolClientSettings(userPoolId, prior.getClientId()));
+            snapshot(r, ctx, cognitoService.userPoolClientSettings(userPoolId, prior.getClientId()));
             List<String> identityProviders = supportedIdentityProviders;
             if (identityProviders.isEmpty()) {
                 // Null is the default, COGNITO, for a list the template dropped. One it never had stays as it is.
@@ -488,7 +518,7 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
         UserPoolDomain existing = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId()) : null;
         UserPoolDomain provisioned;
         if (existing != null && ctx.reusesPriorEntity(domain) && userPoolId.equals(existing.getUserPoolId())) {
-            snapshot(r, existing);
+            snapshot(r, ctx, existing);
             provisioned = cognitoService.updateUserPoolDomain(domain, userPoolId, customDomainConfig, managedLoginVersion);
         } else {
             ctx.requireCreate(r, props, existing != null);

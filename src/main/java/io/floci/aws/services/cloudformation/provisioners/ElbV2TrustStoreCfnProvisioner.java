@@ -179,6 +179,7 @@ public class ElbV2TrustStoreCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     Map<String, String> heldTags(String arn, String region) {
+        elb.requireTaggable(arn);
         return elb.describeTags(List.of(arn)).get(arn);
     }
 

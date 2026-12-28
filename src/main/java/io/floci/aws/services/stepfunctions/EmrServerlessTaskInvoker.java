@@ -347,7 +347,8 @@ public class EmrServerlessTaskInvoker {
         try {
             return RequestScopes.callAs(null, region, body);
         } catch (AwsException e) {
-            throw new AslExecutor.FailStateException(ERROR_PREFIX + e.getErrorCode(), e.getMessage());
+            throw new AslExecutor.FailStateException(RefusedTaskError.named(ERROR_PREFIX, e.getErrorCode()),
+                    e.getMessage());
         }
     }
 }

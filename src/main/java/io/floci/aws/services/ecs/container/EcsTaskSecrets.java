@@ -10,7 +10,6 @@ import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.RoleSecretReader;
-import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.ssm.RoleParameterReader;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -38,15 +37,9 @@ public class EcsTaskSecrets {
         this.s3 = s3;
     }
 
-    /** @throws AwsException when the task execution role may not read the secret, or there is none */
-    SecretVersion secret(EcsTask task, TaskDefinition definition, SecretsManagerSelector selector, String region) {
-        return secrets.readVersion(executionRole(task, definition), selector.secretId(), selector.versionId(),
-                selector.versionStage(), region);
-    }
-
-    /** @throws AwsException when the task execution role may not read the parameter, or there is none */
-    String parameter(EcsTask task, TaskDefinition definition, String nameOrArn, String region) {
-        return parameters.read(executionRole(task, definition), nameOrArn, region);
+    /** Where the values of the task's containers are read; a task without an execution role is refused each. */
+    ContainerSecretValues.Source of(EcsTask task, TaskDefinition definition) {
+        return ContainerSecretValues.as(() -> executionRole(task, definition), secrets, parameters);
     }
 
     /** @throws AwsException when the task execution role may not read the object, or there is none */

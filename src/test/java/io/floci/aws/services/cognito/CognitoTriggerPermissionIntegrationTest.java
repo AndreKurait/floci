@@ -55,9 +55,10 @@ class CognitoTriggerPermissionIntegrationTest {
         port = RestAssured.port;
         functionArn = ServiceInvokedFunctions.create(cleanup, port, "cognito-trigger");
         doReturn(new InvokeResult(200, null,
-                "{\"response\":{\"userAttributes\":{\"email\":\"moved@example.com\"}}}".getBytes(StandardCharsets.UTF_8),
-                null, "request")).when(lambda).invoke(anyString(), eq(functionArn), any(byte[].class),
-                eq(InvocationType.RequestResponse));
+                """
+                {"response":{"userAttributes":{"email":"moved@example.com","email_verified":"true"}}}"""
+                .getBytes(StandardCharsets.UTF_8), null, "request")).when(lambda)
+                .invoke(anyString(), eq(functionArn), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
     @Test
@@ -121,6 +122,25 @@ class CognitoTriggerPermissionIntegrationTest {
 
         ServiceInvokedFunctions.allow(port, functionArn, COGNITO, poolArn(poolId));
         send("InitiateAuth", signIn).statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
+    }
+
+    @Test
+    void aForgottenPasswordMigratesAUserOnlyThroughAFunctionCognitoMayInvoke() {
+        String poolId = pool("UserMigration");
+        String clientId = client(poolId);
+
+        send("ForgotPassword", codeRequest(clientId)).statusCode(400)
+                .body("__type", equalTo("UserNotFoundException"))
+                .body("message", equalTo("Exception migrating user in app client " + clientId));
+        verify(lambda, never()).invoke(anyString(), eq(functionArn), any(byte[].class), any(InvocationType.class));
+        send("AdminGetUser", user(poolId)).statusCode(400).body("__type", equalTo("UserNotFoundException"));
+
+        ServiceInvokedFunctions.allow(port, functionArn, COGNITO, poolArn(poolId));
+        send("ForgotPassword", codeRequest(clientId)).statusCode(200)
+                .body("CodeDeliveryDetails.AttributeName", equalTo("email"))
+                .body("CodeDeliveryDetails.DeliveryMedium", equalTo("EMAIL"))
+                .body("CodeDeliveryDetails.Destination", equalTo("m***@e***"));
+        send("AdminGetUser", user(poolId)).statusCode(200).body("UserStatus", equalTo("CONFIRMED"));
     }
 
     private static void notInvoked(ValidatableResponse response, String trigger) {

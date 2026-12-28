@@ -1242,6 +1242,10 @@ public class RuntimeApiServer {
             if (invocation.getTraceId() != null) {
                 response.putHeader("Lambda-Runtime-Trace-Id", invocation.getTraceId());
             }
+            if (invocation.getTenantId() != null) {
+                // What the runtimes give the handler as its context's tenant ID.
+                response.putHeader("Lambda-Runtime-Aws-Tenant-Id", invocation.getTenantId());
+            }
             write = response.end(body);
         } catch (IllegalStateException alreadyEnded) {
             write = Future.failedFuture(alreadyEnded);

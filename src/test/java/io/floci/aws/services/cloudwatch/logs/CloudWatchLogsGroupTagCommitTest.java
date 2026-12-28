@@ -71,8 +71,8 @@ class CloudWatchLogsGroupTagCommitTest {
      * tag write holds: one that did not could store tags the store has not yet accepted.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"putRetentionPolicy", "deleteRetentionPolicy", "putDeletionProtection", "associateKmsKey",
-            "disassociateKmsKey"})
+    @ValueSource(strings = {"putRetentionPolicy", "deleteRetentionPolicy", "putDeletionProtection",
+            "putBearerTokenAuthentication", "associateKmsKey", "disassociateKmsKey"})
     void aWriteOfTheGroupWaitsForATagWriteInFlight(String writer) throws Exception {
         ParkingStore<LogGroup> groups = new ParkingStore<>();
         CloudWatchLogsService service = service(groups);
@@ -82,6 +82,7 @@ class CloudWatchLogsGroupTagCommitTest {
             case "putRetentionPolicy" -> () -> service.putRetentionPolicy(GROUP, 7, REGION);
             case "deleteRetentionPolicy" -> () -> service.deleteRetentionPolicy(GROUP, REGION);
             case "putDeletionProtection" -> () -> service.putLogGroupDeletionProtection(GROUP, true, REGION);
+            case "putBearerTokenAuthentication" -> () -> service.putBearerTokenAuthentication(GROUP, true, REGION);
             case "associateKmsKey" -> () -> service.associateKmsKey(GROUP, "arn:aws:kms:us-east-1:" + ACCOUNT
                     + ":key/1234abcd-12ab-34cd-56ef-1234567890ab", REGION);
             default -> () -> service.disassociateKmsKey(GROUP, REGION);

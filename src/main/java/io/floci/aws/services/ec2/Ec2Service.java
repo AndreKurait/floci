@@ -30211,19 +30211,67 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     VolumeListResult describeVolumes(String region, List<String> volumeIds,
                                      List<Map.Entry<String, List<String>>> filters, Integer maxResults,
                                      String nextToken) {
-        return operationAdmission.call(() -> describeVolumesAdmitted(region, volumeIds, filters,
+        validateDescribeVolumesFilters(filters);
+        return operationAdmission.call(() -> describeVolumesAdmitted(region, volumeIds,
+                volume -> matchesFilters(volume, filters, region), maxResults, nextToken));
+    }
+
+    /** The filter names DescribeVolumeStatus documents. */
+    private static final Set<String> DESCRIBE_VOLUME_STATUS_FILTER_NAMES = Set.of(
+            "action.code", "action.description", "action.event-id", "attachment-status.instance-id",
+            "attachment-status.io-performance", "availability-zone", "availability-zone-id", "event.description",
+            "event.event-id", "event.event-type", "event.not-after", "event.not-before", "operator.managed",
+            "operator.principal", "volume-status.details-name", "volume-status.details-status",
+            "volume-status.status");
+
+    /** Those of them that the stored volume answers. */
+    private static final Set<String> VOLUME_STATUS_VOLUME_FILTERS = Set.of(
+            "availability-zone", "availability-zone-id", "operator.managed", "operator.principal");
+
+    /**
+     * The volumes whose status checks DescribeVolumeStatus reports, in pages as DescribeVolumes gives them. Every
+     * volume passes its checks; events, actions and the performance of an attachment are not reported, so a filter
+     * on one of them matches no volume.
+     */
+    public VolumeListResult describeVolumeStatus(String region, List<String> volumeIds,
+                                                 List<Map.Entry<String, List<String>>> filters, Integer maxResults,
+                                                 String nextToken) {
+        requireSupportedFilters(filterNames(filters), DESCRIBE_VOLUME_STATUS_FILTER_NAMES);
+        return operationAdmission.call(() -> describeVolumesAdmitted(region, volumeIds,
+                volume -> filters.stream().allMatch(filter -> matchesVolumeStatusFilter(volume, filter, region)),
                 maxResults, nextToken));
     }
 
+    private boolean matchesVolumeStatusFilter(Volume volume, Map.Entry<String, List<String>> filter, String region) {
+        return switch (filter.getKey()) {
+            case "attachment-status.instance-id" ->
+                    matchesFilters(volume, List.of(Map.entry("attachment.instance-id", filter.getValue())), region);
+            case "volume-status.status" -> matchesValue(filter.getValue(), "ok");
+            case "volume-status.details-name" -> volumeStatusDetails(volume).keySet().stream()
+                    .anyMatch(name -> matchesValue(filter.getValue(), name));
+            case "volume-status.details-status" -> volumeStatusDetails(volume).values().stream()
+                    .anyMatch(status -> matchesValue(filter.getValue(), status));
+            default -> VOLUME_STATUS_VOLUME_FILTERS.contains(filter.getKey())
+                    && matchesFilters(volume, List.of(filter), region);
+        };
+    }
+
+    /** The checks of a volume and their results. AWS measures the performance of provisioned IOPS volumes alone. */
+    static Map<String, String> volumeStatusDetails(Volume volume) {
+        String type = volume.getVolumeType();
+        Map<String, String> details = new LinkedHashMap<>();
+        details.put("io-enabled", "passed");
+        details.put("io-performance", "io1".equals(type) || "io2".equals(type) ? "normal" : "not-applicable");
+        return details;
+    }
+
     private VolumeListResult describeVolumesAdmitted(String region, List<String> volumeIds,
-                                     List<Map.Entry<String, List<String>>> filters, Integer maxResults,
-                                     String nextToken) {
+                                     Predicate<Volume> admitted, Integer maxResults, String nextToken) {
         if (maxResults != null && maxResults < 5) {
             throw new AwsException("InvalidParameterValue", "Value ( " + maxResults
                     + " ) for parameter maxResults is invalid. Expecting a value greater than 5.", 400);
         }
         int offset = decodeToken(nextToken);
-        validateDescribeVolumesFilters(filters);
         if (volumeIds != null && !volumeIds.isEmpty()) {
             for (String id : volumeIds) {
                 if (volumes.get(key(region, id)).flatMap(v -> settleEndedHolders(region, v)).isEmpty()) {
@@ -30237,7 +30285,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(v -> volumeIds == null || volumeIds.isEmpty() || volumeIds.contains(v.getVolumeId()))
                 .map(v -> settleEndedHolders(region, v))
                 .flatMap(Optional::stream)
-                .filter(v -> matchesFilters(v, filters, region))
+                .filter(admitted)
                 .sorted(Comparator.comparing(Volume::getVolumeId))
                 .collect(Collectors.toList());
         int pageSize = maxResults != null ? maxResults : matching.size();

@@ -27,6 +27,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1482,15 +1483,38 @@ class S3CfnProvisionerTest {
         assertFalse(held.containsKey("b"));
     }
 
-    /** The bucket moved to a replacement, and then somebody edited what the replacement wrote: nothing owns it. */
+    // Catches: a bucket that loses a policy edited by hand while the stack still has one for it.
     @Test
-    void deletingABucketPolicyClearsAMovedBucketThatWasEditedSinceTheReplacementWroteIt() {
+    void deletingABucketPolicyLeavesABucketThatWasEditedSinceWhileAPeerHasOneForIt() {
         Map<String, String> held = bucketPolicyStore();
         StackResource old = provisionBucketPolicy("OldPolicy", "2008-10-17");
-        StackResource replacement = provisionBucketPolicyBesides("NewPolicy", "2012-10-17", old);
-        held.put("b", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}");
+        StackResource other = provisionBucketPolicyBesides("OtherPolicy", "2012-10-17", old);
+        String edited = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"PutByHand\"}]}";
+        held.put("b", edited);
 
-        provisioner.delete(old, REGION, List.of(replacement));
+        provisioner.delete(old, REGION, List.of(other));
+        assertEquals(edited, held.get("b"));
+
+        provisioner.delete(other, REGION, List.of());
+        assertFalse(held.containsKey("b"));
+    }
+
+    // Catches: the rollback of a policy for a bucket whose policy somebody had deleted, although the stack has one for
+    // it, that fails as the delete of the policy applied last, or leaves what the failed operation wrote.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anUndoneBucketPolicyLeavesABucketWithoutOneAsItWas(boolean created) {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource other = provisionBucketPolicy("OtherPolicy", "2008-10-17");
+        held.remove("b");
+        if (created) {
+            StackResource added = provisionBucketPolicyBesides("AddedPolicy", "2012-10-17", other);
+            UndoneCreates.undo(provisioner, added, other);
+        } else {
+            StackResource moved = provisionBucketPolicyOn("MovedPolicy", "a", "2012-10-17");
+            repointBucketPolicy(moved, "b", "2015-01-01", other);
+            assertFalse(provisioner.rollbackUpdate(moved, event -> { }, List.of(other)));
+        }
 
         assertFalse(held.containsKey("b"));
     }
@@ -1697,6 +1721,114 @@ class S3CfnProvisionerTest {
         // Catches: a rollback that puts the other resource's policy back over the one a third resource of the stack
         // wrote to the bucket after the update, as the update is no longer what the bucket holds.
         assertEquals("{\"Version\":\"2017-01-01\"}", held.get("b"));
+    }
+
+    // Catches: the delete of the policy applied last that leaves the bucket of the stack's other policy without one.
+    @Test
+    void theBucketPolicyAppliedLastIsNotDeletedWhileAPeerHasOneForTheBucket() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.delete(last, REGION, List.of(older)));
+
+        assertTrue(CfnExceptions.isLastAppliedPolicy(refused), refused.getMessage());
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        provisioner.delete(older, REGION, List.of(last));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        provisioner.delete(last, REGION, List.of());
+        assertFalse(held.containsKey("b"));
+    }
+
+    // Catches: an update of the older policy that changes nothing in it and still writes it over the newer one.
+    @Test
+    void anUnchangedBucketPolicyIsNotWrittenOverThePolicyOfAPeer() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+
+        repointBucketPolicy(older, "b", "2008-10-17", last);
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        assertTrue(provisioner.rollbackUpdate(older, event -> { }, List.of(last)));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+    }
+
+    // Catches: a rolled back update of the older policy that leaves its text on the bucket, or has the stack write its
+    // previous text, and one after which the resource claims a policy it no longer has.
+    @Test
+    void aRolledBackBucketPolicyUpdatePutsBackThePolicyAPeerHadWrittenSince() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+        Map<String, String> before = Map.copyOf(older.getAttributes());
+        repointBucketPolicy(older, "b", "2015-01-01", last);
+        assertEquals("{\"Version\":\"2015-01-01\"}", held.get("b"));
+
+        assertTrue(provisioner.rollbackUpdate(older, event -> { }, List.of(last)));
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        assertEquals(before, older.getAttributes());
+    }
+
+    // Catches: a rollback that takes the text the update wrote for the peer's, as the peer has the same, and so leaves
+    // it on the bucket.
+    @Test
+    void aRolledBackBucketPolicyUpdateToThePolicyOfAPeerPutsBackItsOwn() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+        repointBucketPolicy(last, "b", "2008-10-17", older);
+
+        assertFalse(provisioner.rollbackUpdate(last, event -> { }, List.of(older)));
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+    }
+
+    // Catches: a policy written over that of a peer in an earlier update taken for one the rollback failed to undo, so
+    // the rollback of the peer's create takes it off.
+    @Test
+    void anUndoneBucketPolicyCreateLeavesThePolicyAPeerHadBeforeIt() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource last = provisionBucketPolicyBesides("LastPolicy", "2012-10-17", older);
+        StackResource created = provisionBucketPolicyBesides("NewPolicy", "2008-10-17", older, last);
+
+        UndoneCreates.undo(provisioner, created, older, last);
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+    }
+
+    // Catches: the update that moves the policy applied last failing, or taking the policy off the bucket it leaves,
+    // while a peer has one for that bucket.
+    @Test
+    void aBucketPolicyThatMovesLeavesTheBucketOfAPeerAsItIs() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource older = provisionBucketPolicy("OlderPolicy", "2008-10-17");
+        StackResource moved = provisionBucketPolicyBesides("MovedPolicy", "2012-10-17", older);
+        repointBucketPolicy(moved, "a", "2015-01-01", older);
+
+        assertTrue(provisioner.completeUpdate(moved, List.of(older)).complete());
+
+        assertEquals(Map.of("a", "{\"Version\":\"2015-01-01\"}", "b", "{\"Version\":\"2012-10-17\"}"), held);
+        provisioner.delete(older, REGION, List.of(moved));
+        assertEquals(Set.of("a"), held.keySet());
+    }
+
+    // Catches: a new policy refused for the bucket another one leaves in the same update, whose policy is still there.
+    @Test
+    void aBucketPolicyIsWrittenOverTheOneThatLeavesTheBucketInTheSameUpdate() {
+        Map<String, String> held = bucketPolicyStore();
+        StackResource moved = provisionBucketPolicy("MovedPolicy", "2008-10-17");
+        repointBucketPolicy(moved, "a", "2008-10-17");
+
+        StackResource next = provisionBucketPolicyBesides("NextPolicy", "2012-10-17", moved);
+        assertTrue(provisioner.completeUpdate(moved, List.of(next)).complete());
+
+        assertEquals("{\"Version\":\"2012-10-17\"}", held.get("b"));
+        held.put("b", "{\"Version\":\"2008-10-17\"}");
+        assertThrows(AwsException.class, () -> provisionBucketPolicyBesides("LaterPolicy", "2015-01-01", moved),
+                "the moved policy claims its former bucket only while the update runs");
     }
 
     /** A resource stored before claims were kept, and a peer stored like it, have nothing to compare: clear as always. */

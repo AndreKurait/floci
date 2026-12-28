@@ -9,6 +9,7 @@ import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.ZoneOffset;
@@ -35,6 +36,8 @@ import java.util.function.Predicate;
 public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final String TYPE = "AWS::DSQL::Cluster";
+    private static final String CREATE_CLUSTER = "dsql:CreateCluster";
+    private static final String UPDATE_CLUSTER = "dsql:UpdateCluster";
     private static final Duration READY_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration READY_POLL = Duration.ofMillis(200);
     /** Measured: {@code 2026-10-16T15:49:38.488Z}, milliseconds always written. */
@@ -100,6 +103,17 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
             boolean keepsRegions = left.test("MultiRegionProperties");
             // A recovery period the template no longer declares is 0 (documented); the metric groups stay as they are.
             Integer recovery = recoveryPeriodInDays == null ? Integer.valueOf(0) : recoveryPeriodInDays;
+            boolean keepsRecovery = left.test("RecoveryPeriodInDays");
+            if (!keepsRegions || !keepsRecovery) {
+                DsqlCluster former = dsqlService.getCluster(region, identifier);
+                ctx.requireUpdateCall(resource, UPDATE_CLUSTER, request(identifier, !keepsRegions, witnessRegion,
+                        linkedClusters, keepsRecovery ? null : recovery));
+                // A cluster holds itself among its clusters; a request names its peers.
+                List<String> peers = former.getLinkedClusterArns() == null ? List.of() : former.getLinkedClusterArns()
+                        .stream().filter(arn -> !arn.equals(former.getArn())).toList();
+                ctx.undoneBy(resource, UPDATE_CLUSTER, request(identifier, !keepsRegions, former.getWitnessRegion(),
+                        peers, keepsRecovery ? null : former.getRecoveryPeriodInDays()));
+            }
             change(resource, ctx, () -> {
                 if (!ctx.leavesAllBut(TYPE, props, "Tags", "PolicyDocument")) {
                     dsqlService.updateCluster(region, identifier,
@@ -107,16 +121,19 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
                             left.test("KmsEncryptionKey") ? null : kms, keepsRegions ? null : witnessRegion,
                             keepsRegions ? null : linkedClusters,
                             new ClusterSettings(left.test("MetricGroups") ? null : metricGroups,
-                                    left.test("RecoveryPeriodInDays") ? null : recovery));
+                                    keepsRecovery ? null : recovery));
                 }
                 if (!left.test("PolicyDocument")) {
                     dsqlService.replaceClusterPolicy(region, identifier, policy);
                 }
-                MovedTags.move(resource, tags, ctx, dsqlService.getCluster(region, identifier).getArn(),
-                        this::tagCalls);
-            });
+            }, () -> MovedTags.move(resource, tags, ctx, dsqlService.getCluster(region, identifier).getArn(),
+                    this::tagCalls));
             cluster = dsqlService.getCluster(region, identifier);
         } else {
+            ObjectNode request =
+                    request(null, multiRegion != null, witnessRegion, linkedClusters, recoveryPeriodInDays);
+            tags.forEach(request.putObject("tags")::put);
+            ctx.requireCall(resource, CREATE_CLUSTER, request);
             cluster = dsqlService.createCluster(region, deletionProtection, kms, tags, null, witnessRegion,
                     linkedClusters, policy, false, new ClusterSettings(metricGroups, recoveryPeriodInDays));
             cluster = awaitSettled(region, cluster.getIdentifier());
@@ -137,6 +154,28 @@ public class DsqlCfnProvisioner extends UntaggedCfnLifecycle {
         } else {
             resource.getAttributes().remove("PolicyVersion");
         }
+    }
+
+    /** What of the request that creates or updates the cluster needs an action beside the request's own. */
+    private static ObjectNode request(String identifier, boolean givesRegions, String witnessRegion,
+                                      List<String> clusters, Integer recoveryPeriodInDays) {
+        ObjectNode request = MAPPER.createObjectNode();
+        if (identifier != null) {
+            request.put("identifier", identifier);
+        }
+        if (givesRegions) {
+            ObjectNode regions = request.putObject("multiRegionProperties");
+            if (witnessRegion != null) {
+                regions.put("witnessRegion", witnessRegion);
+            }
+            if (clusters != null) {
+                clusters.forEach(regions.putArray("clusters")::add);
+            }
+        }
+        if (recoveryPeriodInDays != null) {
+            request.put("recoveryPeriodInDays", recoveryPeriodInDays);
+        }
+        return request;
     }
 
     @Override

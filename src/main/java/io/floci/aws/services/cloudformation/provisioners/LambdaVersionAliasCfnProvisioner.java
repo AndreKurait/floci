@@ -217,9 +217,11 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
         // Version resources are immutable in CloudFormation. An update re-invokes provision with
         // the prior physical id, and publishing again would mint a new version and repoint every
-        // Ref to it, so the version this resource already published is kept while it still exists.
+        // Ref to it, so the version this resource already published is kept while it still exists
+        // and none of its settings changed, all of which are create-only.
         String previous = r.getPhysicalId();
-        if (previous != null && existingVersionIsCurrent(ctx.region(), functionName, previous)) {
+        boolean published = previous != null && existingVersionIsCurrent(ctx.region(), functionName, previous);
+        if (published && !settingChanged(props, ctx)) {
             r.getAttributes().put("Version", previous.substring(previous.lastIndexOf(':') + 1));
             r.getAttributes().put("FunctionArn", previous);
             return;
@@ -236,28 +238,41 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         if (runtimePolicy != null) {
             functions.requireRuntimeVersion(ctx.region(), functionName, runtimePolicy.runtimeVersionArn());
         }
-        LambdaService.PublishedVersion published = functions.call("PublishVersion", ctx.region(), functionName,
-                Map.of(),
-                () -> lambdaService.publishVersionOrLast(ctx.region(), functionName, description, codeSha256));
-        LambdaFunction version = published.version();
+        LambdaService.PublishedVersion given = functions.call("PublishVersion", ctx.region(), functionName,
+                Map.of(), () -> published
+                        ? lambdaService.publishChangedVersionOrLast(ctx.region(), functionName, description, codeSha256)
+                        : lambdaService.publishVersionOrLast(ctx.region(), functionName, description, codeSha256));
+        LambdaFunction version = given.version();
+        if (published && !given.created()) {
+            throw new AwsException("AlreadyExists", "A version for this Lambda function exists ( "
+                    + version.getVersion() + " ). Modify the function to create a new version.", 400);
+        }
 
         // Matches real CloudFormation: Ref returns the qualified ARN, GetAtt Version the version
         // number (what the Alias resource references), GetAtt FunctionArn the qualified ARN.
         r.setPhysicalId(version.getFunctionArn());
         r.getAttributes().put("Version", version.getVersion());
         r.getAttributes().put("FunctionArn", version.getFunctionArn());
-        if (published.created()) {
+        if (given.created()) {
             r.getAttributes().remove(FOUND_ATTR);
         } else {
             markFound(r, version, provisionedCount, runtimePolicy, ctx);
         }
         if (hasSettings) {
-            applyVersionSettings(r, version, provisionedCount, runtimePolicy, published.created(), ctx);
+            applyVersionSettings(r, version, provisionedCount, runtimePolicy, given.created(), ctx);
         }
-        // The version of the function named before goes once the update commits, and is the stack's again when it
-        // rolls back.
+        // The version the resource had before goes once the update commits, and is the stack's again when it rolls
+        // back.
         ReplacementCleanup.record(r, ctx, attributesBefore,
-                ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId()), published.created());
+                ctx.isUpdate() && !ctx.priorPhysicalId().equals(r.getPhysicalId()), given.created());
+    }
+
+    /** Whether the update changes what only another version can have. FunctionName can name the same function anew. */
+    private static boolean settingChanged(JsonNode props, ProvisionContext ctx) {
+        PropertyChanges changes = ctx.changes("AWS::Lambda::Version", props);
+        return changes.requiresReplacement() && changes.byName().values().stream()
+                .anyMatch(change -> change.createOnly() && change.kind() != PropertyChanges.Kind.UNCHANGED
+                        && !"FunctionName".equals(change.name()));
     }
 
     /** Marks a version that was there before, with its settings as far as the stack is about to change them. */

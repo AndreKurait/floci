@@ -434,6 +434,8 @@ public final class CfnHandlerAccess {
     private Optional<String> heldRefusal(Need need, List<ObjectNode> bodies, String region) {
         return need.call() == null ? Optional.empty() : IamAuthorizedActions.companions(need.call()).stream()
                 .filter(companion -> companion.held() != null && !companion.action().equals(need.action()))
+                // What a list leaves out only the request itself says, which its provisioner asks for.
+                .filter(companion -> !companion.replacesHeld())
                 .flatMap(companion -> bodies.stream().flatMap(body ->
                         access.actionRefusal(companion.action(), need.call(), body, region).stream()))
                 .findFirst();

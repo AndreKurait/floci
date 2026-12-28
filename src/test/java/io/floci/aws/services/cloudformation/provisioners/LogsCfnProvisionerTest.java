@@ -376,6 +376,56 @@ class LogsCfnProvisionerTest {
     }
 
     @Test
+    void aCreateSetsBearerTokenAuthenticationOnlyWhereItIsOn() {
+        provision("{\"LogGroupName\": \"g\", \"BearerTokenAuthenticationEnabled\": false}", null, Map.of());
+        provision("{\"LogGroupName\": \"g\"}", null, Map.of());
+        verify(logs, never()).putBearerTokenAuthentication(anyString(), anyBoolean(), anyString());
+
+        provision("{\"LogGroupName\": \"g\", \"BearerTokenAuthenticationEnabled\": \"true\","
+                + " \"ResourcePolicyDocument\": " + POLICY + "}", null, Map.of());
+
+        // Who may send events with a token is settled before one is taken.
+        InOrder order = inOrder(logs);
+        order.verify(logs).putResourcePolicy(isNull(), eq(POLICY), eq(GROUP_ARN), any(), eq(REGION));
+        order.verify(logs).putBearerTokenAuthentication("g", true, REGION);
+    }
+
+    @Test
+    void anUpdateAppliesBearerTokenAuthenticationAndResetsADroppedOne() {
+        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        String on = "{\"LogGroupName\": \"g\", \"BearerTokenAuthenticationEnabled\": true}";
+
+        provision(on, "g", Map.of(), WITHOUT_POLICY);
+        verify(logs).putBearerTokenAuthentication("g", true, REGION);
+        provision("{\"LogGroupName\": \"g\", \"BearerTokenAuthenticationEnabled\": false}", "g", Map.of(), on);
+        verify(logs).putBearerTokenAuthentication("g", false, REGION);
+        // One the template leaves as it was, or never declared, stays as the group has it.
+        provision("{\"LogGroupName\": \"g\", \"BearerTokenAuthenticationEnabled\": true, \"RetentionInDays\": 7}",
+                "g", Map.of(), on);
+        provision(WITHOUT_POLICY, "g", Map.of(), WITHOUT_POLICY);
+        verify(logs, times(2)).putBearerTokenAuthentication(anyString(), anyBoolean(), anyString());
+        provision(WITHOUT_POLICY, "g", Map.of(), on);
+        verify(logs, times(2)).putBearerTokenAuthentication("g", false, REGION);
+    }
+
+    // Catches: bearer tokens the update let in or shut out staying that way after the rollback.
+    @Test
+    void aFailedUpdatePutsBackTheBearerTokenAuthenticationItChanged() {
+        String declared = "{\"LogGroupName\": \"g\", \"BearerTokenAuthenticationEnabled\": true}";
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(group(null, false)));
+        StackResource on = updateOf(declared, WITHOUT_POLICY);
+        LogGroup taking = group(null, false);
+        taking.setBearerTokenAuthenticationEnabled(true);
+        when(logs.describeLogGroups("g", REGION)).thenReturn(List.of(taking));
+        StackResource off = updateOf(WITHOUT_POLICY, declared);
+
+        assertTrue(provisioner.rollbackUpdate(on));
+        verify(logs).putBearerTokenAuthentication("g", false, REGION);
+        assertTrue(provisioner.rollbackUpdate(off));
+        verify(logs).putBearerTokenAuthentication("g", true, REGION);
+    }
+
+    @Test
     void aRefusedKeyFailsBeforeTheLogGroupIsMadeOrChanged() {
         when(keys.requireDeclared(eq("missing"), any(), eq(GROUP_ARN)))
                 .thenThrow(new AwsException("InvalidParameterException", "refused", 400));
@@ -754,6 +804,7 @@ class LogsCfnProvisionerTest {
         verify(logs, never()).associateKmsKey(anyString(), any(), anyString());
         verify(logs, never()).disassociateKmsKey(anyString(), anyString());
         verify(logs, never()).putLogGroupDeletionProtection(anyString(), anyBoolean(), anyString());
+        verify(logs, never()).putBearerTokenAuthentication(anyString(), anyBoolean(), anyString());
         verify(logs, never()).putResourcePolicy(any(), any(), any(), any(), anyString());
         verify(logs, never()).deleteResourcePolicyByArn(anyString(), anyString(), anyString());
         verify(logs, never()).putIndexPolicy(anyString(), anyString(), anyString());

@@ -220,18 +220,12 @@ public class MemoryDbParameterGroupService implements Resettable, StoredResource
         if (removed == null) {
             throw invalid("TagKeys is required.");
         }
+        removed.forEach(MemoryDbParameterGroupService::tagKey);
         Map<String, String> next = new TreeMap<>(current.tags());
-        Map<String, String> removedTags = new TreeMap<>();
-        for (String tagKey : removed) {
-            tagKey(tagKey);
-            String value = next.remove(tagKey);
-            if (value != null) {
-                removedTags.put(tagKey, value);
-            }
-        }
+        MemoryDbService.removeTags(next, removed);
         MemoryDbParameterGroup replacement = current.replace(current.overrides(), next);
         publish(scope, replacement);
-        return Map.copyOf(removedTags);
+        return replacement.tags();
     }
 
     /** Read-only lookup for the already resolved caller; it never migrates or materializes a default. */

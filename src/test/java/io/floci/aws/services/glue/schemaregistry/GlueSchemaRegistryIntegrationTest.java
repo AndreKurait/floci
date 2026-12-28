@@ -147,7 +147,7 @@ class GlueSchemaRegistryIntegrationTest {
 
     @Test
     @Order(8)
-    void getRegistryWithoutIdAutoCreatesDefault() {
+    void getRegistryWithoutIdIsRefused() {
         given()
             .contentType(CONTENT_TYPE)
             .header("X-Amz-Target", "AWSGlue.GetRegistry")
@@ -155,8 +155,9 @@ class GlueSchemaRegistryIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .body("RegistryName", equalTo("default-registry"));
+            .statusCode(400)
+            .body("__type", equalTo("InvalidInputException"))
+            .body("message", equalTo("At least one of registryName or registryArn has to be provided."));
     }
 
     @Test

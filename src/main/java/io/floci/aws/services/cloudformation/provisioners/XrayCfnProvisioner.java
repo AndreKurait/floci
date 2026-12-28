@@ -96,6 +96,7 @@ public class XrayCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        requireHeld(resourceType, physicalId, region);
         xray.restoreSamplingRule(MAPPER.convertValue(held, SamplingRule.class), region);
     }
 

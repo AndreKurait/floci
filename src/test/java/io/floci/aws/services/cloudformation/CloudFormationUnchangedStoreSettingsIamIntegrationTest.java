@@ -180,7 +180,8 @@ class CloudFormationUnchangedStoreSettingsIamIntegrationTest extends CloudFormat
                 .body("tags.findAll { !it.key.startsWith('aws:') }", equalTo(Map.of("team", "blue")));
         keepsItsPolicy(path);
 
-        deploy("UpdateStack", caller(STACKS_ONLY, allow("dsql:UpdateCluster")),
+        deploy("UpdateStack", caller(STACKS_ONLY, allow("dsql:UpdateCluster"),
+                        allow("dsql:UpdateClusterRecoveryConfiguration")),
                 retagged.replace("\"PolicyDocument\"", "\"RecoveryPeriodInDays\":7,\"PolicyDocument\""),
                 "UPDATE_COMPLETE");
         dsql().get(path).then().statusCode(200).body("deletionProtectionEnabled", equalTo(false));

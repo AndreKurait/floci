@@ -55,7 +55,9 @@ class CloudFormationRdsGroupsIntegrationTest {
         assertEquals(Map.of("env", "prod"), tags(changed));
 
         stack.update(template(null, null, ""), "UPDATE_COMPLETE");
-        assertEquals(Map.of("work_mem", "4096"), instanceParameters(changed));
+        // As in AWS's handlers, an instance's group keeps its parameters when the template has none any more.
+        assertEquals(Map.of("max_connections", "300", "rds.force_ssl", "1", "work_mem", "4096"),
+                instanceParameters(changed));
         assertEquals(Map.of(), clusterParameters(changed));
         assertEquals(Map.of(), tags(changed));
     }

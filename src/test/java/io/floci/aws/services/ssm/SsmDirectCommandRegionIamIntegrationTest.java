@@ -17,6 +17,8 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.IntegrationType;
@@ -68,13 +70,22 @@ class SsmDirectCommandRegionIamIntegrationTest {
     @InjectMock
     DockerClient docker;
 
-    /** The grant holds for the instance's ARN in the Region of the request, and the instance is in another Region. */
-    @Test
-    void aCommandDoesNotRunInTheContainerOfAnInstanceOfAnotherRegion() throws Exception {
+    /**
+     * The request is checked on the instance's ARN in the request's Region, and the instance is in another. A grant for
+     * the checked ARN alone does not run the command there, and a Deny on the ARN of the instance is not passed by.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aCommandDoesNotRunInTheContainerOfAnInstanceOfAnotherRegion(boolean deniedThere) throws Exception {
         String instance = instanceInContainer(Region.US_EAST_1);
         SsmClient admin = client("test", "test", Region.US_WEST_2);
         cleanup.register(admin::close);
-        try (SignedIamUsers.User user = user("us-west-2", instance);
+        String policy = deniedThere ? """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
+                 {"Effect": "Deny", "Action": "ssm:SendCommand",
+                  "Resource": "arn:aws:ec2:us-east-1:%s:instance/%s"}]}""".formatted(ACCOUNT, instance)
+                : grant("us-west-2", instance);
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "command-region-", "command", policy);
              SsmClient actor = client(user.accessKeyId(), user.secretAccessKey(), Region.US_WEST_2);
              SsmClient local = client(user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1)) {
             assertAwsError("AccessDeniedException", 400, () -> send(local, instance));

@@ -224,6 +224,14 @@ final class MovedTags {
     }
 
     /**
+     * Whether {@code resource} has what {@link #restore} puts back, for a type whose update of the tags alone records
+     * nothing else.
+     */
+    static boolean recorded(StackResource resource) {
+        return resource.getAttributes().containsKey(SNAPSHOT_ATTR);
+    }
+
+    /**
      * Puts back the tags {@link #move} found.
      *
      * @return whether the update was to move any, also where the resource had them already

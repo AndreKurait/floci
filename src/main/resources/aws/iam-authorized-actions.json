@@ -2846,6 +2846,65 @@
       "ListLicenseServerEndpoints",
       "RegisterIdentityProvider"
     ],
+    "logs": [
+      "AssociateSourceToS3TableIntegration",
+      "CallWithBearerToken",
+      "CancelExportTask",
+      "CancelImportTask",
+      "CreateImportTask",
+      "CreateLogDelivery",
+      "DeleteAccountPolicy",
+      "DeleteIndexPolicy",
+      "DeleteIntegration",
+      "DeleteLogDelivery",
+      "DeletePipelineRule",
+      "DeleteQueryDefinition",
+      "DeleteResourcePolicy",
+      "DescribeAccountPolicies",
+      "DescribeConfigurationTemplates",
+      "DescribeDeliveries",
+      "DescribeDeliveryDestinations",
+      "DescribeDeliverySources",
+      "DescribeDestinations",
+      "DescribeExportTasks",
+      "DescribeFieldIndexes",
+      "DescribeImportTaskBatches",
+      "DescribeImportTasks",
+      "DescribeIndexPolicies",
+      "DescribeLogGroups",
+      "DescribeLookupTables",
+      "DescribeQueries",
+      "DescribeQueryDefinitions",
+      "DescribeResourcePolicies",
+      "DisassociateSourceFromS3TableIntegration",
+      "GetIntegration",
+      "GetLogDelivery",
+      "GetLogFields",
+      "GetStorageTierPolicy",
+      "Link",
+      "ListAggregateLogGroupSummaries",
+      "ListEntitiesForLogGroup",
+      "ListIntegrations",
+      "ListLogDeliveries",
+      "ListLogGroups",
+      "ListLogGroupsForEntity",
+      "ListLogGroupsForQuery",
+      "ListScheduledQueries",
+      "ListSourcesForS3TableIntegration",
+      "ListSyslogConfigurations",
+      "PutAccountPolicy",
+      "PutIndexPolicy",
+      "PutIntegration",
+      "PutPipelineRule",
+      "PutQueryDefinition",
+      "PutResourcePolicy",
+      "PutStorageTierPolicy",
+      "StopLiveTail",
+      "StopQuery",
+      "TestMetricFilter",
+      "TestTransformer",
+      "UpdateLogDelivery"
+    ],
     "m2": [
       "CreateApplication",
       "CreateEnvironment",
@@ -5672,8 +5731,40 @@
           "callerPolicyWhenChained": false
         },
         {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.multiRegionEnabled",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
           "action": "dsql:PutWitnessRegion",
           "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:UpdateClusterRecoveryConfiguration",
+          "member": "recoveryPeriodInDays",
           "types": [
             "Cluster"
           ],
@@ -5695,6 +5786,55 @@
           "on": [
             "multiRegionProperties.clusters.*"
           ],
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.clusters.*",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.multiRegionEnabled",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutMultiRegionProperties",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:PutWitnessRegion",
+          "member": "multiRegionProperties.witnessRegion",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:UpdateClusterRecoveryConfiguration",
+          "member": "recoveryPeriodInDays",
+          "types": [
+            "Cluster"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dsql:RemovePeerCluster",
+          "member": "multiRegionProperties.clusters",
+          "held": "multiRegionProperties.clusters",
           "types": [
             "Cluster"
           ],
@@ -14288,6 +14428,9 @@
       "conditionKey": "bedrock-mantle:BearerTokenType",
       "longTerm": "LONG_TERM",
       "shortTerm": "SHORT_TERM"
+    },
+    "logs": {
+      "action": "logs:CallWithBearerToken"
     }
   },
   "packageEndpoints": {

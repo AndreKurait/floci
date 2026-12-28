@@ -542,6 +542,12 @@ public final class RequestChecks {
                             .forEach((where, there) -> there.forEach(resource -> contexts.forEach(context ->
                                     checks.add(new Check(companion.action(), resource,
                                             Map.copyOf(IamConditionContextResolver.invokedIn(context, where)))))));
+                } else if (companion.replacesHeld()) {
+                    for (String resource : IamEnforcementFilter.leftOut(companion, resources, services,
+                            request.body())) {
+                        contexts.forEach(context -> checks.add(new Check(companion.action(), resource,
+                                Map.copyOf(context))));
+                    }
                 } else if (companion.member() == null || companion.setTo(request.values(companion.member()))) {
                     for (String resource : IamEnforcementFilter.heldBy(companion, resources, services)) {
                         contexts.forEach(context -> checks.add(new Check(companion.action(), resource,

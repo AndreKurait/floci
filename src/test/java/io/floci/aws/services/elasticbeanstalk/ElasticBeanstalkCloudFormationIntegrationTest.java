@@ -71,6 +71,25 @@ class ElasticBeanstalkCloudFormationIntegrationTest {
         assertEquals("Terminated", environments(output(created, "Env"), true).getFirst().getStatus());
     }
 
+    /** The environment takes the other version first: one that an environment runs is not deleted. */
+    @Test
+    void aVersionMadeAnewLeavesNoneBehind() {
+        Stack created = stack.create(template("one", "", ""));
+        String app = output(created, "App");
+        String first = output(created, "Version");
+        assertEquals(List.of(first), versions(app));
+
+        stack.update(template("one", "", CfnStackWaits.failingResourceAfter("Env")).replace("app.zip", "new.zip"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(List.of(first), versions(app));
+        assertEquals(first, environment(created).getVersionLabel());
+
+        Stack updated = stack.update(template("one", "", "").replace("app.zip", "new.zip"), "UPDATE_COMPLETE");
+        assertNotEquals(first, output(updated, "Version"));
+        assertEquals(List.of(output(updated, "Version")), versions(app));
+        assertEquals(output(updated, "Version"), environment(updated).getVersionLabel());
+    }
+
     @Test
     void anotherTemplateReplacesTheOptionsAndADroppedRoleIsTakenOff() {
         String app = stack.name();
@@ -204,6 +223,11 @@ class ElasticBeanstalkCloudFormationIntegrationTest {
 
     private List<BeanstalkEnvironment> environments(String name, boolean terminated) {
         return List.copyOf(beanstalk.describeEnvironments(REGION, null, List.of(name), null, null, terminated));
+    }
+
+    private List<String> versions(String app) {
+        return beanstalk.describeApplicationVersions(REGION, app, List.of()).stream()
+                .map(BeanstalkApplicationVersion::getVersionLabel).toList();
     }
 
     private static Map<String, String> options(List<ConfigurationOptionSetting> settings) {

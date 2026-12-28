@@ -945,8 +945,10 @@ role's own account, the role's policies or the function's policy can allow `lamb
 to: the role's policies, and the function's policy through, for example, `AddPermission` naming the
 role or its account. The role's permissions boundary and its account's service control policies
 apply too, and a Deny in any of them refuses the call. A task that names a version or alias is
-authorized against that version or alias. A refused task fails with `Lambda.AccessDeniedException`,
-whose cause names the role's session and the kind of policy that refused it.
+authorized against that version or alias. A refused task fails with `Lambda.AWSLambdaException`, or
+through `aws-sdk:lambda:invoke` with `Lambda.LambdaException` ([names](#names-of-a-refused-task)), and
+its cause names the role's session and the kind of policy that refused it. The `Retry` the CDK writes
+for a Lambda task lists the first, so it repeats a refused invocation, as on AWS.
 
 A task whose `Credentials` name a role invokes the function as that role instead, once the
 execution role has assumed it. The role's trust policy has to allow the execution role, and Step
@@ -960,6 +962,19 @@ function as `RoleArn.$`, or through JSONata. A role the execution role cannot as
 with `States.Permissions`, whose cause names the execution role's session and `sts:AssumeRole` on
 the role.
 
+## Names of a refused task
+
+With IAM enforcement on, a task its service refuses is named as the task's other errors from that service
+are: the integration's prefix and the exception the service's SDK raises. That is the exception the
+operation declares for a refusal, such as `AuthorizationErrorException` of SNS's `Publish` and
+`AccessDeniedException` of ECS's `RunTask`, or else the base exception of the service's client. An optimized
+integration's has the name of the AWS SDK for Java 1, such as `SQS.AmazonSQSException`, and an `aws-sdk`
+integration's that of the AWS SDK for Java 2, such as `Sqs.SqsException`.
+
+AWS's evaluation suite records the names of the optimized Lambda, DynamoDB, SQS, SNS, EventBridge, ECS and
+`states:startExecution` integrations, and of the `aws-sdk` ones of `sfn` and `secretsmanager`. The others are
+Floci's reading by the same rule and have not been verified against AWS.
+
 ## Messaging tasks under IAM enforcement
 
 These tasks and their `.waitForTaskToken` forms are evaluated with
@@ -967,11 +982,11 @@ These tasks and their `.waitForTaskToken` forms are evaluated with
 
 | Resource | Action | Resource evaluated | Refused with |
 |---|---|---|---|
-| `arn:aws:states:::sqs:sendMessage` | `sqs:SendMessage` | The queue `QueueUrl` names | `SQS.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:sqs:sendMessage` | `sqs:SendMessage` | The queue `QueueUrl` names | `Sqs.AccessDeniedException` |
+| `arn:aws:states:::sqs:sendMessage` | `sqs:SendMessage` | The queue `QueueUrl` names | `SQS.AmazonSQSException` |
+| `arn:aws:states:::aws-sdk:sqs:sendMessage` | `sqs:SendMessage` | The queue `QueueUrl` names | `Sqs.SqsException` |
 | `arn:aws:states:::sns:publish` | `sns:Publish` | `TopicArn`, else `TargetArn`, or `*` for a `PhoneNumber` | `SNS.AuthorizationErrorException` |
 | `arn:aws:states:::aws-sdk:sns:publish` | `sns:Publish` | `TopicArn`, else `TargetArn`, or `*` for a `PhoneNumber` | `Sns.AuthorizationErrorException` |
-| `arn:aws:states:::events:putEvents` | `events:PutEvents` | Each distinct event bus the entries name | `EventBridge.AccessDeniedException` |
+| `arn:aws:states:::events:putEvents` | `events:PutEvents` | Each distinct event bus the entries name | `EventBridge.AmazonEventBridgeException` |
 
 Each attempt is decided in turn, so `Retry` and `Catch` see a refusal like any other task failure:
 
@@ -1006,12 +1021,9 @@ answers it with its own error: no `QueueUrl`, a `TopicArn` or `TargetArn` that i
 neither of them, an entry that is not an object, an `EventBusName` that is a malformed ARN, or no
 entries at all.
 
-A refused permission is named as the task's other errors from its service are: the integration's
-prefix and the exception the service's SDK raises. For SNS that is `AuthorizationErrorException`, the
-refusal `Publish` declares and the one a direct `Publish` under enforcement answers with, and for the
-others `AccessDeniedException`. These names for a refusal are Floci's
-reading: they have not been verified against AWS. The policies see the global condition keys and the
-keys the target resource gives a direct request, such as its tags as `aws:ResourceTag/<key>`, so a
+A refused permission fails the task under [the name its service's SDK raises](#names-of-a-refused-task).
+The policies see the global condition keys and the keys the target resource gives a direct request, such as
+its tags as `aws:ResourceTag/<key>`, so a
 Deny on a tag of a queue, a topic or a function refuses the task as it refuses the role's own request,
 and an Allow conditioned on a tag allows it when the tag matches. A resource whose keys cannot be read
 is refused.
@@ -1045,11 +1057,11 @@ as [messaging tasks](#messaging-tasks-under-iam-enforcement):
 
 | Resource | Action | Resource evaluated | Refused with |
 |---|---|---|---|
-| `arn:aws:states:::dynamodb:putItem`, `getItem`, `deleteItem`, `updateItem`, `scan` | `dynamodb:PutItem` and so on | The table `TableName` names | `DynamoDB.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:dynamodb:<api>` | See below | See below | `DynamoDb.AccessDeniedException` |
-| `arn:aws:states:::s3:putObject`, `arn:aws:states:::aws-sdk:s3:putObject` | `s3:PutObject`, and what its members set (see below) | `arn:<partition>:s3:::<bucket>/<key>` | `S3.AccessDeniedException` |
+| `arn:aws:states:::dynamodb:putItem`, `getItem`, `deleteItem`, `updateItem`, `scan` | `dynamodb:PutItem` and so on | The table `TableName` names | `DynamoDB.AmazonDynamoDBException` |
+| `arn:aws:states:::aws-sdk:dynamodb:<api>` | See below | See below | `DynamoDb.DynamoDbException` |
+| `arn:aws:states:::s3:putObject`, `arn:aws:states:::aws-sdk:s3:putObject` | `s3:PutObject`, and what its members set (see below) | `arn:<partition>:s3:::<bucket>/<key>` | `S3.S3Exception` |
 | `arn:aws:states:::aws-sdk:rdsdata:executeStatement` | `rds-data:ExecuteStatement`, `secretsmanager:GetSecretValue` | `ResourceArn`, `SecretArn` | `RdsData.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:redshiftdata:<api>` | `redshift-data:<Action>` and what authenticates the call | See below | `RedshiftData.AccessDeniedException` |
+| `arn:aws:states:::aws-sdk:redshiftdata:<api>` | `redshift-data:<Action>` and what authenticates the call | See below | `RedshiftData.RedshiftDataException` |
 
 The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforcement is:
 
@@ -1076,7 +1088,7 @@ A call on the items of a table encrypted under a customer managed key, or of its
 AWS KMS for as the role, as a [direct request](dynamodb.md#iam-enforcement) does: `kms:Decrypt` on that key through
 DynamoDB, with the table's encryption context. It is the role the task's `Credentials` name that needs it, or else the
 execution role. A table under the AWS managed key needs nothing of the role's own. A key KMS no longer uses refuses the
-task whatever its role may do. Either refusal fails the task with the integration's `AccessDeniedException`, after its
+task whatever its role may do. Either refusal fails the task as a refused permission does, after its
 own permissions are allowed.
 
 An `aws-sdk:dynamodb` task starting an import, an export or a bulk put items operation calls DynamoDB as the same
@@ -1121,8 +1133,8 @@ An S3 put is checked as the same `PutObject` made directly. Beside `s3:PutObject
 `s3:PutObjectRetention` or `s3:PutObjectLegalHold` for the Object Lock members, and `s3:GetObject` on the object
 for an `IfMatch`, as each header would need on a direct request.
 
-`<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
-AWS. A DynamoDB task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
+A refusal of the service itself, such as S3's for a KMS key the role may not use, has the same name. A DynamoDB
+task's policies see the keys a direct request gives: `dynamodb:LeadingKeys` by the
 table's partition key, `dynamodb:Attributes`, `dynamodb:Select` and `dynamodb:ReturnValues`, and for a transaction's
 items the keys [DynamoDB's page](dynamodb.md#iam-transaction-and-statement-keys) describes. An S3 put's policies see the keys a direct `PutObject`
 gives its headers (`s3:x-amz-acl`, `s3:x-amz-server-side-encryption`, the tag and Object Lock keys).
@@ -1143,17 +1155,17 @@ and resource type comes from the Service Authorization Reference:
 | `arn:aws:states:::aws-sdk:ecs:updateService` | `ecs:UpdateService` | The service the request names | `Ecs.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:ecs:describeServices` | `ecs:DescribeServices` | Each service the request names | `Ecs.AccessDeniedException` |
 | `arn:aws:states:::aws-sdk:ecs:listServices` | `ecs:ListServices` | `*` | `Ecs.AccessDeniedException` |
-| `arn:aws:states:::elasticmapreduce:createCluster`, `.sync` | `elasticmapreduce:RunJobFlow` | `*` | `EMR.AccessDeniedException` |
-| `arn:aws:states:::elasticmapreduce:setClusterTerminationProtection` | `elasticmapreduce:SetTerminationProtection` | `cluster/<ClusterId>` | `EMR.AccessDeniedException` |
-| `arn:aws:states:::elasticmapreduce:terminateCluster`, `.sync` | `elasticmapreduce:TerminateJobFlows` | `cluster/<ClusterId>` | `EMR.AccessDeniedException` |
-| `arn:aws:states:::elasticmapreduce:addStep`, `.sync` | `elasticmapreduce:AddJobFlowSteps` | `cluster/<ClusterId>` | `EMR.AccessDeniedException` |
-| `arn:aws:states:::elasticmapreduce:cancelStep` | `elasticmapreduce:CancelSteps` | `cluster/<ClusterId>` | `EMR.AccessDeniedException` |
-| `arn:aws:states:::elasticmapreduce:modifyInstanceFleetByName` | `elasticmapreduce:ListInstanceFleets`, `ModifyInstanceFleet` | `cluster/<ClusterId>` | `EMR.AccessDeniedException` |
-| `arn:aws:states:::elasticmapreduce:modifyInstanceGroupByName` | `elasticmapreduce:ListInstanceGroups`, `ModifyInstanceGroups` | `cluster/<ClusterId>` | `EMR.AccessDeniedException` |
-| `arn:aws:states:::emr-serverless:createApplication`, `.sync` | `emr-serverless:CreateApplication` | `*` | `EmrServerless.AccessDeniedException` |
-| `arn:aws:states:::emr-serverless:startApplication`, `stopApplication`, `deleteApplication`, `.sync` | `emr-serverless:StartApplication` and so on | `/applications/<ApplicationId>` | `EmrServerless.AccessDeniedException` |
-| `arn:aws:states:::emr-serverless:startJobRun`, `.sync` | `emr-serverless:StartJobRun` | `/applications/<ApplicationId>` | `EmrServerless.AccessDeniedException` |
-| `arn:aws:states:::emr-serverless:cancelJobRun`, `.sync` | `emr-serverless:CancelJobRun` | `/applications/<ApplicationId>/jobruns/<JobRunId>` | `EmrServerless.AccessDeniedException` |
+| `arn:aws:states:::elasticmapreduce:createCluster`, `.sync` | `elasticmapreduce:RunJobFlow` | `*` | `EMR.AmazonElasticMapReduceException` |
+| `arn:aws:states:::elasticmapreduce:setClusterTerminationProtection` | `elasticmapreduce:SetTerminationProtection` | `cluster/<ClusterId>` | `EMR.AmazonElasticMapReduceException` |
+| `arn:aws:states:::elasticmapreduce:terminateCluster`, `.sync` | `elasticmapreduce:TerminateJobFlows` | `cluster/<ClusterId>` | `EMR.AmazonElasticMapReduceException` |
+| `arn:aws:states:::elasticmapreduce:addStep`, `.sync` | `elasticmapreduce:AddJobFlowSteps` | `cluster/<ClusterId>` | `EMR.AmazonElasticMapReduceException` |
+| `arn:aws:states:::elasticmapreduce:cancelStep` | `elasticmapreduce:CancelSteps` | `cluster/<ClusterId>` | `EMR.AmazonElasticMapReduceException` |
+| `arn:aws:states:::elasticmapreduce:modifyInstanceFleetByName` | `elasticmapreduce:ListInstanceFleets`, `ModifyInstanceFleet` | `cluster/<ClusterId>` | `EMR.AmazonElasticMapReduceException` |
+| `arn:aws:states:::elasticmapreduce:modifyInstanceGroupByName` | `elasticmapreduce:ListInstanceGroups`, `ModifyInstanceGroups` | `cluster/<ClusterId>` | `EMR.AmazonElasticMapReduceException` |
+| `arn:aws:states:::emr-serverless:createApplication`, `.sync` | `emr-serverless:CreateApplication` | `*` | `EmrServerless.EmrServerlessException` |
+| `arn:aws:states:::emr-serverless:startApplication`, `stopApplication`, `deleteApplication`, `.sync` | `emr-serverless:StartApplication` and so on | `/applications/<ApplicationId>` | `EmrServerless.EmrServerlessException` |
+| `arn:aws:states:::emr-serverless:startJobRun`, `.sync` | `emr-serverless:StartJobRun` | `/applications/<ApplicationId>` | `EmrServerless.EmrServerlessException` |
+| `arn:aws:states:::emr-serverless:cancelJobRun`, `.sync` | `emr-serverless:CancelJobRun` | `/applications/<ApplicationId>/jobruns/<JobRunId>` | `EmrServerless.EmrServerlessException` |
 
 A task definition is evaluated as the revision it resolves to, so a bare family, `family:revision` and
 the ARN give the same resource: `task-definition/<family>:<revision>`. A role allowed only an older
@@ -1215,9 +1227,8 @@ A request naming nothing it can reach has only the role checks, and its service 
 its answer: `.waitForTaskToken` on EMR and EMR Serverless and `.sync` on an EMR API with no wait are
 "Unsupported" whether or not enforcement is on, and so is any API Floci does not have.
 
-`<prefix>.AccessDeniedException` is Floci's reading for these too and has not been verified against
-AWS; the prefix is the one each integration's other errors carry. EMR's own errors reach a task as
-`EMR.AmazonElasticMapReduceException` unless EMR models them, so AWS may word this one that way. Each call is
+The names of EMR's and EMR Serverless's refusals are Floci's reading ([the rule](#names-of-a-refused-task)); EMR's
+own errors reach a task as `EMR.AmazonElasticMapReduceException` too unless EMR models them. Each call is
 checked with the condition keys the same request made directly carries, from the generated request condition key
 table, such as the cluster a `runTask` runs on as `ecs:cluster` and the role an `addStep`'s step runs as, its
 `ExecutionRoleArn`, as `elasticmapreduce:ExecutionRoleArn`, beside `iam:PassedToService`, the tag keys and
@@ -1235,17 +1246,17 @@ type comes from the Service Authorization Reference:
 
 | Resource | Action | Resource evaluated | Refused with |
 |---|---|---|---|
-| `arn:aws:states:::aws-sdk:scheduler:createSchedule`, `updateSchedule`, `deleteSchedule` | `scheduler:CreateSchedule` and so on | As a direct request: `schedule/<GroupName>/<Name>`, Scheduler's `default` for a group left out | `Scheduler.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:cloudformation:<api>` | `cloudformation:<Action>` | See below | `CloudFormation.AccessDeniedException` |
-| `arn:aws:states:::http:invoke` | `states:InvokeHTTPEndpoint`, `events:RetrieveConnectionCredentials`, `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret` | The state machine, the connection, the connection's secret | `States.Http.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:ec2:describeRegions` | `ec2:DescribeRegions` | `*` | `Ec2.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:lambda:listEventSourceMappings` | `lambda:ListEventSourceMappings` | `*` | `Lambda.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:lambda:updateEventSourceMapping` | `lambda:UpdateEventSourceMapping` | `event-source-mapping:<UUID>` | `Lambda.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:secretsmanager:describeSecret` | `secretsmanager:DescribeSecret` | As a direct `DescribeSecret`: the secret's stored ARN, suffix included, or `secret:<SecretId>-??????` for a name no secret goes by | `SecretsManager.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:sfn:startExecution`, `startSyncExecution` | `states:StartExecution`, `states:StartSyncExecution` | The child state machine | `Sfn.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:sfn:sendTaskSuccess`, `sendTaskFailure` | `states:SendTaskSuccess`, `states:SendTaskFailure` | The activity or state machine waiting on the token | `Sfn.AccessDeniedException` |
-| `arn:aws:states:::aws-sdk:sfn:describeMapRun` | `states:DescribeMapRun` | The Map Run | `Sfn.AccessDeniedException` |
-| `arn:aws:states:::states:startExecution`, with `.sync`, `.sync:2` or `.waitForTaskToken` | `states:StartExecution` | The child state machine | `StepFunctions.AccessDeniedException` |
+| `arn:aws:states:::aws-sdk:scheduler:createSchedule`, `updateSchedule`, `deleteSchedule` | `scheduler:CreateSchedule` and so on | As a direct request: `schedule/<GroupName>/<Name>`, Scheduler's `default` for a group left out | `Scheduler.SchedulerException` |
+| `arn:aws:states:::aws-sdk:cloudformation:<api>` | `cloudformation:<Action>` | See below | `CloudFormation.CloudFormationException` |
+| `arn:aws:states:::http:invoke` | `states:InvokeHTTPEndpoint`, `events:RetrieveConnectionCredentials`, `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret` | The state machine, the connection, the connection's secret | `Events.ConnectionResource.AccessDenied` for the connection, `States.Http.AccessDeniedException` for the others |
+| `arn:aws:states:::aws-sdk:ec2:describeRegions` | `ec2:DescribeRegions` | `*` | `Ec2.Ec2Exception` |
+| `arn:aws:states:::aws-sdk:lambda:listEventSourceMappings` | `lambda:ListEventSourceMappings` | `*` | `Lambda.LambdaException` |
+| `arn:aws:states:::aws-sdk:lambda:updateEventSourceMapping` | `lambda:UpdateEventSourceMapping` | `event-source-mapping:<UUID>` | `Lambda.LambdaException` |
+| `arn:aws:states:::aws-sdk:secretsmanager:describeSecret` | `secretsmanager:DescribeSecret` | As a direct `DescribeSecret`: the secret's stored ARN, suffix included, or `secret:<SecretId>-??????` for a name no secret goes by | `SecretsManager.SecretsManagerException` |
+| `arn:aws:states:::aws-sdk:sfn:startExecution`, `startSyncExecution` | `states:StartExecution`, `states:StartSyncExecution` | The child state machine | `Sfn.SfnException` |
+| `arn:aws:states:::aws-sdk:sfn:sendTaskSuccess`, `sendTaskFailure` | `states:SendTaskSuccess`, `states:SendTaskFailure` | The activity or state machine waiting on the token | `Sfn.SfnException` |
+| `arn:aws:states:::aws-sdk:sfn:describeMapRun` | `states:DescribeMapRun` | The Map Run | `Sfn.SfnException` |
+| `arn:aws:states:::states:startExecution`, with `.sync`, `.sync:2` or `.waitForTaskToken` | `states:StartExecution` | The child state machine | `StepFunctions.AWSStepFunctionsException` |
 
 A CloudFormation action is evaluated as the same request made directly is, from the generated request resources:
 on the stack or stack set the request names, under the id CloudFormation holds for it, so a name and the id it
@@ -1301,10 +1312,10 @@ An activity task is not evaluated: the CDK's own task needs no permission for it
 `GetActivityTask` is authorized by its own request. `Map`'s S3 calls are in
 [their own section](#distributed-map-s3-calls-under-iam-enforcement).
 
-`<prefix>.AccessDeniedException` and `States.Http.AccessDeniedException` are Floci's reading and have not
-been verified against AWS; a nested task with `Credentials` reports a refused action as
-`StepFunctions.AWSStepFunctionsException` or `Sfn.SfnException` instead, so a state machine catching this should
-name both. Each call is checked with the condition keys the same request made directly carries, from the generated
+The names follow [the rule of every refused task](#names-of-a-refused-task), with `Credentials` or without.
+An HTTP task whose role lacks `events:RetrieveConnectionCredentials` fails with
+`Events.ConnectionResource.AccessDenied` and a cause that names no role, as AWS's evaluation suite records it;
+`States.Http.AccessDeniedException` is Floci's reading and has not been verified against AWS. Each call is checked with the condition keys the same request made directly carries, from the generated
 request condition key table, such as the service role a `createStack` names as `cloudformation:RoleArn`, beside the
 condition keys above, `iam:PassedToService` and global ones: a `describeSecret` carries the secret it names as
 `secretsmanager:SecretId`, and a start of a version or an alias, with `Credentials` or without, its number or name as

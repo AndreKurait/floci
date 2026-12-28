@@ -6,6 +6,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -16,7 +18,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** An AWS::Lambda::Version whose FunctionName moves to another function is replaced by a version of that one. */
+/** An AWS::Lambda::Version is replaced when it names another function, or when a setting of the version changes. */
 @QuarkusTest
 class CloudFormationLambdaVersionReplacementIntegrationTest {
 
@@ -26,8 +28,11 @@ class CloudFormationLambdaVersionReplacementIntegrationTest {
             "%1$s": {"Type": "AWS::Lambda::Function", "Properties": {
               "FunctionName": "%2$s", "Runtime": "python3.12", "Handler": "index.handler",
               "Role": "arn:aws:iam::000000000000:role/lambda-role",
-              "Code": {"ZipFile": "def handler(event, context):\\n    return '%2$s'\\n"}}},
+              "Code": {"ZipFile": "def handler(event, context):\\n    return '%2$s'\\n"}, "Timeout": %3$d}},
             """;
+    /** The timeout of both functions, and the one that changes the first. */
+    private static final int UNCHANGED = 3;
+    private static final int CHANGED = 7;
 
     private final String suffix = Long.toString(System.nanoTime(), 36);
     private final String stack = "cfn-version-replace-" + suffix;
@@ -98,11 +103,82 @@ class CloudFormationLambdaVersionReplacementIntegrationTest {
     @Test
     void aVersionTheUpdateKeptNeedsNoRollback() {
         CfnStackWaits.updateStack(cfn, stack,
-                template("", "From", "second", CfnStackWaits.failingResourceAfter("Version")),
+                changedTemplate("", "\"Description\": \"first\"", CfnStackWaits.failingResourceAfter("Version")),
                 "UPDATE_ROLLBACK_COMPLETE");
 
         assertVersions(from, "1");
         assertStackHas(from);
+    }
+
+    @Test
+    void aChangedFunctionAloneKeepsTheVersion() {
+        CfnStackWaits.updateStack(cfn, stack, changedTemplate("", "\"Description\": \"first\"", ""), "UPDATE_COMPLETE");
+
+        assertVersions(from, "1");
+        assertStackHas(from);
+    }
+
+    /** Every setting of a version is create-only, so the changed function is published again for each. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"Description\": \"second\"",
+            "\"Description\": \"first\", \"RuntimePolicy\": {\"UpdateRuntimeOn\": \"FunctionUpdate\"}",
+            "\"RuntimePolicy\": {\"UpdateRuntimeOn\": \"Auto\"}"})
+    void aChangedSettingPublishesTheChangedFunctionAndDeletesTheFormerVersion(String settings) {
+        assertReplaced(settings);
+    }
+
+    @Test
+    void anAddedCodeSha256PublishesTheChangedFunctionAndDeletesTheFormerVersion() {
+        assertReplaced("\"Description\": \"first\", \"CodeSha256\": \"" + lambda.getFunctionConfiguration(request ->
+                request.functionName(from)).codeSha256() + "\"");
+    }
+
+    private void assertReplaced(String settings) {
+        CfnStackWaits.updateStack(cfn, stack, changedTemplate("", settings, ""), "UPDATE_COMPLETE");
+
+        assertVersions(from, "2");
+        assertStackHas("Version", from, "2");
+        assertEquals(CHANGED, timeoutOf("2"));
+    }
+
+    @Test
+    void theFormerVersionIsRetainedWhereTheTemplateSaysSo() {
+        CfnStackWaits.updateStack(cfn, stack, changedTemplate("\"UpdateReplacePolicy\": \"Retain\",",
+                "\"Description\": \"second\"", ""), "UPDATE_COMPLETE");
+
+        assertVersions(from, "1", "2");
+        assertStackHas("Version", from, "2");
+        assertEquals(UNCHANGED, timeoutOf("1"));
+    }
+
+    @Test
+    void aRollbackDeletesTheVersionTheChangedSettingPublished() {
+        CfnStackWaits.updateStack(cfn, stack, changedTemplate("", "\"Description\": \"second\"",
+                CfnStackWaits.failingResourceAfter("Version")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertVersions(from, "1");
+        assertStackHas(from);
+        assertEquals(UNCHANGED, timeoutOf("1"));
+    }
+
+    /** Publishing a function that has not changed gives the version it has, which cannot take the new setting. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"Description\": \"second\"",
+            "\"Description\": \"first\", \"RuntimePolicy\": {\"UpdateRuntimeOn\": \"FunctionUpdate\"}",
+            "\"RuntimePolicy\": {\"UpdateRuntimeOn\": \"Auto\"}"})
+    void aChangedSettingOfAVersionWhoseFunctionHasNotChangedIsRefused(String settings) {
+        CfnStackWaits.updateStack(cfn, stack, template("", "From", UNCHANGED, settings, ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("A version for this Lambda function exists ( 1 ). Modify the function to create a new version.",
+                CfnStackWaits.failedResourceReason(stack, CFN_AUTH));
+        assertVersions(from, "1");
+        assertStackHas(from);
+        assertEquals("first", lambda.getFunctionConfiguration(request -> request.functionName(from).qualifier("1"))
+                .description());
+        assertEquals(UpdateRuntimeOn.AUTO, lambda.getRuntimeManagementConfig(request -> request.functionName(from)
+                .qualifier("1")).updateRuntimeOn());
     }
 
     /** Another version of the stack is given the one that is there, as its function has not changed since. */
@@ -182,15 +258,33 @@ class CloudFormationLambdaVersionReplacementIntegrationTest {
     }
 
     private void assertStackHas(String resource, String function) {
-        assertEquals("arn:aws:lambda:us-east-1:000000000000:function:" + function + ":1",
+        assertStackHas(resource, function, "1");
+    }
+
+    private int timeoutOf(String version) {
+        return lambda.getFunctionConfiguration(request -> request.functionName(from).qualifier(version)).timeout();
+    }
+
+    private void assertStackHas(String resource, String function, String version) {
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:function:" + function + ":" + version,
                 cfn.describeStackResource(request -> request.stackName(stack).logicalResourceId(resource))
                         .stackResourceDetail().physicalResourceId());
     }
 
     private String template(String policy, String function, String description, String later) {
-        return "{\"Resources\": {" + FUNCTION.formatted("From", from) + FUNCTION.formatted("To", to) + """
+        return template(policy, function, UNCHANGED, "\"Description\": \"" + description + "\"", later);
+    }
+
+    /** The version of the first function, which this template changes, with these {@code settings}. */
+    private String changedTemplate(String policy, String settings, String later) {
+        return template(policy, "From", CHANGED, settings, later);
+    }
+
+    private String template(String policy, String function, int timeout, String settings, String later) {
+        return "{\"Resources\": {" + FUNCTION.formatted("From", from, timeout)
+                + FUNCTION.formatted("To", to, UNCHANGED) + """
                 "Version": {"Type": "AWS::Lambda::Version", %s"DependsOn": ["From", "To"], "Properties": {
-                  "FunctionName": {"Ref": "%s"}, "Description": "%s"}}%s}}
-                """.formatted(policy, function, description, later);
+                  "FunctionName": {"Ref": "%s"}, %s}}%s}}
+                """.formatted(policy, function, settings, later);
     }
 }

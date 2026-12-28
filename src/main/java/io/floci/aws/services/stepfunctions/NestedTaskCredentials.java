@@ -186,9 +186,8 @@ public class NestedTaskCredentials {
     }
 
     private static AslExecutor.FailStateException accessDenied(StatesIntegration integration, String cause) {
-        String error = integration.isAnySuffix("states", "startExecution")
-                ? "StepFunctions.AWSStepFunctionsException" : "Sfn.SfnException";
-        return new AslExecutor.FailStateException(error, cause);
+        String errorPrefix = integration.isAnySuffix("states", "startExecution") ? "StepFunctions." : "Sfn.";
+        return new AslExecutor.FailStateException(RefusedTaskError.of(errorPrefix), cause);
     }
 
     static boolean isNested(StatesIntegration integration) {

@@ -166,6 +166,21 @@ class StackSetCfnProvisionerTest {
         verify(stackSets, never()).restoreRoles(any(), any(), any());
     }
 
+    /** Where the rollback may not undo it and is skipped, the next update does. */
+    @Test
+    void anUpdateThatFailsHalfWayIsStillToBeUndone() {
+        when(cfn.resolveTemplateBody(any(), any(), any())).thenReturn(TEMPLATE);
+        when(stackSets.createStackInstances(anyString(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("OperationInProgressException", "busy", 409));
+
+        StackResource failed = ProvisionContexts.provisionUpdate(provisioner, provisioned(),
+                inRegions("us-east-1", "eu-west-1"), changing(inRegions("us-east-1"),
+                        inRegions("us-east-1", "eu-west-1")));
+
+        assertEquals("busy", failed.getStatusReason());
+        assertTrue(CfnHandlerWork.owesUndo(failed));
+    }
+
     /** The template a URL names may be another one by then, so the stack set is updated with every update. */
     @Test
     void aStackSetWithATemplateUrlIsUpdatedWithItsInstances() {

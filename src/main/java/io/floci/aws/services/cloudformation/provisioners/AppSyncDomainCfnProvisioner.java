@@ -93,6 +93,7 @@ public class AppSyncDomainCfnProvisioner implements CfnResourceProvisioner {
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("description", domain.getDescription());
         Ec2Tags.snapshotOwned(snapshot, owned, tags, currentTags(domain), r.getAttributes().get(TAG_KEYS_ATTR));
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
         String kept = ctx.changesTagsAlone(r) ? domain.getDescription() : description;
         update(r, snapshot, ctx, () -> settle(domain.getDomainName(), kept,
                 ctx.leavesTags(r) ? Set.of() : MovedTags.dropped(owned, tags),
@@ -140,8 +141,9 @@ public class AppSyncDomainCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         List<String> touched = snapshot.path("touched").valueStream().map(JsonNodes::asText).toList();
-        settle(domainName, CfnRollback.snapshotText(snapshot, "description"), touched,
-                CfnRollback.snapshotTags(snapshot));
+        String description = CfnRollback.takeTagsAlone(snapshot) ? appSync.getDomainName(domainName).getDescription()
+                : CfnRollback.snapshotText(snapshot, "description");
+        settle(domainName, description, touched, CfnRollback.snapshotTags(snapshot));
         Ec2Tags.restoreRecord(r, TAG_KEYS_ATTR, snapshot);
     }
 

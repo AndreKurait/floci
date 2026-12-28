@@ -169,6 +169,33 @@ def test_an_optional_arn_member_of_a_type_with_variables_names_its_services_defa
     assert r.with_account([default], FORMATS, ["registryId"]) == [default]
 
 
+def test_an_optional_structure_whose_service_uses_its_default_when_left_out_names_that_default():
+    # Glue's CreateSchema: "If this is not provided, the default registry will be used".
+    def schema_model(documentation, required=(), shape="ThingId"):
+        return {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "json"},
+                        "operations": {"CreatePool": {"input": {"shape": "In"}}},
+                        "shapes": {"String": {"type": "string"},
+                                   "In": {"type": "structure", "required": list(required), "members": {
+                                       "ThingId": {"shape": shape, "documentation": documentation}}},
+                                   "ThingId": {"type": "structure", "members": {
+                                       "ThingName": {"shape": "String"}, "ThingArn": {"shape": "String"}}}}}}
+
+    said = "<p>The identity fields. If this is not provided, the default thing will be used. More.</p>"
+    named = [{"types": ["pool", "thing"], "arn": "ThingId.ThingArn"}, {"type": "pool", "fill": {}},
+             {"type": "thing", "fill": {"ThingName": "ThingId.ThingName"}}]
+    default = {"type": "thing", "fill": {}, "when": {"ThingId.ThingArn": [None], "ThingId.ThingName": [None]},
+               "default": True}
+    kinds = ["pool", "thing"]
+    assert r.with_structure_defaults(named, kinds, schema_model(said), "CreatePool") == named + [default]
+    # A structure the request must give, one documented without a default or with that of a type the action does not
+    # act on, a member that is no structure, and one no resource is read from name none.
+    assert r.with_structure_defaults(named, kinds, schema_model(said, ("ThingId",)), "CreatePool") == named
+    assert r.with_structure_defaults(named, kinds, schema_model("<p>The identity fields.</p>"), "CreatePool") == named
+    assert r.with_structure_defaults(named, ["pool"], schema_model(said), "CreatePool") == named
+    assert r.with_structure_defaults(named, kinds, schema_model(said, shape="String"), "CreatePool") == named
+    assert r.with_structure_defaults(named[1:2], kinds, schema_model(said), "CreatePool") == named[1:2]
+
+
 VIEWS = {"view": "arn:${Partition}:svc:${Region}:${Account}:view/${ViewName}/${ViewUuid}",
          "managed-view": "arn:${Partition}:svc:${Region}:${Account}:managed-view/${ManagedViewName}/${ManagedViewUuid}",
          "index": "arn:${Partition}:svc:${Region}:${Account}:index/${IndexUuid}",
@@ -1053,6 +1080,40 @@ def test_a_routed_api_the_reference_does_not_bear_out_or_whose_route_names_no_re
         source = {**PROMETHEUS, "authorized": {"apis": [query]}}
     with pytest.raises(ValueError, match=message):
         r.routed_operations({"aps": formats}, acted, {"aps"}, {"aps-prometheus": source})
+
+
+LOG_STREAM = "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}"
+# The file the CloudWatch Logs HTTP ingestion endpoints' fetcher vendors, as far as the reader reads it.
+LOGS_HTTP = {"endpoint": {"endpointPrefix": "logs", "path": ""},
+             "members": [{"names": "log group", "header": "x-aws-log-group", "query": "logGroup"},
+                         {"names": "log stream", "header": "x-aws-log-stream", "query": "logStream"}],
+             "authorized": {"apis": [{"action": "logs:PutLogEvents", "routes": [
+                 {"method": "POST", "path": "/v1/logs", "query": False},
+                 {"method": "POST", "path": "/ingest/bulk", "query": True}]}]}}
+
+
+def test_a_routed_request_naming_its_resource_in_headers_or_query_parameters_is_checked_on_each_it_names():
+    found = r.routed_operations({"logs": {"log-stream": LOG_STREAM}}, {"logs:PutLogEvents": ["log-stream"]}, {"logs"},
+                                {"logs-http": LOGS_HTTP})
+
+    # A row for each way of naming the two, read where the request gives both of its members.
+    assert found == {"logs:PutLogEvents": {"action": "logs:PutLogEvents", "types": ["log-stream"], "resources": [
+        {"type": "log-stream", "fill": {"LogGroupName": group, "LogStreamName": stream},
+         "unless": {group: [None], stream: [None]}}
+        for group in ("x_aws_log_group", "logGroup") for stream in ("x_aws_log_stream", "logStream")]}}
+
+
+@pytest.mark.parametrize(("types", "members", "message"), [
+    (None, LOGS_HTTP["members"], "which the Service Reference gives the types None"),
+    (["log-stream", "log-group"], LOGS_HTTP["members"], "which the Service Reference gives the types"),
+    (["log-stream"], LOGS_HTTP["members"][:1], "0 members of its requests are called by the LogStreamName"),
+    (["log-stream"], [*LOGS_HTTP["members"], {"names": "entity", "header": "x-entity", "query": "entityName"}],
+     "'entity'"),
+])
+def test_a_routed_request_not_naming_each_part_of_its_one_resource_is_refused(types, members, message):
+    with pytest.raises(ValueError, match=message):
+        r.routed_operations({"logs": {"log-stream": LOG_STREAM}}, {"logs:PutLogEvents": types}, {"logs"},
+                            {"logs-http": {**LOGS_HTTP, "members": members}})
 
 
 def test_a_routed_actions_resources_follow_botocore_s_own_where_botocore_has_the_operation():
@@ -4301,28 +4362,50 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
 
 
-def test_an_arn_key_no_member_names_is_the_member_named_as_the_key_with_arn_after_it(monkeypatch):
+def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_of_its_type(monkeypatch):
+    def documented(text):
+        return {"shape": "String", "documentation": f"<p>{text}</p>"}
+
     model = {"shapes": {
         "ServiceDeployment": {"type": "structure", "members": {
-            "serviceDeploymentArn": {"shape": "String"}, "clusterArn": {"shape": "String"},
-            "serviceArn": {"shape": "String"}, "alarmArn": {"shape": "Names"}}},
+            "serviceDeploymentArn": documented("The ARN of the service deployment."),
+            "clusterArn": documented("The ARN of the cluster that hosts the service."),
+            "serviceArn": documented("The ARN of the service for this service deployment."),
+            "hostArn": documented("The Amazon Resource Name (ARN) of the cluster placement group in which it ran."),
+            "taskSetArn": documented("The ARN of the deployment it replaced."),
+            "alarmArn": {"shape": "Names", "documentation": "<p>The ARN of the alarm.</p>"}}},
         "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ecs": model})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+
+    def arn(kind):
+        return f"arn:${{Partition}}:ecs:${{Region}}:${{Account}}:{kind}/${{Name}}"
+
+    keys = ["ecs:cluster", "ecs:service", "ecs:PlacementGroup", "ecs:task-set", "ecs:alarm", "ecs:gateway"]
     document = {"Name": "ecs", "ConditionKeys": [
         {"Name": "ecs:cluster", "Types": ["ARN"]}, {"Name": "ecs:service", "Types": ["String"]},
+        {"Name": "ecs:PlacementGroup", "Types": ["ARN"]}, {"Name": "ecs:task-set", "Types": ["ARN"]},
         {"Name": "ecs:alarm", "Types": ["ARN"]}, {"Name": "ecs:gateway", "Types": ["ARN"]}],
-        "Resources": [{"Name": "service-deployment",
-                       "ARNFormats": ["arn:${Partition}:ecs:${Region}:${Account}:service-deployment/${Id}"],
-                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ecs:cluster", "ecs:service", "ecs:alarm",
-                                         "ecs:gateway"]}]}
-    # The member holds the ARN the key gives, read as it stands; a key typed as no ARN, a list member and an ARN key
-    # no such member names are left out.
-    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"}}}}
+        "Resources": [{"Name": "service-deployment", "ARNFormats": [arn("service-deployment")],
+                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", *keys]},
+                      *({"Name": kind, "ARNFormats": [arn(kind)]}
+                        for kind in ("cluster", "service", "placement-group", "task-set", "alarm"))]}
+    # The member botocore documents as the ARN of the type the key names holds the ARN the key gives, read as it
+    # stands, whatever its name: "the cluster placement group" is a placement group. A key typed as no ARN, a member
+    # documented as another type's ARN (`taskSetArn`, the deployment's), a list member and a key no member is
+    # documented for are left out.
+    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"},
+                                               "ecs:PlacementGroup": {"member": "hostArn"}}}}
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
     # In a namespace STRUCTURE_KEYS opts in, the member holding the ARN goes before a structure's reading.
     monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ecs",))
     assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+    # Two members documented as one type's ARN name none of them.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
+    members = model["shapes"]["ServiceDeployment"]["members"]
+    members["hostClusterArn"] = documented("The ARN of the cluster that hosts it.")
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == {
+        "ecs": {"service-deployment": {"ecs:PlacementGroup": {"member": "hostArn"}}}}
 
 
 def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):
@@ -4368,7 +4451,9 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     source.write_text(json.dumps({"keys": [
         {"key": "svc:entryType", "member": "type"}, {"key": "svc:groups", "member": "groups"},
         {"key": "svc:name", "member": "name"}, {"key": "svc:scope", "member": "scope"},
-        {"key": "svc:absent", "member": "absent"}]}), encoding="utf-8")
+        {"key": "svc:absent", "member": "absent"},
+        {"key": "svc:configured", "names": ["configured"], "given": "configured", "value": "true"}]}),
+        encoding="utf-8")
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"shapes": {
         "AccessEntry": {"type": "structure", "members": {
@@ -4379,9 +4464,10 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     document = {"Name": "svc", "ConditionKeys": [], "Resources": [
         {"Name": "access-entry", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:access-entry/${Id}"],
          "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:entryType", "svc:groups", "svc:scope", "svc:absent",
-                           "svc:other"]}]}
+                           "svc:other", "svc:configured"]}]}
     # A key at the member its source names, a scalar or a list of scalars, whatever the key is called; not a key the
-    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for.
+    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for,
+    # one its source reads from a request's names (svc:configured) included.
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"access-entry": {
         "svc:entryType": {"member": "type"}, "svc:groups": {"member": "groups"}}}}
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
@@ -5051,6 +5137,31 @@ def test_id_targets_reject_unknown_types_ambiguous_prefixes_and_malformed_member
         invalid = copy.deepcopy(document)
         invalid["operations"]["ec2:CreateTags"]["targets"][field] = value
         assert r.validate(invalid), (field, value)
+
+
+def test_mixed_json_targets_keep_the_named_document_and_derive_disjoint_prefixes():
+    ssm = model({"SendCommand": {"DocumentName": "String", "InstanceIds": "Strings"}}, "json")
+    ssm["shapes"]["InstanceId"] = {"type": "string", "pattern": r"(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)"}
+    ssm["shapes"]["ManagedInstanceId"] = {"type": "string", "pattern": r"(^mi-[0-9a-f]{17}$)"}
+    formats = {"document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
+               "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
+               "managed-instance": "arn:${Partition}:ssm:${Region}:${Account}:managed-instance/${InstanceId}"}
+    upstream = {"action": "ssm:SendCommand", "types": list(formats)}
+    entry = r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
+    assert entry["resources"] == [{"type": "document", "fill": {"DocumentName": "DocumentName"}}]
+    assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
+                                "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    ssm["shapes"]["InstanceId"]["pattern"] = r"(^i-\w{17}$)|(^other-\w{17}$)"
+    with pytest.raises(ValueError, match="unambiguous"):
+        r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm})
+
+
+def test_send_command_checks_the_instances_it_names_beside_its_document():
+    entry = json.loads(r.OUTPUT.read_text())["operations"]["ssm:SendCommand"]
+    assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
+                                "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    assert {"type": "document", "fill": {"DocumentName": "DocumentName"}, "apis": ["json/2014-11-06"]} \
+        in entry["resources"]
 
 
 @pytest.mark.parametrize("operation", [

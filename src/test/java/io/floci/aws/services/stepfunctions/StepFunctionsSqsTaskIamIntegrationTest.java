@@ -79,7 +79,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"sqs:sendMessage,SQS.AccessDeniedException", "aws-sdk:sqs:sendMessage,Sqs.AccessDeniedException"})
+    @CsvSource({"sqs:sendMessage,SQS.AmazonSQSException", "aws-sdk:sqs:sendMessage,Sqs.SqsException"})
     void anExecutionRoleNotAllowedTheActionIsRefused(String integration, String error) throws Exception {
         SqsTestQueue queue = queue();
         String machine = machine(jsonPathTask(integration, queue, null), role(STATES_TRUST, READ_ONLY));
@@ -95,7 +95,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
     /** A queue named by a number is the one of that name, and the send is checked on it. */
     @ParameterizedTest
-    @CsvSource({"sqs:sendMessage,SQS.AccessDeniedException", "aws-sdk:sqs:sendMessage,Sqs.AccessDeniedException"})
+    @CsvSource({"sqs:sendMessage,SQS.AmazonSQSException", "aws-sdk:sqs:sendMessage,Sqs.SqsException"})
     void aQueueNamedByANumberIsCheckedOnTheOneOfThatName(String integration, String error) throws Exception {
         long number = ThreadLocalRandom.current().nextLong(1_000_000_000L, Long.MAX_VALUE);
         SqsTestQueue queue = SqsTestQueue.named(sqsService, ACCOUNT, REGION, Long.toString(number));
@@ -184,7 +184,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"sqs:sendMessage,SQS.AccessDeniedException", "aws-sdk:sqs:sendMessage,Sqs.AccessDeniedException"})
+    @CsvSource({"sqs:sendMessage,SQS.AmazonSQSException", "aws-sdk:sqs:sendMessage,Sqs.SqsException"})
     void aCredentialsRoleNotAllowedTheActionIsRefusedEvenIfTheExecutionRoleIs(String integration, String error)
             throws Exception {
         SqsTestQueue queue = queue();
@@ -209,7 +209,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
         Response refused = terminal(start(machine, "{}"));
 
-        assertFailed(refused, "SQS.AccessDeniedException");
+        assertFailed(refused, "SQS.AmazonSQSException");
         String cause = refused.jsonPath().getString("cause");
         assertTrue(cause.contains("arn:aws:sts::" + OTHER_ACCOUNT + ":assumed-role/"), cause);
         assertEquals(0, queue.receive().size());
@@ -269,7 +269,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
         Response refused = terminal(start(machine, "{}"));
 
-        assertFailed(refused, "SQS.AccessDeniedException");
+        assertFailed(refused, "SQS.AmazonSQSException");
         assertEquals(0, queue.receive().size());
 
         queue.addPermission("from-" + ACCOUNT, ACCOUNT, "SendMessage");
@@ -287,7 +287,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(jsonPathTask("sqs:sendMessage", queue, null), role), "{}"));
 
-        assertFailed(completed, "SQS.AccessDeniedException");
+        assertFailed(completed, "SQS.AmazonSQSException");
         assertEquals(0, queue.receive().size());
     }
 
@@ -311,7 +311,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(jsonPathTask("sqs:sendMessage", queue, null), role), "{}"));
 
-        assertFailed(completed, "SQS.AccessDeniedException");
+        assertFailed(completed, "SQS.AmazonSQSException");
         assertEquals(0, queue.receive().size());
     }
 
@@ -340,7 +340,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine, "{}"));
 
-        assertFailed(completed, "SQS.AccessDeniedException");
+        assertFailed(completed, "SQS.AmazonSQSException");
         assertEquals(0, queue.receive().size());
     }
 
@@ -368,7 +368,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
      * proves it.
      */
     @ParameterizedTest
-    @CsvSource({"sqs:sendMessage,SQS.AccessDeniedException", "aws-sdk:sqs:sendMessage,Sqs.AccessDeniedException"})
+    @CsvSource({"sqs:sendMessage,SQS.AmazonSQSException", "aws-sdk:sqs:sendMessage,Sqs.SqsException"})
     void aRefusalCanBeRetriedAndCaught(String integration, String error) throws Exception {
         SqsTestQueue queue = queue();
         Map<String, Object> task = new LinkedHashMap<>(jsonPathTask(integration, queue, null));
@@ -398,7 +398,7 @@ class StepFunctionsSqsTaskIamIntegrationTest {
         String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", roleName,
                 STATES_TRUST, READ_ONLY);
         Map<String, Object> task = new LinkedHashMap<>(jsonPathTask("sqs:sendMessage", queue, null));
-        task.put("Retry", List.of(Map.of("ErrorEquals", List.of("SQS.AccessDeniedException"), "IntervalSeconds", 2,
+        task.put("Retry", List.of(Map.of("ErrorEquals", List.of("SQS.AmazonSQSException"), "IntervalSeconds", 2,
                 "BackoffRate", 1.0, "MaxAttempts", 3)));
         String execution = start(machine(task, role), "{}");
 

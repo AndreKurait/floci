@@ -138,7 +138,10 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
                 ctx.requireCall(r, "amplify:UpdateBranch", named.put("branchName", prior.name()));
             }
         }
-        JsonNode before = MAPPER.valueToTree(found(type, arn, () -> stored(type, prior)));
+        ObjectNode before = MAPPER.valueToTree(found(type, arn, () -> stored(type, prior)));
+        if (WEBHOOK.equals(type)) {
+            CfnRollback.noteTagsAlone(before, r, ctx);
+        }
         r.setPhysicalId(arn);
         r.getAttributes().put(SNAPSHOT, before.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreSnapshot(r), () -> found(type, arn, () -> {
@@ -378,6 +381,14 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return;
         }
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restoreSettings(resource, snapshot);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+        resource.getAttributes().remove(SNAPSHOT);
+    }
+
+    private void restoreSettings(StackResource resource, JsonNode snapshot) {
         Named named = Named.of(resource.getPhysicalId());
         String region = named.region();
         try {
@@ -392,8 +403,6 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the Amplify update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        MovedTags.restore(resource, this::tagCalls);
-        resource.getAttributes().remove(SNAPSHOT);
     }
 
     private static IllegalArgumentException unsupported(String type) {

@@ -716,7 +716,7 @@ class StepFunctionsMapS3IamIntegrationTest {
 
         Response completed = terminal(start(machine(map, role(STATES_TRUST, reader.grant())), "{}"));
 
-        assertFailed(completed, "S3.AccessDeniedException");
+        assertFailed(completed, "S3.S3Exception");
     }
 
     /** No S3 call, nothing to evaluate: neither of these reaches the role at all. */

@@ -43,6 +43,9 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
     private static final Map<String, String> CONTENTS = Map.of("Alias", "Alias",
             "AlertManagerDefinition", "Definition", "LoggingConfiguration", "Logs",
             "QueryLoggingConfiguration", "Queries", "WorkspaceConfiguration", "WorkspaceConfiguration");
+    /** The contents of a workspace that it has or lacks, and what the requests for each are called. */
+    private static final Map<String, String> PARTS = Map.of("Definition", "AlertManagerDefinition",
+            "Logs", "LoggingConfiguration", "Queries", "QueryLoggingConfiguration");
     private static final String WORKSPACE = "AWS::APS::Workspace";
     private static final String RULES = "AWS::APS::RuleGroupsNamespace";
     private static final String DETECTOR = "AWS::APS::AnomalyDetector";
@@ -120,13 +123,14 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
                 keep(wanted, content, now);
             }
         });
-        requireLogDelivery(now, wanted, region);
         if (creates) {
+            requireLogDelivery(wanted, region);
             PrometheusWorkspace made = workspaces.createWorkspace(region, text(values, "Alias"), tags, key, null,
                     workspaceArn -> keys.create(key, workspaceArn, operationCaller.caller(region)));
             r.setPhysicalId(made.getArn());
             write(made.getWorkspaceId(), wanted, false, region);
         } else {
+            requireParts(r, now, wanted, ctx);
             change(r, r.getPhysicalId(), tags, ctx, () -> write(id(r.getPhysicalId()), wanted, false, region));
         }
         PrometheusWorkspace workspace = workspaces.describeWorkspace(region, id(r.getPhysicalId()));
@@ -136,20 +140,36 @@ public class PrometheusCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     /**
-     * Asks who runs the stack operation for the CloudWatch Logs action that the API asks its caller for when a logging
-     * configuration of the workspace is made, changed or removed.
+     * Asks who creates the stack for the CloudWatch Logs action that the API asks its caller for when a logging
+     * configuration of the workspace is made.
      */
-    private void requireLogDelivery(JsonNode now, JsonNode wanted, String region) {
-        if (!access.enforces()) {
-            return;
+    private void requireLogDelivery(JsonNode wanted, String region) {
+        if (access.enforces() && (wanted.has("Logs") || wanted.has("Queries"))) {
+            access.requireAllowed("logs:CreateLogDelivery", "*", Map.of(), region);
         }
-        for (String name : List.of("Logs", "Queries")) {
-            if (!Objects.equals(now.get(name), wanted.get(name))) {
-                String action = !wanted.has(name) ? "logs:DeleteLogDelivery"
-                        : now.has(name) ? "logs:UpdateLogDelivery" : "logs:CreateLogDelivery";
-                access.requireAllowed(action, "*", Map.of(), region);
+    }
+
+    /**
+     * Requires the request that {@link #write} makes for each part, which hangs on whether the workspace has one, and
+     * for a logging configuration the CloudWatch Logs action that the API asks its caller for; of the rollback, those
+     * that undo it.
+     */
+    private static void requireParts(StackResource r, JsonNode now, JsonNode wanted, ProvisionContext ctx) {
+        JsonNode request = MAPPER.createObjectNode().put("workspaceId", id(r.getPhysicalId()));
+        PARTS.forEach((content, part) -> {
+            if (Objects.equals(now.get(content), wanted.get(content))) {
+                return;
             }
-        }
+            boolean logs = !"Definition".equals(content);
+            String change = logs ? "Update" : "Put";
+            String makes = !now.has(content) ? "Create" : wanted.has(content) ? change : "Delete";
+            String undoes = !now.has(content) ? "Delete" : wanted.has(content) ? change : "Create";
+            ctx.requireMove(r, "aps:" + makes + part, "aps:" + undoes + part, request);
+            if (logs) {
+                ctx.requireMove(r, "logs:" + makes + "LogDelivery", "logs:" + undoes + "LogDelivery",
+                        MAPPER.createObjectNode());
+            }
+        });
     }
 
     /** What a workspace has beside its key and its tags, in the form {@link #write} takes. */

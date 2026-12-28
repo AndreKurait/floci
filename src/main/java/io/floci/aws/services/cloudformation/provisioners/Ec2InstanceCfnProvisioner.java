@@ -357,11 +357,13 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     && Boolean.TRUE.equals(ltData.getDisableApiTermination())) : null;
             Boolean terminationBefore = wantedTermination != null
                     && wantedTermination != prior.isDisableApiTermination() ? prior.isDisableApiTermination() : null;
+            ObjectNode settings = settings(prior, move != null).put("restarts", restarts);
+            CfnRollback.noteTagsAlone(settings, r, ctx);
             // Saved on every update that keeps the instance, also one that changes no EC2 setting but
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
                     metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
-                    settings(prior, move != null).put("restarts", restarts), terminationBefore,
+                    settings, terminationBefore,
                     hostNamesChange ? Ec2HostNames.of(prior) : null, tagsBefore));
             // When a change fails, those before it are undone here: the engine then takes the resource as it
             // was before the update.
@@ -1347,7 +1349,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         // A record of an earlier version holds no settings, and says whether the update changed any.
         boolean settingsHeld = prior.has("settings");
-        if (settingsHeld) {
+        if (settingsHeld && !CfnRollback.takeTagsAlone(prior.path("settings"))) {
             restoreSettings(region, resource.getPhysicalId(), prior.path("settings"));
         }
         joins.make(region, resource.getPhysicalId(), Ec2InstanceJoins.steps(

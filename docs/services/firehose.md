@@ -69,11 +69,10 @@ how AWS answers it.
 
 With [IAM enforcement](iam.md) on, Firehose writes to a stream's own S3 destination as that destination's `RoleARN`, as
 on AWS: the role must trust `firehose.amazonaws.com`, with a trust policy condition on `aws:SourceArn` matched against
-the delivery stream ARN, `aws:SourceAccount` and `sts:ExternalId` against the stream's account, as the trust policy in
-the Firehose developer guide's [Grant Firehose access to an Amazon S3
-destination](https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html#using-iam-s3) conditions it; and
-its identity policies, permissions boundary, the account's SCPs and the bucket's policy must allow `s3:PutObject` on
-each object written: the delivered data, a dynamic partition's object, a converted Parquet object and the error output
+the delivery stream ARN, `aws:SourceAccount` and `sts:ExternalId` against the stream's account, as a [role in AWS's
+evaluation suite](https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/firehose/check_update_destination_gzip_applies_to_records_delivered_after_it.py)
+that Firehose delivers with asks for it; and its identity policies, permissions boundary, the account's SCPs and the
+bucket's policy must allow `s3:PutObject` on each object written: the delivered data, a dynamic partition's object, a converted Parquet object and the error output
 of a conversion or a transformation. A refused write delivers nothing, keeps the records buffered and tries again at
 the next flush, as AWS retries a delivery S3 refuses. The [source record backup](#source-record-backup) is written as the
 `RoleARN` of its own location in the same way, but a refused backup write only leaves that batch without a backup copy.
@@ -318,7 +317,9 @@ reports. When IAM does not know the role, which only passes with enforcement off
 The `COPY` goes through the cluster's wire proxy, so it behaves like a `COPY` sent by any
 other client (see [Redshift COPY from S3](redshift.md#copy-from-s3)). Credentials come from `Username` and `Password`,
 or from the secret in `SecretsManagerConfiguration` when `Enabled` is true (the secret JSON needs `username` and
-`password`). An empty `DataTableColumns` omits the column list, so the proxy discovers the table columns.
+`password`). With [IAM enforcement](iam.md) on, the role that loads and the role that reads the secret are assumed with
+the same trust policy conditions as an S3 destination's role. An empty `DataTableColumns` omits the column list, so the
+proxy discovers the table columns.
 
 `DataTableName` and `DataTableColumns` are passed to the `COPY` as written, so Redshift's identifier rules apply
 (an unquoted name is lowercased, a quoted one is kept).

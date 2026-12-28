@@ -5559,6 +5559,40 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * A schema whose request names no registry is made in the default one, so CreateSchema is checked on that registry
+     * beside the schema: it takes a grant on both, one on another registry does not stand in for it, and a deny on the
+     * default registry holds, also where the request gives an empty {@code RegistryId}. A request that names a registry
+     * is checked on that one and not on the default.
+     */
+    @Test
+    void aGlueSchemaNamingNoRegistryIsCheckedOnTheDefaultOne() {
+        String glueArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT + ":";
+        String registry = "res-registry-" + suffix();
+        String schema = "res-schema-" + suffix();
+        String own = "{\"RegistryId\":{\"RegistryName\":\"" + registry + "\"}";
+        glue("CreateRegistry", "{\"RegistryName\":\"" + registry + "\"}").statusCode(200);
+        cleanup.register(() -> glue("DeleteRegistry", own + "}"));
+        String rest = "\"SchemaName\":\"" + schema + "\",\"DataFormat\":\"JSON\",\"Compatibility\":\"NONE\","
+                + "\"SchemaDefinition\":\"{\\\"type\\\":\\\"object\\\"}\"}";
+        String onSchema = allowOn("glue:CreateSchema", glueArn + "schema/" + schema);
+        String onDefault = glueArn + "registry/default-registry";
+
+        User user = user("res-glue-schema");
+        user.policy(onSchema + "," + allowOn("glue:CreateSchema", glueArn + "registry/" + registry));
+        refusedJson(glue(user, "CreateSchema", "{" + rest), "glue:CreateSchema");
+        glue(user, "CreateSchema", own + "," + rest).statusCode(200).body("RegistryName", equalTo(registry));
+        user.policy(allowOn("glue:CreateSchema", "*") + "," + denyOn("glue:CreateSchema", onDefault));
+        for (String none : List.of("{", "{\"RegistryId\":{},", "{\"RegistryId\":null,",
+                "{\"RegistryId\":{\"RegistryName\":\"\"},")) {
+            refusedJson(glue(user, "CreateSchema", none + rest), "glue:CreateSchema");
+        }
+        user.policy(onSchema + "," + allowOn("glue:CreateSchema", onDefault));
+        cleanup.register(() -> glue("DeleteSchema", "{\"SchemaId\":{\"RegistryName\":\"default-registry\","
+                + "\"SchemaName\":\"" + schema + "\"}}"));
+        glue(user, "CreateSchema", "{" + rest).statusCode(200).body("RegistryName", equalTo("default-registry"));
+    }
+
+    /**
      * Deleting a Glue database deletes the tables and the user-defined functions in it, so it takes a grant on all of
      * them beside the catalog's and the database's, however the request spells the database, and none of them denied.
      */

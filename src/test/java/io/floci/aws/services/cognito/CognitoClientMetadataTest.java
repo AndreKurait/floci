@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -19,6 +20,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 
 class CognitoClientMetadataTest {
+
+    /** What a handler asks of the service before the operation itself: neither takes the request's metadata. */
+    private static final Set<String> CLIENT_SECRET_CHECKS = Set.of("requireSecretHash", "requireClientSecret");
 
     @ParameterizedTest
     @MethodSource("metadataRequests")
@@ -37,6 +41,7 @@ class CognitoClientMetadataTest {
 
         List<Invocation> invocations = mockingDetails(service).getInvocations().stream()
                 .filter(invocation -> !invocation.getMethod().getName().startsWith("refuseBlocked"))
+                .filter(invocation -> !CLIENT_SECRET_CHECKS.contains(invocation.getMethod().getName()))
                 .toList();
         assertEquals(1, invocations.size());
         Object[] arguments = invocations.getFirst().getArguments();

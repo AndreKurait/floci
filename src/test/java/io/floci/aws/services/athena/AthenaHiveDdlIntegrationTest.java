@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
+import software.amazon.awssdk.services.athena.model.EncryptionOption;
 import software.amazon.awssdk.services.athena.model.QueryExecution;
 import software.amazon.awssdk.services.athena.model.QueryExecutionState;
 import software.amazon.awssdk.services.athena.model.Row;
@@ -15,6 +16,7 @@ import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.EntityNotFoundException;
 import software.amazon.awssdk.services.glue.model.Partition;
 import software.amazon.awssdk.services.glue.model.Table;
+import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import java.util.List;
@@ -107,6 +109,29 @@ class AthenaHiveDdlIntegrationTest {
         QueryExecution execution = athena.getQueryExecution(r -> r.queryExecutionId(id)).queryExecution();
         assertEquals(QueryExecutionState.SUCCEEDED, execution.status().state(), execution.status().stateChangeReason());
         assertEquals(1, s3.listObjectsV2(r -> r.bucket(absent).prefix("out/")).keyCount());
+    }
+
+    /** A query's results are encrypted with a key of its own Region, so the bucket made for them is there too. */
+    @Test
+    void aResultBucketThatIsNotThereIsCreatedInTheRegionOfTheQuery() {
+        String account = Long.toString(ACCOUNTS.incrementAndGet());
+        String absent = "hive-ddl-region-" + account;
+        try (AthenaClient west = AwsTestClients.create(AthenaClient.builder(), account, Region.EU_WEST_1);
+             KmsClient kms = AwsTestClients.create(KmsClient.builder(), account, Region.EU_WEST_1);
+             S3Client buckets = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account,
+                     Region.EU_WEST_1)) {
+            String key = kms.createKey().keyMetadata().arn();
+            String id = west.startQueryExecution(r -> r.queryString("CREATE DATABASE west")
+                    .resultConfiguration(c -> c.outputLocation("s3://" + absent + "/out/")
+                            .encryptionConfiguration(e -> e.encryptionOption(EncryptionOption.SSE_KMS).kmsKey(key))))
+                    .queryExecutionId();
+
+            QueryExecution execution = west.getQueryExecution(r -> r.queryExecutionId(id)).queryExecution();
+            assertEquals(QueryExecutionState.SUCCEEDED, execution.status().state(),
+                    execution.status().stateChangeReason());
+            assertEquals("eu-west-1", buckets.getBucketLocation(r -> r.bucket(absent)).locationConstraintAsString());
+            assertEquals(key, buckets.headObject(r -> r.bucket(absent).key("out/" + id + ".txt")).ssekmsKeyId());
+        }
     }
 
     @Test

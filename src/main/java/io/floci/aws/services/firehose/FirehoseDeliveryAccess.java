@@ -29,9 +29,9 @@ import java.util.Optional;
  * What Firehose's own writes need under IAM enforcement. A delivery stream writes to its S3 destination as the
  * destination's role, as on AWS: Firehose assumes the role, so its trust policy has to allow
  * {@code firehose.amazonaws.com} for this stream, with {@code aws:SourceArn} the stream, {@code aws:SourceAccount}
- * its account and {@code sts:ExternalId} the account, as the trust policy in the Firehose developer guide's
- * "Grant Firehose access to an Amazon S3 destination" conditions it; and the role's policies, its permissions boundary,
- * the account's service control policies and the bucket's policy have to allow {@code s3:PutObject} on the object.
+ * its account and {@code sts:ExternalId} the account, as the roles in AWS's evaluation suite that ask for it and are
+ * delivered with; and the role's policies, its permissions boundary, the account's service control policies and the
+ * bucket's policy have to allow {@code s3:PutObject} on the object.
  * floci-duck, which converts a batch in Floci's staging bucket, gets a session that reaches only that batch's staging
  * objects. A delivery stream that reads a Kinesis stream reads it as the source's role, which has to trust Firehose as
  * the destination's role does, be allowed the Kinesis actions the developer guide's source-role policy lists, and be

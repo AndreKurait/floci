@@ -14,6 +14,9 @@ public class BatchContainerOverrides {
     private List<String> command = new ArrayList<>();
     private List<BatchKeyValue> environment = new ArrayList<>();
     private List<BatchResourceRequirement> resourceRequirements = new ArrayList<>();
+    private Integer vcpus;
+    private Integer memory;
+    private String instanceType;
 
     public List<String> getCommand() {
         return command;
@@ -37,5 +40,29 @@ public class BatchContainerOverrides {
 
     public void setResourceRequirements(List<BatchResourceRequirement> resourceRequirements) {
         this.resourceRequirements = resourceRequirements != null ? resourceRequirements : new ArrayList<>();
+    }
+
+    public Integer getVcpus() {
+        return vcpus;
+    }
+
+    public void setVcpus(Integer vcpus) {
+        this.vcpus = vcpus;
+    }
+
+    public Integer getMemory() {
+        return memory;
+    }
+
+    public void setMemory(Integer memory) {
+        this.memory = memory;
+    }
+
+    public String getInstanceType() {
+        return instanceType;
+    }
+
+    public void setInstanceType(String instanceType) {
+        this.instanceType = instanceType;
     }
 }

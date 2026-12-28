@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.config.ConfigClient;
 import software.amazon.awssdk.services.config.model.ConfigRule;
 import software.amazon.awssdk.services.config.model.Owner;
+import software.amazon.awssdk.services.ec2.Ec2Client;
 
 import java.util.List;
 import java.util.Map;
@@ -240,6 +241,54 @@ class CloudFormationExactResourceAccessIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", caller(STACKS_ONLY, own, statement("Allow", update, node + second)), association(second),
                 "UPDATE_COMPLETE");
         deleteStack(root);
+    }
+
+    /** A stack gives a cluster an API server configuration, when it makes it or later, only as its caller may. */
+    @Test
+    void aClusterGetsAnApiServerConfigurationOnlyFromWhoMayGiveOne() {
+        Map<String, String> maker = caller(STACKS_ONLY, allow("eks:*", "iam:PassRole"), """
+                {"Effect": "Deny", "Action": ["eks:CreateCluster", "eks:UpdateClusterConfig"], "Resource": "*",
+                 "Condition": {"Bool": {"eks:kubeApiServerConfig": "true"}}}""");
+        String configured = cluster(", \"KubeApiServerConfig\": {\"EventTtl\": \"20m\"}");
+        assertCreateRefused(maker, configured, "eks:CreateCluster", ":cluster/" + suffix);
+        deleteStack(root);
+
+        deploy("CreateStack", maker, cluster(""), "CREATE_COMPLETE");
+        deploy("UpdateStack", maker, configured, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: eks:UpdateClusterConfig"));
+        deploy("UpdateStack", root, configured, "UPDATE_COMPLETE");
+        deleteStack(root);
+    }
+
+    private String cluster(String more) {
+        return resource("AWS::EKS::Cluster", "\"Name\": \"" + suffix + "\", \"Version\": \"1.33\", \"RoleArn\": "
+                + "\"arn:aws:iam::" + account + ":role/eks\"" + more);
+    }
+
+    /** An instance's tags are keys of Systems Manager's for the association, and one it does not have is absent. */
+    @Test
+    void anAssociationIsMadeOnlyOnAnInstanceWithTheTagItsMakerIsAllowed() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), account, Region.US_EAST_1, baseUri)) {
+            String instance = ec2.runInstances(request -> request.imageId("ami-0abcdef1234567890")
+                    .instanceType("t3.micro").minCount(1).maxCount(1)).instances().getFirst().instanceId();
+            try {
+                String node = "arn:aws:ec2:us-east-1:" + account + ":instance/";
+                String create = "ssm:CreateAssociation";
+                Map<String, String> maker = caller(STACKS_ONLY,
+                        statement("Allow", "ssm:*", "arn:aws:ssm:us-east-1:*:*"), """
+                        {"Effect": "Allow", "Action": "%s", "Resource": "%s*",
+                         "Condition": {"StringEquals": {"ssm:resourceTag/team": "blue"}}}""".formatted(create, node));
+                assertCreateRefused(maker, association(instance), create, node + instance);
+                deleteStack(root);
+
+                ec2.createTags(request -> request.resources(instance).tags(tag -> tag.key("team").value("blue")));
+                deploy("CreateStack", maker, association(instance), "CREATE_COMPLETE");
+                deleteStack(root);
+            } finally {
+                ec2.terminateInstances(request -> request.instanceIds(instance));
+            }
+        }
     }
 
     private static String association(String instance) {

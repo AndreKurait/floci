@@ -168,7 +168,8 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
         Set<String> dropped = ctx.changes(type, props).dropped();
         String arn = ctx.priorPhysicalId();
         Named named = Named.of(arn);
-        JsonNode before = MAPPER.valueToTree(handled(type, arn, () -> stored(type, named)));
+        ObjectNode before = MAPPER.valueToTree(handled(type, arn, () -> stored(type, named)));
+        CfnRollback.noteTagsAlone(before, r, ctx);
         r.setPhysicalId(arn);
         Map<Held, Edit> edits = new LinkedHashMap<>();
         held(type, named).forEach(held -> edits.put(held, edit(named, held, props, body, dropped, ctx)));
@@ -474,6 +475,14 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
         if (snapshot == null) {
             return;
         }
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            restoreSettings(resource, snapshot);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+        resource.getAttributes().remove(SNAPSHOT);
+    }
+
+    private void restoreSettings(StackResource resource, JsonNode snapshot) {
         Named named = Named.of(resource.getPhysicalId());
         try {
             if (APP.equals(resource.getResourceType())) {
@@ -485,8 +494,6 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
             throw new IllegalStateException("Could not read the Amplify Gen 3 update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        MovedTags.restore(resource, this::tagCalls);
-        resource.getAttributes().remove(SNAPSHOT);
     }
 
     /** What an ARN names: {@code app/<app>}, followed by {@code /environment/<environment>} for an environment. */

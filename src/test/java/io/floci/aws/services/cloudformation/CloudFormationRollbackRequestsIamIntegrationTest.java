@@ -542,6 +542,85 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deleteStack(root);
     }
 
+    /** These types have no action that changes a resource. An update makes it again, and so does its rollback. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            glue:CreateSecurityConfiguration | AWS::Glue::SecurityConfiguration | "EncryptionConfiguration": {"S3Encryptions": [{"S3EncryptionMode": "%s"}]} | SSE-S3 | DISABLED
+            glue:DeleteSecurityConfiguration | AWS::Glue::SecurityConfiguration | "EncryptionConfiguration": {"S3Encryptions": [{"S3EncryptionMode": "%s"}]} | SSE-S3 | DISABLED
+            glue:CreateCustomEntityType | AWS::Glue::CustomEntityType | "RegexString": "%s" | a+ | b+
+            glue:DeleteCustomEntityType | AWS::Glue::CustomEntityType | "RegexString": "%s" | a+ | b+
+            cloudfront:CreateMonitoringSubscription | AWS::CloudFront::MonitoringSubscription | "DistributionId": {"Ref": "Site"}, "MonitoringSubscription": {"RealtimeMetricsSubscriptionConfig": {"RealtimeMetricsSubscriptionStatus": "%s"}} | Enabled | Disabled
+            """)
+    void whatAnUpdateMadeAgainIsPutBackOnlyByWhoMayMakeIt(String action, String type, String properties, String one,
+                                                          String two) {
+        String template = site(resource(type, (type.contains("Glue") ? "\"Name\": \"" + stack + "\", " : "")
+                + properties));
+        deploy("CreateStack", root, template.formatted(one), "CREATE_COMPLETE");
+        updateWithoutRollback(caller(ALL, NO_TOPIC), failingAfter("Resource", template.formatted(two)),
+                "UPDATE_FAILED");
+        assertThat(stackEvents(), containsString("is not authorized to perform: sns:CreateTopic"));
+
+        cfn("RollbackStack", caller(ALL, statement("Deny", action, "*"))).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + action));
+
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        deleteStack(root);
+    }
+
+    /**
+     * The rollback of an update makes nothing again that was deleted since, as nobody was asked for the right to make
+     * it. It fails until the resource is there again or is skipped, see "Continue rolling back an update" in the
+     * CloudFormation user guide. Whoever may not update the resource hears that, and not that it is gone.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::Glue::Classifier | "JsonClassifier": {"Name": "gone", "JsonPath": "$.%s"} | glue AWSGlue.%sClassifier | {"Name": "gone"} | {"JsonClassifier": {"Name": "gone", "JsonPath": "$.%s"}} | glue:UpdateClassifier
+            AWS::Athena::PreparedStatement | "StatementName": "gone", "WorkGroup": "primary", "QueryStatement": "SELECT '%s'" | athena AmazonAthena.%sPreparedStatement | {"StatementName": "gone", "WorkGroup": "primary"} | {"StatementName": "gone", "WorkGroup": "primary", "QueryStatement": "SELECT '%s'"} | athena:UpdatePreparedStatement
+            """)
+    void theRollbackOfWhatIsGoneFailsUntilItIsThereAgain(String type, String properties, String call, String named,
+                                                         String made, String update) {
+        String get = call.formatted("Get") + " " + named;
+        String delete = call.formatted("Delete") + " " + named;
+        String changed = failingAfter("Resource", resource(type, properties.formatted("second")));
+        deploy("CreateStack", root, resource(type, properties.formatted("first")), "CREATE_COMPLETE");
+
+        updateWithoutRollback(caller(ALL, NO_TOPIC), changed, "UPDATE_FAILED");
+        assertThat(read(get), containsString("second"));
+        read(delete);
+        cfn("RollbackStack", caller(ALL, statement("Deny", update, "*"))).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
+        String refused = "is not authorized to perform: " + update;
+        assertThat(stackEvents(), containsString(refused));
+        int refusals = stackEvents().split(refused, -1).length;
+        continueRollback(root, "UPDATE_ROLLBACK_FAILED");
+        assertEquals(refusals, stackEvents().split(refused, -1).length);
+        assertThat(read(get), not(containsString("first")));
+
+        read(call.formatted("Create") + " " + made.formatted("third"));
+        assertThat(read(get), containsString("third"));
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(read(get), containsString("first"));
+
+        updateWithoutRollback(caller(ALL, NO_TOPIC), changed, "UPDATE_FAILED");
+        read(delete);
+        cfn("RollbackStack", root).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertThat(read(get), not(containsString("first")));
+        deleteStack(root);
+    }
+
+    private static String site(String template) {
+        return template.replace("{\"Resources\":{", """
+                {"Resources": {"Site": {"Type": "AWS::CloudFront::Distribution", "Properties": {"DistributionConfig": {
+                  "Enabled": true, "DefaultCacheBehavior": {"TargetOriginId": "site",
+                    "ViewerProtocolPolicy": "allow-all", "ForwardedValues": {"QueryString": false}},
+                  "Origins": [{"Id": "site", "DomainName": "site.s3.us-east-1.amazonaws.com", "S3OriginConfig": {}}]}}},
+                """);
+    }
+
     /** A queue tells what it had, so it has that again at once, and the next update has nothing to give it. */
     @Test
     void aQueueWhoseUpdateFailedIsPutBackByWhoUpdatedIt() {
@@ -607,6 +686,16 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             AWS::Events::EventBus | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | events:UntagResource | "Description": "b" | events:UpdateEventBus | events AWSEvents.ListTagsForResource {"ResourceARN": "arn:aws:events:us-east-1:ACCOUNT:event-bus/NAME"}
             AWS::ACMPCA::CertificateAuthority | "Type": "ROOT", "KeyAlgorithm": "RSA_2048", "SigningAlgorithm": "SHA256WITHRSA", "Subject": {"CommonName": "NAME"} | "Tags": [{"Key": "team", "Value": "red"}] | acm-pca:UntagCertificateAuthority | "RevocationConfiguration": {"CrlConfiguration": {"Enabled": false}} | acm-pca:UpdateCertificateAuthority | acm-pca ACMPrivateCA.ListTags {"CertificateAuthorityArn": "PHYSICAL"}
             AWS::CloudWatch::CompositeAlarm | "AlarmName": "NAME", "AlarmRule": "FALSE" | "Tags": [{"Key": "team", "Value": "red"}] | cloudwatch:UntagResource | "AlarmDescription": "b" | cloudwatch:PutCompositeAlarm | monitoring Action=ListTagsForResource&ResourceARN=arn:aws:cloudwatch:us-east-1:ACCOUNT:alarm:NAME&Version=2010-08-01
+            AWS::SQS::Queue | "QueueName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sqs:UntagQueue | "FifoQueue": true | sns:Publish | sqs AmazonSQS.ListQueueTags {"QueueUrl": "PHYSICAL"}
+            AWS::ServiceDiscovery::PublicDnsNamespace | "Name": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | servicediscovery:UntagResource | "Properties": {"DnsProperties": {"SOA": {"TTL": "x"}}} | sns:Publish | servicediscovery Route53AutoNaming_v20170314.ListTagsForResource {"ResourceARN": "arn:aws:servicediscovery:us-east-1:ACCOUNT:namespace/PHYSICAL"}
+            AWS::RDS::DBInstance | "DBInstanceIdentifier": "NAME", "DBInstanceClass": "db.t3.micro", "Engine": "postgres", "AllocatedStorage": "20", "MasterUsername": "administrator", "MasterUserPassword": "password123" | "Tags": [{"Key": "team", "Value": "red"}] | rds:RemoveTagsFromResource | "StorageEncrypted": true | sns:Publish | rds Action=ListTagsForResource&ResourceName=arn:aws:rds:us-east-1:ACCOUNT:db:NAME&Version=2014-10-31
+            AWS::SQS::Queue | "QueueName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sqs:UntagQueue | "VisibilityTimeout": 40 | sqs:SetQueueAttributes | sqs AmazonSQS.ListQueueTags {"QueueUrl": "PHYSICAL"}
+            AWS::ServiceDiscovery::PublicDnsNamespace | "Name": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | servicediscovery:UntagResource | "Description": "b" | servicediscovery:UpdatePublicDnsNamespace | servicediscovery Route53AutoNaming_v20170314.ListTagsForResource {"ResourceARN": "arn:aws:servicediscovery:us-east-1:ACCOUNT:namespace/PHYSICAL"}
+            AWS::RDS::DBInstance | "DBInstanceIdentifier": "NAME", "DBInstanceClass": "db.t3.micro", "Engine": "postgres", "AllocatedStorage": "20", "MasterUsername": "administrator", "MasterUserPassword": "password123" | "Tags": [{"Key": "team", "Value": "red"}] | rds:RemoveTagsFromResource | "CopyTagsToSnapshot": true | rds:ModifyDBInstance | rds Action=ListTagsForResource&ResourceName=arn:aws:rds:us-east-1:ACCOUNT:db:NAME&Version=2014-10-31
+            AWS::ElastiCache::User | "UserId": "NAME", "UserName": "NAME", "Engine": "redis", "NoPasswordRequired": true | "Tags": [{"Key": "team", "Value": "red"}] | elasticache:RemoveTagsFromResource | "AuthenticationMode": {"Type": "x"} | sns:Publish | elasticache Action=ListTagsForResource&ResourceName=arn:aws:elasticache:us-east-1:ACCOUNT:user:NAME&Version=2015-02-02
+            AWS::StepFunctions::StateMachine | "StateMachineName": "NAME", "RoleArn": "arn:aws:iam::ACCOUNT:role/none", "DefinitionString": "{\\"StartAt\\":\\"A\\",\\"States\\":{\\"A\\":{\\"Type\\":\\"Succeed\\"}}}" | "Tags": [{"Key": "team", "Value": "red"}] | states:UntagResource | "StateMachineType": "EXPRESS" | sns:Publish | states AWSStepFunctions.ListTagsForResource {"resourceArn": "PHYSICAL"}
+            AWS::ApiGatewayV2::DomainName | "DomainName": "NAME.example.com", "DomainNameConfigurations": [{"EndpointType": "REGIONAL"}] | "Tags": {"team": "red"} | apigateway:DELETE | "RoutingMode": "x" | sns:Publish | apigateway /v2/domainnames/NAME.example.com
+            AWS::Batch::JobQueue | "JobQueueName": "NAME", "Priority": 1 | "Tags": {"team": "red"} | batch:UntagResource | "State": "DISABLED" | batch:UpdateJobQueue | batch /v1/tags/PHYSICAL
             """)
     void theRollbackOfAnUpdateThatWroteNothingUndoesTheOneBeforeOnlyForWhoMay(
             String type, String properties, String left, String undo, String more, String refused, String read) {
@@ -630,6 +719,36 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", caller(ALL, mayNotWrite), next, "UPDATE_ROLLBACK_COMPLETE");
 
         assertThat(read(request), not(containsString("red")));
+        assertEquals("", CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
+    }
+
+    /** These types keep no record of an update, so the stack says what is left until the next one goes through. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | ec2:ModifyVpcAttribute | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
+            AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | codeartifact:PutDomainPermissionsPolicy | codeartifact /v1/tags?resourceArn=PHYSICAL {}
+            """)
+    void theStackSaysWhatASkippedUndoLeftWhereTheTypeKeepsNoRecord(
+            String type, String properties, String left, String undo, String more, String refused, String read) {
+        String before = named(properties);
+        skipTheUndo(type, before, left, undo);
+        String request = named(read).replace("PHYSICAL",
+                CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
+        assertThat(read(request), containsString("red"));
+        String next = resource(type, before + ", " + named(more));
+        Map<String, String> mayNotWrite = caller(ALL, statement("Deny", refused, "*"));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            deploy("UpdateStack", mayNotWrite, next, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(read(request), containsString("red"));
+            assertEquals("The following resource(s) are still as an earlier update left them: [Resource]. "
+                    + "Only an update of Resource can undo it.",
+                    CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
+        }
+
+        deploy("UpdateStack", root, next, "UPDATE_COMPLETE");
+        deploy("UpdateStack", root, resource(type, before + ", \"Tags\": [{\"Key\": \"aws:team\", \"Value\": \"a\"}]"),
+                "UPDATE_ROLLBACK_COMPLETE");
         assertEquals("", CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
     }
 
@@ -692,6 +811,34 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", root, last, "UPDATE_COMPLETE");
 
         assertThat(read(request), not(containsString(mark)));
+    }
+
+    /** The instance that the skipped undo would have deleted is not made anew, and nobody asks for the right to. */
+    @Test
+    void theUpdateAfterASkippedUndoLeavesTheInstanceOfAStackSet() {
+        EnforcementFixtures.createRole(cleanup, port(), account, "/", "AWSCloudFormationStackSetExecutionRole",
+                policyOf(ALL));
+        String delete = "cloudformation:DeleteStackInstances";
+        deploy("CreateStack", root, stackSet("[\"us-east-1\"]"), "CREATE_COMPLETE");
+        String both = stackSet("[\"us-east-1\", \"eu-west-1\"]");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", delete, "*")), both, delete);
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        String instance = instance("eu-west-1");
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", delete, "*")),
+                both.replace("\"PermissionModel\"", "\"Description\": \"third\", \"PermissionModel\""),
+                "UPDATE_COMPLETE");
+
+        assertEquals(instance, instance("eu-west-1"));
+        deleteStack(root);
+    }
+
+    /** The ID of the stack that the stack set has in {@code region}. */
+    private String instance(String region) {
+        return XmlPath.from(read("cloudformation Action=DescribeStackInstance&Version=2010-05-15&StackSetName=set-"
+                + suffix + "&StackInstanceAccount=" + account + "&StackInstanceRegion=" + region))
+                .getString("**.find { it.name() == 'StackId' }");
     }
 
     /** The update in between leaves the targets, and its rollback leaves the record of them. */

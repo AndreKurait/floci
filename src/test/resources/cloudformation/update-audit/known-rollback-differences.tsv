@@ -1,5 +1,5 @@
 AgentCoreHarness	both	bedrock-agentcore-harnesses	the update and its rollback each give a harness its next version
-BatchJobDefinition	both	batch-job-definitions	the version of the update stays
+BatchJobDefinition	both	batch-job-definitions >> status = INACTIVE	the revision of the update stays as INACTIVE, https://docs.aws.amazon.com/batch/latest/APIReference/API_DeregisterJobDefinition.html
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.latestVersion	the update and its rollback each make a new version
 BedrockAgentCoreRuntime	both	bedrock-agentcore-runtimes.versions	the update and its rollback each make a new version
 CodePipelinePipeline	ab	codepipeline-pipelines.transitions	the update and its rollback each make a new version

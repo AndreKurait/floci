@@ -164,6 +164,9 @@ String name, StackResource r, JsonNode props, ProvisionContext ctx) {
         if (!held.isEmpty() && ctx.changesTagsAlone(r)) {
             return new PutAlarm(held.getFirst().getAlarmArn(), false, tags);
         }
+        if (held.isEmpty()) {
+            ctx.requireCreate(r, props);
+        }
         cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), evaluation);
         return new PutAlarm(alarm.getAlarmArn(), held.isEmpty(), tags);
     }

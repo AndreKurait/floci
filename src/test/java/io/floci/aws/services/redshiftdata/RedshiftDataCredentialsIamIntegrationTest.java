@@ -207,7 +207,7 @@ class RedshiftDataCredentialsIamIntegrationTest {
                 "Parameters", mapper.convertValue(request("ExecuteStatement", way), Map.class), "End", true);
 
         Response refused = run(sfn, task, role(DATA_API));
-        assertEquals("RedshiftData.AccessDeniedException", refused.jsonPath().getString("error"), refused.asString());
+        assertEquals("RedshiftData.RedshiftDataException", refused.jsonPath().getString("error"), refused.asString());
         assertTrue(refused.jsonPath().getString("cause").contains(way.action), refused.asString());
 
         Response allowed = run(sfn, task, role(DATA_API + "," + allow(way)));

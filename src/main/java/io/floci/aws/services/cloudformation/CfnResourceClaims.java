@@ -23,7 +23,11 @@ final class CfnResourceClaims {
             "cloudformation/primary-identifiers.json", new TypeReference<>() {});
     private static final Set<String> EXEMPT_TYPES = Set.of(
             "AWS::Scheduler::Schedule", // Schedules live per group, but the identifier names only Name.
-            "AWS::Batch::JobDefinition"); // Registering the same name creates a separate revision.
+            "AWS::Batch::JobDefinition", // Registering the same name creates a separate revision.
+            // This entry alone decides that a stack can have several for one bucket. AWS's pages do not settle that.
+            // One describes several policies on one resource and names this type; its example is a queue:
+            // https://repost.aws/knowledge-center/cloudformation-delete-policy-error
+            "AWS::S3::BucketPolicy");
     /** What an omitted identifier member stands for, where that is one fixed entity and not a generated name. */
     private static final Map<String, Map<String, String>> OMITTED_MEANS = Map.of(
             "AWS::Events::EventBusPolicy", Map.of("EventBusName", "default"));

@@ -175,6 +175,26 @@ class SesReceiptRuleCfnProvisionerTest {
         assertTrue(rules.describeReceiptRule("first", "store", REGION).isEnabled());
     }
 
+    /** Where the rollback may not undo it and is skipped, the next update does. */
+    @Test
+    void anUpdateThatFailsHalfWayIsStillToBeUndone() {
+        addRule("anchor", null);
+        ObjectNode original = properties("first", "store");
+        StackResource resource = resource();
+        provisioner.provision(resource, original, context(null));
+        ObjectNode moved = original.deepCopy().put("After", "anchor");
+        moved.withObject("/Rule").put("Enabled", true);
+        doThrow(new AwsException("InternalFailure", "no move", 500))
+                .when(rules).setReceiptRulePosition("first", "store", "anchor", REGION);
+
+        StackResource failed = ProvisionContexts.provisionUpdate(provisioner, resource, moved,
+                ProvisionContexts.changing("AWS::SES::ReceiptRule", "store", original, moved));
+
+        assertEquals("no move", failed.getStatusReason());
+        assertTrue(rules.describeReceiptRule("first", "store", REGION).isEnabled());
+        assertTrue(CfnHandlerWork.owesUndo(failed));
+    }
+
     @Test
     void cleanupFailureRemainsAddressableForRetryAndStackDelete() {
         StackResource resource = resource();

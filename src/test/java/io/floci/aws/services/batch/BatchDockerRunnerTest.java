@@ -17,7 +17,10 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.aws.services.batch.model.BatchContainerOverrides;
+import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchJob;
+import io.floci.aws.services.batch.model.BatchKeyValue;
 import io.floci.aws.services.batch.model.BatchNodeExecution;
 import io.floci.aws.services.batch.model.BatchRunResult;
 import io.floci.aws.services.batch.model.BatchTimeout;
@@ -50,6 +53,7 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -66,6 +70,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class BatchDockerRunnerTest {
@@ -446,6 +451,57 @@ class BatchDockerRunnerTest {
     }
 
     @Test
+    void theContainerOfAJobAndOfANodeGetsWhatTheJobDefinitionSaysAboutIt() {
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        BatchDockerRunner runner = settingsRunner(lifecycleManager, builder);
+        BatchJob job = job();
+        job.setContainerProperties(user("1000"));
+        BatchNodeExecution node = node(0);
+        node.setContainerProperties(user("2000"));
+
+        assertEquals(0, runner.run(job, 1, JobSubnet.NONE).exitCode());
+        assertEquals(0, runner.run(job, 1, node, JobSubnet.NONE).exitCode());
+
+        InOrder users = inOrder(builder);
+        users.verify(builder).withUser("1000");
+        users.verify(builder).withUser("2000");
+    }
+
+    @Test
+    void aJobWhoseContainerTheOperatorDoesNotAllowFailsWithTheReasonAndCreatesNone() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        BatchDockerRunner runner = settingsRunner(lifecycleManager,
+                mock(ContainerBuilder.Builder.class, RETURNS_SELF));
+        BatchJob job = job();
+        BatchContainerProperties privileged = new BatchContainerProperties();
+        privileged.setPrivileged(true);
+        job.setContainerProperties(privileged);
+
+        BatchRunResult result = runner.run(job, 1, JobSubnet.NONE);
+
+        assertEquals(1, result.exitCode());
+        assertTrue(result.reason().contains("floci.services.batch.allow-privileged-containers"), result.reason());
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    private BatchDockerRunner settingsRunner(ContainerLifecycleManager lifecycleManager,
+                                             ContainerBuilder.Builder builder) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                batchConfig(), mock(ContainerDetector.class), null, null);
+    }
+
+    private static BatchContainerProperties user(String user) {
+        BatchContainerProperties container = new BatchContainerProperties();
+        container.setUser(user);
+        return container;
+    }
+
+    @Test
     void anImageNeedingNoCredentialIsCreatedAsBefore() {
         BatchImagePullService imagePulls = mock(BatchImagePullService.class);
         ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
@@ -476,10 +532,48 @@ class BatchDockerRunnerTest {
         BatchRunResult result = pullingRunner(lifecycleManager, spec, imagePulls).run(job, 1, JobSubnet.NONE);
 
         assertEquals(1, result.exitCode());
-        assertTrue(result.reason().contains("execution role is unavailable"), result.reason());
+        assertEquals("CannotPullContainerError: Unable to pull job image: The job's execution role is unavailable",
+                result.reason());
+        assertEquals("Task failed to start", result.statusReason());
         verify(lifecycleManager, never()).create(any());
         verify(lifecycleManager, never()).createWithCredentials(any(), any(), any());
         verify(lifecycleManager, never()).startCreated(anyString(), any());
+    }
+
+    @Test
+    void anImageThatCannotBePulledIsToldFromAContainerThatCannotBeCreated() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.create(spec)).thenThrow(new IllegalStateException("it failed"));
+        BatchDockerRunner runner = pullingRunner(lifecycleManager, spec, null);
+
+        BatchRunResult notCreated = runner.run(job(), 1, JobSubnet.NONE);
+        when(lifecycleManager.needsImagePull("test-image")).thenReturn(true);
+        BatchRunResult notPulled = runner.run(job(), 1, JobSubnet.NONE);
+
+        assertEquals("it failed", notCreated.reason());
+        assertEquals("CannotPullContainerError: it failed", notPulled.reason());
+        assertEquals("Task failed to start", notCreated.statusReason());
+        assertEquals("Task failed to start", notPulled.statusReason());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aContainerThatFailsSaysWhetherItRanOutOfMemory(boolean outOfMemory) {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerSpec spec = new ContainerSpec("test-image");
+        when(lifecycleManager.create(spec)).thenReturn("container-id");
+        InspectContainerResponse exited = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(exited.getState().getRunning()).thenReturn(false);
+        when(exited.getState().getExitCodeLong()).thenReturn(137L);
+        when(exited.getState().getOOMKilled()).thenReturn(outOfMemory);
+        when(lifecycleManager.getDockerClient().inspectContainerCmd("container-id").exec()).thenReturn(exited);
+
+        BatchRunResult result = pullingRunner(lifecycleManager, spec, null).run(job(), 1, JobSubnet.NONE);
+
+        assertEquals(137, result.exitCode());
+        assertEquals("Essential container in task exited", result.statusReason());
+        assertEquals(outOfMemory ? "OutOfMemoryError: Container killed due to memory usage" : null, result.reason());
     }
 
     @Test
@@ -535,6 +629,52 @@ class BatchDockerRunnerTest {
                 "us-east-1", "batch:my-job:job-1");
     }
 
+    /** The log group is not AWS Batch's own, so the job's role has to be allowed to create it where it is missing. */
+    @Test
+    void aJobsLogGoesToTheGroupAndRegionItsOptionsNameAsItsRole() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        ContainerLogStreamer jobLogs = mock(ContainerLogStreamer.class);
+        BatchJob job = jobLoggingWith(Map.of("logDriver", "awslogs", "options", Map.of("awslogs-group", "own-group",
+                "awslogs-region", "eu-west-1", "awslogs-stream-prefix", "own-prefix")));
+
+        BatchRunResult result = enforcedRun(job, lifecycleManager, logStreamer, jobLogs);
+
+        assertEquals(0, result.exitCode());
+        assertEquals("own-prefix/default/job-1", result.logStreamName());
+        InOrder order = inOrder(jobLogs, lifecycleManager);
+        order.verify(jobLogs).openLogStreamForAccount("000000000000", "own-group", "own-prefix/default/job-1",
+                "eu-west-1");
+        order.verify(lifecycleManager).startCreated(eq("container-id"), any());
+        order.verify(jobLogs).attachForAccount("000000000000", "container-id", "own-group",
+                "own-prefix/default/job-1", "eu-west-1", "batch:my-job:job-1");
+        verify(logStreamer, never()).ensureLogGroupForAccount(any(), any(), any());
+    }
+
+    @Test
+    void aJobWithAnotherLogDriverWritesNothingToCloudWatchLogsAndNeedsNoRole() {
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        ContainerLogStreamer jobLogs = mock(ContainerLogStreamer.class);
+
+        BatchRunResult result = enforcedRun(jobLoggingWith(Map.of("logDriver", "json-file")),
+                pullingLifecycleManager(), logStreamer, jobLogs);
+
+        assertEquals(0, result.exitCode());
+        assertNull(result.logStreamName());
+        verify(logStreamer).attachConsoleOnly("container-id", "batch:my-job:job-1");
+        verify(logStreamer, never()).writingAs(any());
+        verify(logStreamer, never()).attachForAccount(any(), any(), any(), any(), any(), any());
+        verifyNoInteractions(jobLogs);
+    }
+
+    private BatchJob jobLoggingWith(Map<String, Object> logConfiguration) {
+        BatchContainerProperties container = new BatchContainerProperties();
+        container.setLogConfiguration(logConfiguration);
+        BatchJob job = job();
+        job.setContainerProperties(container);
+        return job;
+    }
+
     @Test
     void aJobWhoseRoleMayNotOpenTheStreamFailsBeforeItsContainerStarts() {
         ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
@@ -545,19 +685,23 @@ class BatchDockerRunnerTest {
         BatchRunResult result = enforcedRun(lifecycleManager, mock(ContainerLogStreamer.class), jobLogs);
 
         assertEquals("ResourceInitializationError: failed to initialize logging driver: failed to create Cloudwatch "
-                + "log stream: AccessDeniedException: not authorized", result.reason());
+                + "log stream: AccessDeniedException: not authorized", result.statusReason());
         verify(lifecycleManager, never()).startCreated(anyString(), any());
         verify(lifecycleManager).stopAndRemove("container-id", null);
     }
 
     private BatchRunResult enforcedRun(ContainerLifecycleManager lifecycleManager, ContainerLogStreamer logStreamer,
                                        ContainerLogStreamer jobLogs) {
+        return enforcedRun(job(), lifecycleManager, logStreamer, jobLogs);
+    }
+
+    private BatchRunResult enforcedRun(BatchJob job, ContainerLifecycleManager lifecycleManager,
+                                       ContainerLogStreamer logStreamer, ContainerLogStreamer jobLogs) {
         EmulatorConfig config = batchConfig();
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         BatchImagePullService roles = mock(BatchImagePullService.class);
         ContainerLogSink.Writer writer = new ContainerLogSink.Writer("000000000000",
                 "arn:aws:iam::000000000000:role/execution", "ecs-tasks.amazonaws.com", null);
-        BatchJob job = job();
         when(roles.logWriter(job, null)).thenReturn(writer);
         when(logStreamer.generateLogStreamName(anyString())).thenReturn("stream");
         when(logStreamer.writingAs(writer)).thenReturn(jobLogs);
@@ -573,7 +717,7 @@ class BatchDockerRunnerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, logStreamer, config,
-                mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, roles);
+                mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, roles, null);
     }
 
     private ContainerLifecycleManager pullingLifecycleManager() {
@@ -595,7 +739,7 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(spec);
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM,
-                imagePulls);
+                imagePulls, null);
     }
 
     private BatchJob job() {
@@ -692,6 +836,113 @@ class BatchDockerRunnerTest {
         verify(builder, never()).inVpcOf(any(), any(), any(), any(), any());
         runner.run(job(), 1, JobSubnet.NONE);
         verify(builder).inVpcOf("000000000000", "us-east-1", null, List.of(), List.of());
+    }
+
+    @Test
+    void aSecretReplacesAVariableOfTheDefinitionAndOneTheJobIsSubmittedWithReplacesASecret() {
+        BatchJobSecrets secrets = mock(BatchJobSecrets.class);
+        BatchJob job = jobWithSecrets();
+        job.setResolvedEnvironment(List.of(new BatchKeyValue("LEVEL", "of-the-definition"),
+                new BatchKeyValue("MODE", "of-the-job")));
+        BatchContainerOverrides overrides = new BatchContainerOverrides();
+        overrides.setEnvironment(List.of(new BatchKeyValue("MODE", "of-the-job")));
+        job.setContainerOverrides(overrides);
+        when(secrets.environment(job, job.getContainerProperties().getSecrets(), null)).thenReturn(
+                List.of("AWS_ACCESS_KEY_ID=of-the-secret", "LEVEL=of-the-secret=", "MODE=of-the-secret"));
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+
+        BatchRunResult result = secretsRunner(pulledContainer(), builder, secrets).run(job, 1, JobSubnet.NONE);
+
+        assertEquals(0, result.exitCode());
+        List<String> env = environmentOf(builder);
+        assertEquals("AWS_ACCESS_KEY_ID=of-the-secret", only(env, "AWS_ACCESS_KEY_ID"));
+        assertEquals("LEVEL=of-the-secret=", only(env, "LEVEL"));
+        assertEquals("MODE=of-the-job", only(env, "MODE"));
+    }
+
+    @Test
+    void aNodesSecretsAreReadAsTheRoleOfItsContainer() {
+        BatchJobSecrets secrets = mock(BatchJobSecrets.class);
+        BatchJob job = job();
+        BatchNodeExecution node = node(1);
+        node.setExecutionRoleArn("arn:aws:iam::000000000000:role/node");
+        node.setContainerProperties(jobWithSecrets().getContainerProperties());
+        node.setResolvedEnvironment(List.of(new BatchKeyValue("TOKEN", "of-the-definition"),
+                new BatchKeyValue("MODE", "of-the-job")));
+        node.setOverriddenEnvironment(List.of(new BatchKeyValue("MODE", "of-the-job")));
+        when(secrets.environment(job, node.getContainerProperties().getSecrets(),
+                "arn:aws:iam::000000000000:role/node"))
+                .thenReturn(List.of("TOKEN=of-the-node", "MODE=of-the-secret"));
+        ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+
+        secretsRunner(pulledContainer(), builder, secrets).run(job, 1, node, JobSubnet.NONE);
+
+        List<String> env = environmentOf(builder);
+        assertEquals("TOKEN=of-the-node", only(env, "TOKEN"));
+        assertEquals("MODE=of-the-job", only(env, "MODE"));
+    }
+
+    @Test
+    void aJobWhoseSecretCannotBeReadFailsWithTheReasonAndGetsNoContainer() {
+        BatchJobSecrets secrets = mock(BatchJobSecrets.class);
+        when(secrets.environment(any(), any(), any())).thenThrow(new AwsException("ResourceInitializationError",
+                "ResourceInitializationError: unable to pull secrets or registry auth: token: refused", 400));
+        ContainerLifecycleManager lifecycleManager = pulledContainer();
+
+        BatchRunResult result = secretsRunner(lifecycleManager, mock(ContainerBuilder.Builder.class, RETURNS_SELF),
+                secrets).run(jobWithSecrets(), 1, JobSubnet.NONE);
+
+        assertEquals(1, result.exitCode());
+        assertEquals("ResourceInitializationError: unable to pull secrets or registry auth: token: refused",
+                result.statusReason());
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    @Test
+    void aJobWithSecretsDoesNotRunWithoutThem() {
+        ContainerLifecycleManager lifecycleManager = pulledContainer();
+
+        BatchRunResult result = secretsRunner(lifecycleManager, mock(ContainerBuilder.Builder.class, RETURNS_SELF),
+                null).run(jobWithSecrets(), 1, JobSubnet.NONE);
+
+        assertEquals(1, result.exitCode());
+        verify(lifecycleManager, never()).create(any());
+    }
+
+    private BatchJob jobWithSecrets() {
+        BatchContainerProperties container = new BatchContainerProperties();
+        container.setSecrets(List.of(Map.of("name", "TOKEN", "valueFrom", "token")));
+        BatchJob job = job();
+        job.setContainerProperties(container);
+        return job;
+    }
+
+    private ContainerLifecycleManager pulledContainer() {
+        ContainerLifecycleManager lifecycleManager = pullingLifecycleManager();
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        return lifecycleManager;
+    }
+
+    private BatchDockerRunner secretsRunner(ContainerLifecycleManager lifecycleManager,
+                                            ContainerBuilder.Builder builder, BatchJobSecrets secrets) {
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        when(containerBuilder.newContainer(anyString())).thenReturn(builder);
+        when(builder.build()).thenReturn(new ContainerSpec("test-image"));
+        return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
+                batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, null,
+                secrets);
+    }
+
+    private static List<String> environmentOf(ContainerBuilder.Builder builder) {
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
+        verify(builder).withEnv(env.capture());
+        return env.getValue();
+    }
+
+    private static String only(List<String> env, String name) {
+        List<String> entries = env.stream().filter(entry -> entry.startsWith(name + "=")).toList();
+        assertEquals(1, entries.size(), entries.toString());
+        return entries.getFirst();
     }
 
     // Catches: a closed account's job runs on after the purge, another account's purge stops it, or a container of

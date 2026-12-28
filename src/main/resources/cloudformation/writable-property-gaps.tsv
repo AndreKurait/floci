@@ -11,7 +11,6 @@ AWS::Athena::DataCatalog	Error	Athena reports it; no request sets it
 AWS::Athena::DataCatalog	Status	Athena reports it; no request sets it
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
 AWS::Backup::LogicallyAirGappedBackupVault	MpaApprovalTeamArn	accepted and ignored: Floci has no multi-party approval
-AWS::Batch::ComputeEnvironment	ReplaceComputeEnvironment	accepted and ignored
 AWS::BedrockAgentCore::Gateway	ProtocolType	every gateway is given MCP, the only value
 AWS::BedrockAgentCore::Memory	MemoryStrategies	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	CpuConfigurations	accepted and not stored, a warning is logged
@@ -126,7 +125,6 @@ AWS::Lambda::Function	CapacityProviderConfig	accepted and ignored
 AWS::Lambda::Function	FunctionScalingConfig	accepted and ignored
 AWS::Lambda::Function	PublishToLatestPublished	accepted and ignored
 AWS::Lambda::Function	RuntimeConfig	accepted and ignored; runtime ARN and alias settings are not passed to the Lambda service
-AWS::Lambda::Function	TenancyConfig	accepted and ignored
 AWS::Lambda::Version	FunctionScalingConfig	accepted and ignored
 AWS::Lightsail::Disk	AddOns	accepted and ignored: Floci has no EnableAddOn of Lightsail
 AWS::Lightsail::Disk	Location	its members are read-only
@@ -134,7 +132,6 @@ AWS::Lightsail::Instance	AddOns	accepted and ignored: Floci has no EnableAddOn o
 AWS::Lightsail::Instance	Location	its members are read-only: AWS's page has it not specified in a request
 AWS::Lightsail::Instance	State	its members are read-only: AWS's page has it not specified in a request
 AWS::Logs::DeliveryDestination	DeliveryDestinationPolicy	accepted and ignored: Floci has no PutDeliveryDestinationPolicy, and a delivery reaches destinations of its own account only
-AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::SubscriptionFilter	ApplyOnTransformedLogs	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	EmitSystemFields	explicitly rejected; native subscription filters do not support this property
 AWS::Logs::SubscriptionFilter	FieldSelectionCriteria	explicitly rejected; native subscription filters do not support this property

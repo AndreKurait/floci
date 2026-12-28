@@ -70,13 +70,11 @@ public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
         IotDomainConfiguration prior = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId(), region) : null;
         boolean sameConfiguration = prior != null && name.equals(prior.getDomainConfigurationName());
         if (sameConfiguration && sameCreateOnlyProperties(prior, request)) {
-            change(r, ctx, () -> {
-                IotDomainConfiguration updated = ctx.changesTagsAlone(r) ? prior
-                        : domainConfigurationService.updateDomainConfiguration(prior.getDomainConfigurationName(),
-                                updateBody(request, status, prior), region);
-                MovedTags.move(r, props, ctx, prior.getDomainConfigurationName(), this::tagCalls);
-                record(r, prior.getDomainConfigurationName(), updated);
-            });
+            String held = prior.getDomainConfigurationName();
+            change(r, ctx, () -> domainConfigurationService.updateDomainConfiguration(held,
+                            updateBody(request, status, prior), region),
+                    () -> MovedTags.move(r, props, ctx, held, this::tagCalls));
+            record(r, held, domainConfigurationService.describeDomainConfiguration(held, region));
             return;
         }
         if (sameConfiguration && (explicitName == null || explicitName.isBlank())) {

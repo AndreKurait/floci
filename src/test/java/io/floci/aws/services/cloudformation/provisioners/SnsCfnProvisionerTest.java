@@ -484,7 +484,7 @@ class SnsCfnProvisionerTest {
 
     /** A custom-named topic cannot be replaced under the same name, so turning it FIFO is refused. */
     @Test
-    void aNamedTopicTurningFifoIsRefusedAsACustomNamedReplacement() {
+    void aNamedTopicTurningFifoIsRefusedAsItsNameIsTaken() {
         StackResource r = new StackResource();
         r.setLogicalId("Topic");
         r.setResourceType("AWS::SNS::Topic");
@@ -501,8 +501,8 @@ class SnsCfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> provisioner.provision(r, turningFifo, update));
 
-        assertEquals("ValidationError", e.getErrorCode());
-        assertTrue(e.getMessage().contains("custom-named"), e.getMessage());
+        assertEquals("AlreadyExists", e.getErrorCode());
+        assertEquals("Topic creation failed because the topic already exists", e.getMessage());
         verify(sns, never()).createTopic(anyString(), anyMap(), anyMap(), anyString());
     }
 
@@ -522,6 +522,51 @@ class SnsCfnProvisionerTest {
         provision("AWS::SNS::Topic", properties);
 
         assertEquals(sent, attributes.getValue().get("FifoTopic"));
+    }
+
+    /** The template of a topic that an earlier version made from its name alone can say that it is FIFO. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", ", \"FifoTopic\": false"})
+    void aFifoTopicMadeFromItsNameTakesTheFlagInPlace(String flag) {
+        when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        StackResource r = namedTopic("events.fifo");
+
+        provisioner.provision(r, props("""
+                {"TopicName": "events.fifo", "FifoTopic": true}
+                """), updateOf("{\"TopicName\": \"events.fifo\"" + flag + "}"));
+
+        assertEquals(TOPIC_ARN, r.getPhysicalId());
+        verify(sns).createTopic("events.fifo", Map.of("FifoTopic", "true"), Map.of(), REGION);
+    }
+
+    @Test
+    void aFifoTopicThatDropsTheFlagIsRefusedAsItsNameIsTaken() {
+        StackResource r = namedTopic("events.fifo");
+        JsonNode withoutFlag = props("""
+                {"TopicName": "events.fifo"}
+                """);
+        ProvisionContext update = updateOf("""
+                {"TopicName": "events.fifo", "FifoTopic": true}
+                """);
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, withoutFlag, update));
+
+        assertEquals("Topic creation failed because the topic already exists", e.getMessage());
+        verify(sns, never()).createTopic(anyString(), anyMap(), anyMap(), anyString());
+    }
+
+    private static StackResource namedTopic(String name) {
+        StackResource r = new StackResource();
+        r.setLogicalId("Topic");
+        r.setResourceType("AWS::SNS::Topic");
+        r.setAttributes(new HashMap<>(Map.of("TopicName", name)));
+        r.setPhysicalId(TOPIC_ARN);
+        return r;
+    }
+
+    private ProvisionContext updateOf(String priorProperties) {
+        return new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", TOPIC_ARN, e -> { },
+                props(priorProperties));
     }
 
     /** Earlier versions created a stack's FIFO topic from its name alone; such a stack still updates in place. */

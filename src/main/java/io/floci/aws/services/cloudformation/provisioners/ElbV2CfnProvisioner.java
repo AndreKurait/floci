@@ -47,7 +47,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 /**
  * CloudFormation provisioning for the Elastic Load Balancing v2 types,
@@ -607,6 +606,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         List<String> arn = List.of(resource.getPhysicalId());
+        elbV2Service.requireTaggable(resource.getPhysicalId());
         List<String> touched = new ArrayList<>();
         saved.path("touched").forEach(key -> touched.add(key.asString()));
         CfnRollback.reconcileTags(touched, CfnRollback.snapshotTags(saved), keys -> elbV2Service.removeTags(arn, keys),
@@ -870,33 +870,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Applies a template's attributes to an entity this stack created or already owns, as AWS does:
-     * an attribute the template does not list keeps the value it has. An entity that only shares the
-     * name of another stack's is left alone. What the call changed is kept as a snapshot, so a failed
-     * update can restore it.
-     */
-    private void applyDeclaredAttributes(StackResource r, JsonNode props, String property, ProvisionContext ctx,
-                                         boolean created, String arn, Supplier<Map<String, String>> describe,
-                                         Consumer<Map<String, String>> modify) {
-        if (!created && !ctx.reusesPriorEntity(arn)) {
-            return;
-        }
-        Map<String, String> declared = declaredAttributes(props, property, ctx);
-        if (declared.isEmpty()) {
-            return;
-        }
-        Map<String, String> current = describe.get();
-        ObjectNode snapshot = MAPPER.createObjectNode();
-        for (String key : declared.keySet()) {
-            if (current.containsKey(key)) {
-                snapshot.put(key, current.get(key));
-            }
-        }
-        r.getAttributes().put(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-        modify.accept(declared);
-    }
-
-    /**
      * Puts back the attribute values an update changed on a load balancer or target group. A failed
      * call propagates, so the engine reports its reason, and the snapshot stays until a put back
      * succeeds.
@@ -918,30 +891,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
         }
         resource.getAttributes().remove(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);
-    }
-
-    /**
-     * A template's {@code LoadBalancerAttributes} or {@code TargetGroupAttributes}: key and value
-     * pairs that ModifyLoadBalancerAttributes and ModifyTargetGroupAttributes take. A member that
-     * an Fn::If drops with AWS::NoValue, or one without a key or without a value, is left out.
-     */
-    private static Map<String, String> declaredAttributes(JsonNode props, String property, ProvisionContext ctx) {
-        Map<String, String> attributes = new LinkedHashMap<>();
-        if (props == null || !props.has(property)) {
-            return attributes;
-        }
-        JsonNode declared = ctx.engine().resolveNodeOmittingNoValue(props.get(property));
-        if (declared == null || !declared.isArray()) {
-            return attributes;
-        }
-        for (JsonNode attribute : declared) {
-            String key = ctx.resolveOptional(attribute, "Key");
-            String value = ctx.resolveOptional(attribute, "Value");
-            if (key != null && value != null) {
-                attributes.put(key, value);
-            }
-        }
-        return attributes;
     }
 
     /**
@@ -1101,7 +1050,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         requireChangedSignIn("elasticloadbalancing:ModifyListener", "DefaultActions", r, props, ctx);
         ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions, prior.getDefaultActions());
         nameListener(r, prior.getListenerArn());
-        listenerSettings.record(r, prior);
+        if (!ctx.changesTagsAlone(r)) {
+            listenerSettings.record(r, prior);
+        }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorListener(r), () -> {
             if (!ctx.leavesAllBut(LISTENER, props, "ListenerAttributes", "Tags")) {
                 elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy,
@@ -1169,7 +1120,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         requireChangedSignIn("elasticloadbalancing:ModifyRule", "Actions", r, props, ctx);
         ElbV2AuthenticateActions.keepExistingClientSecrets(actions, prior.getActions());
         nameRule(r, prior);
-        listenerSettings.record(r, prior);
+        if (!ctx.changesTagsAlone(r)) {
+            listenerSettings.record(r, prior);
+        }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorRule(r), () -> {
             if (!String.valueOf(priority).equals(prior.getPriority())
                     && !ctx.leaves(LISTENER_RULE, props, "Priority")) {

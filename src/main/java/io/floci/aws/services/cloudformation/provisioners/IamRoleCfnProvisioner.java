@@ -187,6 +187,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             // what it finds and not to what the skipped one replaced.
             String earlier = r.getAttributes().remove(DURATION_SNAPSHOT_ATTR);
             snapshot = takeSnapshot(r, role, touchedTagKeys);
+            if (left.test("MaxSessionDuration") && left.test("MaxSigninSessionDuration")) {
+                // The update leaves them, so its undo does too.
+                snapshot.remove(List.of("duration", "signin"));
+            }
             store(r, snapshot);
             priorPermissionsBoundary = role.getPermissionsBoundaryArn();
             priorMaxSessionDuration = role.getMaxSessionDuration();
@@ -641,6 +645,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     /** The session limits the role had come back, and a sign-in limit the update gave it goes. */
     private void restoreSessionSettings(JsonNode snapshot, String roleName, String roleId) {
+        if (!snapshot.has("duration")) {
+            return;
+        }
         IamRole current = iam.getRole(roleName);
         // The sign-in limit the role had comes back, and one the update gave a role without goes.
         Integer signin = snapshot.has("signin") ? JsonNodes.asInt(snapshot.path("signin"), 0) : null;

@@ -512,12 +512,22 @@ public class ApiGatewayV2Service {
 
     // ──────────────────────────── Authorizer CRUD ────────────────────────────
 
+    /** TOKEN is a type of REST APIs, which AWS refuses here with a message of its own. */
+    private static final Set<String> AUTHORIZER_TYPES = Set.of("JWT", "REQUEST", "TOKEN");
+
     public Authorizer createAuthorizer(String region, String apiId, Map<String, Object> request) {
-        getApi(region, apiId);
+        Api api = getApi(region, apiId);
+        String type = (String) request.get("authorizerType");
+        // AWS reads a text that is no type of its own, such as one in another case, as no type at all.
+        if (type == null || !AUTHORIZER_TYPES.contains(type)) {
+            throw new AwsException("BadRequestException",
+                    "Invalid request input. CreateAuthorizer input is missing authorizer type.", 400);
+        }
+        requireAuthorizerTypeOfProtocol(api, type);
         Authorizer auth = new Authorizer();
         auth.setAuthorizerId(shortId(8));
         auth.setName((String) request.get("name"));
-        auth.setAuthorizerType((String) request.get("authorizerType"));
+        auth.setAuthorizerType(type);
 
         Object identitySourceRaw = request.get("identitySource");
         if (identitySourceRaw instanceof String s) {
@@ -607,6 +617,10 @@ public class ApiGatewayV2Service {
         Authorizer auth = getAuthorizer(region, apiId, authorizerId);
         // Validated before any field changes: the store hands back the live authorizer.
         Integer ttl = authorizerResultTtl(request.get("authorizerResultTtlInSeconds"));
+        String type = (String) request.get("authorizerType");
+        if (type != null) {
+            requireAuthorizerTypeOfProtocol(getApi(region, apiId), type);
+        }
 
         if (request.containsKey("name") && request.get("name") != null) {
             auth.setName((String) request.get("name"));
@@ -617,8 +631,8 @@ public class ApiGatewayV2Service {
         if (request.get("authorizerCredentialsArn") != null) {
             auth.setAuthorizerCredentialsArn((String) request.get("authorizerCredentialsArn"));
         }
-        if (request.containsKey("authorizerType") && request.get("authorizerType") != null) {
-            auth.setAuthorizerType((String) request.get("authorizerType"));
+        if (type != null) {
+            auth.setAuthorizerType(type);
         }
         if (request.containsKey("identitySource") && request.get("identitySource") != null) {
             Object identitySourceRaw = request.get("identitySource");
@@ -673,6 +687,16 @@ public class ApiGatewayV2Service {
         auth.setAuthorizerCredentialsArn(credentialsArn);
         authorizerStore.put(authorizerKey(region, apiId, authorizerId), auth);
         return auth;
+    }
+
+    /** Refuses a type that the API's protocol has no authorizer of, as AWS does. */
+    private static void requireAuthorizerTypeOfProtocol(Api api, String type) {
+        boolean webSocket = "WEBSOCKET".equals(api.getProtocolType());
+        if (!"REQUEST".equals(type) && (webSocket || !"JWT".equals(type))) {
+            throw new AwsException("BadRequestException", "Invalid authorizer type. Only "
+                    + (webSocket ? "REQUEST" : "JWT") + " authorizer type is supported on "
+                    + (webSocket ? "WEBSOCKET" : "HTTP") + " protocol Apis.", 400);
+        }
     }
 
     // AuthorizerResultTtlInSeconds is modeled as an integer in [0, 3600]. doubleValue() keeps the

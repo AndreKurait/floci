@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.auth;
 
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -25,6 +26,10 @@ import java.util.Optional;
  *   <li>A long-term key, the secret of a service-specific credential for {@code bedrock.amazonaws.com}
  *   ({@code CreateServiceSpecificCredential}), which acts as the IAM user the credential belongs to.</li>
  * </ul>
+ *
+ * <p>Another service whose routes take API keys has long-term keys alone, for its own service principal
+ * ({@link #resolve(String, String)}): CloudWatch Logs' is the secret of a credential for {@code logs.amazonaws.com}. A
+ * key is read for its own service only.
  *
  * <p>Either is verified whether or not Floci checks signatures, as the other tokens that stand for a credential (an
  * EKS token, an RDS or ElastiCache IAM authentication token) are: the token is the credential, with no signature
@@ -57,10 +62,10 @@ public class BedrockApiKeys {
      * the service-specific credential's id for a long-term one ({@link IamService#findApiKey}); the session token a
      * short-term key signed with a temporary key carries; the {@code X-Amz-Credential} a short-term key was signed
      * with, which names its Region; the account holding a long-term key, or the long-term access key that signed a
-     * short-term one; and which kind of key it is.
+     * short-term one; which kind of key it is; and the service a request made with it is authorized as signed for.
      */
     public record ApiKey(String accessKeyId, String sessionToken, String credential, String keyAccountId,
-                         boolean shortTerm) {
+                         boolean shortTerm, String signingName) {
     }
 
     private final IamService iamService;
@@ -73,9 +78,27 @@ public class BedrockApiKeys {
     }
 
     /**
-     * The usable API key {@code authorization} carries as a bearer token: a short-term key whose signature its key's
-     * secret verifies and that has not expired, or the secret of an active, unexpired long-term key; empty for any
-     * other token, and for a header that carries none.
+     * The usable API key {@code authorization} carries for a route of {@code namespace}, one the generated table gives
+     * a bearer token's action for ({@link IamAuthorizedActions#bearerToken}): an Amazon Bedrock API key where the table
+     * tells two kinds of key apart, as Bedrock's guide does, and otherwise the secret of an active, unexpired
+     * service-specific credential for the namespace's own service.
+     */
+    public Optional<ApiKey> resolve(String namespace, String authorization) {
+        Optional<IamAuthorizedActions.BearerToken> use = IamAuthorizedActions.bearerToken(namespace);
+        if (use.isEmpty()) {
+            return Optional.empty();
+        }
+        if (use.get().conditionKey() != null) {
+            return resolve(authorization);
+        }
+        String token = BearerTokens.token(authorization);
+        return token.isEmpty() ? Optional.empty() : longTerm(ServicePrincipals.of(namespace), namespace, token);
+    }
+
+    /**
+     * The usable Amazon Bedrock API key {@code authorization} carries as a bearer token: a short-term key whose
+     * signature its key's secret verifies and that has not expired, or the secret of an active, unexpired long-term
+     * key; empty for any other token, and for a header that carries none.
      */
     public Optional<ApiKey> resolve(String authorization) {
         String token = BearerTokens.token(authorization);
@@ -85,8 +108,12 @@ public class BedrockApiKeys {
         if (token.startsWith(SHORT_TERM_PREFIX)) {
             return shortTerm(token.substring(SHORT_TERM_PREFIX.length()));
         }
-        return iamService.findApiKey(LONG_TERM_SERVICE, token)
-                .map(key -> new ApiKey(key.credentialId(), null, null, key.accountId(), false));
+        return longTerm(LONG_TERM_SERVICE, SIGNING_NAME, token);
+    }
+
+    private Optional<ApiKey> longTerm(String service, String signingName, String secret) {
+        return iamService.findApiKey(service, secret)
+                .map(key -> new ApiKey(key.credentialId(), null, null, key.accountId(), false, signingName));
     }
 
     private Optional<ApiKey> shortTerm(String encoded) {
@@ -105,6 +132,6 @@ public class BedrockApiKeys {
         }
         return validator.verifyFromAnyAccount(query, SHORT_TERM_TOKEN, "Bedrock API key")
                 .map(signed -> new ApiKey(signed.accessKeyId(), signed.sessionToken(), signed.credential(),
-                        signed.keyAccountId(), true));
+                        signed.keyAccountId(), true, SIGNING_NAME));
     }
 }

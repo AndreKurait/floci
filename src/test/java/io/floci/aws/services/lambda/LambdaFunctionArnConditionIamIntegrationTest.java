@@ -144,7 +144,7 @@ class LambdaFunctionArnConditionIamIntegrationTest {
 
         for (Map<String, Object> refused : List.<Map<String, Object>>of(Map.of("Uuid", ofOther, "BatchSize", 5),
                 Map.of("Uuid", ofOther, "FunctionName", own), Map.of("Uuid", ofOwn, "FunctionName", other))) {
-            assertEquals("Lambda.AccessDeniedException", update(states, role, refused).getString("error"),
+            assertEquals("Lambda.LambdaException", update(states, role, refused).getString("error"),
                     refused.toString());
         }
         for (Map<String, Object> allowed : List.<Map<String, Object>>of(Map.of("Uuid", ofOwn, "BatchSize", 5),

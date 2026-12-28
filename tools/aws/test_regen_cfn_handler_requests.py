@@ -133,6 +133,15 @@ def test_a_condition_member_inside_a_structure_is_matched_letter_case_aside_and_
         "variables[].value": "Variables[]/Value"}
 
 
+def test_a_condition_member_that_is_an_entry_of_a_map_is_given_by_the_entry_of_its_key():
+    shapes = {THING: {"members": {"Logs": "L", "Boxes": "B"}},
+              "L": {"type": "structure", "members": {"Options": "O"}}, "O": {"type": "map", "value": "String"},
+              "B": {"type": "list", "member": "L"}}
+    keys = {"test:LogGroup": ["logs.options.log-group", "boxes.*.options.log-group"], "test:Kind": ["logs.log-group"]}
+    assert r.conditions(keys, {}, ["Logs", "Boxes"], None, r.holding(shapes, THING)) == {
+        "boxes[].options.log-group": "Boxes[]/Options/log-group", "logs.options.log-group": "Logs/Options/log-group"}
+
+
 def test_every_type_that_names_what_a_condition_key_reads_inside_a_structure_has_its_shapes():
     keys = json.loads(r.CONDITIONS.read_text())
     shapes = r.property_shapes()
@@ -210,6 +219,19 @@ def test_a_stacks_load_balancer_is_checked_with_its_subnets_and_security_groups(
     assert types["AWS::ElasticLoadBalancing::LoadBalancer"]["needs"]["create"][0]["conditions"] == network
     assert types["AWS::ElasticLoadBalancingV2::LoadBalancer"]["needs"]["create"][0]["conditions"] == {
         **network, "SubnetMappings": "SubnetMappings"}
+
+
+def test_a_key_of_a_members_presence_is_given_by_that_member():
+    keys = {"members": {"test:Create": {"test:Config": ["*()"], "test:Part": ["Held.*()"], "test:Size": ["Size"]}},
+            "memberValues": {"test:Create": {"test:Config": {"Config": "true"}, "test:Part": {"One": "true"}}}}
+    assert r.condition_reads(keys) == {
+        "test:Create": {"test:Config": ["Config"], "test:Part": ["Held.*()"], "test:Size": ["Size"]}}
+    needs = json.loads(r.OUTPUT.read_text())["types"]["AWS::EKS::Cluster"]["needs"]
+    configurations = {"kubeApiServerConfig": "KubeApiServerConfig", "kubeSchedulerConfig": "KubeSchedulerConfig",
+                      "kubeControllerManagerConfig": "KubeControllerManagerConfig"}
+    assert configurations.items() <= needs["create"][0]["conditions"].items()
+    update = next(need for need in needs["update"] if need["action"] == "eks:UpdateClusterConfig")
+    assert configurations.items() <= update["changed"].items()
 
 
 def test_a_create_gives_the_member_naming_the_source_whose_value_a_key_takes_where_its_own_member_is_left_out():
@@ -1317,6 +1339,28 @@ def test_an_update_that_gives_what_says_who_may_use_the_resource_writes_it_too(m
 
 def test_what_a_request_of_its_own_gives_is_not_written_by_another_that_needs_its_action():
     assert beside(("UpdateThing", "PutThingPolicy"), listed=("PutThingPolicy",)) == ({}, {})
+
+
+def test_a_change_of_the_backups_or_of_the_regions_of_a_database_needs_the_action_of_its_request():
+    types = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]
+    written = types["AWS::RDS::DBInstance"]["writes"]
+
+    for each in ("BackupRetentionPeriod", "PreferredBackupWindow"):
+        assert [action for action, properties in written.items() if each in properties] == ["rds:ModifyDBInstance"]
+    regions = [{"action": "dsql:PutMultiRegionProperties"}]
+    assert types["AWS::DSQL::Cluster"]["granting"]["MultiRegionProperties"] == {
+        "create": regions, "give": regions, "take": regions}
+
+
+def test_only_how_an_index_of_a_global_table_scales_may_be_written_by_another_action_than_update_table():
+    written = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::DynamoDB::GlobalTable"]["writes"]
+
+    def writers(name: str) -> list[str]:
+        return [action for action, properties in written.items() if name in properties]
+
+    assert writers("GlobalSecondaryIndexes") == ["dynamodb:UpdateTable"]
+    assert writers("GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings") == [
+        "dynamodb:UpdateTable", "dynamodb:UpdateTableReplicaAutoScaling"]
 
 
 def test_only_what_an_update_gives_by_its_own_request_needs_both_actions():

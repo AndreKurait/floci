@@ -140,7 +140,8 @@ public class ElasticBeanstalkQueryHandler {
     }
 
     private Response deleteApplicationVersion(MultivaluedMap<String, String> p, String region) {
-        service.deleteApplicationVersion(region, p.getFirst("ApplicationName"), p.getFirst("VersionLabel"));
+        service.deleteApplicationVersion(region, p.getFirst("ApplicationName"), p.getFirst("VersionLabel"),
+                "true".equalsIgnoreCase(p.getFirst("DeleteSourceBundle")));
         return ok(AwsQueryResponse.envelopeEmptyResult("DeleteApplicationVersion", NS));
     }
 
