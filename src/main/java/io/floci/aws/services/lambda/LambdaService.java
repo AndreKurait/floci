@@ -3653,14 +3653,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // Description is supplied at publish time rather than carried on $LATEST, so a publish that
         // names a new one is a real publish even when nothing else moved. LambdaVersionIntegrationTest
         // asserts exactly that: two publishes differing only in Description produce versions 1 and 2.
-        String effective = description != null ? description : fn.getDescription();
+        // One that names none asks for no other description and gets the version with the one it has.
         // Only the most recent version counts. AWS compares against the last version, so a
         // description going A then B then A must publish again rather than matching the older A:
         // scanning every version would return version 1 and leave the caller with a version whose
         // place in the history is wrong.
         return newestVersion(region, fn.getFunctionName())
                 .filter(v -> current.equals(v.getSourceRevisionId()))
-                .filter(v -> Objects.equals(effective, v.getDescription()))
+                .filter(v -> description == null || description.equals(v.getDescription()))
                 .orElse(null);
     }
 

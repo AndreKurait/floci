@@ -957,7 +957,9 @@ in those regions, and an `AWS::Lambda::Url` in a CloudFormation stack there fail
 and reporting it in the response's `Version`. The two differ in the ARN they return, matching the
 live service: `CreateFunction` keeps the unqualified `FunctionArn` while `UpdateFunctionCode`
 returns the qualified one (`...:function:name:2`), as `PublishVersion` does. Without `Publish`
-both answer for `$LATEST` and create nothing. `UpdateFunctionConfiguration` has no `Publish`
+both answer for `$LATEST` and create nothing. `PublishVersion` publishes nothing for a function that has
+not changed since its last version and returns that version, with the description it has; one with
+another `Description` is published in floci all the same. `UpdateFunctionConfiguration` has no `Publish`
 parameter in the AWS API and none here.
 
 On a cold launch, `AWS_LAMBDA_FUNCTION_VERSION` contains the executing version:
