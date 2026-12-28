@@ -5550,29 +5550,6 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     /**
-     * Refuses a request that names the account it expects to own the bucket ({@code x-amz-expected-bucket-owner},
-     * or {@code x-amz-source-expected-bucket-owner} for the source of a copy) with {@code 403 AccessDenied} when
-     * another account owns it, and one whose expected owner is no 12-digit account ID, an empty value included, with
-     * {@code 400 InvalidBucketOwnerAWSAccountID}. No expected owner (null), or a bucket that does not exist, is left
-     * to the request itself, which answers {@code NoSuchBucket} for the second. The refusal names {@code key} (null
-     * for a bucket request) as its resource, as every other S3 refusal of an object does.
-     */
-    public void requireExpectedBucketOwner(String bucketName, String key, String expectedOwner) {
-        if (expectedOwner == null) {
-            return;
-        }
-        if (!AccountResolver.isAccountId(expectedOwner)) {
-            throw new AwsException("InvalidBucketOwnerAWSAccountID",
-                    "The value of the expected bucket owner parameter must be an AWS Account ID... ["
-                            + expectedOwner + "]", 400);
-        }
-        Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> bucket = resolveBucketEntry(bucketName);
-        if (bucket.isPresent() && !expectedOwner.equals(bucket.get().account())) {
-            throw accessDeniedException(bucketName, key);
-        }
-    }
-
-    /**
      * The Region of {@code bucketName} owned by {@code accountId}, empty when that account has no
      * such bucket. Used by S3 Control operations that name an explicit {@code BucketAccountId}
      * even when {@code global-bucket-namespace} is disabled.
@@ -5593,6 +5570,27 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             return Optional.of(region);
         }
         return regionResolver == null ? Optional.empty() : Optional.of(regionResolver.getDefaultRegion());
+    }
+
+    /**
+     * Refuses a request whose bucket another account owns than the one it expects, and one whose expected owner is
+     * no AWS account ID, an empty value included, with {@code 400 InvalidBucketOwnerAWSAccountID}. No expected
+     * owner (null), or a bucket that does not exist, is left to the request itself, which answers
+     * {@code NoSuchBucket} for the second. {@code key} is null for a request on the bucket.
+     */
+    public void requireExpectedBucketOwner(String bucketName, String key, String expectedOwner) {
+        if (expectedOwner == null) {
+            return;
+        }
+        if (!AccountResolver.isAccountId(expectedOwner)) {
+            throw new AwsException("InvalidBucketOwnerAWSAccountID",
+                    "The value of the expected bucket owner parameter must be an AWS Account ID... ["
+                            + expectedOwner + "]", 400);
+        }
+        Optional<AccountAwareStorageBackend.OwnedEntry<Bucket>> bucket = resolveBucketEntry(bucketName);
+        if (bucket.isPresent() && !expectedOwner.equals(bucket.get().account())) {
+            throw accessDeniedException(bucketName, key);
+        }
     }
 
     // --- Batch Delete ---

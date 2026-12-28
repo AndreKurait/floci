@@ -14,12 +14,10 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.ext.Provider;
 
 /**
- * Refuses a request whose {@code x-amz-expected-bucket-owner} names an account other than the one that owns the
- * bucket, with {@code 403 AccessDenied}, as S3's bucket owner condition does for every object operation and most
- * bucket operations. It is read from the header, or from the query parameter of the same name an SDK presigner moves
- * the header into. The two it does not apply to are left out: ListBuckets, which names no bucket, and
- * CreateBucket, which makes the bucket. An S3 Control request is another route and ignores the header. A copy's
- * {@code x-amz-source-expected-bucket-owner} is checked against the source bucket by {@link S3Controller}.
+ * Refuses a request whose {@code x-amz-expected-bucket-owner} names another account than the bucket's owner: the
+ * header, or the query parameter of that name an SDK presigner moves the header into. The operations the condition
+ * does not apply to are left out: ListBuckets, which names no bucket, CreateBucket, and S3 Control, which is another
+ * route. {@link S3Controller} checks a copy's {@code x-amz-source-expected-bucket-owner}.
  *
  * <p>Runs after {@code IamEnforcementFilter}, at the default priority, so a request IAM refuses is answered by IAM.
  * A bucket that does not exist is left to the request, which answers {@code NoSuchBucket}.
@@ -28,7 +26,7 @@ import jakarta.ws.rs.ext.Provider;
 @Priority(Priorities.USER + 50)
 public class S3ExpectedBucketOwnerFilter implements ContainerRequestFilter {
 
-    static final String EXPECTED_OWNER_HEADER = "x-amz-expected-bucket-owner";
+    private static final String EXPECTED_OWNER = "x-amz-expected-bucket-owner";
 
     private final S3Service s3Service;
     private final ResourceInfo resourceInfo;
@@ -45,8 +43,8 @@ public class S3ExpectedBucketOwnerFilter implements ContainerRequestFilter {
             return;
         }
         MultivaluedMap<String, String> query = ResteasyRequests.queryParameters(ctx);
-        String expectedOwner = UrlEncodedTags.headerOrQuery(ctx.getHeaderString(EXPECTED_OWNER_HEADER), query,
-                EXPECTED_OWNER_HEADER);
+        String expectedOwner = UrlEncodedTags.headerOrQuery(ctx.getHeaderString(EXPECTED_OWNER), query,
+                EXPECTED_OWNER);
         if (expectedOwner == null) {
             return;
         }

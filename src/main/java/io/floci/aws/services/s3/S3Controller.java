@@ -3893,8 +3893,6 @@ public class S3Controller {
         CopySourceRef sourceObject = resolvedSource.ref();
         String sourceBucket = sourceObject.bucket();
         S3AccessPoint sourceAp = resolvedSource.sourceAccessPoint();
-        withAccessPointRoute(sourceAp, () -> s3Service.requireExpectedBucketOwner(sourceBucket,
-                sourceObject.objectKey(), expectedSourceOwner(httpHeaders, uriInfo)));
         // The AWS SDK (and real S3) marshal the copy annotation directive as
         // x-amz-object-annotation-directive, which the API reference says a presigned URL may send as a query
         // parameter instead; the user guide also names x-amz-annotation-directive, so it is accepted too.
@@ -3998,12 +3996,6 @@ public class S3Controller {
         return eTag == null ? null : eTag.replace("\"", "");
     }
 
-    /** The account a copy expects its source bucket to belong to, sent as a header or in a presigned URL's query. */
-    private static String expectedSourceOwner(HttpHeaders httpHeaders, UriInfo uriInfo) {
-        return UrlEncodedTags.headerOrQuery(httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER),
-                ResteasyRequests.queryParameters(uriInfo), SOURCE_EXPECTED_BUCKET_OWNER);
-    }
-
     private Response handleUploadPartCopy(String copySource, String destBucket, String destKey,
                                           String uploadId, int partNumber, HttpHeaders httpHeaders,
                                           UriInfo uriInfo, S3Service.RequestAuthorization authorization) {
@@ -4011,8 +4003,6 @@ public class S3Controller {
         CopySourceRef sourceObject = resolvedSource.ref();
         String sourceBucket = sourceObject.bucket();
         S3AccessPoint sourceAp = resolvedSource.sourceAccessPoint();
-        withAccessPointRoute(sourceAp, () -> s3Service.requireExpectedBucketOwner(sourceBucket,
-                sourceObject.objectKey(), expectedSourceOwner(httpHeaders, uriInfo)));
         withAccessPointRoute(sourceAp,
                 () -> authorizeCopySourceRead(httpHeaders, uriInfo, "s3:UploadPartCopy", sourceObject, authorization));
         requireSameRegionThroughAccessPoint(sourceAp, sourceBucket, destBucket);
@@ -5696,7 +5686,9 @@ public class S3Controller {
      * checks the destination. A no-op when IAM enforcement is disabled, matching
      * {@link IamEnforcementFilter}'s own bypass rules. Each companion the generated table gives
      * {@code operation} on the source ({@link IamAuthorizedActions.Companion#source}) that the request sets is
-     * checked on it as well, as the source's version where the copy names one.
+     * checked on it as well, as the source's version where the copy names one. A read that is allowed is still
+     * refused when the bucket's owner is not the one {@code x-amz-source-expected-bucket-owner} names, sent as a
+     * header or in a presigned URL's query.
      */
     private void authorizeCopySourceRead(HttpHeaders httpHeaders, UriInfo uriInfo, String operation,
                                          CopySourceRef source, S3Service.RequestAuthorization authorization) {
@@ -5730,6 +5722,9 @@ public class S3Controller {
             s3Service.authorizeObjectRead(source.bucket(), source.objectKey(), source.versionId(), action,
                     authorization);
         }
+        s3Service.requireExpectedBucketOwner(source.bucket(), source.objectKey(),
+                UrlEncodedTags.headerOrQuery(httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER),
+                        ResteasyRequests.queryParameters(uriInfo), SOURCE_EXPECTED_BUCKET_OWNER));
     }
 
     /**
