@@ -19,7 +19,6 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -156,9 +155,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             if (s3KeyPrefix == null && dropped.contains("S3KeyPrefix")) {
                 trail = trailService.replaceTrailS3KeyPrefix(ctx.region(), previousPhysicalId, null);
             }
-            if (!left.test("Tags") && (resolved.hasNonNull("Tags") || dropped.contains("Tags"))) {
-                reconcileTags(trail.trailArn(), ctx.resolveTags(props, "Tags"));
-            }
+            MovedTags.move(resource, props, ctx, trail.trailArn(), this::tagCalls);
             if (!left.test("EventSelectors") || !left.test("AdvancedEventSelectors")) {
                 applySelectors(resolved, ctx.region(), previousPhysicalId, ctx.previouslyDeclared("EventSelectors"));
             }
@@ -215,6 +212,7 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
             trailService.restoreTrail(CfnRollback.snapshotText(snapshot, "region"), resource.getPhysicalId(),
                     MAPPER.treeToValue(snapshot.path("trail"), CloudTrailEntry.class),
                     JsonNodes.asBoolean(snapshot.path("switchesLogging"), false));
+            MovedTags.restore(resource, this::tagCalls);
             resource.getAttributes().remove(SNAPSHOT);
         }
         return true;
@@ -245,15 +243,9 @@ public class CloudTrailCfnProvisioner implements CfnResourceProvisioner {
         return declared != null ? declared : dropped ? "" : null;
     }
 
-    /** Leaves the trail with the tags the template declares, as CloudFormation does on an update. */
-    private void reconcileTags(String trailArn, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(trailService.listTags(trailArn), desired);
-        if (!stale.isEmpty()) {
-            trailService.removeTags(trailArn, stale);
-        }
-        if (!desired.isEmpty()) {
-            trailService.addTags(trailArn, desired);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> trailService.listTags(arn), keys -> trailService.removeTags(arn, keys),
+                tags -> trailService.addTags(arn, tags));
     }
 
     /**
