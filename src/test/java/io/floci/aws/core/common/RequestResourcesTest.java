@@ -62,7 +62,7 @@ class RequestResourcesTest {
     private static final RegionResolver US_EAST_1 = new RegionResolver("us-east-1", "000000000000");
 
     /** EventBridge as it answers the reader: the Region's default bus, {@code event-bus/default}. */
-    private static final StoredResourceArns EVENTS = new StoredResourceArns() {
+    static final StoredResourceArns EVENTS = new StoredResourceArns() {
         @Override
         public String namespace() {
             return "events";
