@@ -2080,8 +2080,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         // template turned it on; a null leaves the stored setting alone, as a template that never declared it does.
         Boolean manageOnUpdate = unsent.contains("ManageMasterUserPassword") ? null
                 : requestedManage != null ? requestedManage
-                : ctx.previouslyDeclared("ManageMasterUserPassword") && Boolean.TRUE.equals(parseOptionalStrictBoolProp(
-                        ctx.priorProperties(), "ManageMasterUserPassword", ctx.priorEngine())) ? Boolean.FALSE : null;
+                : managedBefore(ctx, cluster) ? Boolean.FALSE : null;
         String backupWindow = unsent.contains("PreferredBackupWindow") ? null
                 : resolveOptional(props, "PreferredBackupWindow", engine);
         String maintenanceWindow = unsent.contains("PreferredMaintenanceWindow") ? null
@@ -2382,6 +2381,19 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                                                      DbClusterApiSettings whenGone) {
         DbClusterApiSettings declared = orNullWhenGone(() -> parseClusterApiSettings(prior, priorEngine));
         return declared != null ? declared : whenGone;
+    }
+
+    /**
+     * Whether the previous template had Secrets Manager manage the password of {@code cluster}, which answers when what
+     * that template declared no longer resolves.
+     */
+    private boolean managedBefore(ProvisionContext ctx, DbCluster cluster) {
+        if (cluster == null || !ctx.previouslyDeclared("ManageMasterUserPassword")) {
+            return false;
+        }
+        Boolean declared = declaredBefore(ctx, "ManageMasterUserPassword",
+                name -> parseOptionalStrictBoolProp(ctx.priorProperties(), name, ctx.priorEngine()));
+        return declared != null ? declared : cluster.getMasterUserSecretArn() != null;
     }
 
     /** {@link #orNullWhenGone} for a property, or null when the previous template did not declare it. */

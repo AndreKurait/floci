@@ -75,7 +75,10 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                 heldIf(copyTagsToSnapshot, cluster.isCopyTagsToSnapshot()),
                 heldIf(logExports, List.copyOf(cluster.getEnabledCloudwatchLogsExports())),
                 heldIf(performanceInsightsEnabled, cluster.isPerformanceInsightsEnabled()),
-                heldIf(performanceInsightsRetentionPeriod, cluster.getPerformanceInsightsRetentionPeriod()),
+                // an update that turns Performance Insights off ends the period without naming it
+                heldIf(performanceInsightsRetentionPeriod != null
+                        ? performanceInsightsRetentionPeriod : performanceInsightsEnabled,
+                        cluster.getPerformanceInsightsRetentionPeriod()),
                 heldIf(databaseInsightsMode, cluster.getDatabaseInsightsMode()),
                 new DbClusterEngineSettings(
                         heldIf(engine.storageType(), cluster.getStorageType()),
@@ -91,7 +94,7 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
                 heldIf(performanceInsightsKmsKeyId, cluster.getPerformanceInsightsKmsKeyId()));
     }
 
-    private static <T> T heldIf(T change, T held) {
+    private static <T> T heldIf(Object change, T held) {
         return change == null ? null : held;
     }
 
