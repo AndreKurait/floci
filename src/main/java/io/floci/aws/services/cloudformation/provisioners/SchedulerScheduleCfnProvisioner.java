@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.scheduler.EcsTargetShape;
@@ -27,6 +28,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -60,6 +62,14 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        String group = properties.text("GroupName");
+        // A schedule's name is unique in its group only.
+        return group == null && properties.has("GroupName") ? Optional.empty()
+                : properties.identifying(id -> schedulerService.getSchedule(id.getFirst(), group, region) != null);
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         readCleanup(resource);
         if (ctx.isUpdate()) {
@@ -67,16 +77,19 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             // the delete the last rollback could not make.
             ReplacementCleanup.endRollbackRetry(resource);
         }
-        if (ctx.isUpdate() && resource.getAttributes().containsKey(SNAPSHOT_ATTR)) {
-            try {
-                rollbackUpdate(resource);
-                ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
-                resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
-                resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
-            } catch (RuntimeException failure) {
-                resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, failure.getMessage());
-                throw new IllegalStateException("Could not finish the previous schedule update rollback", failure);
-            }
+        if (ctx.isUpdate() && resource.getAttributes().containsKey(SNAPSHOT_ATTR) && ctx.owesUndo()) {
+            // One that is refused has undone nothing, so only one that fails is the failure of a rollback.
+            ctx.finishUndo(resource, () -> {
+                try {
+                    rollbackUpdate(resource);
+                } catch (RuntimeException failure) {
+                    resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, failure.getMessage());
+                    throw new IllegalStateException("Could not finish the previous schedule update rollback", failure);
+                }
+            });
+            ctx = ctx.withPriorPhysicalId(resource.getPhysicalId());
+            resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR);
+            resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
         }
         Map<String, String> attributesBefore = Map.copyOf(resource.getAttributes());
         String explicitName = optional(props, "Name", ctx);
@@ -97,6 +110,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         boolean inPlace = ctx.isUpdate() && !change.replaces() && !priorIsStub;
         boolean sameAddress = inPlace && priorGroup.equals(group);
         boolean groupMove = inPlace && !sameAddress;
+        if (!sameAddress) {
+            ctx.requireCreate(resource, props, groupMove);
+        }
 
         Schedule schedule;
         ObjectNode moveSnapshot = null;
@@ -106,7 +122,9 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             try {
                 schedule = schedulerService.updateSchedule(request, ctx.region());
             } catch (RuntimeException failure) {
-                restoreAfterFailure(resource, failure);
+                if (ctx.mayUndo(resource)) {
+                    restoreAfterFailure(resource, failure);
+                }
                 throw failure;
             }
         } else if (groupMove) {
@@ -117,13 +135,17 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             try {
                 // Keep a moving schedule from firing at both addresses while the stack update
                 // waits for its other resources. The original is restored if creation fails.
-                schedulerService.updateSchedule(paused, ctx.region());
+                schedulerService.updateScheduleWithoutRoleCheck(paused, ctx.region());
                 schedule = schedulerService.createSchedule(request, ctx.region());
             } catch (RuntimeException failure) {
-                restoreAfterFailure(resource, failure);
+                if (ctx.mayUndo(resource)) {
+                    restoreAfterFailure(resource, failure);
+                }
                 throw failure;
             }
         } else {
+            // The rollback of a schedule made here deletes it; it undoes no earlier update of the one before it.
+            resource.getAttributes().remove(SNAPSHOT_ATTR);
             schedule = schedulerService.createSchedule(request, ctx.region());
         }
         if (!sameAddress) {
@@ -307,6 +329,19 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 () -> schedulerService.deleteSchedule(name, group, region), "ResourceNotFoundException");
     }
 
+    /** A schedule is known by its name in its group. */
+    @Override
+    public boolean isSameEntity(StackResource one, StackResource other) {
+        return one.getAttributes().getOrDefault(GROUP_ATTR, "default")
+                .equals(other.getAttributes().getOrDefault(GROUP_ATTR, "default"));
+    }
+
+    /** What the cleanup names is the address with the group; Ref and the physical ID are the name. */
+    @Override
+    public String publicPhysicalId(String physicalId) {
+        return physicalId == null ? null : physicalId.substring(physicalId.indexOf('/') + 1);
+    }
+
     private static String address(String group, String name) {
         return group + "/" + name;
     }
@@ -421,7 +456,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 }
                 Map<String, String> priorValues = new HashMap<>();
                 priorAttributes.properties().iterator().forEachRemaining(entry -> {
-                    if (entry.getKey().startsWith("__Floci") || !entry.getValue().isString()) {
+                    if (!ReplacementCleanup.restoredOnRevert(entry.getKey()) || !entry.getValue().isString()) {
                         throw new IllegalStateException("Invalid schedule replacement cleanup");
                     }
                     priorValues.put(entry.getKey(), entry.getValue().stringValue(null));
@@ -523,6 +558,10 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         readCleanup(resource);
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         JsonNode snapshot = readSnapshot(resource);
         if (snapshot != null && JsonNodes.asBoolean(snapshot.path("destinationCreated"), false)) {
             // Disable the move's destination before restoring an enabled original, even if deleting
@@ -535,6 +574,10 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             ReplacementCleanup.rollback(cleanup, (type, id, region) -> deleteAddress(id, region));
         } catch (RuntimeException failure) {
             cleanupFailure = failure;
+            if (!Boolean.parseBoolean(resource.getAttributes().get(NAME_REPLACEMENT_ATTR))) {
+                // A move to another group replaces nothing, so what it made is part of the change that is undone.
+                ReplacementCleanup.failRollback(cleanup);
+            }
         } finally {
             String restoredAddress = cleanup.getPhysicalId();
             resource.setPhysicalId(restoredAddress.substring(restoredAddress.indexOf('/') + 1));
@@ -542,7 +585,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             try {
                 ScheduleRequest request = MAPPER.treeToValue(snapshot.get("request"), ScheduleRequest.class);
-                schedulerService.updateSchedule(withoutLegacyForms(request),
+                schedulerService.updateScheduleWithoutRoleCheck(withoutLegacyForms(request),
                         JsonNodes.asText(snapshot.path("region")));
                 resource.getAttributes().remove(SNAPSHOT_ATTR);
             } catch (RuntimeException restoreFailure) {
@@ -582,7 +625,7 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         try {
             ScheduleRequest request = requestFrom(schedulerService.getSchedule(name, group, region));
             request.setState("DISABLED");
-            schedulerService.updateSchedule(request, region);
+            schedulerService.updateScheduleWithoutRoleCheck(request, region);
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
