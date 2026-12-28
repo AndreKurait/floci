@@ -402,10 +402,7 @@ public class Ec2PrivateLinkService {
                     unsuccessful.add(new Unsuccessful(serviceId, "ExistingVpcEndpointConnections",
                             "Service " + serviceId + " has endpoints in the available or pendingAcceptance state."));
                 } else {
-                    List<Tag> tags = ec2Service.resourceTags(region, serviceId);
-                    if (!tags.isEmpty()) {
-                        ec2Service.deleteTags(region, List.of(serviceId), tags);
-                    }
+                    ec2Service.removeTags(region, serviceId);
                     services.deleteForAccount(account, key(region, serviceId));
                 }
             }

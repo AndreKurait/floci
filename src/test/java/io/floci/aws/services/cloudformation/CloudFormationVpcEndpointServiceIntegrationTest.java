@@ -84,6 +84,8 @@ class CloudFormationVpcEndpointServiceIntegrationTest {
             Ec2Exception gone = assertThrows(Ec2Exception.class,
                     () -> ec2.describeVpcEndpointServiceConfigurations(r -> r.serviceIds(deletedId)));
             assertEquals("InvalidVpcEndpointServiceId.NotFound", gone.awsErrorDetails().errorCode());
+            assertEquals(List.of(), ec2.describeTags(r -> r.filters(
+                    filter -> filter.name("resource-id").values(deletedId))).tags());
         }
     }
 
