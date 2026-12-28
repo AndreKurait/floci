@@ -5382,10 +5382,11 @@ public class IamConditionContextResolver {
         List<String> prefixes = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault("ec2", Map.of()).getOrDefault(parts[0], List.of());
         if (callerResource && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(parts[0])
-                && ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action))) {
-            // A delete's tags and strategy are those of the group the request was first checked on, and a create's, for
-            // a group no store holds yet, come from its request (placementGroupConditionContext), so neither is
-            // cleared here.
+                && ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action))
+                && context != null && context.containsKey("ec2:PlacementGroupName")) {
+            // A direct delete's tags and strategy are those of the group the request was first checked on, and a direct
+            // create's, for a group no store holds yet, come from its request (placementGroupConditionContext), so
+            // neither is cleared here. A stack's request has none of them yet.
             return context;
         }
         // A resource another account shares with the caller has its keys too, read in its owner's account.

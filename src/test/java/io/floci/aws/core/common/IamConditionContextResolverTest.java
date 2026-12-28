@@ -4146,6 +4146,12 @@ class IamConditionContextResolverTest {
             assertEquals(requested, resolver.withEc2ResourceContext("ec2", action, group, "us-east-1",
                     "123456789012", Map.of("GroupName", "pg-1", "Strategy", "cluster"), requested), action);
         }
+        // A stack's delete is no request that the strategy was read for, so its group gives it.
+        when(ec2Service.heldResources(anyString(), eq("placement-group"), eq(List.of("pg-1")))).thenReturn(Map.of(
+                "pg-1", JsonNodeFactory.instance.objectNode().put("GroupName", "pg-1").put("Strategy", "spread")));
+        assertEquals(Map.of("ec2:PlacementGroupStrategy", List.of("spread"), "ec2:PlacementGroupName",
+                List.of("pg-1")), resolver.withEc2ResourceContext("ec2", "ec2:DeletePlacementGroup", group,
+                "us-east-1", "123456789012", Map.of(), Map.of()));
     }
 
     private static VpcPeeringConnection peeringConnection(String id, VpcPeeringConnectionVpcInfo requester,

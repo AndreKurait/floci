@@ -21,6 +21,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -490,7 +491,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * it, in that zone ({@link Ec2Service#launchVolumes}); the volume a CreateVolume makes; and the instances a
      * CreateFleet request launches ({@link #fleetInstances}) and the volumes its overrides define
      * ({@link #fleetVolumes}); and the key pair a CreateKeyPair makes, of the type it gives, else {@code rsa}, as its
-     * handler makes it ({@link Ec2Service#createKeyPair}). None for another operation, or another type.
+     * handler makes it ({@link Ec2Service#createKeyPair}), and the placement group a CreatePlacementGroup does. None
+     * for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
@@ -499,6 +501,10 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             return !isSet(request.get("KeyName")) ? List.of()
                     : List.of(Ec2Service.iamReadKeyPair(request.get("KeyName"),
                             request.getOrDefault("KeyType", Ec2Service.DEFAULT_KEY_TYPE)));
+        }
+        if ("ec2:CreatePlacementGroup".equals(operation) && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(type)) {
+            return !isSet(request.get("GroupName")) ? List.of() : List.of(JsonNodeFactory.instance.objectNode()
+                    .put("GroupName", request.get("GroupName")).put("Strategy", request.get("Strategy")));
         }
         if ("ec2:CreateVolume".equals(operation) && Ec2ResourceType.VOLUME.stem().equals(type)) {
             return createdVolume(request, region);
