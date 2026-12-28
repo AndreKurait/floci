@@ -71,7 +71,6 @@ EksClusterAuto	ba	eks-access-entries	open: no AWS page says what turning Auto Mo
 EksClusterOneWay	ab	eks-clusters.k3sVersion	an update changes the version a cluster reports, not the one its node runs
 ElastiCacheCacheCluster	both	elasticache-redis-clusters	gap: a cache cluster is not changed in place, which the documentation says
 ElastiCacheReplicationGroup	both	elasticache-groups.description	gap: not taken by ModifyReplicationGroup, which the documentation says
-ElastiCacheUser	ab	elasticache-users	the account's default user, made by the first use of the service
 EventInvoke	ba	lambda-event-invoke-configs	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.functionResponseTypes	open: no AWS page says what dropping it does
 EventSource	ba	lambda-esm.parallelizationFactor	the default is written instead of none
