@@ -102,6 +102,41 @@ class Route53PublicAliasTest {
     }
 
     @Test
+    void aDrawFollowsTheWeightsThroughTheAliasesBehindThem() {
+        put(weighted("api.example.test.", "A", "one.example.test.", zone, "first", 1),
+                weighted("api.example.test.", "A", "two.example.test.", zone, "second", 3),
+                weighted("api.example.test.", "A", "three.example.test.", zone, "idle", 0),
+                alias("one.example.test.", "A", TARGET, TARGET_ZONE),
+                alias("two.example.test.", "A", "two.elb.example.net.", TARGET_ZONE));
+        List<String> drawn = new ArrayList<>();
+        for (long number = 0; number < 4; number++) {
+            long next = number;
+            drawn.add(service.lookupPublicAlias("api.example.test.", bound -> {
+                assertEquals(4, bound);
+                return next;
+            }).dnsName());
+        }
+        assertEquals(List.of(TARGET, "two.elb.example.net.", "two.elb.example.net.", "two.elb.example.net."), drawn);
+        assertUnresolved("api.example.test.");
+        assertEquals(TARGET, service.drawPublicAlias("one.example.test.").dnsName());
+        assertNull(service.drawPublicAlias("missing.example.test."));
+    }
+
+    @Test
+    void aDrawNeverSettlesAnotherConflict() {
+        ResourceRecordSet checked = weighted("checked.example.test.", "A", TARGET, TARGET_ZONE, "first", 1);
+        checked.getAliasTarget().setEvaluateTargetHealth(true);
+        put(checked, weighted("checked.example.test.", "A", "two.elb.example.net.", TARGET_ZONE, "second", 1),
+                weighted("families.example.test.", "A", TARGET, TARGET_ZONE, "first", 1),
+                weighted("families.example.test.", "AAAA", "two.elb.example.net.", TARGET_ZONE, "first", 1),
+                alias("simple.example.test.", "A", TARGET, TARGET_ZONE),
+                alias("simple.example.test.", "AAAA", "two.elb.example.net.", TARGET_ZONE));
+        for (String name : List.of("checked", "families", "simple")) {
+            assertNull(service.drawPublicAlias(name + ".example.test.").dnsName(), name);
+        }
+    }
+
+    @Test
     void aliasesWithinTheSameZoneAcceptAPrefixedZoneId() {
         put(alias("api.example.test.", "A", "next.example.test.", "/hostedzone/" + zone),
                 alias("next.example.test.", "AAAA", TARGET, TARGET_ZONE));
@@ -221,6 +256,14 @@ class Route53PublicAliasTest {
         alias.setDnsName(target);
         alias.setHostedZoneId(zoneId);
         record.setAliasTarget(alias);
+        return record;
+    }
+
+    private static ResourceRecordSet weighted(String name, String type, String target, String zoneId, String identifier,
+                                              long weight) {
+        ResourceRecordSet record = alias(name, type, target, zoneId);
+        record.setSetIdentifier(identifier);
+        record.setWeight(weight);
         return record;
     }
 

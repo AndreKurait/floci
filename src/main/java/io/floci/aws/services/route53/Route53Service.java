@@ -52,8 +52,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.LongUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -1479,27 +1481,42 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
     private static final PublicAlias UNRESOLVED_PUBLIC_ALIAS = new PublicAlias(null, null);
 
     private record PublicAliasZone(String accountId, String id, String name,
-                                   Map<String, PublicAlias> targets, Set<String> names, Set<String> delegations) {
+                                   Map<String, PublicAlias> targets, Map<String, List<ResourceRecordSet>> weighted,
+                                   Set<String> names, Set<String> delegations) {
         boolean ownedBy(String account, String zoneId) {
             return accountId.equals(account) && id.equals(zoneId);
         }
 
-        PublicAlias lookup(String qname) {
+        PublicAlias lookup(String qname, LongUnaryOperator weightedDraw) {
             for (String ancestor = qname; !ancestor.equals(name); ancestor = parentName(ancestor)) {
                 if (delegations.contains(ancestor)) {
                     return UNRESOLVED_PUBLIC_ALIAS;
                 }
             }
             if (names.contains(qname)) {
-                return targets.getOrDefault(qname, UNRESOLVED_PUBLIC_ALIAS);
+                return answer(qname, weightedDraw);
             }
             for (String ancestor = parentName(qname); !ancestor.isEmpty(); ancestor = parentName(ancestor)) {
                 if (names.contains(ancestor)) {
                     String wildcard = normalizeRecordName("*." + ancestor);
-                    return names.contains(wildcard) ? targets.getOrDefault(wildcard, UNRESOLVED_PUBLIC_ALIAS) : null;
+                    return names.contains(wildcard) ? answer(wildcard, weightedDraw) : null;
                 }
             }
             return null;
+        }
+
+        private PublicAlias answer(String recordName, LongUnaryOperator weightedDraw) {
+            List<ResourceRecordSet> group = weightedDraw == null ? null : weighted.get(recordName);
+            if (group == null) {
+                return targets.getOrDefault(recordName, UNRESOLVED_PUBLIC_ALIAS);
+            }
+            try {
+                return publicAliasTarget(Route53RecordSelection.select(group, group.getFirst().getType(), weightedDraw,
+                        collection -> Optional.empty(), null).getFirst());
+            } catch (IllegalArgumentException unsupported) {
+                // DNS refuses such a group, too.
+                return UNRESOLVED_PUBLIC_ALIAS;
+            }
         }
     }
 
@@ -1510,6 +1527,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         }
         String zoneName = normalizeRecordName(zone.getName());
         Map<String, PublicAlias> targets = new LinkedHashMap<>();
+        Map<String, List<ResourceRecordSet>> answers = new LinkedHashMap<>();
         Set<String> names = new HashSet<>();
         Set<String> delegations = new HashSet<>();
         for (ResourceRecordSet record : records) {
@@ -1526,10 +1544,15 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
             if ("A".equals(record.getType()) || "AAAA".equals(record.getType()) || "CNAME".equals(record.getType())) {
                 PublicAlias target = publicAliasTarget(record);
                 targets.merge(name, target, (left, right) -> left.equals(right) ? left : UNRESOLVED_PUBLIC_ALIAS);
+                answers.computeIfAbsent(name, ignored -> new ArrayList<>()).add(record);
             }
         }
+        // Only one type with nothing but weighted records has an answer to draw. Any other conflict stays unresolved.
+        answers.values().removeIf(group -> group.stream().anyMatch(record -> record.getWeight() == null
+                || !record.getType().equals(group.getFirst().getType())));
+        answers.replaceAll((name, group) -> List.copyOf(group));
         PublicAliasZone indexed = new PublicAliasZone(accountId, zone.getId(), zoneName,
-                Map.copyOf(targets), Set.copyOf(names), Set.copyOf(delegations));
+                Map.copyOf(targets), Map.copyOf(answers), Set.copyOf(names), Set.copyOf(delegations));
         publicAliasZones.compute(zoneName, (name, previous) -> {
             List<PublicAliasZone> updated = new ArrayList<>();
             if (previous != null) {
@@ -1589,6 +1612,19 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
      * null DNS target. Consumers must match a resolved target to their own resource before routing.
      */
     public PublicAlias lookupPublicAlias(String name) {
+        return lookupPublicAlias(name, null);
+    }
+
+    /**
+     * As {@link #lookupPublicAlias(String)}, but of weighted records with different targets it draws one in proportion
+     * to their weights, as a DNS lookup does. Each call draws anew, so a consumer asks once for each request. One that
+     * asks more than once, for a TLS server name and again for the request inside, could get two load balancers.
+     */
+    public PublicAlias drawPublicAlias(String name) {
+        return lookupPublicAlias(name, bound -> ThreadLocalRandom.current().nextLong(bound));
+    }
+
+    PublicAlias lookupPublicAlias(String name, LongUnaryOperator weightedDraw) {
         String current = normalizeRecordName(name);
         Set<String> visited = new HashSet<>();
         String targetZoneId = null;
@@ -1608,7 +1644,7 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
             if (targetZoneId != null && !zone.id().equals(targetZoneId)) {
                 break;
             }
-            PublicAlias next = zone.lookup(current);
+            PublicAlias next = zone.lookup(current, weightedDraw);
             if (next == null) {
                 return followed ? UNRESOLVED_PUBLIC_ALIAS : null;
             }

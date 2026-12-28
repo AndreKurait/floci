@@ -915,6 +915,9 @@ not select the default listener. The shared endpoint does not use the single-lis
 fallback for unrelated hosts, so ordinary AWS API requests retain their existing handlers.
 Configured API hostnames and emulator DNS suffixes also retain ordinary API handling when
 a public alias uses the same name. Dedicated listener ports continue to resolve those aliases.
+Of weighted aliases or CNAMEs that lead to different load balancers, the shared endpoint draws one for
+each request in proportion to the weights, as a DNS lookup does. Dedicated listener ports refuse such a
+name as a conflicting answer, because there one connection is looked up more than once.
 After selecting a listener, target groups and load-balancer attributes are read in that
 listener's owning account. Unsigned data requests therefore work for load balancers created
 outside the emulator's default account.
