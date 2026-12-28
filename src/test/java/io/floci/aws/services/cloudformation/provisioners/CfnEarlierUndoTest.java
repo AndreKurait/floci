@@ -8,8 +8,10 @@ import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.StackSetService;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
@@ -28,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -37,7 +40,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** The types that finish the undo of an earlier update before they go on with the next do so only for who may. */
@@ -103,6 +111,45 @@ class CfnEarlierUndoTest {
                 left(record, false), undo);
 
         assertThat(String.valueOf(resource.getStatusReason()), not(containsString(undo)));
+    }
+
+    /** The rollback of what an update made in place of another deletes it, and leaves the other as it was. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::Scheduler::Schedule | __FlociSchedulerUpdateSnapshot | {"Name": "%s", "ScheduleExpression": "rate(5 minutes)", "FlexibleTimeWindow": {"Mode": "OFF"}, "Target": {"Arn": "one", "RoleArn": "one"}}
+            AWS::CloudFormation::StackSet | __FlociStackSetUpdateSnapshot | {"StackSetName": "%s", "PermissionModel": "SELF_MANAGED"}
+            """)
+    void theRollbackOfAReplacementUndoesNoEarlierUpdate(String type, String record, String properties) {
+        Schedule schedule = new Schedule();
+        schedule.setName("two");
+        schedule.setGroupName("default");
+        when(schedules.createSchedule(any(), eq(REGION))).thenReturn(schedule);
+        when(stackSets.createStackSet(eq("two"), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
+                anyBoolean(), any(), any())).thenReturn(stackSet("two"));
+        when(stackSets.mutateStackSetResource(any(), any())).thenAnswer(invocation -> {
+            Consumer<StackSet> change = invocation.getArgument(1);
+            change.accept(stackSet(invocation.getArgument(0)));
+            return true;
+        });
+
+        StackResource next = update(type, properties.formatted("one"), properties.formatted("two"),
+                left(record, false), "sns:Publish");
+        assertEquals("CREATE_COMPLETE", next.getStatus(), next.getStatusReason());
+        assertEquals("two", next.getPhysicalId());
+
+        assertTrue(dispatcher(provisioner(type), "sns:Publish").rollbackUpdate(next, REGION, event -> { }));
+        assertEquals("one", next.getPhysicalId());
+        verify(schedules, never()).updateScheduleWithoutRoleCheck(any(), any());
+        verify(stackSets, never()).updateStackSetResource(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any());
+    }
+
+    private static StackSet stackSet(String name) {
+        StackSet stackSet = new StackSet();
+        stackSet.setStackSetId(name);
+        stackSet.setStackSetName(name);
+        stackSet.setPermissionModel("SELF_MANAGED");
+        return stackSet;
     }
 
     /** Part of it may be put back, so the update after a rollback that is skipped then finishes it. */

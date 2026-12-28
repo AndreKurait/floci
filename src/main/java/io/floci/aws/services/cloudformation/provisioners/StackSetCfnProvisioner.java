@@ -110,6 +110,8 @@ public class StackSetCfnProvisioner implements CfnResourceProvisioner {
         String inputs = createOnlyInputs(explicitName, permissionModel);
         Runnable create = () -> {
             ctx.requireCreate(r, props);
+            // The rollback of a stack set made here deletes it; it undoes no earlier update of the one before it.
+            r.getAttributes().remove(CfnRollback.STACK_SET_UPDATE_SNAPSHOT_ATTR);
             String name = explicitName;
             StackSet stackSet = stackSets.createStackSet(name, templateBody, parameters, capabilities, tags, description,
                     permissionModel,

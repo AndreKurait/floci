@@ -144,6 +144,8 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         } else {
+            // The rollback of a schedule made here deletes it; it undoes no earlier update of the one before it.
+            resource.getAttributes().remove(SNAPSHOT_ATTR);
             schedule = schedulerService.createSchedule(request, ctx.region());
         }
         if (!sameAddress) {
