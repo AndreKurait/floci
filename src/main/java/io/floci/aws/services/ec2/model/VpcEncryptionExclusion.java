@@ -1,11 +1,14 @@
 package io.floci.aws.services.ec2.model;
 
+import io.quarkus.runtime.annotations.RegisterForReflection;
+
 import java.util.Set;
 
 /**
  * The resources a VPC in enforce mode can hold although their traffic may be unencrypted, each only once it is
  * excluded. A stored control names them by these constants.
  */
+@RegisterForReflection
 public enum VpcEncryptionExclusion {
     API_GATEWAY_V2("ApiGatewayV2"),
     EGRESS_ONLY_INTERNET_GATEWAY("EgressOnlyInternetGateway"),
