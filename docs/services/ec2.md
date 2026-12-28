@@ -143,6 +143,9 @@ into the group of its launch template:
   [AWS's rules](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/placement-strategies.html) say. Instance types of
   previous generations are not refused. No group takes an instance on a Dedicated Host. A `spread` group and a
   `partition` group of more than two partitions take no Dedicated Instance.
+- `ModifyInstancePlacement` moves a stopped instance into a group, to another partition or, with an empty
+  `GroupName`, out of its group. A `cluster` group refuses the instance types it takes no launch of with
+  `UnsupportedPlacementGroupStrategy`.
 - `DeletePlacementGroup` answers `InvalidPlacementGroup.InUse` until every instance of the group is terminated.
 - The launches of Auto Scaling groups and fleets do not put their instances into a group.
 
@@ -1462,6 +1465,7 @@ naming different VPCs find nothing.
 | DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what `RunInstances` (or its launch template) set; instances launched by CloudFormation, Auto Scaling or Fleet report `false`. `DryRun=true` is answered with `DryRunOperation` once `InstanceId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
 | ModifyInstanceAttribute | Updates supported mutable attributes for an instance. `UserData.Value` (base64) needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. A group or `SourceDestCheck` change on an instance with more than one network interface answers `InvalidInstanceID` ("There are multiple interfaces attached to instance..."), as on AWS; change each interface with `ModifyNetworkInterfaceAttribute` instead. `DisableApiTermination.Value` is stored and answered by `DescribeInstanceAttribute`. |
 | ModifyInstanceMetadataOptions | Updates an instance's IMDS options, changing only the fields the request names. An EKS cluster node is refused with `OperationNotPermitted`. |
+| ModifyInstancePlacement | Changes the [placement group](#placement-groups), tenancy, [Dedicated Host](#dedicated-hosts) or affinity of an instance. All but the affinity need the instance stopped, as on AWS, and answer `InvalidInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`, `HostResourceGroupArn` with `UnsupportedOperation`. |
 | ModifyPrivateDnsNameOptions | Changes the [options for an instance's host names](#instance-host-names) the request names. Another `PrivateDnsHostnameType` needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. An EKS cluster node is refused with `OperationNotPermitted`. |
 
 `DescribeInstances` evaluates every filter name the API reference lists, and `tag-value`. A value is compared with
@@ -2642,8 +2646,11 @@ still carrying instances on release, goes to `unsuccessful` instead of failing t
 `RunInstances` accepts `Placement.HostId`, `Placement.Tenancy` (`default`, `dedicated` or `host`) and
 `Placement.Affinity`, whose value `host` needs host tenancy; naming a host defaults the
 tenancy to `host` and, without a subnet, the zone to the host's. The tenancy, host and affinity of a launch template
-are stored and not applied. `hostProperties` reports a
-fixed socket/core/vCPU shape rather than one derived from the instance family.
+are stored and not applied. An instance with a tenancy of `host` that names no host is on none: Floci does not apply
+auto-placement, and an affinity of `host` binds it to no host when it starts. `ModifyInstancePlacement` puts a stopped
+instance onto a host of its zone that takes its type. Another tenancy takes it off its host. As on AWS, a T3 instance
+cannot change to or from a tenancy of `host` (`InvalidRequest`). `hostProperties` reports a fixed socket/core/vCPU
+shape rather than one derived from the instance family.
 
 ### Elastic IPs
 

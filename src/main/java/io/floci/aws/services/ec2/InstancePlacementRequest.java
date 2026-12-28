@@ -37,12 +37,22 @@ public record InstancePlacementRequest(String tenancy, String hostId, String aff
                 partition == null && template != null ? template.getPartitionNumber() : partition);
     }
 
+    /**
+     * The placement ModifyInstancePlacement asks for: "To remove an instance from a placement group, specify an empty
+     * string" as its name, so the name is kept as it is given. One of spaces names a group nobody has.
+     */
+    static InstancePlacementRequest ofChange(MultivaluedMap<String, String> request) {
+        return new InstancePlacementRequest(set(request.getFirst("Tenancy")), set(request.getFirst("HostId")),
+                set(request.getFirst("Affinity")), request.getFirst("GroupName"),
+                set(request.getFirst("GroupId")), Ec2QueryProtocol.intParam(request, "PartitionNumber"));
+    }
+
     private static String set(String value) {
         return value == null || value.isBlank() ? null : value;
     }
 
     boolean namesGroup() {
-        return set(groupName) != null || set(groupId) != null;
+        return groupName != null && !groupName.isEmpty() || groupId != null;
     }
 
     /** Whether a launched instance is given any of it once it is there: its group, its affinity. */
@@ -65,6 +75,26 @@ public record InstancePlacementRequest(String tenancy, String hostId, String aff
         if ("host".equals(affinity) && !"host".equals(launchTenancy())) {
             throw new AwsException("InvalidParameterCombination",
                     "An affinity of 'host' can only be given to an instance that has a tenancy of 'host'.", 400);
+        }
+        requireGroupOfPartition();
+    }
+
+    /** Whether a change takes the instance out of the group it is in, into no other. */
+    boolean leavesGroup() {
+        return groupName != null && !namesGroup();
+    }
+
+    /** Refuses what no change may ask for, whichever instance, host and group it names. */
+    void validateChange() {
+        if (tenancy != null && !TENANCIES.contains(tenancy)) {
+            throw new AwsException("InvalidTenancy", "Invalid value '" + tenancy + "' for Tenancy.", 400);
+        }
+        if (affinity != null && !AFFINITIES.contains(affinity)) {
+            throw new AwsException("InvalidAffinity", "Invalid value '" + affinity + "' for Affinity.", 400);
+        }
+        if (tenancy == null && hostId == null && affinity == null && groupName == null && groupId == null) {
+            throw new AwsException("MissingParameter", "At least one of Affinity, HostId, Tenancy, GroupName and"
+                    + " GroupId must be specified.", 400);
         }
         requireGroupOfPartition();
     }

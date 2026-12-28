@@ -363,6 +363,7 @@ public class Ec2QueryHandler {
                 case "ModifyInstanceAttribute" -> handleModifyInstanceAttribute(params, region);
                 case "ModifyInstanceMetadataOptions" -> handleModifyInstanceMetadataOptions(params, region);
                 case "ModifyPrivateDnsNameOptions" -> handleModifyPrivateDnsNameOptions(params, region);
+                case "ModifyInstancePlacement" -> handleModifyInstancePlacement(params, region);
                 // EBS encryption defaults
                 case "GetEbsEncryptionByDefault" -> handleGetEbsEncryptionByDefault(params, region);
                 case "EnableEbsEncryptionByDefault" -> handleEnableEbsEncryptionByDefault(params, region);
@@ -2152,6 +2153,15 @@ public class Ec2QueryHandler {
         options.setEnableResourceNameDnsAAAARecord(boolParam(p, "EnableResourceNameDnsAAAARecord"));
         service.modifyPrivateDnsNameOptions(region, instanceId, options, dryRun(p));
         return booleanResponse("ModifyPrivateDnsNameOptions");
+    }
+
+    private Response handleModifyInstancePlacement(MultivaluedMap<String, String> p, String region) {
+        String instanceId = requiredParam(p, "InstanceId");
+        if (isSet(p.getFirst("HostResourceGroupArn"))) {
+            throw new AwsException("UnsupportedOperation", "Host resource groups are not supported.", 400);
+        }
+        service.modifyInstancePlacement(region, instanceId, InstancePlacementRequest.ofChange(p), dryRun(p));
+        return booleanResponse("ModifyInstancePlacement");
     }
 
     private Response handleModifyInstanceMetadataOptions(MultivaluedMap<String, String> p, String region) {

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
+import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -190,6 +191,13 @@ public class Ec2PlacementGroupService {
         }
         return ownedGroups(scope).stream().filter(group -> group.groupId().equals(id)).findFirst()
                 .orElseThrow(() -> missing(id));
+    }
+
+    /** Refuses a tenancy that an instance placed so may not have in the group it stays in. */
+    void requireTenancy(String region, Placement placed, String tenancy) {
+        Optional<Ec2PlacementGroup> group = placed.getGroupId() != null ? heldById(region, placed.getGroupId())
+                : held(region, placed.getGroupName());
+        group.ifPresent(held -> requireTenancy(held, tenancy));
     }
 
     private static void requireTenancy(Ec2PlacementGroup group, String tenancy) {

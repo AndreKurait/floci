@@ -12220,8 +12220,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         Ec2PlacementGroupService.Hold held = placementGroups()
                 .map(groups -> groups.hold(region, placement, placement.launchTenancy())).orElse(null);
         String type = instanceType == null || instanceType.isBlank() ? DEFAULT_INSTANCE_TYPE : instanceType;
-        if (held != null && "cluster".equals(held.group().strategy())
-                && Ec2PlacementGroupService.excludesFromClusters(type)) {
+        if (held != null && takesNone(held.group(), type)) {
             held.close();
             throw new AwsException("InvalidParameterCombination", "Cluster placement groups are not supported by the '"
                     + type + "' instance type. Specify a supported instance type or change the placement group"
@@ -12266,6 +12265,107 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         return placed;
+    }
+
+    /**
+     * Changes where an instance is placed as {@code change} asks, leaving what it doesn't name as it is. "To modify
+     * the host ID, tenancy, placement group, or partition for an instance, the instance must be in the stopped state."
+     * With {@code dryRun} the change passes every check, and the request is then answered with DryRunOperation.
+     */
+    public void modifyInstancePlacement(String region, String instanceId, InstancePlacementRequest change,
+                                        boolean dryRun) {
+        operationAdmission.call(() -> {
+            ensureDefaultResources(region);
+            change.validateChange();
+            Instance inst = getRequiredInstance(region, instanceId);
+            if (isExternalInstance(region, instanceId)) {
+                throw new AwsException("OperationNotPermitted", "The instance '" + instanceId
+                        + "' is a cluster node and its placement cannot be modified through EC2", 400);
+            }
+            synchronized (hostLock) {
+                changePlacement(region, inst, change, dryRun);
+            }
+            return null;
+        });
+    }
+
+    private void changePlacement(String region, Instance inst, InstancePlacementRequest change, boolean dryRun) {
+        Placement placed = inst.getPlacement() == null ? new Placement() : new Placement(inst.getPlacement());
+        changeHost(region, inst, placed, change);
+        try (Ec2PlacementGroupService.Hold held = placementGroups()
+                .map(groups -> groups.hold(region, change, placed.getTenancy())).orElse(null)) {
+            if (held != null && takesNone(held.group(), inst.getInstanceType())) {
+                throw new AwsException("UnsupportedPlacementGroupStrategy", "Cluster placement groups are not supported"
+                        + " by the '" + inst.getInstanceType() + "' instance type.", 400);
+            }
+            if (held == null && placed.getGroupName() != null && !change.leavesGroup()) {
+                placementGroups().ifPresent(groups -> groups.requireTenancy(region, placed, placed.getTenancy()));
+            }
+            synchronized (partitionLock) {
+                if (held != null) {
+                    join(region, inst, placed, held.group(), change.partitionNumber());
+                } else if (change.leavesGroup()) {
+                    placed.setGroupName(null);
+                    placed.setGroupId(null);
+                    placed.setPartitionNumber(null);
+                }
+                synchronized (inst) {
+                    requireStoppedForPlacement(inst, change);
+                    if (dryRun) {
+                        throw dryRunOperation();
+                    }
+                    inst.setPlacement(placed);
+                    storeInstance(region, inst);
+                }
+            }
+        }
+    }
+
+    /** Records on {@code placed} the tenancy, host and affinity {@code change} gives {@code inst}, where it may. */
+    private void changeHost(String region, Instance inst, Placement placed, InstancePlacementRequest change) {
+        String before = placed.getTenancy() == null ? "default" : placed.getTenancy();
+        String after = change.tenancy() == null ? before : change.tenancy();
+        if (!after.equals(before) && inst.getInstanceType().startsWith("t3.")
+                && (after.equals("host") || before.equals("host"))) {
+            throw new AwsException("InvalidRequest", "The tenancy of a T3 instance cannot be changed from '" + before
+                    + "' to '" + after + "'.", 400);
+        }
+        placed.setTenancy(after);
+        if (!after.equals("host")) {
+            if (change.affinity() != null) {
+                throw new AwsException("InvalidTenancy",
+                        "Affinity can only be changed for instances that have tenancy of 'Host'.", 400);
+            }
+            if (change.hostId() != null) {
+                throw new AwsException("InvalidTenancy",
+                        "Dedicated Hosts can only be changed for instances that have tenancy of 'Host'.", 400);
+            }
+            placed.setHostId(null);
+            placed.setAffinity(null);
+            return;
+        }
+        if (change.hostId() != null) {
+            validateHostPlacement(getRequiredAvailableHost(region, change.hostId()), placed.getAvailabilityZone(),
+                    inst.getInstanceType(), after);
+            placed.setHostId(change.hostId());
+        }
+        if (change.affinity() != null) {
+            placed.setAffinity(change.affinity());
+        }
+    }
+
+    private static void requireStoppedForPlacement(Instance inst, InstancePlacementRequest change) {
+        String changed = change.namesGroup() || change.leavesGroup() ? "Placement groups"
+                : change.hostId() != null ? "Dedicated Hosts" : change.tenancy() != null ? "Tenancy" : null;
+        if (changed != null && (inst.getState() == null || !"stopped".equals(inst.getState().getName()))) {
+            throw new AwsException("InvalidInstanceState",
+                    changed + " can only be changed for instances in the 'stopped' state.", 400);
+        }
+    }
+
+    /** Whether the group is a cluster one, which takes no instances of that type. */
+    private static boolean takesNone(Ec2PlacementGroup group, String instanceType) {
+        return "cluster".equals(group.strategy()) && Ec2PlacementGroupService.excludesFromClusters(instanceType);
     }
 
     /** Records on {@code placed}, where {@code inst} is to be, the group and its partition of it. */

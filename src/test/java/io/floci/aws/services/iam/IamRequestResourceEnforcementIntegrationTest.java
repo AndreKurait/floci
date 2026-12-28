@@ -1991,6 +1991,47 @@ class IamRequestResourceEnforcementIntegrationTest {
         }
     }
 
+    /** A change of an instance's placement is checked on the instance and on the host and the group it names. */
+    @Test
+    void aPlacementChangeIsCheckedOnTheInstanceTheHostAndTheGroup() {
+        String action = "ec2:ModifyInstancePlacement";
+        String arns = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        String kept = "res-kept-" + suffix();
+        String keptId = placementGroup(kept, "ops", "spread");
+        String instance = adminEc2("RunInstances").formParam("ImageId", "ami-0abcdef1234567890")
+                .formParam("InstanceType", "c5.large").formParam("MinCount", "1").formParam("MaxCount", "1").post("/")
+                .then().statusCode(200).extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        cleanup.register(() -> adminEc2("TerminateInstances").formParam("InstanceId.1", instance).post("/").then()
+                .statusCode(200));
+        String host = adminEc2("AllocateHosts").formParam("InstanceType", "c5.large")
+                .formParam("AvailabilityZone", REGION + "a").post("/").then().statusCode(200).extract()
+                .path("AllocateHostsResponse.hostIdSet.item");
+        cleanup.register(() -> adminEc2("ReleaseHosts").formParam("HostId.1", host).post("/").then().statusCode(200));
+        User user = user("res-change-placement");
+
+        user.policy(allowOn(action, "*") + "," + denyOn(action, arns + "placement-group/" + kept) + ","
+                + denyOn(action, arns + "dedicated-host/" + host));
+        refused(changePlacement(user, instance, Map.of("GroupName", kept)), action);
+        refused(changePlacement(user, instance, Map.of("GroupId", keptId)), action);
+        refused(changePlacement(user, instance, Map.of("HostId", host)), action);
+        // Allowed, and refused by EC2 as the instance runs.
+        changePlacement(user, instance, Map.of("GroupName", "")).statusCode(400)
+                .body(containsString("InvalidInstanceState"));
+
+        user.policy(allowOn(action, arns + "placement-group/*") + "," + allowOn(action, arns + "dedicated-host/*"));
+        refused(changePlacement(user, instance, Map.of("GroupName", kept)), action);
+        user.policy(allowOn(action, "*") + ",{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"ec2:Attribute/Tenancy\":\"dedicated\"}}}");
+        refused(changePlacement(user, instance, Map.of("Tenancy", "dedicated")), action);
+        changePlacement(user, instance, Map.of("Tenancy", "default")).statusCode(400)
+                .body(containsString("InvalidInstanceState"));
+    }
+
+    private static ValidatableResponse changePlacement(User user, String instance, Map<String, String> change) {
+        return user.query("ec2", "ModifyInstancePlacement").formParam("Version", "2016-11-15")
+                .formParam("InstanceId", instance).formParams(change).post("/").then();
+    }
+
     private static ValidatableResponse placedLaunch(User user, Map<String, String> placement) {
         return runInstancesDryRun(user, "c5.large").formParams(placement).post("/").then();
     }
