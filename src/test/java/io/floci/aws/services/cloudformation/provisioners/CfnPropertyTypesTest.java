@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.services.cloudformation.CfnStackTags;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +18,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -537,6 +539,32 @@ class CfnPropertyTypesTest {
         assertEquals("Model validation failed (#/Tags/0/Key: failed validation constraint for keyword [pattern])",
                 mine.getMessage());
         assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine()).read(type, alone));
+    }
+
+    /** The schema requires the tags in each entry, and a template may do without the entry but not without its tags. */
+    @Test
+    void handlerReaderTakesAnEndpointThatHasOnlyCloudFormationsOwnTag() {
+        String type = "AWS::EC2::ClientVpnEndpoint";
+        String endpoint = """
+                {"ConnectionLogOptions": {"Enabled": false}, "ServerCertificateArn": "certificate",
+                 "AuthenticationOptions": [{"Type": "certificate-authentication"}]%s}""";
+        String entry = ", \"TagSpecifications\": [{\"ResourceType\": \"client-vpn-endpoint\"%s}]";
+        String name = "aws:cloudformation:stack-name";
+
+        SystemTags.during(Set.of(name), () -> {
+            for (String template : List.of("", entry.formatted(", \"Tags\": []"),
+                    entry.formatted(", \"Tags\": [{\"Key\": \"a\", \"Value\": \"b\"}]"))) {
+                JsonNode given = CfnStackTags.merged(type, json(endpoint.formatted(template)), Map.of(name, "s"),
+                        engine());
+                assertTrue(given.at("/TagSpecifications/0/Tags").toString().contains(name), given.toString());
+                assertEquals(given, new CfnPropertyTypes.HandlerReader(engine()).read(type, given));
+            }
+            JsonNode bare = CfnStackTags.merged(type, json(endpoint.formatted(entry.formatted(""))), Map.of(name, "s"),
+                    engine());
+            assertEquals("Model validation failed (#/TagSpecifications/0: required key [Tags] not found)",
+                    assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine())
+                            .read(type, bare)).getMessage());
+        });
     }
 
     /**

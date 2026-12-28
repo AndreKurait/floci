@@ -89,6 +89,9 @@ class CfnStackTagsTest {
             AWS::Cognito::UserPool             | {} | {"UserPoolTags": {"Team": "blue"}}
             AWS::EC2::CapacityReservation      | {} | {"TagSpecifications": [{"ResourceType": "capacity-reservation", "Tags": [{"Key": "Team", "Value": "blue"}]}]}
             AWS::EC2::ClientVpnEndpoint        | {"TagSpecifications": [{"ResourceType": "client-vpn-endpoint", "Tags": [{"Key": "A", "Value": "b"}]}]} | {"TagSpecifications": [{"ResourceType": "client-vpn-endpoint", "Tags": [{"Key": "Team", "Value": "blue"}, {"Key": "A", "Value": "b"}]}]}
+            AWS::EC2::ClientVpnEndpoint        | {"TagSpecifications": [{"ResourceType": "client-vpn-endpoint"}]} | {"TagSpecifications": [{"ResourceType": "client-vpn-endpoint"}]}
+            AWS::EC2::CapacityReservationFleet | {"TagSpecifications": [{"ResourceType": "capacity-reservation-fleet"}]} | {"TagSpecifications": [{"ResourceType": "capacity-reservation-fleet", "Tags": [{"Key": "Team", "Value": "blue"}]}]}
+            AWS::EC2::CapacityReservation      | {"TagSpecifications": [{"ResourceType": "capacity-reservation"}]} | {"TagSpecifications": [{"ResourceType": "capacity-reservation", "Tags": [{"Key": "Team", "Value": "blue"}]}]}
             AWS::SNS::Topic                    | {"Tags": {"Ref": "AWS::NoValue"}} | {"Tags": [{"Key": "Team", "Value": "blue"}]}
             AWS::SNS::Topic                    | {"Tags": [null]} | {"Tags": [{"Key": "Team", "Value": "blue"}, null]}
             AWS::SNS::Topic                    | {"Tags": "none"} | {"Tags": "none"}

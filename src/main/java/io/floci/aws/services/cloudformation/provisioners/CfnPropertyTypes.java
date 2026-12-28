@@ -50,7 +50,7 @@ import java.util.regex.Pattern;
  * expected type: Boolean, found: String)". Some resource types get no template validation, and
  * their handler converts the values itself; {@link HandlerReader} reads those.
  */
-final class CfnPropertyTypes {
+public final class CfnPropertyTypes {
 
     static final String RESOURCE_NAME = "aws/cfn-property-types.json";
 
@@ -86,6 +86,15 @@ final class CfnPropertyTypes {
             throw notVendored(resourceType + "." + property);
         }
         return shape;
+    }
+
+    /**
+     * Whether the resource schema is known to require {@code member} in each element of the list {@code property}. It
+     * is not for a type that is not vendored, whose handler's checks are not made here either.
+     */
+    public static boolean requires(String resourceType, String property, String member) {
+        return Holder.MODEL.operations().containsKey(resourceType) && Holder.MODEL.shapes().get(Holder.MODEL.shapes()
+                .get(propertyShape(resourceType, property)).element()).required().contains(member);
     }
 
     /**

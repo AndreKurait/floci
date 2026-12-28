@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerPermissions.TagForm;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Tags;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
+import io.floci.aws.services.cloudformation.provisioners.CfnPropertyTypes;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
@@ -102,14 +103,20 @@ public final class CfnStackTags {
         return hasOwn(type) ? OWN_KEYS : Set.of();
     }
 
-    /** The {@code properties} of a resource of {@code type} without the tags CloudFormation is giving it itself. */
+    /**
+     * The {@code properties} of a resource of {@code type} without the tags CloudFormation is giving it itself. An
+     * entry with the tags for the resource stays where it has no others, with an empty list, as a schema may require
+     * that.
+     */
     public static JsonNode withoutOwn(String type, JsonNode properties) {
         String holder = holder(type);
         JsonNode tags = holder == null || properties == null || !properties.isObject() ? null : properties.get(holder);
         if (tags == null) {
             return properties;
         }
-        JsonNode others = SystemTags.without(JsonNodeFactory.instance.objectNode().set(holder, tags)).get(holder);
+        String member = member(type);
+        JsonNode others = member != null && tags.isArray() ? withoutOwn((ArrayNode) tags, member)
+                : SystemTags.without(JsonNodeFactory.instance.objectNode().set(holder, tags)).get(holder);
         if (tags.equals(others)) {
             return properties;
         }
@@ -120,6 +127,15 @@ public final class CfnStackTags {
             without.set(holder, others);
         }
         return without;
+    }
+
+    private static JsonNode withoutOwn(ArrayNode specifications, String member) {
+        ArrayNode others = JsonNodeFactory.instance.arrayNode();
+        specifications.forEach(specification -> {
+            JsonNode tags = specification.get(member);
+            others.add(tags == null ? specification : copy(specification).set(member, SystemTags.without(tags)));
+        });
+        return others;
     }
 
     static boolean hasOwn(String type) {
@@ -309,7 +325,10 @@ public final class CfnStackTags {
         return merged;
     }
 
-    /** The entry for the resource itself in {@code specifications}, a list with tags for several, with the tags. */
+    /**
+     * The entry for the resource itself in {@code specifications}, a list with tags for several, with the tags. One
+     * that the template gives none stays as it is where the schema requires them, so it is refused for that.
+     */
     private static JsonNode specified(JsonNode specifications, Map<String, String> given, String type, String member,
                                       TagForm form, CloudFormationTemplateEngine engine) {
         if (cannotHold(specifications)) {
@@ -322,8 +341,9 @@ public final class CfnStackTags {
             if (!found && specification.isObject()
                     && own.equals(text(specification.path("ResourceType"), engine))) {
                 found = true;
-                merged.add(copy(specification).set(member,
-                        tagged(shape(specification.get(member), engine), given, form, engine)));
+                JsonNode tags = shape(specification.get(member), engine);
+                merged.add(tags == null && CfnPropertyTypes.requires(type, holder(type), member) ? specification
+                        : copy(specification).set(member, tagged(tags, given, form, engine)));
             } else {
                 merged.add(specification);
             }
@@ -377,6 +397,12 @@ public final class CfnStackTags {
     /** The property that holds the tags of a resource of {@code type}, or null when it is given none of its stack. */
     private static String holder(String type) {
         return property(type).map(property -> property.property().split("/")[2]).orElse(null);
+    }
+
+    /** The member with the tags in each entry of {@link #holder}, or null where that property is the tags. */
+    private static String member(String type) {
+        String[] steps = property(type).map(property -> property.property().split("/")).orElseThrow();
+        return steps.length == 3 ? null : steps[steps.length - 1];
     }
 
     /** How a resource of {@code type} is given the tags of its stack, or empty when it is given none. */
