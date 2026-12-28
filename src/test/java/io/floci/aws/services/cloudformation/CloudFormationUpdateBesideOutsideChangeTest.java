@@ -50,8 +50,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>A case of {@code update-audit/cases.json} makes its resource and updates several properties of it. The stack is
  * then told that its template still is the one before, as if somebody had changed those properties with the service's
- * own API. An update of one of them has to leave all the others that other requests change. A type has as many steps as
- * it takes for each of its properties to be one of the others once.
+ * own API. An update of one of them has to leave all the others that other requests change. A type has one step for each
+ * set of requests, and more where it takes them for each of its properties to be one of the others once.
  *
  * <p>{@code update-audit/not-changed-alone.tsv} has the properties that need another one to change with them, and
  * {@code update-audit/written-beside-a-change.tsv} what an update does change besides, each with the reason. For the
@@ -172,8 +172,8 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     void anUndoLeavesWhatItsUpdateDidNotChange(int part) throws IOException {
         services.storage = storage;
         deployTheCommonStackOnce();
-        List<Step> undone = new ArrayList<>(steps(cases, Set.of(TAGS)::equals, true));
-        undone.addAll(steps(cases, requests -> !requests.equals(Set.of(TAGS)), true));
+        List<Step> undone = new ArrayList<>(steps(cases, Set.of(TAGS)::equals));
+        undone.addAll(steps(cases, requests -> !requests.equals(Set.of(TAGS))));
         List<String> types = undone.stream().map(Step::type).distinct().toList();
         List<Known> found = new ArrayList<>();
         for (int number = 0; number < undone.size(); number++) {
@@ -603,7 +603,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
         if (cases == null) {
             cases = MAPPER.readTree(CloudFormationUpdateAuditTest.filled("update-audit/cases.json",
                     CloudFormationUpdateAuditTest.deployTheCommonStack()));
-            steps = steps(cases, requests -> true, false);
+            steps = steps(cases, requests -> true);
         }
     }
 
@@ -652,10 +652,10 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     }
 
     /**
-     * The steps of all types, each of which leaves a property that no earlier one of its type left, for the properties
-     * that {@code wanted} takes by their requests. With {@code each}, there is one for each set of requests besides.
+     * The steps of all types for the properties that {@code wanted} takes by their requests: one for each set of
+     * requests of a type, and more until each property that is left was left once.
      */
-    private static List<Step> steps(JsonNode cases, Predicate<Set<String>> wanted, boolean each) throws IOException {
+    private static List<Step> steps(JsonNode cases, Predicate<Set<String>> wanted) throws IOException {
         Set<String> together = new TreeSet<>(rows("not-changed-alone.tsv").stream()
                 .map(row -> row.substring(0, row.lastIndexOf('\t'))).toList());
         Map<String, Set<String>> left = new HashMap<>();
@@ -672,7 +672,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
                 if (wanted.test(requests) && !together.contains(type + "\t" + property) && !others.isEmpty()) {
                     boolean leaves = left.computeIfAbsent(type, ignored -> new TreeSet<>()).addAll(others);
                     boolean makes = made.computeIfAbsent(type, ignored -> new HashSet<>()).add(requests);
-                    if (leaves || each && makes) {
+                    if (leaves || makes) {
                         steps.add(new Step(one, first, changed, property, others));
                     }
                 }
