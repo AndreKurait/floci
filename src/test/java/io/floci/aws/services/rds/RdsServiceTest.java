@@ -36,6 +36,7 @@ import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.export.SnapshotExportSource;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.rds.model.BlueGreenDeployment;
+import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
@@ -15625,6 +15626,58 @@ class RdsServiceTest {
                 rdsService.getDbInstance("primary").getReadReplicaDbInstanceIdentifiers());
         // The backing copy is a dump of the source restored into the replica's own container.
         verify(containerManager).restorePostgresSnapshot("cont-primary-replica", "admin", "DUMP");
+    }
+
+    private static ClusterReadReplicaRequest clusterReplica(String id, String sourceArn, String engine,
+                                                            String version, boolean managed) {
+        return new ClusterReadReplicaRequest(id, sourceArn, engine, version, null, null, null, null, false, null,
+                null, null, false, null, null, null, managed, null, null, false, null, null, true, Map.of());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"postgres,16.3,aurora-postgresql,16.3", "mysql,8.0.42,aurora-mysql,8.0.mysql_aurora.3.08.0"})
+    void aClusterReplicaGetsTheDataOfItsSource(String engine, String version, String clusterEngine,
+                                               String clusterVersion) throws Exception {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(invocation -> new RdsContainerHandle(
+                        "cont-" + invocation.getArgument(1), invocation.getArgument(1), "localhost", 5432));
+        String source = rdsService.createDbInstance("primary", engine, version, "admin", "password", "appdb",
+                "db.t3.medium", 50, false, null, null, null, null, false).getDbInstanceArn();
+        when(containerManager.createPostgresSnapshot("cont-primary", "admin")).thenReturn("DUMP");
+        when(containerManager.createMysqlSnapshot(DatabaseEngine.MYSQL, "cont-primary", "admin", "password"))
+                .thenReturn("DUMP");
+
+        DbCluster replica = rdsService.createDbClusterReadReplica(
+                clusterReplica("copy", source, clusterEngine, clusterVersion, false), null, null);
+
+        assertEquals(source, replica.getReplicationSourceIdentifier());
+        assertEquals("appdb", replica.getDatabaseName());
+        assertEquals("password", replica.getMasterPassword());
+        String container = replica.getContainerId();
+        assertNotEquals("cont-primary", container);
+        if ("postgres".equals(engine)) {
+            verify(containerManager).restorePostgresSnapshot(container, "admin", "DUMP");
+        } else {
+            verify(containerManager).restoreMysqlSnapshot(DatabaseEngine.MYSQL, container, "admin", "password", "DUMP");
+        }
+    }
+
+    @Test
+    void aClusterReplicaThatCannotHaveTheDataLeavesNothing() throws Exception {
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(invocation -> new RdsContainerHandle(
+                        "cont-" + invocation.getArgument(1), invocation.getArgument(1), "localhost", 5432));
+        String source = createPostgresSource("primary").getDbInstanceArn();
+        when(containerManager.createPostgresSnapshot("cont-primary", "admin"))
+                .thenThrow(new IllegalStateException("no space left"));
+
+        AwsException failure = assertThrows(AwsException.class, () -> rdsService.createDbClusterReadReplica(
+                clusterReplica("copy", source, "aurora-postgresql", "16.3", false), null, null));
+
+        assertEquals("InvalidDBClusterStateFault", failure.getErrorCode());
+        assertTrue(failure.getMessage().contains("no space left"), failure.getMessage());
+        assertTrue(rdsService.listDbClusters(null, null).isEmpty(), "a protected cluster goes again, too");
+        assertTrue(rdsService.readReplicaClusterIdentifiers(rdsService.getDbInstance("primary")).isEmpty());
     }
 
     @Test

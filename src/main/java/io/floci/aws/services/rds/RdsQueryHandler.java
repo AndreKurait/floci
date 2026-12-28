@@ -22,6 +22,7 @@ import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
 import io.floci.aws.services.rds.model.AdditionalStorageVolume;
 import io.floci.aws.services.rds.model.BlueGreenDeployment;
+import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterAutomatedBackup;
@@ -1657,8 +1658,19 @@ public class RdsQueryHandler {
             // authorization decision on the new cluster, finds them.
             Map<String, String> tags = parseTags(params);
             String masterAuthentication = params.getFirst("MasterUserAuthenticationType");
+            String kmsKeyId = params.getFirst("KmsKeyId");
+            String replicationSource = params.getFirst("ReplicationSourceIdentifier");
+            boolean replica = replicationSource != null && !replicationSource.isBlank();
             DbCluster cluster;
-            if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
+            if (replica) {
+                RdsService.validateMasterAuthentication(masterAuthentication, engine);
+                cluster = service.createDbClusterReadReplica(new ClusterReadReplicaRequest(id, replicationSource,
+                        engine, params.getFirst("EngineVersion"), masterUsername, masterPassword, databaseName,
+                        globalClusterIdentifier, iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone,
+                        multiAz, serverlessV2Min, serverlessV2Max, serverlessV2SecondsUntilAutoPause,
+                        manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted, kmsKeyId,
+                        requestedPort, protectedCluster, tags), region, caller);
+            } else if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
                 cluster = service.createDbClusterInGlobalCluster(globalClusterIdentifier, id, engine,
                         params.getFirst("EngineVersion"), masterUsername, masterPassword, databaseName,
                         iamEnabled, paramGroupName, dbSubnetGroupName, availabilityZone, multiAz, region,
@@ -1673,12 +1685,15 @@ public class RdsQueryHandler {
                         manageMasterUserPassword, masterUserSecretKmsKeyId, engineMode, storageEncrypted,
                         requestedPort, protectedCluster, tags, caller, masterAuthentication);
             }
-            String kmsKeyId = params.getFirst("KmsKeyId");
             if (kmsKeyId != null && !kmsKeyId.isBlank()) {
                 cluster = service.setNewDbClusterKmsKeyId(region, id, kmsKeyId);
             }
             // Checks that need the stored cluster; a refusal deletes the cluster this request created.
             try {
+                if (replica && masterAuthentication != null) {
+                    // A read replica starts with the source's master user as it is.
+                    cluster = service.setClusterMasterAuthentication(region, id, masterAuthentication);
+                }
                 // the groups are checked against the VPC the new cluster was placed in
                 service.requireClusterSecurityGroups(region, id, securityGroupIds);
                 service.setClusterAvailabilityZones(region, id, availabilityZones);
@@ -3985,7 +4000,7 @@ public class RdsQueryHandler {
      * on a replica. Message is blank unless the entry reports an error, and terminated (the
      * cross-Region source is gone) is the one non-normal state modelled.
      */
-    private static String readReplicaXml(DbInstance i) {
+    private String readReplicaXml(DbInstance i) {
         XmlBuilder xml = new XmlBuilder();
         if (i.getReadReplicaSourceDbClusterIdentifier() != null) {
             xml.elem("ReadReplicaSourceDBClusterIdentifier", i.getReadReplicaSourceDbClusterIdentifier());
@@ -3998,6 +4013,10 @@ public class RdsQueryHandler {
             xml.elem("ReadReplicaDBInstanceIdentifier", replicaId);
         }
         xml.end("ReadReplicaDBInstanceIdentifiers");
+        xml.start("ReadReplicaDBClusterIdentifiers");
+        service.readReplicaClusterIdentifiers(i)
+                .forEach(cluster -> xml.elem("ReadReplicaDBClusterIdentifier", cluster));
+        xml.end("ReadReplicaDBClusterIdentifiers");
         if (i.hasReadReplicaSource()) {
             String status = i.getReadReplicationStatus() != null
                     ? i.getReadReplicationStatus() : RdsService.READ_REPLICATION_REPLICATING;
@@ -4317,8 +4336,9 @@ public class RdsQueryHandler {
         }
         xml.end("DBClusterMembers");
         xml.start("ReadReplicaIdentifiers");
-        c.getReadReplicaIdentifiers().forEach(replica -> xml.elem("ReadReplicaIdentifier", replica));
+        service.readReplicaIdentifiers(c).forEach(replica -> xml.elem("ReadReplicaIdentifier", replica));
         xml.end("ReadReplicaIdentifiers");
+        xml.elem("ReplicationSourceIdentifier", c.getReplicationSourceIdentifier());
         writeAssociatedRoles(xml, c.getAssociatedRoles(), "DBClusterRole");
         xml.start("TagList");
         writeTags(xml, c.getTags());

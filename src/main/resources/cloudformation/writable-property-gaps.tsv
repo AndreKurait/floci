@@ -171,7 +171,6 @@ AWS::RDS::DBCluster	Domain	accepted and ignored: Floci has no Active Directory d
 AWS::RDS::DBCluster	DomainIAMRoleName	accepted and ignored: Floci has no Active Directory domain or Kerberos sign-in for databases
 AWS::RDS::DBCluster	EnableInternetAccessGateway	accepted and ignored
 AWS::RDS::DBCluster	EnableVPCNetworking	accepted and ignored
-AWS::RDS::DBCluster	ReplicationSourceIdentifier	accepted and ignored
 AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored: the capacity is for Aurora Serverless v1, whose clusters Floci runs at one size
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
 AWS::RDS::DBInstance	ApplyImmediately	accepted and ignored: Floci has no maintenance window to wait for and makes every change at once

@@ -13,6 +13,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
@@ -207,9 +208,12 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private static final List<String> DB_CLUSTER_RESTORED = List.of("DatabaseName", "EngineMode", "StorageEncrypted");
 
-    /** The cluster properties that an update changes without ModifyDBCluster, each by actions of its own. */
+    /**
+     * The cluster properties that an update changes without ModifyDBCluster, each by actions of its own, and
+     * ReplicationSourceIdentifier, for which AWS's handler sends nothing: a cluster stays the read replica it is.
+     */
     private static final String[] DB_CLUSTER_NOT_MODIFIED = {"AssociatedRoles", "DeleteAutomatedBackups",
-            "EnableHttpEndpoint", "GlobalClusterIdentifier", "Tags"};
+            "EnableHttpEndpoint", "GlobalClusterIdentifier", "ReplicationSourceIdentifier", "Tags"};
 
     /**
      * The cluster settings changed here that AWS's handler compares with the previous template and sends only when they
@@ -2200,7 +2204,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             cluster = null;
         }
         boolean restores = cluster == null && restoresCluster(props, engine);
-        if (restores || cluster != null && recorded != null && recorded.keySet().containsAll(DB_CLUSTER_RESTORED)) {
+        String replicationSource = cluster != null || restores ? null
+                : blankToNull(resolveOptional(props, "ReplicationSourceIdentifier", engine));
+        if (restores || replicationSource != null
+                || cluster != null && recorded != null && recorded.keySet().containsAll(DB_CLUSTER_RESTORED)) {
             createOnly.put("DatabaseName", firstNonBlank(databaseName, ""));
             createOnly.put("EngineMode", firstNonBlank(engineMode, "provisioned"));
             createOnly.put("StorageEncrypted", String.valueOf(storageEncrypted));
@@ -2272,7 +2279,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
         DbClusterApiSettings apiSettings = parseClusterApiSettings(props, engine);
         String masterAuthentication = apiSettings.masterUserAuthenticationType();
-        if (created && !restores) {
+        if (created && !restores && replicationSource == null) {
             // A new cluster has it from the start, and one that gets the data of another as a change of it.
             apiSettings = apiSettings.without(Set.of("MasterUserAuthenticationType"));
         }
@@ -2344,7 +2351,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 // checked before the cluster exists, so a zone outside the subnet group leaves none behind
                 List<String> zones = rdsService.requireClusterAvailabilityZones(region, subnetGroup, null,
                         availabilityZones);
-                if (globalClusterId == null || globalClusterId.isBlank()) {
+                if (replicationSource != null) {
+                    cluster = rdsService.createDbClusterReadReplica(new ClusterReadReplicaRequest(id, replicationSource,
+                            engineName, engineVersion, masterUsername, masterPassword, databaseName, globalClusterId,
+                            iamEnabled, parameterGroup, subnetGroup, RdsService.clusterWriterZone(null, false, zones),
+                            false, serverlessV2MinCapacity, serverlessV2MaxCapacity, serverlessV2SecondsUntilAutoPause,
+                            Boolean.TRUE.equals(requestedManage), secretKmsKeyId, engineMode, storageEncrypted,
+                            blankToNull(resolveOptional(props, "KmsKeyId", engine)), requestedPort, deletionProtection,
+                            declaredTags), region, operationCaller.caller(region));
+                } else if (globalClusterId == null || globalClusterId.isBlank()) {
                     cluster = rdsService.createDbCluster(id, engineName, engineVersion, masterUsername,
                             masterPassword, databaseName, iamEnabled, parameterGroup, subnetGroup,
                             RdsService.clusterWriterZone(null, false, zones), false, region,

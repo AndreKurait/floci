@@ -122,7 +122,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `CreateDBInstanceReadReplica` | Create a read replica of a PostgreSQL, MySQL or MariaDB instance or Multi-AZ DB cluster, initialised from a copy of the source; see [Read replicas](#read-replicas) |
 | `PromoteReadReplica` | Detach a read replica into a standalone instance and turn automated backups on |
 | `SwitchoverReadReplica` | Refused with `InvalidDBInstanceState`: AWS supports switchover only for Oracle and SQL Server replicas, neither of which is emulated |
-| `PromoteReadReplicaDBCluster` | Refused with `InvalidDBClusterStateFault`: no cluster is created as a replica of an instance |
+| `PromoteReadReplicaDBCluster` | Detach a read replica cluster into a standalone cluster; see [Read replica clusters](#read-replica-clusters) |
 | `DescribeDBEngineVersions` | List the engine catalogue's versions with their parameter group family, default flag and upgrade targets |
 | `DescribeEngineDefaultParameters` | Return a known family's default parameters (an empty list, as Floci's default groups hold none) |
 | `DescribeEngineDefaultClusterParameters` | Return a known family's default cluster parameters (an empty list, as for instances) |
@@ -153,7 +153,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DescribeDBSubnetGroups` | List DB subnet groups |
 | `ModifyDBSubnetGroup` | Update DB subnet group description and subnet list |
 | `DeleteDBSubnetGroup` | Delete a DB subnet group |
-| `CreateDBCluster` | Create an Aurora-compatible cluster |
+| `CreateDBCluster` | Create an Aurora-compatible cluster, with a `ReplicationSourceIdentifier` as a [read replica](#read-replica-clusters) |
 | `DescribeDBClusters` | List clusters — the list form covers the RDS family, DocumentDB and Neptune clusters included, and takes an `engine` filter |
 | `DeleteDBCluster` | Delete a cluster; refused with `InvalidParameterCombination` while deletion protection is on |
 | `ModifyDBCluster` | Update cluster settings, including deletion protection, [upgrade its engine](#engine-version-of-a-db-cluster) or [rename](#renaming) the cluster |
@@ -1201,6 +1201,32 @@ connections drop while the container, endpoint and data stay. Deleting a source 
 same-region replicas, a cluster's too; a cross-region replica keeps its link with the replication status
 `terminated` until it is promoted or deleted, which is what AWS does for PostgreSQL. Deleting a
 replica drops it from its source's list.
+
+### Read replica clusters
+
+`CreateDBCluster` with a `ReplicationSourceIdentifier` makes the cluster a read replica of the DB instance or DB cluster
+of that ARN. It takes the credentials and the database of its source and starts with a dump of the source's data, taken
+when it is created. Writes made to the source afterwards are not streamed to it, and it accepts writes itself. The
+replica reports `ReplicationSourceIdentifier`. The source lists it, an instance under `ReadReplicaDBClusterIdentifiers`
+and a cluster under `ReadReplicaIdentifiers`.
+
+| Source | What it needs |
+|---|---|
+| RDS for MySQL instance | automated backups, a master password that Secrets Manager doesn't manage, and no Aurora replica or cross-Region replica yet |
+| RDS for PostgreSQL instance | the same but for the password, and the Region of the replica |
+| Aurora MySQL cluster | a writer instance, and `binlog_format` set in its DB cluster parameter group |
+| Aurora PostgreSQL cluster | to be available |
+
+- The engine of the replica is the Aurora edition of the source's. An Aurora MySQL replica has the MySQL version of
+  its source or a later one, an Aurora PostgreSQL replica one of the same major version.
+- `MasterUsername`, `MasterUserPassword`, `DatabaseName` and `GlobalClusterIdentifier` beside the source are refused
+  with `InvalidParameterCombination`. An encrypted source needs `StorageEncrypted`, and in another Region a `KmsKeyId`.
+- `PromoteReadReplicaDBCluster` clears the link on both ends. The data, the endpoints and the instances stay. A cluster
+  that is no read replica is refused with `InvalidDBClusterStateFault`.
+- The last instance of an Aurora cluster that is a read replica of another cluster is not deleted before the promotion.
+  Deleting the source leaves its replica clusters standalone.
+- An instance with a replica cluster is not stopped and keeps its automated backups. A cluster with a replica in another
+  Region is not stopped.
 
 ## Blue/Green deployments
 

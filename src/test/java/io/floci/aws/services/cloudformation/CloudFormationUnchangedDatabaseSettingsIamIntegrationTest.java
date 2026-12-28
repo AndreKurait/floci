@@ -6,6 +6,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RdsMockEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -18,6 +19,7 @@ import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DBInstanceRole;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -145,7 +147,42 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
         }
     }
 
-    /** A blue/green deployment takes the right on the database it copies. */
+    /** A DB cluster that is to be a read replica takes the right on its source, asked for directly and by a stack. */
+    @Test
+    void aReplicaClusterAsksForItsSource() {
+        String source = "arn:aws:rds:us-east-1:" + account + ":db:shop";
+        String template = resource("AWS::RDS::DBCluster", "\"Engine\":\"aurora-postgresql\","
+                + "\"EngineVersion\":\"16.3\",\"ReplicationSourceIdentifier\":\"" + source + "\"");
+        Map<String, String> notOfTheSource = caller(STACKS_ONLY, allow("rds:CreateDBCluster"),
+                statement("Deny", "rds:CreateDBCluster", source));
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            rds.createDBInstance(request -> request.dbInstanceIdentifier("shop").engine("postgres")
+                    .engineVersion("16.3").dbInstanceClass("db.m6g.large").allocatedStorage(20)
+                    .masterUsername("shopadmin").masterUserPassword("password123"));
+
+            createReplica(notOfTheSource, source).statusCode(403)
+                    .body(containsString("rds:CreateDBCluster on resource: " + source));
+            assertCreateRefused(notOfTheSource, template, "rds:CreateDBCluster", source);
+            assertEquals(List.of(), rds.describeDBClusters().dbClusters());
+            deleteStack(root);
+
+            deploy("CreateStack", caller(STACKS_ONLY, allow("rds:CreateDBCluster")), template, "CREATE_COMPLETE");
+            assertEquals(source, rds.describeDBClusters().dbClusters().getFirst().replicationSourceIdentifier());
+            deleteStack(root);
+            createReplica(caller(allow("rds:CreateDBCluster")), source).statusCode(200);
+            rds.deleteDBCluster(request -> request.dbClusterIdentifier("direct").skipFinalSnapshot(true));
+            rds.deleteDBInstance(request -> request.dbInstanceIdentifier("shop").skipFinalSnapshot(true));
+        }
+    }
+
+    private ValidatableResponse createReplica(Map<String, String> caller, String source) {
+        return EnforcementFixtures.query(port(),
+                caller.get("Authorization").replace("/cloudformation/", "/rds/"), "CreateDBCluster",
+                "DBClusterIdentifier", "direct", "Engine", "aurora-postgresql", "EngineVersion", "16.3",
+                "ReplicationSourceIdentifier", source);
+    }
+
+    /** So does a blue/green deployment on the database it copies. */
     @Test
     void aBlueGreenDeploymentAsksForItsSource() {
         String source = "arn:aws:rds:us-east-1:" + account + ":db:blue";

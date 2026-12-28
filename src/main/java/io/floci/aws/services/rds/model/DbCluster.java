@@ -28,6 +28,9 @@ public class DbCluster {
     /** The DB instances that are read replicas of this Multi-AZ DB cluster. */
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private List<String> readReplicaIdentifiers = new ArrayList<>();
+    /** The ARN of the DB instance or DB cluster that the cluster is a read replica of, null for any other. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String replicationSourceIdentifier;
     // The member that holds the writer role. Null on a cluster persisted before the role was
     // modelled, in which case the first member is the writer, as it always was reported.
     private String clusterWriterIdentifier;
@@ -213,6 +216,11 @@ public class DbCluster {
     public void setReadReplicaIdentifiers(List<String> readReplicaIdentifiers) {
         this.readReplicaIdentifiers = readReplicaIdentifiers != null
                 ? new ArrayList<>(readReplicaIdentifiers) : new ArrayList<>();
+    }
+
+    public String getReplicationSourceIdentifier() { return replicationSourceIdentifier; }
+    public void setReplicationSourceIdentifier(String replicationSourceIdentifier) {
+        this.replicationSourceIdentifier = replicationSourceIdentifier;
     }
 
     public String getDbSubnetGroupName() { return dbSubnetGroupName; }
