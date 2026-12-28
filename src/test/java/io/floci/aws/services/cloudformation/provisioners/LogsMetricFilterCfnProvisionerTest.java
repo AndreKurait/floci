@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -770,6 +772,49 @@ class LogsMetricFilterCfnProvisionerTest {
                     .map(MAPPER::valueToTree).orElse(null), "known applied deletes must relinquish ownership before retry");
             assertEquals(1, store.keys().size());
         }
+    }
+
+    /**
+     * Making the former filter again takes the right to put it, which the update did not need. One that is still there
+     * is not written, so what was changed on it since stays.
+     */
+    @ParameterizedTest
+    @EnumSource(names = {"BEFORE", "AFTER"})
+    void theRollbackAsksToPutTheFormerFilterOnlyWhereTheUpdateDeletedIt(MutationFault fault) {
+        StackResource made = create(props());
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
+                new CloudFormationResourceRegistry(List.of(provisioner)), mock(CfnDynamicReferences.class), null,
+                CfnResourceAccesses.enforcing("""
+                        {"Statement": [
+                          {"Effect": "Allow", "Action": "logs:DeleteMetricFilter",
+                            "Resource": "arn:aws:logs:*:*:log-group:/aws/lambda/orders*"},
+                          {"Effect": "Allow", "Action": "logs:PutMetricFilter",
+                            "Resource": "arn:aws:logs:*:*:log-group:/aws/lambda/payments*"}]}"""));
+        store.deleteFailureName = "errors";
+        store.deleteFault = fault;
+        StackResource failed = dispatcher.provision("Filter", "AWS::Logs::MetricFilter",
+                props().put("LogGroupName", OTHER), CloudFormationTemplateEngine.standalone("000000000000", REGION,
+                        "my-stack", MAPPER, value -> value), REGION, "000000000000", "my-stack",
+                made.getPhysicalId(), made.getAttributes(), event -> { }, props());
+        assertTrue(failed.getAttributes().containsKey(SNAPSHOT), failed.getStatusReason());
+        store.clearMutationFaults();
+
+        if (fault.after()) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> dispatcher.rollbackUpdate(failed, REGION, event -> { }));
+            assertEquals("AccessDenied", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains("logs:PutMetricFilter"), refused.getMessage());
+        } else {
+            MetricFilter changed = filter(GROUP, "errors");
+            changed.setFilterPattern("WARN");
+            service.updateMetricFilter(changed, REGION, result -> { });
+            List<String> events = new ArrayList<>();
+            assertTrue(dispatcher.rollbackUpdate(failed, REGION, event -> events.add(event.getResourceStatus())));
+            assertEquals("WARN", filter(GROUP, "errors").getFilterPattern());
+            assertFalse(events.stream().anyMatch(status -> status.startsWith("CREATE")), events.toString());
+            assertFalse(failed.getAttributes().containsKey(SNAPSHOT));
+        }
+        assertTrue(service.findMetricFilter(OTHER, "errors", REGION).isEmpty());
     }
 
     private void resumeAfterDeleteFailure(String phase, StackResource resource) {

@@ -81,6 +81,9 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
             try {
                 mutate(r, priorState(snapshot), snapshot, Operation.DELETE, null, ctx.region());
             } catch (RuntimeException e) {
+                if (ownership(priorState(snapshot)) == Ownership.OWNED) {
+                    CfnHandlerWork.formerNotDeleted(r);
+                }
                 report(ctx.progress(), prior.name(), "DELETE_FAILED", e.getMessage());
                 throw e;
             }
@@ -381,7 +384,9 @@ public class LogsMetricFilterCfnProvisioner implements CfnResourceProvisioner {
                     report(progress, target.name(), "DELETE_COMPLETE", null);
                 }
             }
-            if (!JsonNodes.asBoolean(snapshot.path("absent"), false)) {
+            // One that the update could not delete was never changed, so it stays as it is now.
+            boolean stayed = replacement && ownership(priorState) == Ownership.OWNED;
+            if (!stayed && !JsonNodes.asBoolean(snapshot.path("absent"), false)) {
                 if (replacement) {
                     report(progress, target.name(), "CREATE_IN_PROGRESS", null);
                 }

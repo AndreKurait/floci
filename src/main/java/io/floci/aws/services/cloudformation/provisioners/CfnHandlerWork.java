@@ -456,6 +456,12 @@ public final class CfnHandlerWork {
         resource.getAttributes().remove(WORK_ATTR);
     }
 
+    /** Has the rollback ask for nothing, as the former resource could not be deleted and so nothing was changed. */
+    static void formerNotDeleted(StackResource resource) {
+        replacementNotMade(resource);
+        resource.getAttributes().remove(CALLS_ATTR);
+    }
+
     /** The same for a request made in {@code region}, or in the stack's when it is null. */
     void undoneByIn(String region, StackResource resource, String operation, JsonNode body, ProvisionContext ctx) {
         if (!restores && access.enforces() && ctx.isUpdate() && !SystemTags.only(operation, body)) {

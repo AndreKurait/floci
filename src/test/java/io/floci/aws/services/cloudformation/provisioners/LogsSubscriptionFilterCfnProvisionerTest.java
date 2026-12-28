@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -18,6 +19,7 @@ import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -272,6 +274,46 @@ class LogsSubscriptionFilterCfnProvisionerTest {
         commit(resource);
         provisioner.delete(resource, REGION);
         assertTrue(store.keys().isEmpty());
+    }
+
+    /**
+     * Making the former filter again takes the right to put it, which the update did not need. One that is still there
+     * is not written, so what was changed on it since stays.
+     */
+    @ParameterizedTest
+    @EnumSource(names = {"BEFORE", "AFTER"})
+    void theRollbackAsksToPutTheFormerFilterOnlyWhereTheUpdateDeletedIt(Fault fault) {
+        StackResource made = create();
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(MAPPER,
+                new CloudFormationResourceRegistry(List.of(provisioner)), mock(CfnDynamicReferences.class), null,
+                CfnResourceAccesses.enforcing("""
+                        {"Statement": [
+                          {"Effect": "Allow", "Action": "logs:DeleteSubscriptionFilter",
+                            "Resource": "arn:aws:logs:*:*:log-group:/app/source*"},
+                          {"Effect": "Allow", "Action": "logs:PutSubscriptionFilter",
+                            "Resource": "arn:aws:logs:*:*:log-group:/app/other*"}]}"""));
+        store.deleteFault = fault;
+        StackResource failed = dispatcher.provision("Filter", "AWS::Logs::SubscriptionFilter",
+                properties().put("LogGroupName", OTHER), CloudFormationTemplateEngine.standalone(ACCOUNT, REGION,
+                        "owned-stack", MAPPER, value -> value), REGION, ACCOUNT, "owned-stack",
+                made.getPhysicalId(), made.getAttributes(), event -> { }, properties());
+        assertTrue(failed.getAttributes().containsKey(SNAPSHOT), failed.getStatusReason());
+
+        if (fault == Fault.AFTER) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> dispatcher.rollbackUpdate(failed, REGION, event -> { }));
+            assertEquals("AccessDenied", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains("logs:PutSubscriptionFilter"), refused.getMessage());
+        } else {
+            SubscriptionFilter changed = filters.findSubscriptionFilter(GROUP, "filter", REGION).orElseThrow();
+            changed.setFilterPattern("WARN");
+            filters.updateSubscriptionFilter(changed, REGION, result -> { });
+            assertTrue(dispatcher.rollbackUpdate(failed, REGION, events::add));
+            assertEquals("WARN", snapshot(GROUP, "filter").path("filterPattern").asString());
+            assertFalse(events.stream().anyMatch(event -> event.getResourceStatus().startsWith("CREATE")));
+            assertFalse(failed.getAttributes().containsKey(SNAPSHOT));
+        }
+        assertTrue(filters.findSubscriptionFilter(OTHER, "filter", REGION).isEmpty());
     }
 
     @Test

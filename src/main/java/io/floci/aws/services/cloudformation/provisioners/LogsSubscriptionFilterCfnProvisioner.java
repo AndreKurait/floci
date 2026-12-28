@@ -109,6 +109,9 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
             try {
                 mutate(priorState, Operation.DELETE, null, ctx.region(), persist);
             } catch (RuntimeException failure) {
+                if (ownership(priorState) == Ownership.OWNED) {
+                    CfnHandlerWork.formerNotDeleted(resource);
+                }
                 report(ctx.progress(), prior.name(), "DELETE_FAILED", failure.getMessage());
                 throw failure;
             }
@@ -222,7 +225,9 @@ public class LogsSubscriptionFilterCfnProvisioner implements CfnResourceProvisio
                 report(progress, address(target).name(), "DELETE_COMPLETE", null);
             }
         }
-        if (snapshot.has("definition")) {
+        // One that the update could not delete was never changed, so it stays as it is now.
+        boolean stayed = replacement && ownership(prior) == Ownership.OWNED;
+        if (!stayed && snapshot.has("definition")) {
             try {
                 SubscriptionFilter definition = MAPPER.treeToValue(snapshot.get("definition"), SubscriptionFilter.class);
                 if (replacement) {
