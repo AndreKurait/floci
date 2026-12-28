@@ -143,10 +143,13 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         String groupId = sg.getGroupId();
         CfnRollback.guarded(r, ctx, !reused, () -> delete(SECURITY_GROUP, groupId, region), () -> undoInPlace(r), () -> {
             UnaryOperator<String> peerGroupId = peerGroupIdResolver(region);
-            RulePlan ingress = planRules(props, "SecurityGroupIngress", sg.getIpPermissions(), ctx, peerGroupId,
-                    r.getAttributes().get(INGRESS_RULES_ATTR));
-            RulePlan egress = planRules(props, "SecurityGroupEgress", sg.getIpPermissionsEgress(), ctx, peerGroupId,
-                    r.getAttributes().get(EGRESS_RULES_ATTR));
+            // A rule that was revoked outside the stack comes back only with an update that changes the rules.
+            boolean leavesIngress = reused && ctx.leaves(SECURITY_GROUP, props, "SecurityGroupIngress");
+            boolean leavesEgress = reused && ctx.leaves(SECURITY_GROUP, props, "SecurityGroupEgress");
+            RulePlan ingress = leavesIngress ? RulePlan.NONE : planRules(props, "SecurityGroupIngress",
+                    sg.getIpPermissions(), ctx, peerGroupId, r.getAttributes().get(INGRESS_RULES_ATTR));
+            RulePlan egress = leavesEgress ? RulePlan.NONE : planRules(props, "SecurityGroupEgress",
+                    sg.getIpPermissionsEgress(), ctx, peerGroupId, r.getAttributes().get(EGRESS_RULES_ATTR));
             boolean firstEgressRules = !egress.declaredKeys().isEmpty() && (!reused || hadNoEgressRules(r, ctx));
             List<SecurityGroupRule> defaultEgress = firstEgressRules
                     ? undeclaredDefaultEgress(r, groupId, egress.declaredKeys(), ctx) : List.of();
@@ -161,7 +164,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                 snapshotInPlace(r, region, groupId, sg.getMaxRules(), ingress, egress, ownedTags, desiredTags);
             }
             // The group's own rule limit comes before the rules, so a raised limit admits the rules authorized below.
-            if (!Objects.equals(sg.getMaxRules(), maxRules)) {
+            if (!Objects.equals(sg.getMaxRules(), maxRules)
+                    && !(reused && ctx.leaves(SECURITY_GROUP, props, "MaxRules"))) {
                 ec2Service.setSecurityGroupMaxRules(region, groupId, maxRules);
             }
             // Release obsolete owned rules first, so an in-place replacement also works at the quota.
@@ -182,8 +186,12 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             if (reused && !ctx.leavesTags(r)) {
                 Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
             }
-            putRuleKeys(r, INGRESS_RULES_ATTR, ingress.declaredKeys());
-            putRuleKeys(r, EGRESS_RULES_ATTR, egress.declaredKeys());
+            if (!leavesIngress) {
+                putRuleKeys(r, INGRESS_RULES_ATTR, ingress.declaredKeys());
+            }
+            if (!leavesEgress) {
+                putRuleKeys(r, EGRESS_RULES_ATTR, egress.declaredKeys());
+            }
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
         }, () -> !r.getAttributes().containsKey(UPDATE_SNAPSHOT_ATTR));
         ReplacementCleanup.record(r, ctx, attributesBefore);
@@ -294,6 +302,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      */
     private record RulePlan(List<IpPermission> authorize, List<IpPermission> revoke, List<IpPermission> describe,
                             List<IpPermission> described, Set<String> declaredKeys) {
+
+        static final RulePlan NONE = new RulePlan(List.of(), List.of(), List.of(), List.of(), Set.of());
     }
 
     /**
