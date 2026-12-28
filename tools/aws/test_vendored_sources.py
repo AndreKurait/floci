@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
 
 import pytest
 
@@ -24,6 +26,7 @@ import fetch_iam_principal_types
 import fetch_instance_scheduler_permissions
 import fetch_lambda_permissions
 import fetch_lambda_source_refusals
+import fetch_pi_iam
 import fetch_redshift_data_credentials
 import fetch_iam_slr_refusals
 import fetch_resource_policy_requirements
@@ -31,8 +34,10 @@ import fetch_s3tables_conditions
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
 import fetch_service_authorization_tagging
+import fetch_ses_override_permissions
 import fetch_tagging_api_exceptions
 import fetch_tagging_api_permissions
+import http_fetch
 import vendored_sources
 
 FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_routes, fetch_bedrock_prompt_permissions,
@@ -48,6 +53,29 @@ FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_ro
 
 def unreachable(url: str) -> str:
     raise OSError("offline")
+
+
+@pytest.mark.parametrize("fetch", [vendored_sources.fetch_url, fetch_pi_iam.fetch_url,
+                                   fetch_ses_override_permissions.fetch_url])
+def test_a_fetcher_reading_a_page_as_text_asks_again_for_a_refused_one(fetch, monkeypatch):
+    url = "https://docs.aws.amazon.com/service/latest/page.html"
+    answers = [urllib.error.HTTPError(url, 503, "refused", {}, None), io.BytesIO("the page\u2019s text".encode("utf-8"))]
+    asked: list[tuple[str, str]] = []
+    slept: list[float] = []
+
+    def opener(request, timeout):
+        asked.append((request.full_url, request.get_header("User-agent")))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(http_fetch.urllib.request, "urlopen", opener)
+    monkeypatch.setattr(http_fetch.time, "sleep", slept.append)
+
+    assert fetch(url) == "the page\u2019s text"
+    assert slept == [1.0]
+    assert asked == [(url, "floci-tools")] * 2
 
 
 @pytest.mark.parametrize("fetcher", FETCHERS, ids=lambda fetcher: fetcher.__name__)

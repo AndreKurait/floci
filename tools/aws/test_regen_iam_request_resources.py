@@ -4271,6 +4271,30 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
 
 
+def test_an_arn_key_no_member_names_is_the_member_named_as_the_key_with_arn_after_it(monkeypatch):
+    model = {"shapes": {
+        "ServiceDeployment": {"type": "structure", "members": {
+            "serviceDeploymentArn": {"shape": "String"}, "clusterArn": {"shape": "String"},
+            "serviceArn": {"shape": "String"}, "alarmArn": {"shape": "Names"}}},
+        "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ecs": model})
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    document = {"Name": "ecs", "ConditionKeys": [
+        {"Name": "ecs:cluster", "Types": ["ARN"]}, {"Name": "ecs:service", "Types": ["String"]},
+        {"Name": "ecs:alarm", "Types": ["ARN"]}, {"Name": "ecs:gateway", "Types": ["ARN"]}],
+        "Resources": [{"Name": "service-deployment",
+                       "ARNFormats": ["arn:${Partition}:ecs:${Region}:${Account}:service-deployment/${Id}"],
+                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ecs:cluster", "ecs:service", "ecs:alarm",
+                                         "ecs:gateway"]}]}
+    # The member holds the ARN the key gives, read as it stands; a key typed as no ARN, a list member and an ARN key
+    # no such member names are left out.
+    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"}}}}
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+    # In a namespace STRUCTURE_KEYS opts in, the member holding the ARN goes before a structure's reading.
+    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ecs",))
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+
+
 def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):
     model = {"shapes": {
         "Instance": {"type": "structure", "members": {
@@ -5152,6 +5176,18 @@ DOCUMENTED = {"pipeline": "arn:${Partition}:svc:${Region}:${Account}:pipeline/${
               "processor": "arn:${Partition}:svc:${Region}:${Account}:processor/${ProcessorId}",
               "trail": "arn:${Partition}:svc:${Region}:${Account}:trail/${TrailName}",
               "dashboard": "arn:${Partition}:svc:${Region}:${Account}:dashboard/${DashboardName}"}
+
+
+def test_a_variable_named_as_a_member_of_the_request_is_not_filled_by_another_the_type_is_named_by():
+    formats = {"job": "arn:${Partition}:svc:${Region}:${Account}:/backend/${AppId}/job/*"}
+    job, app = ("String", "The ID for the job."), ("String", "The app ID.")
+    # Amplify's GetBackendJob: the ARN of its job holds the app's id, and never the job's.
+    both = {"svc": documented("GetBackendJob", {"AppId": app, "JobId": job})}
+    assert r.with_documented("svc:GetBackendJob", ["job"], formats, both, []) == []
+    # With no member of the variable's name, the one documented as the type's fills it.
+    alone = {"svc": documented("GetBackendJob", {"JobId": job})}
+    assert r.with_documented("svc:GetBackendJob", ["job"], formats, alone, []) == [
+        {"type": "job", "fill": {"AppId": "JobId"}}]
 
 
 def test_a_member_whose_documentation_names_the_type_fills_it_or_is_found_by_its_service():
@@ -6435,6 +6471,16 @@ def test_the_vendored_table_reads_create_token_with_iam_on_the_application_its_c
     entry = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["sso-oauth:CreateTokenWithIAM"]
     assert [{key: resource[key] for key in ("types", "arn")} for resource in entry["resources"]] == [
         {"types": ["Application"], "arn": "clientId"}]
+
+
+def test_the_vendored_table_reads_the_cluster_service_and_daemon_keys_from_the_arns_ecs_records_hold():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]
+    by_service = {"ecs:cluster": {"member": "clusterArn"}, "ecs:service": {"member": "serviceArn"}}
+    assert keys["ecs"] == {
+        "daemon-deployment": {"ecs:cluster": {"member": "clusterArn"}},
+        "daemon-revision": {"ecs:cluster": {"member": "clusterArn"}, "ecs:daemon": {"member": "daemonArn"}},
+        "service-deployment": by_service, "service-revision": by_service}
+    assert keys["ec2"]["capacity-reservation"]["ec2:PlacementGroup"] == {"member": "PlacementGroupArn"}
 
 
 def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type():
@@ -11652,75 +11698,10 @@ def test_a_function_named_alone_is_checked_without_the_version_its_name_ends_in(
     assert r.with_the_function_alone(None, {}, "lambda:UpdateFunctionCode", formats) is None
 
 
-def test_the_operations_granted_in_other_accounts_are_the_lambda_guide_s_list_as_it_stands(tmp_path):
-    page = tmp_path / "lambda-cross-account-actions.json"
-    page.write_text(json.dumps({"namespace": "guide", "operations": ["GetAlias", "Invoke"]}), encoding="utf-8")
-    assert r.granted_in_other_accounts.__wrapped__(page) == {"guide:GetAlias", "guide:Invoke"}
-
-
-def test_the_actions_granted_are_those_the_listed_operations_are_authorized_as():
-    operations = {"lambda:Invoke": {"action": "lambda:InvokeFunction"},
-                  "lambda:GetAlias": {"action": "lambda:GetAlias"},
-                  "lambda:AddPermission": {"action": "lambda:AddPermission"}}
-    assert r.granted_actions(operations) == {"lambda:InvokeFunction", "lambda:GetAlias"}
-
-
-GRANTED = frozenset({"lambda:GetFunction", "lambda:InvokeFunction", "lambda:ListAliases", "lambda:TagResource",
-                     "lambda:UpdateFunctionCode"})
-
-
 def test_the_function_member_is_the_one_the_guide_s_paragraph_names_a_version_or_alias_in(monkeypatch):
     assert r.function_member() == "FunctionName"
     monkeypatch.setattr(r, "load_permission_source", lambda namespace: {"qualifiedBy": {"named": "Function"}})
     assert r.function_member() == "Function"
-
-
-def test_the_function_s_type_is_the_one_its_member_fills_alone():
-    def entries(kind):
-        return {"lambda:GetFunction": {"resources": [{"type": kind, "fill": {"FunctionName": "FunctionName"}}]},
-                "lambda:Invoke": {"resources": [{"type": f"{kind} alias",
-                                                 "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"}}]},
-                "lambda:TagResource": {"resources": [{"types": [kind, "layer"], "arn": "Resource"}]}}
-    assert r.function_kind(entries("function")) == "function"
-    assert r.function_kind(entries("routine")) == "routine"
-    assert r.function_kind({"lambda:TagResource": entries("function")["lambda:TagResource"]}) is None
-    # An operation the guide does not list says nothing of the function.
-    assert r.function_kind({"lambda:PutThing": entries("function")["lambda:GetFunction"]}) is None
-    with pytest.raises(ValueError, match="not one type"):
-        r.function_kind({**entries("function"), "lambda:GetAlias": entries("routine")["lambda:GetFunction"]})
-
-
-def test_a_function_its_function_member_names_is_read_in_its_account_for_an_action_another_account_is_granted():
-    aliases = {"action": "lambda:ListAliases", "types": ["function"],
-               "resources": [{"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True}]}
-    assert r.with_function_or_bus_account(aliases, GRANTED, "function")["resources"] == [
-        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True, "inItsAccount": True}]
-    # An invocation's alias and version, which its Qualifier names beside the function, are that function's.
-    invoke = {"action": "lambda:InvokeFunction", "types": ["function"],
-              "resources": [{"type": "function alias", "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"},
-                             "arnOf": {"FunctionName": "function"}, "apis": ["rest"]}]}
-    assert r.with_function_or_bus_account(invoke, GRANTED, "function")["resources"] == [
-        {"type": "function alias", "fill": {"FunctionName": "FunctionName", "Alias": "Qualifier"},
-         "arnOf": {"FunctionName": "function"}, "inItsAccount": True, "apis": ["rest"]}]
-    read = {"action": "lambda:GetFunction", "types": ["function"],
-            "resources": [{"types": ["function"], "arn": "FunctionName", "apis": ["rest"]}]}
-    assert r.with_function_or_bus_account(read, GRANTED, "function")["resources"] == [
-        {"types": ["function"], "arn": "FunctionName", "inItsAccount": True, "apis": ["rest"]}]
-
-
-def test_the_function_an_arn_of_several_types_may_name_is_read_in_its_account_apart_from_the_others():
-    tag = {"action": "lambda:TagResource", "types": ["function", "layer"],
-           "resources": [{"types": ["function", "layer"], "arn": "Resource", "apis": ["rest"]}]}
-    assert r.with_function_or_bus_account(tag, GRANTED, "function")["resources"] == [
-        {"types": ["function"], "arn": "Resource", "inItsAccount": True, "apis": ["rest"]},
-        {"types": ["layer"], "arn": "Resource", "apis": ["rest"]}]
-    # Beside the function its own member names, an ARN of another member is no function the call acts on.
-    code = {"action": "lambda:UpdateFunctionCode", "types": ["function"],
-            "resources": [{"types": ["function"], "arn": "SourceKMSKeyArn"},
-                          {"type": "function", "fill": {"FunctionName": "FunctionName"}}]}
-    assert r.with_function_or_bus_account(code, GRANTED, "function")["resources"] == [
-        {"types": ["function"], "arn": "SourceKMSKeyArn"},
-        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "inItsAccount": True}]
 
 
 def test_an_event_bus_a_member_names_by_its_arn_is_read_in_its_account():
@@ -11728,30 +11709,17 @@ def test_an_event_bus_a_member_names_by_its_arn_is_read_in_its_account():
             "arnOf": {"EventBusName": "event-bus"}, "apis": ["json"]}
     named = {"action": "events:PutTargets", "types": ["rule"], "resources": [
         {"types": ["rule"], "arn": "Targets[].Arn", "apis": ["json"]}, rule]}
-    assert r.with_function_or_bus_account(named, GRANTED, "function")["resources"] == [
+    assert r.with_bus_account(named)["resources"] == [
         {"types": ["rule"], "arn": "Targets[].Arn", "apis": ["json"]},
         {"type": "rule", "fill": {"EventBusName": "EventBusName", "RuleName": "Name"},
          "arnOf": {"EventBusName": "event-bus"}, "inItsAccount": True, "apis": ["json"]}]
     # A bus its request names by its name alone, and a member of another service's of the same kind, stay as they were.
     deleted = {"action": "events:DeleteEventBus", "types": ["event-bus"],
                "resources": [{"type": "event-bus", "fill": {"EventBusName": "Name"}}]}
-    assert r.with_function_or_bus_account(deleted, GRANTED, "function") == deleted
+    assert r.with_bus_account(deleted) == deleted
     other = {"action": "schemas:PutTargets", "types": ["rule"], "resources": [rule]}
-    assert r.with_function_or_bus_account(other, GRANTED, "function") == other
-
-
-def test_a_resource_of_an_action_the_guide_lists_not_or_of_another_member_is_as_it_was():
-    versions = {"action": "lambda:UpdateFunctionConfiguration", "types": ["function"],
-                "resources": [{"type": "function", "fill": {"FunctionName": "FunctionName"}}]}
-    assert r.with_function_or_bus_account(versions, GRANTED, "function") == versions
-    # A topic is checked as the caller's of its name too: no vendored page says which member names it.
-    publish = {"action": "sns:Publish", "types": ["topic"], "resources": [{"types": ["topic"], "arn": "TopicArn"}]}
-    assert r.with_function_or_bus_account(publish, GRANTED, "function") == publish
-    # Another member of a granted action names nothing.
-    other = {"action": "lambda:GetFunction", "types": ["function"],
-             "resources": [{"type": "function", "fill": {"FunctionName": "Name"}}]}
-    assert r.with_function_or_bus_account(other, GRANTED, "function") == other
-    assert r.with_function_or_bus_account(None, GRANTED, "function") is None
+    assert r.with_bus_account(other) == other
+    assert r.with_bus_account(None) is None
 
 
 # Each operation the generated table reads in the account its resource's ARN names (`inItsAccount`), with the test
@@ -11791,11 +11759,10 @@ def test_each_operation_read_in_its_resources_account_has_a_test_of_its_handler_
     assert not set(FOREIGN_ARN_PINS) & operations_tested_together()
     # Those of an action a vendored page says a resource policy grants (`granted_in_its_account`) are SNS's, which
     # SnsCrossAccountTopicIntegrationTest and SnsCrossAccountPublishIntegrationTest send for another account's topic.
-    by_policy = {operation for operation in marked
-                 if document["operations"][operation]["action"] in r.granted_in_its_account()}
-    assert {operation.split(":")[0] for operation in by_policy} == {"sns"}
+    by_policy = {operation for operation in marked if operation.startswith("sns:")}
     assert marked - by_policy == set(FOREIGN_ARN_PINS) | operations_tested_together()
-    assert r.granted_in_other_accounts() <= marked
+    listed = json.loads(r.RESOURCE_POLICY_SOURCES["lambda"].read_text(encoding="utf-8"))["operations"]
+    assert {f"lambda:{operation}" for operation in listed} <= marked
     tests = r.REPO_ROOT / "src/test/java"
     for operation, pin in FOREIGN_ARN_PINS.items():
         name, method = pin.split("#")
@@ -12866,12 +12833,13 @@ def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_pat
     assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
 
 
-def test_every_fetcher_of_a_vendored_source_gives_its_pages():
-    # `--verify` alone calls them, online, so a fetcher without one would stop every later check of the file there.
-    tables = {name: value for name, value in vars(r).items() if name.endswith("_FETCHERS")}
-    assert "PERMISSION_FETCHERS" in tables
-    assert [(name, key, function) for name, fetchers in tables.items() for key, fetcher in fetchers.items()
-            for function in ("fetch_all", "stale") if not callable(getattr(fetcher, function, None))] == []
+def test_every_fetcher_has_what_verify_calls():
+    # --verify calls both online, so nothing else fails offline when a fetcher lacks one.
+    lacking = [f"{name}: {fetcher.__name__}.{function}"
+               for name, fetchers in vars(r).items() if name.endswith("_FETCHERS")
+               for fetcher in fetchers.values() for function in ("fetch_all", "stale")
+               if not callable(getattr(fetcher, function, None))]
+    assert lacking == []
 
 
 RECORD_STATEMENTS = [
@@ -13008,14 +12976,14 @@ def test_a_policy_action_source_no_longer_saying_what_the_reference_does_not_is_
 def test_a_resource_of_an_action_a_resource_policy_grants_another_account_is_read_in_its_account(monkeypatch,
                                                                                                 tmp_path):
     policy_action_source(monkeypatch, tmp_path, "svc", granted=("Get", "Tag"))
-    granted = r.granted_in_its_account()
-    assert granted == frozenset({"svc:Get", "svc:Tag"})
     by_arn = {"types": ["thing"], "arn": "ThingArn", "apis": ["json/1"]}
     by_members = {"type": "thing", "fill": {"Name": "Name"}, "apis": ["json/1"]}
     by_default = {"type": "thing", "fill": {}, "when": {"ThingArn": [None]}, "default": True}
     of_another_type = {"types": ["group"], "arn": "GroupArn"}
     entry = {"action": "svc:Get", "types": ["thing"],
              "resources": [by_arn, by_members, by_default, of_another_type]}
+    granted = r.granted_in_its_account({"svc:Get": entry})
+    assert granted == {"svc:Get": {"thing"}, "svc:Tag": {"thing"}}
     assert r.with_in_its_account(entry, granted) == {**entry, "resources": [
         {**by_arn, "inItsAccount": True}, {**by_members, "inItsAccount": True}, by_default, of_another_type]}
     # An operation of an action no source grants, and one with no entry, are as they were.
@@ -13030,6 +12998,39 @@ def test_a_resource_of_an_action_a_resource_policy_grants_another_account_is_rea
                    {"type": "thing", "fill": {}, "inItsAccount": True}):
         assert any("in its account" in problem
                    for problem in r._resource_problems("svc:Get", marked, {"thing"}, formats))
+
+
+def test_a_source_listing_operations_grants_the_action_each_is_authorized_as(monkeypatch, tmp_path):
+    path = tmp_path / "svc-policy-operations.json"
+    path.write_text(json.dumps({"namespace": "svc", "operations": ["Call", "Read", "Gone"]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RESOURCE_POLICY_SOURCES", {"svc": path})
+    entries = {"svc:Call": {"action": "svc:CallThing", "types": ["thing"],
+                            "resources": [{"type": "thing", "fill": {"Name": "Name"}}]},
+               "svc:Read": {"action": "svc:Read", "types": ["thing alias"],
+                            "resources": [{"type": "thing alias", "fill": {"Name": "Name", "Alias": "Qualifier"}}]},
+               "svc:Write": {"action": "svc:Write", "types": ["group"],
+                             "resources": [{"types": ["group"], "arn": "GroupArn"}]}}
+    granted = r.granted_in_its_account(entries)
+    assert granted == {"svc:CallThing": {"thing", "thing alias"}, "svc:Read": {"thing", "thing alias"}}
+    # Another operation authorized as a granted action is read so too, its alias with the thing.
+    stream = {"action": "svc:CallThing", "types": ["thing"],
+              "resources": [{"type": "thing alias", "fill": {"Name": "Name", "Alias": "Qualifier"}}]}
+    assert r.with_in_its_account(stream, granted)["resources"] == [{**stream["resources"][0], "inItsAccount": True}]
+
+
+def test_an_arn_of_a_resource_a_policy_is_attached_to_or_of_others_is_read_apart_as_each(monkeypatch, tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", granted=("Get", "Tag"))
+    get = {"action": "svc:Get", "types": ["thing"], "resources": [{"type": "thing", "fill": {"Name": "Name"}}]}
+    tag = {"action": "svc:Tag", "types": ["group", "thing"],
+           "resources": [{"types": ["group", "thing"], "arn": "Resource", "apis": ["json/1"]}]}
+    granted = r.granted_in_its_account({"svc:Get": get, "svc:Tag": tag})
+    assert granted["svc:Tag"] == {"thing"}
+    read = r.with_in_its_account(tag, granted)
+    assert read["resources"] == [
+        {"types": ["thing"], "arn": "Resource", "apis": ["json/1"], "inItsAccount": True},
+        {"types": ["group"], "arn": "Resource", "apis": ["json/1"]}]
+    # The table's own rows, read apart, give the same types.
+    assert r.granted_in_its_account({"svc:Get": get, "svc:Tag": read}) == granted
 
 
 def test_the_sns_topic_rows_of_the_actions_a_topic_policy_grants_are_read_in_their_account():
