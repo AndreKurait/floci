@@ -305,11 +305,18 @@ public class ElasticBeanstalkService implements Resettable {
                     }
                     deleteApplicationVersion(region, name, version.getVersionLabel());
                     if (withSource && version.getSourceBundleBucket() != null
-                            && version.getSourceBundleKey() != null) {
+                            && version.getSourceBundleKey() != null && !sourceIsStillNamed(version)) {
                         storage.deleteSourceBundle(lifecycle.serviceRole(), version.getSourceBundleBucket(),
                                 version.getSourceBundleKey());
                     }
                 });
+    }
+
+    /** Whether a version that is left, of any application of the account, has the source bundle of a deleted one. */
+    private boolean sourceIsStillNamed(BeanstalkApplicationVersion deleted) {
+        return versions.values().stream().anyMatch(version ->
+                deleted.getSourceBundleBucket().equals(version.getSourceBundleBucket())
+                        && deleted.getSourceBundleKey().equals(version.getSourceBundleKey()));
     }
 
     public Collection<BeanstalkApplicationVersion> describeApplicationVersions(String region,

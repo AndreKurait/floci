@@ -52,7 +52,8 @@ The rules of `ResourceLifecycleConfig` are applied each time a version is create
 [developer guide](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/applications-lifecycle.html) describes: the new
 version is not counted, up to 100 of the oldest go at once, and a version an environment uses, or used until less than
 ten weeks ago, stays. `DeleteSourceFromS3` deletes the source bundle too; a bundle that cannot be deleted is logged and
-stays.
+stays. A bundle that several of the account's versions were created from is deleted with the last of them. The guide
+does not describe that case: Floci keeps the bundle, so that no version is left without its source.
 
 With IAM enforcement on:
 
