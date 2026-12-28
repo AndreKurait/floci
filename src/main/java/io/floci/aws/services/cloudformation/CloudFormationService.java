@@ -2198,7 +2198,8 @@ public class CloudFormationService implements ResourceProvider {
             if (comparedProperties == null) {
                 changes.replaceAll(ResourceChange::withAutomaticNestedStack);
                 if (cs.getTags() != null) {
-                    addStackTagChanges(changes, stack, newResources, cs.getTags());
+                    addStackTagChanges(changes, retagged(stack, newTemplate, newResolvedParams, newConditions,
+                            cs.getTags(), region));
                 }
             }
             return changes;
@@ -2217,16 +2218,31 @@ public class CloudFormationService implements ResourceProvider {
      * (<a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceChange.html">
      * ResourceChange</a>). One that is replaced or removed anyway is listed for that alone.
      */
-    private static void addStackTagChanges(List<ResourceChange> changes, Stack stack, JsonNode newResources,
-                                           Map<String, String> tags) {
+    private static void addStackTagChanges(List<ResourceChange> changes, Map<String, StackResource> tagged) {
         Set<ChangeDetail> detail = Set.of(new ChangeDetail("Tags", null, "Never", "Static", null, null));
-        Map<String, StackResource> tagged = stack.resourcesSnapshot();
-        tagged.entrySet().removeIf(resource -> !newResources.has(resource.getKey())
-                || !CfnStackTags.changes(resource.getValue(), tags));
         changes.replaceAll(change -> tagged.remove(change.logicalResourceId()) != null
                 && REPLACEMENT_FALSE.equals(change.replacement()) ? change.withDetails(detail) : change);
         tagged.forEach((logicalId, resource) -> changes.add(new ResourceChange("Modify", logicalId,
                 resource.getPhysicalId(), resource.getResourceType(), REPLACEMENT_FALSE).withDetails(detail)));
+    }
+
+    /** The resources in {@code template} that an update of the stack's tags to {@code tags} changes. */
+    private Map<String, StackResource> retagged(Stack stack, JsonNode template, Map<String, String> params,
+                                                Map<String, Boolean> conditions, Map<String, String> tags,
+                                                String region) {
+        Map<String, StackResource> retagged = stack.resourcesSnapshot();
+        Map<String, String> ids = new HashMap<>();
+        Map<String, Map<String, String>> attributes = new HashMap<>();
+        collectResourceReferences(retagged, ids, attributes);
+        String accountId = ownerAccount(stack);
+        CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine(accountId, region, stack.getStackName(),
+                stack.getStackId(), params, ids, attributes, conditions, templateMappings(template), objectMapper,
+                exportResolver(accountId, region), value -> value);
+        JsonNode resources = template.path("Resources");
+        retagged.entrySet().removeIf(resource -> !resources.has(resource.getKey())
+                || !CfnStackTags.changes(resource.getValue(), tags,
+                        resources.path(resource.getKey()).path("Properties"), engine));
+        return retagged;
     }
 
     /** The values of {@code ResourceChange.Replacement} that AWS defines. */
@@ -5012,10 +5028,10 @@ public class CloudFormationService implements ResourceProvider {
             // Process resources in order
             JsonNode resources = template.path("Resources");
             if (!isCreate && stackTagsChanged && resources.isObject()) {
+                changedResourceIds.addAll(retagged(stack, template, resolvedParams, conditions, operationTags,
+                        region).keySet());
                 resources.properties().iterator().forEachRemaining(entry -> {
-                    StackResource existing = stack.getResources().get(entry.getKey());
-                    if (STACK_TYPE.equals(JsonNodes.asText(entry.getValue().path("Type")))
-                            || existing != null && CfnStackTags.changes(existing, operationTags)) {
+                    if (STACK_TYPE.equals(JsonNodes.asText(entry.getValue().path("Type")))) {
                         changedResourceIds.add(entry.getKey());
                     }
                 });

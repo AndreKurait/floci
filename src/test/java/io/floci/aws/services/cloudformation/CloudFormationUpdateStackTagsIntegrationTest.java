@@ -13,7 +13,9 @@ import java.util.UUID;
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.CfnRequests.tags;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudFormationUpdateStackTagsIntegrationTest {
@@ -60,6 +62,53 @@ class CloudFormationUpdateStackTagsIntegrationTest {
             cfn("DeleteStack", stackName).when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStackDeleted(stackName);
         }
+    }
+
+    /** Its own tag hides the stack's, so there is nothing to write, and nothing for a rollback to put back. */
+    @Test
+    void aResourceWithATagOfItsOwnForTheChangedKeyIsNotUpdated() {
+        String stackName = "cfn-hidden-tag-" + UUID.randomUUID().toString().substring(0, 8);
+        String template = """
+                {"Resources": {
+                  "Task": {"Type": "AWS::ECS::TaskDefinition", "Properties": {"Family": "%s",
+                    "ContainerDefinitions": [{"Name": "app", "Image": "app", "Memory": 128}],
+                    "Tags": [{"Key": "Env", "Value": "own"}]}},
+                  "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"TopicName": "%s"}}%s}}
+                """;
+        String body = template.formatted(stackName, stackName, "");
+        try {
+            withEnv("CreateStack", stackName, body, "one").when().post("/").then().statusCode(200);
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+
+            long ofTheTask = events(stackName, "Task");
+            long ofTheTopic = events(stackName, "Topic");
+
+            withEnv("CreateChangeSet", stackName, body, "two").formParam("ChangeSetName", "hidden")
+                    .when().post("/").then().statusCode(200);
+            cfn("DescribeChangeSet", stackName).formParam("ChangeSetName", "hidden").when().post("/").then()
+                    .statusCode(200).body(containsString("<LogicalResourceId>Topic</LogicalResourceId>"),
+                            not(containsString("<LogicalResourceId>Task</LogicalResourceId>")));
+            executeChangeSet(stackName, "hidden");
+            withEnv("UpdateStack", stackName, template.formatted(stackName, stackName,
+                    CfnStackWaits.failingResourceAfter("Topic")), "three").when().post("/").then().statusCode(200);
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
+
+            assertEquals(Map.of("Env", "two"), tags(stackName));
+            assertEquals(ofTheTask, events(stackName, "Task"));
+            assertTrue(events(stackName, "Topic") > ofTheTopic);
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+        }
+    }
+
+    private static long events(String stackName, String logicalId) {
+        return cfn("DescribeStackEvents", stackName).when().post("/").then().statusCode(200).extract().asString()
+                .split("<LogicalResourceId>" + logicalId + "</LogicalResourceId>", -1).length - 1;
+    }
+
+    private static RequestSpecification withEnv(String action, String stackName, String template, String env) {
+        return cfn(action, stackName).formParam("TemplateBody", template)
+                .formParam("Tags.member.1.Key", "Env").formParam("Tags.member.1.Value", env);
     }
 
     /** AWS gave this reason for both a parameter and another service's resource. */

@@ -1820,7 +1820,7 @@ tag propagation [will be updated accordingly](https://docs.aws.amazon.com/AWSClo
 - An update that only changes the tags of the stack changes them in place. It takes a tag away that the stack no longer
   has, and its rollback puts back what was there. It never replaces a resource: one that can only be given tags when it
   is made, such as `AWS::EC2::KeyPair`, keeps those it has until it is replaced for another reason. AWS documents nothing
-  of that case.
+  of that case. Nor does it touch a resource that has tags of its own for all the keys that change.
 - A [change set](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceChange.html) lists each
   resource that other tags of the stack change as a `Modify` without replacement, with `Tags` in its `Scope` and as the
   `Attribute` of a detail.

@@ -21,9 +21,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * Gives the tags of a stack to its resources: "adding, updating, or removing stack-level tags will initiate a stack
@@ -145,10 +147,34 @@ public final class CfnStackTags {
         return property(type).isPresent();
     }
 
-    /** Whether an update of the stack's tags to {@code stackTags} has {@code resource} updated. */
-    static boolean changes(StackResource resource, Map<String, String> stackTags) {
-        return property(resource.getResourceType()).filter(Tags::update).isPresent()
-                && !passedOn(stackTags).equals(given(resource));
+    /**
+     * Whether an update of the stack's tags to {@code stackTags} has {@code resource} updated. It has not where the
+     * template gives the resource a tag of its own for every key that differs.
+     *
+     * @param properties those the update has for the resource
+     */
+    static boolean changes(StackResource resource, Map<String, String> stackTags, JsonNode properties,
+                           CloudFormationTemplateEngine engine) {
+        String type = resource.getResourceType();
+        if (property(type).filter(Tags::update).isEmpty()) {
+            return false;
+        }
+        Map<String, String> before = given(resource);
+        Map<String, String> now = passedOn(stackTags);
+        Map<String, String> one = new TreeMap<>();
+        Map<String, String> other = new TreeMap<>();
+        Stream.concat(before.keySet().stream(), now.keySet().stream())
+                .filter(key -> !Objects.equals(before.get(key), now.get(key))).forEach(key -> {
+                    one.put(key, "1");
+                    other.put(key, "2");
+                });
+        try {
+            JsonNode declared = properties == null || !properties.isObject() ? null : properties;
+            return !one.isEmpty() && !merged(type, declared, one, engine).equals(merged(type, declared, other, engine));
+        } catch (RuntimeException e) {
+            LOG.debugv("The tags of {0} cannot be resolved: {1}", resource.getLogicalId(), e.getMessage());
+            return true;
+        }
     }
 
     /**
@@ -210,13 +236,14 @@ public final class CfnStackTags {
 
     /**
      * {@code changes} with the property of the tags read as changed where the tags of the stack {@code before} are not
-     * those {@code now}, as what it is compared by is the template alone.
+     * those {@code now} and the resource's own do not hide that, as what it is compared by is the template alone.
      */
     static PropertyChanges withMoved(PropertyChanges changes, String type, Map<String, String> before,
                                      Map<String, String> now) {
         String holder = property(type).map(property -> property.property().split("/")[2]).orElse(null);
         return holder == null || before.equals(now) ? changes
-                : changes.withMoved(change -> holder.equals(change.name()));
+                : changes.withMoved(change -> holder.equals(change.name())
+                        && !Objects.equals(change.prior(), change.current()));
     }
 
     /**

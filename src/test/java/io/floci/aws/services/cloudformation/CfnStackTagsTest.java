@@ -186,14 +186,14 @@ class CfnStackTagsTest {
     void aResourceKeepsWhichTagsItWasGiven() {
         StackResource resource = resource(TOPIC);
         assertEquals(Map.of(), CfnStackTags.given(resource));
-        assertTrue(CfnStackTags.changes(resource, TEAM), "A resource of before gets the tags");
+        assertTrue(changes(resource, TEAM, "{}"), "A resource of before gets the tags");
 
         CfnStackTags.remember(resource, CfnStackTags.of(TOPIC, TEAM, resource));
 
         assertEquals(TEAM, CfnStackTags.given(resource));
-        assertFalse(CfnStackTags.changes(resource, TEAM));
-        assertTrue(CfnStackTags.changes(resource, Map.of("Team", "red")));
-        assertTrue(CfnStackTags.changes(resource, Map.of()));
+        assertFalse(changes(resource, TEAM, "{}"));
+        assertTrue(changes(resource, Map.of("Team", "red"), "{}"));
+        assertTrue(changes(resource, Map.of(), "{}"));
 
         CfnStackTags.remember(resource, Map.of());
 
@@ -205,9 +205,34 @@ class CfnStackTagsTest {
         StackResource resource = resource(KEY_PAIR);
         CfnStackTags.remember(resource, TEAM);
 
-        assertFalse(CfnStackTags.changes(resource, Map.of("Team", "red")));
+        assertFalse(changes(resource, Map.of("Team", "red"), "{}"));
         assertEquals(TEAM, CfnStackTags.of(KEY_PAIR, Map.of("Team", "red"), resource));
         assertEquals(Map.of("Team", "red"), CfnStackTags.of(KEY_PAIR, Map.of("Team", "red"), null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::SNS::Topic               | {"Tags": [{"Key": "Team", "Value": "own"}]} | false
+            AWS::SNS::Topic               | {"Tags": [{"Key": {"Ref": "Key"}, "Value": "own"}]} | false
+            AWS::SNS::Topic               | {"Tags": {"Fn::FindInMap": ["Tags", "of", "all"]}} | false
+            AWS::SNS::Topic               | {"Tags": [{"Key": "A", "Value": "own"}]} | true
+            AWS::SNS::Topic               | {"Tags": [{"Fn::If": ["No", {"Key": "Team", "Value": "own"}, {"Ref": "AWS::NoValue"}]}]} | true
+            AWS::SSM::Parameter           | {"Tags": {"Team": "own"}} | false
+            AWS::EC2::CapacityReservation | {"TagSpecifications": [{"ResourceType": "capacity-reservation", "Tags": [{"Key": "Team", "Value": "own"}]}]} | false
+            """)
+    void aTagOfTheTemplateHidesTheChangeOfTheOneOfTheStack(String type, String properties, boolean changes) {
+        StackResource resource = resource(type);
+        CfnStackTags.remember(resource, TEAM);
+        JsonNode template = MAPPER.readTree(properties);
+
+        assertEquals(changes, CfnStackTags.changes(resource, Map.of("Team", "red"), template, engine));
+        assertTrue(CfnStackTags.changes(resource, Map.of("Team", "red", "New", "1"), template, engine));
+
+        JsonNode before = CfnStackTags.merged(type, template, TEAM, engine);
+        JsonNode now = CfnStackTags.merged(type, template, Map.of("Team", "red"), engine);
+        PropertyChanges unchanged = PropertyChanges.between(type, true, before, now, template, template, false);
+        assertEquals(changes, !CfnStackTags.withMoved(unchanged, type, TEAM, Map.of("Team", "red")).changed()
+                .isEmpty());
     }
 
     @Test
@@ -223,6 +248,10 @@ class CfnStackTagsTest {
 
         assertEquals(List.of(Kind.UNCHANGED, Kind.CHANGED), List.of(moved.kindOf("TopicName"), moved.kindOf("Tags")));
         assertFalse(moved.requiresReplacement());
+    }
+
+    private boolean changes(StackResource resource, Map<String, String> stackTags, String properties) {
+        return CfnStackTags.changes(resource, stackTags, MAPPER.readTree(properties), engine);
     }
 
     private static StackResource resource(String type) {
