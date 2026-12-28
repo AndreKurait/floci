@@ -28,7 +28,6 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class DynamoDbPointInTimeRecoveryTest {
 
@@ -112,12 +111,32 @@ class DynamoDbPointInTimeRecoveryTest {
             clock.advance(Duration.ofSeconds(1));
         }
 
-        DynamoDbPointInTimeRecovery restarted =
-                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), clock);
+        Instant earliest = recovery.window(ACCOUNT, TABLE_KEY, table).earliest();
+        assertEquals(earliest, restarted().window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertEquals(Set.of(item("v1"), item("v2")), itemsAt(restarted(), earliest));
 
+        // As an older version stored them.
+        store.keys().forEach(key -> store.get(key).orElseThrow().setCompleteFrom(null));
+        Instant later = restarted().window(ACCOUNT, TABLE_KEY, table).earliest();
+        assertEquals(earliest.plusSeconds(1), later);
+        assertEquals(Set.of(item("v2"), item("v3")), itemsAt(restarted(), later));
+    }
+
+    /** What is older than the recovery period goes, too, and leaves the whole period restorable. */
+    @Test
+    void afterARestartTheWindowIsTheRecoveryPeriodWhenTheLimitTookNothing() {
+        startRecovery();
+        table.setPointInTimeRecoveryRecoveryPeriodInDays(1);
+        for (String value : List.of("A", "B", "C")) {
+            write("k", item(value));
+            clock.advance(Duration.ofHours(18));
+        }
+        assertEquals(Set.of(TABLE_KEY + "#1", TABLE_KEY + "#2"), store.keys());
+
+        DynamoDbPointInTimeRecovery restarted = restarted();
         Instant earliest = restarted.window(ACCOUNT, TABLE_KEY, table).earliest();
-        assertFalse(earliest.isBefore(recovery.window(ACCOUNT, TABLE_KEY, table).earliest()));
-        assertEquals(Set.of(item("v2"), item("v3")), itemsAt(restarted, earliest));
+        assertEquals(Duration.ofDays(1), Duration.between(earliest, clock.instant()).truncatedTo(ChronoUnit.SECONDS));
+        assertEquals(Set.of(item("B")), itemsAt(restarted, earliest));
     }
 
     @Test
@@ -134,6 +153,10 @@ class DynamoDbPointInTimeRecoveryTest {
         }
         write("k", item("v5"));
         assertEquals(2, store.keys().size());
+    }
+
+    private DynamoDbPointInTimeRecovery restarted() {
+        return new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), clock);
     }
 
     private void startRecovery() {

@@ -52,7 +52,7 @@ final class DynamoDbPointInTimeRecovery {
         // itemsAt leaves out a change recorded after it read the list, so that change must fall after its time.
         private Instant notBefore = Instant.MIN;
         // Changes until then have gone for the limit, so no earlier time can be brought back.
-        private Instant completeFrom = Instant.MIN;
+        private Instant completeFrom = Instant.EPOCH;
         private int readings;
     }
 
@@ -84,8 +84,10 @@ final class DynamoDbPointInTimeRecovery {
                         .list.add(entry.getValue()));
         for (Changes changes : changesByTable.values()) {
             changes.nextSequence = changes.list.getLast().getSequence() + 1;
-            if (changes.list.getFirst().getSequence() > 0) {
-                // The store does not say why the changes before it have gone. The limit can be the reason.
+            if (changes.list.getLast().getCompleteFrom() != null) {
+                changes.completeFrom = changes.list.getLast().getCompleteFrom();
+            } else if (changes.list.getFirst().getSequence() > 0) {
+                // An older version did not store why the changes before it have gone. The limit can be the reason.
                 changes.completeFrom = nextSecond(changes.list.getFirst().getTime());
             }
         }
@@ -158,16 +160,20 @@ final class DynamoDbPointInTimeRecovery {
             PointInTimeChange change = new PointInTimeChange(changes.nextSequence++, now, itemKey,
                     oldItem != null ? DynamoDbHeldItem.copyOf(oldItem) : null);
             changes.list.add(change);
-            put(accountId, storageKey, change);
+            List<PointInTimeChange> gone = new ArrayList<>();
             Instant cutoff = now.minus(recoveryPeriod(table));
             while (changes.list.getFirst().getTime().isBefore(cutoff)) {
-                delete(accountId, storageKey, changes.list.removeFirst());
+                gone.add(changes.list.removeFirst());
             }
             while (changes.list.size() > maxChanges && changes.readings == 0) {
                 PointInTimeChange oldest = changes.list.removeFirst();
-                delete(accountId, storageKey, oldest);
+                gone.add(oldest);
                 changes.completeFrom = nextSecond(oldest.getTime());
             }
+            // Stored before the others go, so a restart in between still knows that they can be missing.
+            change.setCompleteFrom(changes.completeFrom);
+            put(accountId, storageKey, change);
+            gone.forEach(dropped -> delete(accountId, storageKey, dropped));
         }
     }
 
@@ -191,7 +197,7 @@ final class DynamoDbPointInTimeRecovery {
     RestoreWindow window(String accountId, String storageKey, TableDefinition table) {
         Instant now = clock.instant();
         Instant earliest = later(table.getPointInTimeRecoveryStartDateTime(), now.minus(recoveryPeriod(table)));
-        Instant completeFrom = Instant.MIN;
+        Instant completeFrom = Instant.EPOCH;
         Changes changes = changesByTable.get(key(accountId, storageKey));
         if (changes != null) {
             synchronized (changes) {

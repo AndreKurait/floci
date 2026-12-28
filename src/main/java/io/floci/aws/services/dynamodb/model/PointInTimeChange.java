@@ -21,6 +21,7 @@ public class PointInTimeChange {
     private String itemKey;
     private JsonNode oldItem;
     private int itemKeyVersion;
+    private Instant completeFrom;
 
     public PointInTimeChange() {
     }
@@ -44,6 +45,13 @@ public class PointInTimeChange {
 
     public int getItemKeyVersion() { return itemKeyVersion; }
     public void setItemKeyVersion(int itemKeyVersion) { this.itemKeyVersion = itemKeyVersion; }
+
+    /**
+     * The time from which the history was whole when this change was recorded. Null in a change of an older version,
+     * which does not say whether the changes before it have gone for the limit or for the recovery period.
+     */
+    public Instant getCompleteFrom() { return completeFrom; }
+    public void setCompleteFrom(Instant completeFrom) { this.completeFrom = completeFrom; }
 
     public JsonNode getOldItem() { return oldItem; }
     // Jackson reads a stored null into a JsonNode as NullNode.
