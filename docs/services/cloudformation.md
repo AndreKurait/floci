@@ -1821,6 +1821,9 @@ tag propagation [will be updated accordingly](https://docs.aws.amazon.com/AWSClo
   has, and its rollback puts back what was there. It never replaces a resource: one that can only be given tags when it
   is made, such as `AWS::EC2::KeyPair`, keeps those it has until it is replaced for another reason. AWS documents nothing
   of that case.
+- A [change set](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceChange.html) lists each
+  resource that other tags of the stack change as a `Modify` without replacement, with `Tags` in its `Scope` and as the
+  `Attribute` of a detail.
 - An Auto Scaling group gives them to its instances too, "regardless of the
   [`PropagateAtLaunch`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html)
   setting".

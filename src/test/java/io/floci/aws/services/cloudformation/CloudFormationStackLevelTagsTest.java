@@ -6,14 +6,20 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Change;
+import software.amazon.awssdk.services.cloudformation.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.KeyPairInfo;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ResourceTypeForTagging;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -99,15 +105,62 @@ class CloudFormationStackLevelTagsTest {
         assertEquals(Map.of("team", "last"), topicTags());
     }
 
-    /** A key pair is given tags when it is made and never after: the tags of the stack are no reason to make another. */
+    @Test
+    void aChangeSetNamesTheResourcesThatOtherTagsOfTheStackChange() {
+        String template = template("""
+                "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"TopicName": "%s", "DisplayName": "one"}},
+                "Parameter": {"Type": "AWS::SSM::Parameter", "Properties": {"Name": "%s", "Type": "String",
+                  "Value": "v"}},
+                "Pair": {"Type": "AWS::EC2::KeyPair", "Properties": {"KeyName": "pair-of-the-stack"}},
+                "Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}""");
+        stack.create(template, Map.of("team", "platform"));
+        String own = "Tags null Never Static null null";
+
+        assertEquals(Map.of("Topic", List.of("False", "[Tags]", own), "Parameter", List.of("False", "[Tags]", own)),
+                changes("tags", template, Map.of("team", "network")));
+        assertEquals(Map.of("Topic", List.of("False", "[Properties, Tags]",
+                        "Properties DisplayName Never Static DirectModification null", own),
+                        "Parameter", List.of("False", "[Tags]", own)),
+                changes("both", template.replace("\"one\"", "\"two\""), Map.of("team", "network")));
+        assertEquals(Map.of("Topic", List.of("False", "[Properties]",
+                        "Properties DisplayName Never Static DirectModification null")),
+                changes("same", template.replace("\"one\"", "\"two\""), Map.of("team", "platform")));
+        assertEquals(Map.of("team", "platform"), topicTags());
+
+        cloudFormation().executeChangeSet(request -> request.stackName(stack.name()).changeSetName("tags"));
+
+        CfnStackWaits.awaitStatus(cloudFormation(), stack.name(), "UPDATE_COMPLETE");
+        assertEquals(Map.of("team", "network"), topicTags());
+        assertEquals(Map.of("team", "network"), parameterTags());
+    }
+
+    /** By logical ID: the replacement, the scope and each detail of a change. */
+    private Map<String, List<String>> changes(String name, String template, Map<String, String> tags) {
+        cloudFormation().createChangeSet(request -> request.stackName(stack.name()).changeSetName(name)
+                .templateBody(template).tags(tags.entrySet().stream().map(tag -> Tag.builder().key(tag.getKey())
+                        .value(tag.getValue()).build()).toList()));
+        Map<String, List<String>> changes = new TreeMap<>();
+        cloudFormation().describeChangeSet(request -> request.stackName(stack.name()).changeSetName(name)).changes()
+                .stream().map(Change::resourceChange).forEach(change -> changes.put(change.logicalResourceId(),
+                        Stream.concat(Stream.of(change.replacementAsString(), change.scopeAsStrings().toString()),
+                                change.details().stream().map(detail -> String.join(" ", Arrays.asList(
+                                        detail.target().attributeAsString(), detail.target().name(),
+                                        detail.target().requiresRecreationAsString(), detail.evaluationAsString(),
+                                        detail.changeSourceAsString(), detail.causingEntity())))).toList()));
+        return changes;
+    }
+
+    /** A key pair is given tags when it is made and never after, and those of the stack are no reason to make another. */
     @Test
     void aResourceThatCannotBeTaggedLaterGetsTheNewTagsWhenItIsReplaced() {
-        String template = template("\"Pair\": {\"Type\": \"AWS::EC2::KeyPair\", \"Properties\": {\"KeyName\": \"%s\"}}");
+        String template = template("""
+                "Pair": {"Type": "AWS::EC2::KeyPair", "Properties": {"KeyName": "%s"}}""");
         stack.create(template, Map.of("team", "platform"));
         String pair = physicalId("Pair");
         assertEquals("platform", pair(stack.name()).get("team"));
 
-        String topicToo = template.replace("\"Resources\": {", "\"Resources\": {\"Topic\": {\"Type\": \"AWS::SNS::Topic\"},");
+        String topicToo = template.replace("\"Resources\": {", """
+                "Resources": {"Topic": {"Type": "AWS::SNS::Topic"},""");
         stack.update(topicToo, Map.of("team", "network"), "UPDATE_COMPLETE");
 
         assertEquals(pair, physicalId("Pair"));

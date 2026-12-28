@@ -2188,7 +2188,7 @@ public class CloudFormationService implements ResourceProvider {
                         if (!dependencyDetailIds.contains(logicalId)) {
                             return change;
                         }
-                        return change.withDependencyDetails(replacementDecider.dependencyDetails(
+                        return change.withDetails(replacementDecider.dependencyDetails(
                                 change.resourceType(), logicalId, oldResources.get(logicalId), newResources.get(logicalId),
                                 subtree -> changedResourceReads(subtree, replacementStates, inPlaceChangedAttributes,
                                         newConditions, dependencyEngine)));
@@ -2197,6 +2197,9 @@ public class CloudFormationService implements ResourceProvider {
             }
             if (comparedProperties == null) {
                 changes.replaceAll(ResourceChange::withAutomaticNestedStack);
+                if (cs.getTags() != null) {
+                    addStackTagChanges(changes, stack, newResources, cs.getTags());
+                }
             }
             return changes;
         } catch (AwsException e) {
@@ -2206,6 +2209,24 @@ public class CloudFormationService implements ResourceProvider {
                     "Unable to compute changes for change set " + cs.getChangeSetName()
                             + ": " + e.getMessage(), 400);
         }
+    }
+
+    /**
+     * Adds what other tags of the stack change: a resource that is given them is modified in place, with
+     * {@code Tags} for the {@code Scope} and for the target of the detail
+     * (<a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ResourceChange.html">
+     * ResourceChange</a>). One that is replaced or removed anyway is listed for that alone.
+     */
+    private static void addStackTagChanges(List<ResourceChange> changes, Stack stack, JsonNode newResources,
+                                           Map<String, String> tags) {
+        Set<ChangeDetail> detail = Set.of(new ChangeDetail("Tags", null, "Never", "Static", null, null));
+        Map<String, StackResource> tagged = stack.resourcesSnapshot();
+        tagged.entrySet().removeIf(resource -> !newResources.has(resource.getKey())
+                || !CfnStackTags.changes(resource.getValue(), tags));
+        changes.replaceAll(change -> tagged.remove(change.logicalResourceId()) != null
+                && REPLACEMENT_FALSE.equals(change.replacement()) ? change.withDetails(detail) : change);
+        tagged.forEach((logicalId, resource) -> changes.add(new ResourceChange("Modify", logicalId,
+                resource.getPhysicalId(), resource.getResourceType(), REPLACEMENT_FALSE).withDetails(detail)));
     }
 
     /** The values of {@code ResourceChange.Replacement} that AWS defines. */
@@ -2766,7 +2787,7 @@ public class CloudFormationService implements ResourceProvider {
      * One change of a resource. {@code scope} and {@code details} are those of {@code
      * DescribeChangeSet}, built on the describe path only: for a Modify, one detail per property or attribute
      * the template diff found and, from the dependency pass, one per property that reads a replaced resource or an
-     * attribute changed in place; a nested stack with none of these gets {@code Properties} scope and an
+     * attribute changed in place, and one for other tags of the stack; a nested stack with none of these gets {@code Properties} scope and an
      * {@code Automatic} detail as described by {@link #withAutomaticNestedStack()}. Empty for an Add and a Remove.
      */
     public record ResourceChange(String action, String logicalResourceId, String physicalResourceId,
@@ -2795,12 +2816,12 @@ public class CloudFormationService implements ResourceProvider {
                     List.of(detail.attribute()), List.of(detail));
         }
 
-        private ResourceChange withDependencyDetails(Set<ChangeDetail> dependencies) {
-            if (dependencies == null || dependencies.isEmpty() || !"Modify".equals(action)) {
+        private ResourceChange withDetails(Set<ChangeDetail> more) {
+            if (more == null || more.isEmpty() || !"Modify".equals(action)) {
                 return this;
             }
             Set<ChangeDetail> merged = new LinkedHashSet<>(details);
-            merged.addAll(dependencies);
+            merged.addAll(more);
             return new ResourceChange(action, logicalResourceId, physicalResourceId, resourceType, replacement,
                     changeScope(merged), List.copyOf(merged));
         }
