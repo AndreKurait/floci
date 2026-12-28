@@ -698,7 +698,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * Moves the stored tags of a kept resource to the {@code declared} ones, in one commit: the keys the template
      * dropped are removed and the tags it gained or changed are set. A tag it did not change is left as it is, and so
      * is one added outside the stack. The answer says what each key it touched held in the store, taken in the same
-     * step, so the change can be undone exactly, or is null when there is nothing to change.
+     * step, so the change can be undone exactly, or is null when there is nothing to change. An update known to leave
+     * the tags changes none, not even one on record that the previous template no longer has, as a skipped rollback
+     * leaves it: nobody was asked for the right to that.
      *
      * <p>What it declared before is on record. The previous properties have the keys of a failed update that was not
      * undone, too, and those of a resource from before tags were recorded. Whether such an update wrote a tag is not
@@ -706,6 +708,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      */
     private TagUndo retag(StackResource r, ProvisionContext ctx, Map<String, String> attributesBefore, String arn,
                           Map<String, String> declared) {
+        if (ctx.leavesTags(r)) {
+            return null;
+        }
         Map<String, String> recorded = recordedTags(DB_TAGS.read(attributesBefore));
         Set<String> removed = new TreeSet<>(
                 CfnStackTags.templateKeys(r.getResourceType(), ctx.priorProperties(), ctx.priorEngine()));
@@ -1053,7 +1058,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private void updateGroup(StackResource r, JsonNode props, ProvisionContext ctx, String name, String region,
                              String arn, Map<String, String> attributesBefore) {
         Map<String, String> declared = declaredTags(props, ctx.engine());
-        TagUndo undo = ctx.leavesTags(r) ? null : retag(r, ctx, attributesBefore, arn, declared);
+        TagUndo undo = retag(r, ctx, attributesBefore, arn, declared);
         try {
             updateParameters(r, props, ctx, name, region);
         } catch (RuntimeException failure) {
