@@ -14,7 +14,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
@@ -98,12 +97,21 @@ class ApiGatewayLambdaTenantIntegrationTest {
         call("x-customer", "acme").statusCode(200).body(containsString(tenant));
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"AWS_PROXY", "AWS"})
-    void aClientsOwnTenantHeaderNamesNoTenant(String type) {
-        createApi(type, Map.of());
+    @Test
+    void aClientsOwnTenantHeaderNamesNoTenant() {
+        createApi("AWS_PROXY", Map.of());
 
         call("X-Amz-Tenant-Id", "acme").statusCode(greaterThanOrEqualTo(400));
+
+        verify(launcher, never()).launch(any());
+    }
+
+    /** A custom integration answers what Lambda refuses with its default integration response, here a 200. */
+    @Test
+    void aClientsOwnTenantHeaderNamesNoTenantToACustomIntegration() {
+        createApi("AWS", Map.of());
+
+        call("X-Amz-Tenant-Id", "acme").body(containsString("InvalidParameterValueException"));
 
         verify(launcher, never()).launch(any());
     }
