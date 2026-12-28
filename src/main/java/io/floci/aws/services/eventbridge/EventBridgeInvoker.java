@@ -18,6 +18,7 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsResourceType;
 import io.floci.aws.services.ecs.EcsService;
+import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
@@ -756,7 +757,7 @@ public class EventBridgeInvoker {
         if (ecs.getPropagateTags() != null) {
             request.put("propagateTags", ecs.getPropagateTags());
         }
-        List<io.floci.aws.services.ecs.model.CapacityProviderStrategyItem> strategy =
+        List<CapacityProviderStrategyItem> strategy =
                 EcsJsonHandler.parseCapacityProviderStrategy(ecs.getCapacityProviderStrategy());
         if (strategy != null) {
             request.set("capacityProviderStrategy", objectMapper.valueToTree(strategy));

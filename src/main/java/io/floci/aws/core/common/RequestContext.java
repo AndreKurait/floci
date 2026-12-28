@@ -5,12 +5,10 @@ import jakarta.enterprise.context.RequestScoped;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
+
 /**
  * Holds per-request derived values, account ID, region and partition, extracted from the
  * incoming AWS credential and Authorization header. Populated by
