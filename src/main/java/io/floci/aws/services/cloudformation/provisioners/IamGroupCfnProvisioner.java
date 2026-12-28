@@ -135,6 +135,10 @@ public class IamGroupCfnProvisioner implements CfnResourceProvisioner {
             }
         });
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        // Where the update fails and is not undone, what it gave may be there still, for the next one to take off.
+        Set<String> given = new LinkedHashSet<>(desired.managedArns());
+        given.removeAll(current.getAttachedPolicyArns());
+        recordPolicies(r, union(ownedArns, given), union(ownedNames, desired.inlinePolicies().keySet()));
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r, snapshot),
                 () -> settle(current.getGroupName(), desired, touchedArns, touchedNames, iam::putGroupPolicy));
         recordPolicies(r, CfnTrackedSets.after(leavesManaged, ownedArns, template.managedArns()),

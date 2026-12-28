@@ -300,6 +300,13 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.attemptIamCleanup(failure, "read the ARN of user " + resolvedUserName,
                         () -> r.getAttributes().put("Arn", iam.getUser(resolvedUserName).getArn()));
                 if (!cleanupSucceeded) {
+                    // What this attempt gave may be there still, for the next update to take off.
+                    CfnTrackedSets.write(r, INLINE_NAMES_ATTR,
+                            IamUpdateUndo.union(previousInlineNames, inlineOfTheTemplate));
+                    CfnTrackedSets.write(r, MANAGED_ARNS_ATTR,
+                            IamUpdateUndo.union(previousManagedArns, attachedByThisAttempt.keySet()));
+                    CfnTrackedSets.write(r, GROUPS_ATTR,
+                            IamUpdateUndo.union(previousGroups, groupsAddedByThisAttempt.keySet()));
                     r.getAttributes().put(SNAPSHOT, snapshot.toString());
                     r.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
                     r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
