@@ -230,6 +230,16 @@ class CloudFormationUnchangedTaggedSettingsIamIntegrationTest extends CloudForma
                         .change(rest("apigateway", "DELETE", "/v2/domainnames/{ref}", null))
                         .read(rest("apigateway", "GET", "/v2/domainnames", null), "{name}")
                         .then("certificate/test", "certificate/other", "apigateway:POST"),
+                kept("AWS::ApplicationAutoScaling::ScalableTarget", """
+                        'ServiceNamespace':'ecs','ResourceId':'service/{name}/{name}',
+                        'ScalableDimension':'ecs:service:DesiredCount','MinCapacity':1,'MaxCapacity':9""" + MAP)
+                        .tags("application-autoscaling:TagResource")
+                        .change(json("application-autoscaling", "AnyScaleFrontendService.DeregisterScalableTarget", """
+                                {'ServiceNamespace':'ecs','ResourceId':'service/{name}/{name}',
+                                'ScalableDimension':'ecs:service:DesiredCount'}"""))
+                        .read(json("application-autoscaling", "AnyScaleFrontendService.DescribeScalableTargets",
+                                "{'ServiceNamespace':'ecs'}"), "service/{name}/{name}")
+                        .then("'red'", "'blue'", "application-autoscaling:RegisterScalableTarget"),
                 kept("AWS::ServiceCatalog::PortfolioShare", """
                         'PortfolioId':{'Ref':'Shelf'},'AccountId':'222222222222','ShareTagOptions':true""")
                         .with("""

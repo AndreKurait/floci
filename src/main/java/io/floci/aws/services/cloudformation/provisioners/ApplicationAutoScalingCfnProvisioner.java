@@ -82,24 +82,26 @@ public class ApplicationAutoScalingCfnProvisioner extends UntaggedCfnLifecycle {
         if (!holdsTarget && registered) {
             throw CfnExceptions.alreadyExists(SCALABLE_TARGET, triple.composite());
         }
-        // A target that was deregistered outside the stack is registered again from the whole template.
-        Runnable register = () -> {
-            if (!registered || !ctx.leavesAllBut(SCALABLE_TARGET, props, "Tags", "ScheduledActions")) {
-                service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(),
-                        triple.scalableDimension(), min, max, roleArn, suspended,
-                        registered ? Map.of() : ctx.resolveTags(props, "Tags"), ctx.region());
-            }
-            if (registered) {
+        Runnable register = () -> service.registerScalableTarget(triple.serviceNamespace(), triple.resourceId(),
+                triple.scalableDimension(), min, max, roleArn, suspended,
+                registered ? Map.of() : ctx.resolveTags(props, "Tags"), ctx.region());
+        if (registered) {
+            change(r, ctx, () -> {
+                if (!ctx.leavesAllBut(SCALABLE_TARGET, props, "Tags", "ScheduledActions")) {
+                    register.run();
+                }
                 // RegisterScalableTarget takes no tag away.
-                MovedTags.move(r, props, ctx, service.describeScalableTargets(triple.serviceNamespace(),
-                        List.of(triple.resourceId()), triple.scalableDimension(), ctx.region()).getFirst()
-                        .getScalableTargetArn(), this::tagCalls);
-            }
-        };
-        if (holdsTarget) {
-            change(r, ctx, register);
+            }, () -> MovedTags.move(r, props, ctx, service.describeScalableTargets(triple.serviceNamespace(),
+                    List.of(triple.resourceId()), triple.scalableDimension(), ctx.region()).getFirst()
+                    .getScalableTargetArn(), this::tagCalls));
         } else {
-            register.run();
+            // A target that was deregistered outside the stack is registered again from the whole template.
+            ctx.requireCreate(r, props);
+            if (holdsTarget) {
+                change(r, ctx, register);
+            } else {
+                register.run();
+            }
         }
         r.setPhysicalId(triple.composite());
         r.getAttributes().put("Id", triple.composite());
