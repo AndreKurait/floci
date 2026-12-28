@@ -718,12 +718,12 @@ class RdsInstanceSettingsCfnProvisionerTest {
         assertEquals("db.m5d.large", asked.dbInstanceClass());
         onFile.setReadReplicaSourceDbClusterIdentifier("pool");
 
-        StackResource moved = update(created, before, before.replace("pool", "other"));
-        assertNotEquals(created.getPhysicalId(), moved.getPhysicalId());
-
         StackResource promoted = update(created, before, "{\"DBInstanceClass\":\"db.m5d.large\"}");
         assertEquals(created.getPhysicalId(), promoted.getPhysicalId());
         verify(rds).promoteReadReplica(created.getPhysicalId(), null, null, "us-east-1");
+
+        StackResource moved = update(created, before, before.replace("pool", "other"));
+        assertNotEquals(created.getPhysicalId(), moved.getPhysicalId());
     }
 
     @Test
