@@ -6,6 +6,7 @@ import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -30,9 +32,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -42,6 +46,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -306,6 +311,40 @@ class ProcessLauncherTest {
         Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> Files.exists(pwdFile));
         assertThat(Path.of(Files.readString(pwdFile).strip()).toRealPath()).isEqualTo(hostDirectory.toRealPath());
         assertThat(handle.isHotReload()).isTrue();
+    }
+
+    /** A process started elsewhere while the code was copied holds the copy open for a moment, as the channel does. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aBootstrapStillOpenForWritingIsStartedOnceItIsClosed() throws Exception {
+        Path hostDirectory = codeDirectory(writeOutput("echo ran", "ran") + "exec sleep 30\n", true);
+        LambdaFunction fn = function(null);
+        fn.setHotReloadHostPath(hostDirectory.toString());
+
+        CompletableFuture<ContainerHandle> launch;
+        try (FileChannel open = FileChannel.open(hostDirectory.resolve("bootstrap"), StandardOpenOption.WRITE)) {
+            launch = CompletableFuture.supplyAsync(() -> launch(fn));
+            assertThatThrownBy(() -> launch.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+        }
+
+        assertThat(launch.get(10, TimeUnit.SECONDS).getState()).isEqualTo(ContainerState.WARM);
+        assertThat(awaitOutput("ran")).containsExactly("ran");
+        verify(runtimeApiServer, never()).stop();
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aBootstrapThatStaysOpenForWritingFailsAndReleasesItsRuntimeApiServer() throws IOException {
+        Path hostDirectory = codeDirectory("exec sleep 30\n", true);
+        LambdaFunction fn = function(null);
+        fn.setHotReloadHostPath(hostDirectory.toString());
+
+        try (FileChannel open = FileChannel.open(hostDirectory.resolve("bootstrap"), StandardOpenOption.WRITE)) {
+            assertThatThrownBy(() -> launcher.launch(fn)).hasMessageContaining("Text file busy");
+        }
+
+        verify(runtimeApiServer).stop();
+        verify(runtimeApiServerFactory).release(runtimeApiServer);
     }
 
     @Test

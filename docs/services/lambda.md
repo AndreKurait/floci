@@ -1881,6 +1881,9 @@ execution environment runs from its own copy of a .zip package, in the system
 temporary directory, so a code update does not change an environment that is
 already running. The copy is deleted when the environment stops.
 
+Linux does not run a file that is still open for writing. Floci tries to start
+such a bootstrap again for up to two seconds before the launch fails.
+
 The process gets:
 
 - `AWS_LAMBDA_RUNTIME_API` on `127.0.0.1`, `_HANDLER`, `LAMBDA_TASK_ROOT` and
