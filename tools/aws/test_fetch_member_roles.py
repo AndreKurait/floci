@@ -1148,13 +1148,18 @@ def test_the_vendored_sources_hold_exactly_the_declared_members():
             for item in vendored["members"]] == [
         ("UpdateBucketMetadataAnnotationTableConfiguration", "Role", ["metadata.s3.amazonaws.com"]),
         ("AnnotationTableConfiguration", "Role", ["metadata.s3.amazonaws.com"])]
-    # Elastic Beanstalk's page of an application's lifecycle settings names the calls giving their role, and the guide's
-    # page of the default service role carries its trust policy.
+    # Elastic Beanstalk's page of an application's lifecycle settings names the calls giving their role, and the pages of
+    # the two calls giving an environment's operations role name those. The guide's page of the default service role
+    # carries the trust policy.
     vendored = json.loads(f.output("elasticbeanstalk").read_text(encoding="utf-8"))
     assert [check["operations"] for check in vendored["checks"]] == [
-        ["CreateApplication", "UpdateApplicationResourceLifecycle"]]
-    assert [(item["type"], item["member"], item["trustedBy"]) for item in vendored["members"]] == [
-        ("ApplicationResourceLifecycleConfig", "ServiceRole", ["elasticbeanstalk.amazonaws.com"])]
+        ["CreateApplication", "UpdateApplicationResourceLifecycle"], ["CreateEnvironment"],
+        ["AssociateEnvironmentOperationsRole"]]
+    assert [(item.get("type", item.get("operation")), item["member"], item["trustedBy"])
+            for item in vendored["members"]] == [
+        ("ApplicationResourceLifecycleConfig", "ServiceRole", ["elasticbeanstalk.amazonaws.com"]),
+        ("CreateEnvironment", "OperationsRole", ["elasticbeanstalk.amazonaws.com"]),
+        ("AssociateEnvironmentOperationsRole", "OperationsRole", ["elasticbeanstalk.amazonaws.com"])]
     # RDS's preview environment, "rds-preview.us-east-2.amazonaws.com", is the service rds-preview's.
     vendored = json.loads(f.output("rds").read_text(encoding="utf-8"))
     assert [(item["endpoint"], item["service"]) for item in vendored["previews"]] == [

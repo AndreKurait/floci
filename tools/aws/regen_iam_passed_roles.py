@@ -283,8 +283,9 @@ NOT_READ: dict[str, str] = {
 # none of whose operations the reference lists with a passed role: its API reference describes the role it "assumes in
 # order to apply lifecycle settings" and names the two calls giving it, its guide's page of that role carries the trust
 # policy for "elasticbeanstalk.amazonaws.com", and the IAM user guide says a service checks iam:PassRole for a role
-# ARN passed as a parameter; `checked_operations` reads them too. Each file is written by its own script from the
-# pages, unchanged, and nothing about an operation is stated here.
+# ARN passed as a parameter; `checked_operations` reads them too, with the two calls giving an environment's operations
+# role ("To specify an operations role, you must have the iam:PassRole permission for the role"). Each file is written
+# by its own script from the pages, unchanged, and nothing about an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",

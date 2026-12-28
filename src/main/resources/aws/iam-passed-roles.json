@@ -1747,8 +1747,14 @@
     "eks:UpdatePodIdentityAssociation": {"passedTo": ["pods.eks"], "roles": [
       {"member": "roleArn", "passedTo": "pods.eks"}
     ]},
+    "elasticbeanstalk:AssociateEnvironmentOperationsRole": {"passedTo": ["elasticbeanstalk"], "roles": [
+      {"member": "OperationsRole", "passedTo": "elasticbeanstalk"}
+    ]},
     "elasticbeanstalk:CreateApplication": {"passedTo": ["elasticbeanstalk"], "roles": [
       {"member": "ResourceLifecycleConfig.ServiceRole", "passedTo": "elasticbeanstalk"}
+    ]},
+    "elasticbeanstalk:CreateEnvironment": {"passedTo": ["elasticbeanstalk"], "roles": [
+      {"member": "OperationsRole", "passedTo": "elasticbeanstalk"}
     ]},
     "elasticbeanstalk:UpdateApplicationResourceLifecycle": {"passedTo": ["elasticbeanstalk"], "roles": [
       {"member": "ResourceLifecycleConfig.ServiceRole", "passedTo": "elasticbeanstalk"}

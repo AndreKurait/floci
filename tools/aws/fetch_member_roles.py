@@ -59,7 +59,10 @@ reference cannot:
   supporting calls ( CreateApplication or UpdateApplicationResourceLifecycle )", beside "A user can pass a role ARN as
   a parameter in any API operation that uses the role to assign permissions to the service. The service then checks
   whether that user has the iam:PassRole permission.", for the service the trust policy on the guide's page of the
-  role names.
+  role names. The operation's own page may name it and say so ("To specify an operations role, you must have the
+  iam:PassRole permission for the role", of CreateEnvironment). An operations role, whose trust policy no page shows,
+  goes to the service its sentence says uses it ("Elastic Beanstalk uses the operations role"), under the principal the
+  page of that service's own roles gives.
 - A member naming an instance, whose instance profile's roles are the ones passed (`namesInstance`), naming nothing
   while the request names a member a page says overrides what it takes (`unless`: "you can override the following
   attributes by specifying them as part of the same request: ... instance profile").
@@ -587,6 +590,23 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "rolePage": ELASTIC_BEANSTALK_GUIDE + "iam-servicerole.html",
          "roleSays": r"To allow Elastic Beanstalk to assume the aws-elasticbeanstalk-service-role role, the service "
                      r"role specifies Elastic Beanstalk as a trusted entity in the trust relationship policy\."},
+        # No page shows an operations role's trust policy. The API reference says who uses the role, Elastic Beanstalk,
+        # and the guide's page of the service roles gives the principal it is trusted under.
+        *({"operation": operation, "member": "OperationsRole", "reads": "trustedBy",
+           "page": ELASTIC_BEANSTALK + f"API_{operation}.html", "term": "OperationsRole",
+           "says": r"The Amazon Resource Name \(ARN\) of an existing IAM role to be used as the environment's "
+                   r"operations role\.",
+           "guide": {"page": ELASTIC_BEANSTALK + f"API_{operation}.html", "says": uses},
+           "rolePage": ELASTIC_BEANSTALK_GUIDE + "iam-servicerole.html",
+           "roleSays": r"the service role specifies Elastic Beanstalk as a trusted entity in the trust relationship "
+                       r"policy\."}
+          for operation, uses in (
+              ("CreateEnvironment", r"Elastic Beanstalk uses the operations role for permissions to downstream "
+                                    r"services during this call and during subsequent calls acting on this "
+                                    r"environment\."),
+              ("AssociateEnvironmentOperationsRole",
+               r"After this call is made, Elastic Beanstalk uses the associated operations role for permissions to "
+               r"downstream services during subsequent calls acting on this environment\."))),
     ),
     "es": (
         {"type": "SAMLOptionsInput", "member": "MasterBackendRole", "reads": "passesNone",
@@ -1285,6 +1305,10 @@ LAUNCH_TEMPLATES: dict[str, dict] = {
         "version": ("Version", r"The version number, \$Latest\s*, or \$Default\s*\."),
     }},
 }
+# The IAM user guide's sentence saying a call that gives a service a role is checked.
+PASSED_AS_PARAMETER = (r"A user can pass a role ARN as a parameter in any API operation that uses the role to assign "
+                       r"permissions to the service\. The service then checks whether that user has the iam:PassRole "
+                       r"permission\.")
 # A namespace whose guide names operations that check iam:PassRole for what a kind of member names (`reads`), which the
 # Service Reference does not list with it, or not for that service: the sentence names them in its `operations` group,
 # and a second sentence of the page says the check is iam:PassRole's. An operation's own API page may say so for itself
@@ -1302,15 +1326,23 @@ CHECKS: dict[str, dict | tuple[dict, ...]] = {
                     "also": r"This validates permissions for actions to be completed when launching instances, such as "
                             r"the ec2:RunInstances and iam:PassRole actions\.",
                     "reads": "namesLaunchTemplate"},
-    "elasticbeanstalk": {"page": ELASTIC_BEANSTALK + "API_ApplicationResourceLifecycleConfig.html",
-                         "says": r"The ServiceRole property is required the first time that you provide a "
-                                 r"VersionLifecycleConfig for the application in one of the supporting calls "
-                                 r"\(\s*(?P<operations>[A-Z][A-Za-z]+ or [A-Z][A-Za-z]+)\s*\)",
-                         "alsoPage": IAM_GUIDE + "id_roles_use_passrole.html",
-                         "also": r"A user can pass a role ARN as a parameter in any API operation that uses the role "
-                                 r"to assign permissions to the service\. The service then checks whether that user "
-                                 r"has the iam:PassRole permission\.",
-                         "reads": "trustedBy"},
+    "elasticbeanstalk": (
+        {"page": ELASTIC_BEANSTALK + "API_ApplicationResourceLifecycleConfig.html",
+         "says": r"The ServiceRole property is required the first time that you provide a VersionLifecycleConfig for "
+                 r"the application in one of the supporting calls "
+                 r"\(\s*(?P<operations>[A-Z][A-Za-z]+ or [A-Z][A-Za-z]+)\s*\)",
+         "alsoPage": IAM_GUIDE + "id_roles_use_passrole.html", "also": PASSED_AS_PARAMETER, "reads": "trustedBy"},
+        {"page": ELASTIC_BEANSTALK + "API_CreateEnvironment.html",
+         "says": r"(?P<operations>CreateEnvironment) Launches an AWS Elastic Beanstalk environment for the specified "
+                 r"application using the specified configuration\.",
+         "also": r"To specify an operations role, you must have the iam:PassRole permission for the role\.",
+         "reads": "trustedBy"},
+        {"page": ELASTIC_BEANSTALK + "API_AssociateEnvironmentOperationsRole.html",
+         "says": r"(?P<operations>AssociateEnvironmentOperationsRole) Important The operations role feature of AWS "
+                 r"Elastic Beanstalk is in beta release and is subject to change\. Add or change the operations role "
+                 r"used by an environment\.",
+         "alsoPage": IAM_GUIDE + "id_roles_use_passrole.html", "also": PASSED_AS_PARAMETER, "reads": "trustedBy"},
+    ),
     "s3": (
         {"operation": "UpdateBucketMetadataAnnotationTableConfiguration",
          "page": S3 + "API_UpdateBucketMetadataAnnotationTableConfiguration.html",

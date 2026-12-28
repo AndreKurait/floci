@@ -4321,6 +4321,10 @@ when the caller may not pass the role.
   role ARN as a parameter in any API operation that uses the role to assign permissions to the service. The service then
   checks whether that user has the iam:PassRole permission." The role is passed to the service that the trust policy on
   the developer guide's page of the default service role names, `elasticbeanstalk.amazonaws.com`.
+  The `OperationsRole` of `CreateEnvironment` and of `AssociateEnvironmentOperationsRole` is passed to it too: the
+  page of the first says "To specify an operations role, you must have the iam:PassRole permission for the role", and
+  the user guide's sentence holds for the second. No page shows a trust policy for that role, but the API reference
+  says that Elastic Beanstalk "uses the operations role for permissions to downstream services".
 - S3's two operations that set the role of a bucket's metadata annotation table pass it too, though the Service
   Reference lists no `iam:PassRole` for either: the API reference says of `UpdateBucketMetadataAnnotationTableConfiguration`
   "If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the role" and of

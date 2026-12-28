@@ -22,7 +22,10 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** With IAM enforcement on: who may give an application's lifecycle settings a role, and what is deleted as it. */
+/**
+ * With IAM enforcement on: who may give an application's lifecycle settings a role, and what is deleted as it, and who
+ * may give an environment an operations role.
+ */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class ElasticBeanstalkLifecycleRoleIamIntegrationTest {
@@ -60,6 +63,35 @@ class ElasticBeanstalkLifecycleRoleIamIntegrationTest {
         // Rules for the role that the application has pass none.
         allow(user, statement("Allow", "elasticbeanstalk:*", "*"));
         update(caller, COUNT_RULE + "Enabled", "true", COUNT_RULE + "MaxCount", "1").statusCode(200);
+    }
+
+    @Test
+    void theOperationsRoleNeedsPassRole() {
+        String role = "arn:aws:iam::" + account + ":role/operations";
+        String user = uniqueName("eb-");
+        String caller = EnforcementFixtures.createUser(cleanup, RestAssured.port, auth(account, "iam"), user)
+                .accessKeyId();
+        create(account, "shop").statusCode(200);
+
+        allow(user, statement("Allow", "elasticbeanstalk:*", "*"));
+        environment(caller, "plain").statusCode(200);
+        assertOperationsRoleRefused(caller, role);
+
+        allow(user, statement("Allow", "elasticbeanstalk:*", "*") + "," + passRole(role, "ec2.amazonaws.com"));
+        assertOperationsRoleRefused(caller, role);
+        assertEquals(List.of("plain"), environments("EnvironmentName"));
+        assertEquals("", operationsRole("plain"));
+
+        allow(user, statement("Allow", "elasticbeanstalk:*", "*") + "," + passRole(role, BEANSTALK));
+        environment(caller, "passed", "OperationsRole", role).statusCode(200);
+        associate(caller, role).statusCode(200);
+        assertEquals(role, operationsRole("passed"));
+        assertEquals(role, operationsRole("plain"));
+
+        // Taking the role off passes none.
+        allow(user, statement("Allow", "elasticbeanstalk:*", "*"));
+        beanstalk(caller, "DisassociateEnvironmentOperationsRole", "EnvironmentName", "plain").statusCode(200);
+        assertEquals("", operationsRole("plain"));
     }
 
     @Test
@@ -121,6 +153,36 @@ class ElasticBeanstalkLifecycleRoleIamIntegrationTest {
                     .statusCode(200));
         }
         return created;
+    }
+
+    private void assertOperationsRoleRefused(String caller, String role) {
+        assertRoleRefused(environment(caller, "refused", "OperationsRole", role), role);
+        assertRoleRefused(associate(caller, role), role);
+    }
+
+    private ValidatableResponse environment(String caller, String name, String... settings) {
+        ValidatableResponse created = beanstalk(caller, "CreateEnvironment", with("EnvironmentName", name,
+                with("ApplicationName", "shop", settings)));
+        if (created.extract().statusCode() == 200) {
+            cleanup.register(() -> beanstalk(account, "TerminateEnvironment", "EnvironmentName", name)
+                    .statusCode(200));
+        }
+        return created;
+    }
+
+    private static ValidatableResponse associate(String caller, String role) {
+        return beanstalk(caller, "AssociateEnvironmentOperationsRole", "EnvironmentName", "plain",
+                "OperationsRole", role);
+    }
+
+    /** What each environment of the account, or the one named, gives as {@code element}. */
+    private List<String> environments(String element, String... names) {
+        return beanstalk(account, "DescribeEnvironments", names).statusCode(200).extract().xmlPath()
+                .getList("**.findAll { it.name() == '" + element + "' }", String.class);
+    }
+
+    private String operationsRole(String environment) {
+        return String.join(",", environments("OperationsRole", "EnvironmentNames.member.1", environment));
     }
 
     private static ValidatableResponse update(String caller, String... settings) {
