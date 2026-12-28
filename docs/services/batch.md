@@ -230,9 +230,10 @@ Supported `SubmitJob` fields:
 - `timeout.attemptDurationSeconds`
 - `retryStrategy.attempts`, [`retryStrategy.evaluateOnExit`](#retries)
 - `consumableResourcePropertiesOverride`
+- [`dependsOn`](#job-dependencies)
 - `tags`
 
-`containerOverrides.command` replaces the job-definition command. Command entries like `Ref::inputKey` are resolved from the merged parameter map before execution. Submit-time environment overrides merge over job-definition environment variables, and a resource requirement replaces the job definition's of the same type. `dependsOn` (job dependencies) is not supported.
+`containerOverrides.command` replaces the job-definition command. Command entries like `Ref::inputKey` are resolved from the merged parameter map before execution. Submit-time environment overrides merge over job-definition environment variables, and a resource requirement replaces the job definition's of the same type.
 
 Jobs move through these local statuses:
 
@@ -259,10 +260,30 @@ its start when it ends with `*`. In `docker` mode the conditions see:
 
 `onReason` `*` also matches an attempt without a reason. `DescribeJobs` returns the same values for each attempt.
 
+### Job dependencies
+
+A job with `dependsOn` stays `PENDING` until the jobs it names have succeeded, and fails as soon as one of them has
+failed, [as on AWS](https://docs.aws.amazon.com/batch/latest/userguide/job_dependencies.html). A dependency that is
+retried has failed only after its last attempt, and one on an array job ends with the last of its children.
+
+[For array jobs](https://docs.aws.amazon.com/batch/latest/userguide/array_jobs.html), `"type": "SEQUENTIAL"` without a
+`jobId` runs the children one after the other, and `"type": "N_TO_N"` with one has each child wait for the child with
+its index. Where one child fails, those that wait for it fail too.
+
+AWS's pages leave these open, and Floci does this:
+
+- A `jobId` that names no job of the account and Region is refused with `ClientException`, and so is an `N_TO_N`
+  dependency on a job that is no array or has fewer children.
+- `SEQUENTIAL` with a `jobId` is a dependency on that job, as without a type.
+- The `statusReason` of a job that fails with a dependency is "Dependent Job failed".
+- `DescribeJobs` returns the `dependsOn` of the request for the children of an array too.
+
 ## Job Control
 
 `CancelJob` accepts jobs in `SUBMITTED`, `PENDING`, or `RUNNABLE` and moves them to `FAILED` with
-the requested reason. Jobs that already reached `STARTING` or `RUNNING` are left unchanged, matching
+the requested reason. A job that is `PENDING` for its [dependencies](#job-dependencies) moves there once all of them
+have ended, as [on AWS](https://docs.aws.amazon.com/batch/latest/APIReference/API_CancelJob.html), and does not run;
+until then `isCancelled` or `isTerminated` shows that the request was accepted. Jobs that already reached `STARTING` or `RUNNING` are left unchanged, matching
 AWS behavior. `TerminateJob` moves any nonterminal job to `FAILED`; in Docker mode it also stops and
 removes the running container. Both operations are idempotent for terminal jobs and require `jobId`
 and `reason`.
@@ -370,7 +391,6 @@ Fargate declarations, log configuration and ephemeral storage are accepted as me
   (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
 - Security groups are not enforced, and only `docker` mode places jobs on their VPC's network.
 - No AWS-faithful capacity scheduling.
-- No job dependencies (`dependsOn`).
 - EventBridge input transformers work through the existing EventBridge target input path; full Batch-specific input-transformer parity is not implemented.
 - An MNP job does not finish the instant its main node exits. AWS stops the job (and its remaining
   child nodes) as soon as the main node exits; Floci instead waits for every node's container to

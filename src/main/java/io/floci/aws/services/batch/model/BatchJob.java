@@ -51,6 +51,36 @@ public class BatchJob {
     private List<BatchNodeExecution> nodeExecutions = new ArrayList<>();
     private Map<String, Object> consumableResourceProperties;
     private Map<String, Long> takenResources;
+    private List<BatchJobDependency> dependsOn = new ArrayList<>();
+    private boolean cancelled;
+    private boolean terminated;
+
+    /** The jobs this one waits for, as the request names them; an array's children have the array's list. */
+    public List<BatchJobDependency> getDependsOn() {
+        return dependsOn;
+    }
+
+    public void setDependsOn(List<BatchJobDependency> dependsOn) {
+        this.dependsOn = dependsOn != null ? dependsOn : new ArrayList<>();
+    }
+
+    /** Whether a CancelJob request was accepted for the job, which may still wait for others then. */
+    public boolean isCancelled() {
+        return cancelled;
+    }
+
+    public void setCancelled(boolean cancelled) {
+        this.cancelled = cancelled;
+    }
+
+    /** Whether a TerminateJob request was accepted for the job. */
+    public boolean isTerminated() {
+        return terminated;
+    }
+
+    public void setTerminated(boolean terminated) {
+        this.terminated = terminated;
+    }
 
     /** The consumable resources the job needs, as the request or else the job definition names them. */
     public Map<String, Object> getConsumableResourceProperties() {
