@@ -1762,14 +1762,15 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Describes the standing deployment as the template does, and says whether that is all the update has to do. A
      * deployment that is gone, or whose API, canary release or stage the update changes, is made again instead. AWS
-     * lists no interruption for StageName and StageDescription as well, but not what becomes of the stage.
+     * lists no interruption for StageName and StageDescription as well, but not what becomes of the stage. After an
+     * update that failed, the stage may be another one than the template's, too.
      */
     private boolean keepDeployment(StackResource r, JsonNode props, ProvisionContext ctx, String apiId) {
         if (!ctx.isUpdate()) {
             return false;
         }
         PropertyChanges changes = ctx.changes(DEPLOYMENT, props);
-        if (changes.requiresReplacement()
+        if (changes.requiresReplacement() || ctx.writesAll() && ctx.resolveOptional(props, "StageName") != null
                 || !Collections.disjoint(changes.written(), Set.of("StageName", "StageDescription"))) {
             return false;
         }

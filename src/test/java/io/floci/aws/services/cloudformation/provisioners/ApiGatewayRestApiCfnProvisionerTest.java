@@ -25,6 +25,7 @@ import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -1965,6 +1966,27 @@ class ApiGatewayRestApiCfnProvisionerTest {
         verify(api).updateDeploymentDescription("us-east-1", "api-1", "dep-1", null);
         verify(api, never()).createDeployment(any(), any(), anyMap());
         verify(api, never()).deleteDeployment(any(), any(), any());
+    }
+
+    // Catches: an update after a failed one, whose rollback was skipped, leaving out the stage that one did not make.
+    @ParameterizedTest
+    @CsvSource({"true, dep-2", "false, dep-1"})
+    void anUpdateAfterAFailedOneMakesTheDeploymentAgainForItsStageOnly(boolean stage, String id) throws Exception {
+        when(api.getDeployment("us-east-1", "api-1", "dep-1")).thenReturn(new Deployment("dep-1", "old", 0L));
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-2", "old", 0L));
+        when(api.getStage("us-east-1", "api-1", "prod"))
+                .thenThrow(new AwsException("NotFoundException", "Invalid stage identifier specified", 404));
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        JsonNode properties = props("""
+                {"RestApiId": "api-1", "Description": "old"%s}
+                """.formatted(stage ? ", \"StageName\": \"prod\"" : ""));
+
+        provisioner.provision(r, properties, ProvisionContexts.afterAFailedUpdate(ctx("dep-1", properties)));
+
+        assertEquals(id, r.getPhysicalId());
+        verify(api, times(stage ? 1 : 0)).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api, times(stage ? 0 : 1)).updateDeploymentDescription("us-east-1", "api-1", "dep-1", "old");
     }
 
     // Catches: a deployment replaced by an update staying on its API, which no resource of the stack names.
