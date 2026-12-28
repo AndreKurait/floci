@@ -1181,6 +1181,35 @@ class EcsCfnProvisionerTest {
         order.verify(ecs).awaitServiceStable(restored);
     }
 
+    /** The owner is a tag from outside the stack. A stack of an earlier build noted every tag, the owner too. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRollbackPutsTheServiceTagsTheUpdateChangedBackBeforeItRestartsTasks(boolean notedAll) {
+        Map<String, String> before = Map.of("team", "core", "env", "dev", "owner", "ops");
+        EcsServiceModel prior = service("front");
+        prior.setTags(before);
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(prior);
+        StackResource r = taggedService();
+        provisioner.provision(r, withTeamTag("platform"), ctx(SERVICE_ARN));
+        if (notedAll) {
+            ObjectNode snapshot = (ObjectNode) mapper.readTree(
+                    r.getAttributes().get(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR));
+            ((ObjectNode) snapshot.get("service")).set("tags", mapper.valueToTree(before));
+            ((ObjectNode) snapshot.get("service")).remove("changedTags");
+            r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        }
+        when(ecs.listTagsForResource(SERVICE_ARN)).thenReturn(Map.of("team", "platform", "owner", "ops"));
+        Mockito.clearInvocations(ecs);
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(ecs);
+        order.verify(ecs).tagResource(SERVICE_ARN, notedAll ? before : Map.of("team", "core", "env", "dev"));
+        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        verify(ecs, never()).untagResource(any(), any());
+    }
+
     /** A service whose last deployment wrote the tags {@code team} and {@code env}. */
     private StackResource taggedService() {
         StackResource r = resource("AWS::ECS::Service", "Service");
@@ -2685,6 +2714,7 @@ class EcsCfnProvisionerTest {
     void anInPlaceServiceUpdateSendsTheDeclaredMembersAndBringsTagsToTheDeclaredOnes() {
         EcsServiceModel live = service("front");
         live.setTags(new LinkedHashMap<>(Map.of("a", "1", "gone", "x", "aws:cloudformation:stack-name", "s")));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(live);
         when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(live);
         ObjectNode props = serviceWithMembers();
         props.remove("Role");
@@ -2723,6 +2753,7 @@ class EcsCfnProvisionerTest {
     void aDroppedServiceTagsPropertyRemovesTheTagsTheStackWrote() {
         EcsServiceModel live = service("front");
         live.setTags(new LinkedHashMap<>(Map.of("env", "dev")));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(live);
         when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(live);
 
         provisioner.provision(existingService(), serviceProps(),

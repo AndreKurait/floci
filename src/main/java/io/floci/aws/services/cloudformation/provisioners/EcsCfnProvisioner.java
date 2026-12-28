@@ -216,6 +216,8 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restoreService(PriorService prior) {
+        // Before updateService, as in the update, so the tasks it starts get these when the service propagates them.
+        restoreServiceTags(prior);
         UpdateServiceRequest update = prior.update();
         EcsServiceModel restored = ecsService.updateService(update, prior.region());
         // After updateService, so the exact prior value, none included, is what stays.
@@ -224,7 +226,13 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                     prior.deploymentConfiguration(), prior.region());
         }
         ecsService.awaitServiceStable(restored);
-        if (prior.tags() != null) {
+    }
+
+    private void restoreServiceTags(PriorService prior) {
+        if (prior.changedTags() != null) {
+            reconcileServiceTags(prior.arn(), prior.changedTags(), prior.tags());
+        } else if (prior.tags() != null) {
+            // A snapshot of an earlier build has every tag of the service.
             applyTags(prior.arn(), ecsService.listTagsForResource(prior.arn()), prior.tags(), true);
         }
     }
@@ -560,16 +568,30 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                     && dropped.contains("DeploymentConfiguration");
             // Built before updateService, which changes this same model in place.
             EcsServiceModel prior = ecsService.serviceByArn(ctx.priorPhysicalId());
-            restore = priorService(update, prior, ctx,
-                    deploymentConfiguration != null || clearDeploymentConfiguration, ctx.leavesTags(r));
+            Set<String> ownedTags = prior == null || ctx.leavesTags(r) ? null
+                    : Ec2Tags.ownedKeys(r, SERVICE_TAG_KEYS_ATTR, ctx);
+            PriorService undo = priorService(update, prior, ctx,
+                    deploymentConfiguration != null || clearDeploymentConfiguration,
+                    ownedTags == null ? null : Ec2Tags.touched(ownedTags, tags));
+            restore = undo;
             if (prior != null) {
                 ObjectNode snapshot = MAPPER.createObjectNode();
-                snapshot.set("service", MAPPER.valueToTree(restore));
+                snapshot.set("service", MAPPER.valueToTree(undo));
                 r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-                // Before updateService, so the tasks it starts get the new tags when the service propagates them.
-                reconcileServiceTags(r, prior, tags, ctx);
             }
-            svc = ecsService.updateService(update, ctx.region());
+            try {
+                if (ownedTags != null) {
+                    // Before updateService, so the tasks it starts get the new tags when the service propagates them.
+                    reconcileServiceTags(prior.getServiceArn(), ownedTags, tags);
+                }
+                svc = ecsService.updateService(update, ctx.region());
+            } catch (RuntimeException refused) {
+                restoreInPlace(r, ctx, refused, () -> {
+                    restoreServiceTags(undo);
+                    r.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+                });
+                throw refused;
+            }
         } else {
             CreateServiceRequest create = new CreateServiceRequest();
             create.setCluster(clusterRef);
@@ -614,10 +636,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                     ecsService.replaceServiceDeploymentConfiguration(clusterRef, serviceName, null, ctx.region());
                 }
                 ecsService.awaitServiceStable(svc);
-                // After the wait, so a service put back by a failed update keeps its tags.
-                if (!ctx.leavesTags(r)) {
-                    applyTags(svc.getServiceArn(), svc.getTags(), tags, true);
-                }
             } catch (RuntimeException failure) {
                 restoreInPlace(r, ctx, failure, () -> {
                     restoreService(before);
@@ -638,21 +656,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         return value;
     }
 
-    /**
-     * Drives the tags the stack owns on {@code prior} to {@code tags}, keeping the ones added outside the stack.
-     * Returns what puts the changed tags back, for an update that fails.
-     */
-    private Runnable reconcileServiceTags(StackResource r, EcsServiceModel prior, Map<String, String> tags,
-                                          ProvisionContext ctx) {
-        String arn = prior.getServiceArn();
-        Set<String> owned = Ec2Tags.ownedKeys(r, SERVICE_TAG_KEYS_ATTR, ctx);
-        Set<String> touched = Ec2Tags.touched(owned, tags);
-        Map<String, String> priorTags =
-                CfnRollback.valuesOf(Objects.requireNonNullElse(prior.getTags(), Map.of()), touched);
-        reconcileServiceTags(arn, owned, tags);
-        return () -> reconcileServiceTags(arn, touched, priorTags);
-    }
-
+    /** Drives the tags with {@code managedKeys} to {@code desired}, keeping the ones added outside the stack. */
     private void reconcileServiceTags(String arn, Set<String> managedKeys, Map<String, String> desired) {
         CfnRollback.reconcileTags(managedKeys, desired, dropped -> ecsService.untagResource(arn, dropped),
                 declared -> ecsService.tagResource(arn, declared));
@@ -661,20 +665,23 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     /**
      * What puts a service updated in place back.
      *
-     * @param tags null where the update left them
+     * @param tags what the changed ones were, null where the update left them
+     * @param changedTags the keys of the tags the update gives or takes away
      * @param restoresDeploymentConfiguration whether the update set or dropped the deployment configuration,
      *     which UpdateService cannot put back to none
      */
     @RegisterForReflection
     record PriorService(String arn, String region, UpdateServiceRequest update, Map<String, String> tags,
-                        boolean restoresDeploymentConfiguration, Map<String, Object> deploymentConfiguration) {
+                        Set<String> changedTags, boolean restoresDeploymentConfiguration,
+                        Map<String, Object> deploymentConfiguration) {
     }
 
     private static PriorService priorService(UpdateServiceRequest update, EcsServiceModel prior, ProvisionContext ctx,
-                                             boolean changesDeploymentConfiguration, boolean leavesTags) {
+                                             boolean changesDeploymentConfiguration, Set<String> changedTags) {
         return new PriorService(ctx.priorPhysicalId(), ctx.region(), restoreRequest(update, prior),
-                leavesTags ? null
-                        : prior == null || prior.getTags() == null ? Map.of() : new LinkedHashMap<>(prior.getTags()),
+                changedTags == null ? null
+                        : CfnRollback.valuesOf(Objects.requireNonNullElse(prior.getTags(), Map.of()), changedTags),
+                changedTags,
                 prior != null && changesDeploymentConfiguration,
                 prior == null ? null : prior.getDeploymentConfiguration());
     }
