@@ -1,5 +1,6 @@
 package io.floci.aws.services.neptune.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.services.neptune.NeptuneResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -35,6 +36,9 @@ public class NeptuneCluster {
     private String kmsKeyId;
     private String storageType;
     private boolean deletionProtection;
+    /** The final snapshot that a delete took before it failed: the next delete that names it keeps it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String finalSnapshotTaken;
     private boolean copyTagsToSnapshot;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
     private List<String> associatedRoleArns = new ArrayList<>();
@@ -190,4 +194,7 @@ public class NeptuneCluster {
 
     public NeptuneDbType getDbType() { return dbType; }
     public void setDbType(NeptuneDbType dbType) { this.dbType = dbType; }
+
+    public String getFinalSnapshotTaken() { return finalSnapshotTaken; }
+    public void setFinalSnapshotTaken(String finalSnapshotTaken) { this.finalSnapshotTaken = finalSnapshotTaken; }
 }

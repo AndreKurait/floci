@@ -917,15 +917,10 @@ public class DocDbService implements Resettable, AccountPurgeable {
         });
     }
 
-    /**
-     * Whether a delete that failed after it had taken its final snapshot left the cluster deleting: the next one keeps
-     * that snapshot, as nobody writes to the cluster any more.
-     */
+    /** Whether a delete that failed after it had taken this final snapshot left the cluster deleting. */
     private boolean tookFinalSnapshot(DocDbCluster cluster, String snapshotId, String region) {
-        return "deleting".equals(cluster.getStatus()) && snapshots.get(key(region, snapshotId))
-                .filter(taken -> cluster.getDbClusterIdentifier().equals(taken.getDbClusterIdentifier())
-                        && Objects.equals(cluster.getCreatedAt(), taken.getClusterCreateTime()))
-                .isPresent();
+        return "deleting".equals(cluster.getStatus()) && snapshotId.equals(cluster.getFinalSnapshotTaken())
+                && snapshots.get(key(region, snapshotId)).isPresent();
     }
 
     private void deleteDbClusterLocked(String id, String finalSnapshotId) {
@@ -946,6 +941,7 @@ public class DocDbService implements Resettable, AccountPurgeable {
             // Before the cluster changes, so one that cannot be taken leaves it as it was.
             if (finalSnapshotId != null && !tookFinalSnapshot(cluster, finalSnapshotId, region)) {
                 takeDbClusterSnapshot(finalSnapshotId, id, null);
+                cluster.setFinalSnapshotTaken(finalSnapshotId);
             }
             if (restoringClusters.contains(regionResolver.getAccountId() + "/" + key(region, id))) {
                 // Its container is starting again after a restart: the restore removes the cluster once it has.

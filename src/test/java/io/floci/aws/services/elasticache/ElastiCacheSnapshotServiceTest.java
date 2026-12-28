@@ -577,6 +577,16 @@ class ElastiCacheSnapshotServiceTest {
     }
 
     @Test
+    void anOlderSnapshotIsNotTakenForTheFinalOne() {
+        group("source");
+        service.createSnapshot("older", "source", null);
+        doThrow(new IllegalStateException("the container cannot be stopped")).when(containerManager).stop(any());
+        assertThrows(IllegalStateException.class, () -> service.deleteReplicationGroup("source"));
+
+        assertEquals("SnapshotAlreadyExistsFault", fault(() -> service.deleteReplicationGroup("source", "older")));
+    }
+
+    @Test
     void aFinalSnapshotThatCannotBeTakenKeepsTheCache() {
         group("source");
         service.createSnapshot("taken", "source", null);

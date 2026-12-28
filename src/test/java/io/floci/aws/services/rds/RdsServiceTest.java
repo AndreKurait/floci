@@ -3136,6 +3136,46 @@ class RdsServiceTest {
                 : service.describeDbClusterSnapshots("last", null, null).size());
     }
 
+    /** A delete that failed and took no snapshot has none when it is sent again with the name of an older one. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anOlderSnapshotIsNotTakenForTheFinalOne(boolean standalone) {
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        InMemoryStorage<String, DbCluster> clusters = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, instances, clusters,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        when(containerManager.createPostgresSnapshot("cont-id", "admin")).thenReturn("older-dump");
+        if (standalone) {
+            service.createDbInstance("ending", "postgres", "13", "admin", "password",
+                    "dbname", "db.t3.micro", 20, false, null, null, null, null, false);
+            service.createDbSnapshot("older", "ending");
+        } else {
+            service.createDbCluster("ending", "postgres", "17.5", "admin", "password",
+                    "dbname", false, null, null, null, false);
+            service.createDbClusterSnapshot("older", "ending", null, "us-east-1");
+        }
+        IllegalStateException failure = new IllegalStateException("the disk is full");
+        doThrow(failure).when(standalone ? instances : clusters).delete("us-east-1::ending");
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> {
+            if (standalone) {
+                service.deleteDbInstance("ending");
+            } else {
+                service.deleteDbCluster("ending");
+            }
+        }));
+
+        AwsException refused = assertThrows(AwsException.class, () -> {
+            if (standalone) {
+                service.deleteDbInstance("ending", "us-east-1", true, "older");
+            } else {
+                service.deleteDbCluster("ending", "us-east-1", true, "older");
+            }
+        });
+
+        assertEquals(standalone ? "DBSnapshotAlreadyExists" : "DBClusterSnapshotAlreadyExistsFault",
+                refused.getErrorCode());
+    }
+
     /** The final snapshot comes before the first instance goes, and a delete sent again goes on with what is left. */
     @Test
     void aDeleteWithInstancesIsTakenUpAgainWhereItFailed() {

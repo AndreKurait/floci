@@ -8250,11 +8250,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      */
     private void takeFinalSnapshot(DbInstance instance, String snapshotId, String region) {
         String id = instance.getDbInstanceIdentifier();
-        if (instance.getStatus() == DbInstanceStatus.DELETING && instance.getDbiResourceId() != null) {
-            DbSnapshot taken = findSnapshotForScope(currentAccountId(), region, snapshotId);
-            if (taken != null && instance.getDbiResourceId().equals(taken.getDbiResourceId())) {
-                return;
-            }
+        if (instance.getStatus() == DbInstanceStatus.DELETING && snapshotId.equals(instance.getFinalSnapshotTaken())
+                && findSnapshotForScope(currentAccountId(), region, snapshotId) != null) {
+            return;
         }
         if (standaloneStarts.containsKey(instance) || instance.getStatus() == DbInstanceStatus.CREATING
                 || instance.getStatus() == DbInstanceStatus.FAILED) {
@@ -8277,11 +8275,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     /** As {@link #takeFinalSnapshot(DbInstance, String, String)}, for a cluster. */
     private void takeFinalSnapshot(DbCluster cluster, String snapshotId, String region) {
         String id = cluster.getDbClusterIdentifier();
-        if (cluster.getStatus() == DbInstanceStatus.DELETING && cluster.getDbClusterResourceId() != null) {
-            DbClusterSnapshot taken = findClusterSnapshotForScope(currentAccountId(), region, snapshotId);
-            if (taken != null && cluster.getDbClusterResourceId().equals(taken.getDbClusterResourceId())) {
-                return;
-            }
+        if (cluster.getStatus() == DbInstanceStatus.DELETING && snapshotId.equals(cluster.getFinalSnapshotTaken())
+                && findClusterSnapshotForScope(currentAccountId(), region, snapshotId) != null) {
+            return;
         }
         String impossible = snapshotImpossibleReason(cluster);
         if (impossible != null) {
@@ -8409,6 +8405,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         DbInstanceAutomatedBackup retained = !deleteAutomatedBackups && isBlank(clusterId)
                 && instance.getBackupRetentionPeriod() > 0
                 ? retainedInstanceBackupOf(instance, effectiveRegion) : null;
+        if (finalSnapshotId != null) {
+            instance.setFinalSnapshotTaken(finalSnapshotId);
+        }
         instance.setStatus(DbInstanceStatus.DELETING);
         putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
         detachReadReplicaLinksBeforeDelete(instance);
@@ -9761,6 +9760,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Taken before the cluster changes, so a failed copy of its data leaves it as it was.
         DbClusterAutomatedBackup retained = deleteAutomatedBackups ? null
                 : retainedClusterBackupOf(cluster, effectiveRegion);
+        if (finalSnapshotId != null) {
+            cluster.setFinalSnapshotTaken(finalSnapshotId);
+        }
         if (hasInstances) {
             // Deleting from here on, so that a delete sent again after a failure goes on with what is left.
             cluster.setStatus(DbInstanceStatus.DELETING);

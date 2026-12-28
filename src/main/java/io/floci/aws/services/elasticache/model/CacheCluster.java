@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -49,6 +50,9 @@ public class CacheCluster {
 
     // Transient: not persisted, restored on container restart
     private transient String containerId;
+    /** The final snapshot that a delete took before it failed: the next delete that names it keeps it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String finalSnapshotTaken;
     private transient String containerHost;
     private transient int containerPort;
 
@@ -177,4 +181,7 @@ public class CacheCluster {
     public boolean isEncryptedInTransit() {
         return transitEncryptionEnabled != null ? transitEncryptionEnabled : (authMode != null && authMode != AuthMode.NO_AUTH);
     }
+
+    public String getFinalSnapshotTaken() { return finalSnapshotTaken; }
+    public void setFinalSnapshotTaken(String finalSnapshotTaken) { this.finalSnapshotTaken = finalSnapshotTaken; }
 }

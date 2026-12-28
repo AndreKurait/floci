@@ -84,6 +84,9 @@ public class DbCluster {
     private boolean storageEncrypted;
     private int backupRetentionPeriod = 1;
     private boolean deletionProtection;
+    /** The final snapshot that a delete took before it failed: the next delete that names it keeps it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String finalSnapshotTaken;
     private boolean copyTagsToSnapshot;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
     private String kmsKeyId;
@@ -437,4 +440,7 @@ public class DbCluster {
     public void setDbClusterInstanceClass(String dbClusterInstanceClass) {
         this.dbClusterInstanceClass = dbClusterInstanceClass;
     }
+
+    public String getFinalSnapshotTaken() { return finalSnapshotTaken; }
+    public void setFinalSnapshotTaken(String finalSnapshotTaken) { this.finalSnapshotTaken = finalSnapshotTaken; }
 }

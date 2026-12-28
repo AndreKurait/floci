@@ -1,6 +1,7 @@
 package io.floci.aws.services.docdb.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -38,6 +39,9 @@ public class DocDbCluster {
     private String preferredBackupWindow;
     private String preferredMaintenanceWindow;
     private boolean deletionProtection;
+    /** The final snapshot that a delete took before it failed: the next delete that names it keeps it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String finalSnapshotTaken;
     /** Whether a snapshot of the cluster takes the cluster's tags; a record persisted before the field reads false. */
     private boolean copyTagsToSnapshot;
     private String networkType = "IPV4";
@@ -173,5 +177,6 @@ public class DocDbCluster {
         this.tags = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags);
     }
 
-
+    public String getFinalSnapshotTaken() { return finalSnapshotTaken; }
+    public void setFinalSnapshotTaken(String finalSnapshotTaken) { this.finalSnapshotTaken = finalSnapshotTaken; }
 }
