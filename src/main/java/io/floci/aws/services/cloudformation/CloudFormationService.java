@@ -4778,6 +4778,7 @@ public class CloudFormationService implements ResourceProvider {
             resource.setResourceType(request.resourceType());
             resource.setDeletionPolicy(deletionPolicy);
             resource.setUpdateReplacePolicy(definition.path("UpdateReplacePolicy").asText(null));
+            resource.setMetadata(resolvedMetadata(definition, engine));
             dispatcher.importResource(resource, engine.omitNoValue(definition.path("Properties")),
                     request.resourceIdentifier(), new ProvisionContext(engine, region, accountId, stack.getStackName()));
             if (resource.getPhysicalId() == null || resource.getPhysicalId().isBlank()) {
@@ -5153,7 +5154,13 @@ public class CloudFormationService implements ResourceProvider {
                     }
                     persistProgress(stack);
                     CfnResourceSignals.Pending signals;
+                    String metadata;
                     try {
+                        metadata = resolvedMetadata(resDef, engine);
+                        if (creating) {
+                            // An instance reads it with cfn-init while its resource is still being created.
+                            resource.setMetadata(metadata);
+                        }
                         JsonNode creationPolicy = resDef.has("CreationPolicy")
                                 ? engine.resolveNode(resDef.get("CreationPolicy")) : null;
                         signals = resourceSignals.begin(stack.getStackId(), logicalId, type, creationPolicy,
@@ -5247,6 +5254,7 @@ public class CloudFormationService implements ResourceProvider {
                             CfnStackTags.tried(resource, stackTags);
                         }
                     }
+                    resource.setMetadata(metadata);
                     resource.setUpdateReplacePolicy(
                             JsonNodes.asText(resDef.path("UpdateReplacePolicy"), null));
                     if (!creating) {
@@ -7177,6 +7185,7 @@ public class CloudFormationService implements ResourceProvider {
         resource.setDeletionPolicy(previous.getDeletionPolicy());
         resource.setDeletionPolicyByDefault(previous.isDeletionPolicyByDefault());
         resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
+        resource.setMetadata(previous.getMetadata());
         restoreTemplateUses(resource, previous);
         CfnResolvedChanges.restore(resource, previous);
         CfnStackTags.remember(resource, CfnStackTags.given(previous));
@@ -7595,6 +7604,13 @@ public class CloudFormationService implements ResourceProvider {
         return copies;
     }
 
+    /** The resource's {@code Metadata} as DescribeStackResource answers it. A dynamic reference in it stays as written. */
+    private static String resolvedMetadata(JsonNode definition, CloudFormationTemplateEngine engine) {
+        JsonNode metadata = engine.omitNoValue(definition.path("Metadata"));
+        return metadata.isMissingNode() || metadata.isNull() ? null
+                : engine.resolveNodeWithoutDynamicReferences(metadata).toString();
+    }
+
     private StackResource copyResource(StackResource source) {
         StackResource copy = new StackResource();
         copy.setLogicalId(source.getLogicalId());
@@ -7605,6 +7621,7 @@ public class CloudFormationService implements ResourceProvider {
         copy.setDeletionPolicy(source.getDeletionPolicy());
         copy.setDeletionPolicyByDefault(source.isDeletionPolicyByDefault());
         copy.setUpdateReplacePolicy(source.getUpdateReplacePolicy());
+        copy.setMetadata(source.getMetadata());
         copy.setTimestamp(source.getTimestamp());
         copy.setAttributes(new HashMap<>(source.getAttributes()));
         return copy;

@@ -493,7 +493,7 @@ only the failed update declared is deleted.
 | `ListExports` | - |
 | `SetStackPolicy` | Store a stack policy given as `StackPolicyBody` or `StackPolicyURL`; only its structure is checked, and the policy is not enforced. `CreateStack` stores its policy and `UpdateStack` applies its policy once the update completes |
 | `GetStackPolicy` | Return the stored stack policy as submitted, including for a deleted stack by stack id |
-| `DescribeStackResource` | Get a specific stack resource |
+| `DescribeStackResource` | Get a specific stack resource, with its `Metadata` as JSON whose functions are resolved. `cfn-init` and `cfn-get-metadata` read it, also while the resource is still being created |
 | `DescribeOrganizationsAccess` | - |
 | `ActivateOrganizationsAccess` | - |
 | `CreateStackSet` | Create a stack set from a template |
