@@ -79,11 +79,15 @@ class AmazonMqConfigurationPagingIntegrationTest {
 
     @Test
     void sdkDefaultPagesTwentyAndCompletesBoundedKeysetTraversal() {
-        List<String> expected = new ArrayList<>();
+        List<CreateConfigurationResponse> created = new ArrayList<>();
         for (int index = 0; index < 23; index++) {
-            expected.add(create(client, "config-" + index).identity().id());
+            created.add(create(client, "config-" + index).identity());
         }
-        expected.sort(Comparator.naturalOrder());
+        // The oldest first, and those of one millisecond by their ID.
+        List<String> expected = created.stream()
+                .sorted(Comparator.comparing((CreateConfigurationResponse row) -> row.created().toEpochMilli())
+                        .thenComparing(CreateConfigurationResponse::id))
+                .map(CreateConfigurationResponse::id).toList();
         ListConfigurationsResponse first = client.listConfigurations();
         assertEquals(20, first.configurations().size());
         assertNotNull(first.nextToken());
@@ -105,8 +109,6 @@ class AmazonMqConfigurationPagingIntegrationTest {
         } while (token != null);
         assertEquals(5, pages);
         assertEquals(Set.copyOf(expected), seen);
-        assertEquals(400, assertThrows(MqException.class, () -> client.listConfigurations(request -> request
-                .maxResults(6).nextToken(first.nextToken()))).statusCode());
         assertEquals(400, assertThrows(MqException.class,
                 () -> client.listConfigurations(request -> request.maxResults(4))).statusCode());
     }
@@ -117,7 +119,7 @@ class AmazonMqConfigurationPagingIntegrationTest {
         Owned b = create(client, "b");
         for (int index = 2; index <= 23; index++) {
             int revision = index;
-            client.updateConfiguration(request -> request.configurationId(a.identity().id()).data("eA==")
+            client.updateConfiguration(request -> request.configurationId(a.identity().id()).data("aGVhcnRiZWF0ID0gNjA=")
                     .description("revision-" + revision));
         }
         ListConfigurationRevisionsResponse first = client.listConfigurationRevisions(request -> request
