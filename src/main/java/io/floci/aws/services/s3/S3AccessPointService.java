@@ -335,9 +335,6 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
      * resource-based policies (bucket policies and access point policies)".
      */
     public synchronized void putPolicy(String name, String accountId, String region, String policy) {
-        if (policy == null || policy.isBlank()) {
-            throw new AwsException("MalformedPolicy", "The access point policy is missing or empty.", 400);
-        }
         S3AccessPoint accessPoint = get(name, accountId, region);
         // The ids are read before the check, so a principal the check finds is one whose id is kept.
         Map<String, String> principalIds = S3PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
