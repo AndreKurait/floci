@@ -68,12 +68,14 @@ final class AutoScalingGroupFixtures {
     /** Has the mock {@code ec2} report every instance of {@link #REGION} running, except {@code stopped}. */
     static void reportRunningExcept(Ec2Service ec2, Set<String> stopped) {
         when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation ->
-                stopped.contains(invocation.<String>getArgument(0)) ? ContainerLiveness.NOT_RUNNING : ContainerLiveness.RUNNING);
+                stopped.contains(invocation.<String>getArgument(0)) ? ContainerLiveness.NOT_RUNNING
+                        : ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenAnswer(invocation -> {
             List<Instance> found = new ArrayList<>();
             for (String id : invocation.<List<String>>getArgument(1)) {
                 Instance instance = new Instance();
                 instance.setInstanceId(id);
+                instance.setPlacement(new Placement(REGION + "a"));
                 instance.setState(stopped.contains(id) ? InstanceState.stopped() : InstanceState.running());
                 found.add(instance);
             }

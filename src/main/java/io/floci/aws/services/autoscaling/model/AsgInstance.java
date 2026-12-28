@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -11,7 +13,7 @@ public class AsgInstance {
 
     private String instanceId;
     private String availabilityZone;
-    // Pending | InService | EnteringStandby | Standby | Terminating | Terminated | Detached
+    // Pending | Pending:Wait | Pending:Proceed | InService | EnteringStandby | Standby | Terminating | Terminated | Detached
     private String lifecycleState;
     private String healthStatus;     // Healthy | Unhealthy
     private String launchConfigurationName;
@@ -20,12 +22,19 @@ public class AsgInstance {
     private String launchTemplateVersion;
     private String instanceType;
     private boolean protectedFromScaleIn;
+    // Retain the scale-in intent while ELB drains or EC2 termination is retried.
+    // Older stored Terminating members retain the existing refresh termination path.
+    private boolean scaleInTermination;
     // The EnterStandby or ExitStandby activity the reconciler completes when this instance finishes moving
     // into or out of standby; null otherwise, and for members stored before standby was supported.
     private String standbyActivityId;
-    // When the member last entered InService, which starts its health check grace period; null before that, and
-    // for members stored before it was recorded.
+    private String terminationActivityId;
+    /** When the instance last came into service. Its group's health check grace period starts then. */
     private Instant inServiceSince;
+    // An attached instance stays Pending until its load-balancer registration succeeds.
+    private boolean pendingAttachment;
+    private Map<String, LaunchLifecycleAction> launchLifecycleActions = new LinkedHashMap<>();
+
 
     public AsgInstance() {}
 
@@ -59,9 +68,23 @@ public class AsgInstance {
     public boolean isProtectedFromScaleIn() { return protectedFromScaleIn; }
     public void setProtectedFromScaleIn(boolean v) { this.protectedFromScaleIn = v; }
 
+    public Instant getInServiceSince() { return inServiceSince; }
+    public void setInServiceSince(Instant v) { this.inServiceSince = v; }
+
+    public boolean isScaleInTermination() { return scaleInTermination; }
+    public void setScaleInTermination(boolean v) { this.scaleInTermination = v; }
+
     public String getStandbyActivityId() { return standbyActivityId; }
     public void setStandbyActivityId(String v) { this.standbyActivityId = v; }
 
-    public Instant getInServiceSince() { return inServiceSince; }
-    public void setInServiceSince(Instant v) { this.inServiceSince = v; }
+    public String getTerminationActivityId() { return terminationActivityId; }
+    public void setTerminationActivityId(String v) { this.terminationActivityId = v; }
+
+    public boolean isPendingAttachment() { return pendingAttachment; }
+    public void setPendingAttachment(boolean v) { this.pendingAttachment = v; }
+
+    public Map<String, LaunchLifecycleAction> getLaunchLifecycleActions() { return launchLifecycleActions; }
+    public void setLaunchLifecycleActions(Map<String, LaunchLifecycleAction> v) {
+        this.launchLifecycleActions = v == null ? new LinkedHashMap<>() : new LinkedHashMap<>(v);
+    }
 }
