@@ -51,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * has of its own, for a type that must be named and whose tags only a new resource can have.
  *
  * <p>An update that changes something else, and gives the resource the tags of the template before, leaves what tags
- * the resource has, as a skipped rollback can have left it others.
+ * the resource has, as a skipped rollback can have left it others. A tag given outside the stack stays throughout.
  *
  * <p>{@code update-tags/not-made.tsv} has the types this test cannot make, each with the reason, and
  * {@code update-tags/known-gaps.tsv} has what is not so: a type, the step, what was found, and the reason. A reason
@@ -83,6 +83,8 @@ class CloudFormationTagUpdateTest {
             + "createRequest");
     private static final String SYSTEM_TAG = "aws:cloudformation:stack-name";
     private static final String OTHER_CHANGE = "other change";
+    /** The steps of a resource that somebody gave a tag, begin with this. */
+    private static final String OUTSIDE = "outside: ";
 
     /** The outputs of the common stack, and the cases with them filled in. */
     private static Map<String, String> commonOutputs;
@@ -144,7 +146,8 @@ class CloudFormationTagUpdateTest {
             own.add(types.get(number));
             update(types.get(number), number, deployableCases.get(types.get(number)), found);
         }
-        compareWithKnown(found, knownGaps().stream().filter(gap -> !OTHER_CHANGE.equals(gap.step))
+        compareWithKnown(found, knownGaps().stream()
+                .filter(gap -> !OTHER_CHANGE.equals(gap.step) && !gap.step.startsWith(OUTSIDE))
                 .filter(gap -> own.contains(gap.type)).toList());
     }
 
@@ -255,6 +258,104 @@ class CloudFormationTagUpdateTest {
                         deployed.setDeployedTemplateBody(template);
                     }
                 });
+    }
+
+    /**
+     * A tag that somebody gave the resource with the service's own API is none of the stack's. An update that changes
+     * the tags of the template, the rollback of one, and an update that takes all of them away leave it.
+     */
+    @ParameterizedTest(name = "types numbered {0} modulo " + PARTS)
+    @MethodSource("parts")
+    void anUpdateLeavesATagGivenOutsideTheStack(int part) throws IOException {
+        deployTheCommonStackOnce();
+        List<String> types = deployableCases.keySet().stream().filter(type -> !tagsReplace(type)).toList();
+        List<Gap> found = new ArrayList<>();
+        Set<String> own = new TreeSet<>();
+        for (int number = part; number < types.size(); number += PARTS) {
+            own.add(types.get(number));
+            updateBesideATagFromOutside(types.get(number), 2000 + number, deployableCases.get(types.get(number)),
+                    found);
+        }
+        compareWithKnown(found, knownGaps().stream().filter(gap -> gap.step.startsWith(OUTSIDE))
+                .filter(gap -> own.contains(gap.type)).toList());
+    }
+
+    private void updateBesideATagFromOutside(String type, int number, JsonNode one, List<Gap> found)
+            throws IOException {
+        String stack = "tags" + number;
+        String value = "v" + number;
+        Map<String, String> first = tags("Changed", value + "old", "Dropped", value + "dropped");
+        Map<String, String> second = tags("Changed", value + "new", "Added", value + "added");
+        Map<String, String> withOutside = new LinkedHashMap<>(first);
+        withOutside.put("Outside", value + "stack");
+        String step = "create";
+        try (CloudFormationClient client = CloudFormationUpdateAuditTest.client(one)) {
+            try {
+                String template = template(type, one, stack, step, withOutside, false);
+                String id = client.createStack(request -> request.stackName(stack).templateBody(template)).stackId();
+                CfnStackWaits.awaitStatus(client, stack, "CREATE_COMPLETE");
+                String resource = resource(client, stack);
+                deployedFrom(template(type, one, stack, step, first, false), stack, one);
+                forgetTheTag("Outside", stack, one);
+                step = "change";
+                CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, second, false),
+                        "UPDATE_COMPLETE");
+                requireTheTagFromOutside(type, step, value, found);
+                if (!rollbackPolicies().getOrDefault(type, "").startsWith("none")) {
+                    step = "rollback";
+                    CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, Map.of(), true),
+                            "UPDATE_ROLLBACK_COMPLETE");
+                    requireTheTagFromOutside(type, step, value, found);
+                }
+                step = "drop";
+                CfnStackWaits.updateStack(client, stack, template(type, one, stack, step, Map.of(), false),
+                        "UPDATE_COMPLETE");
+                requireTheTagFromOutside(type, step, value, found);
+                if (!resource.equals(resource(client, stack))) {
+                    found.add(new Gap(type, OUTSIDE + step, "replaced", ""));
+                }
+                delete(client, stack, id);
+            } catch (RuntimeException | AssertionError failure) {
+                found.add(new Gap(type, OUTSIDE + step, "failed: " + failure.getMessage().replaceAll("\\s+", " ")
+                        + failures(client, stack), ""));
+            }
+        }
+    }
+
+    private void requireTheTagFromOutside(String type, String step, String value, List<Gap> found) throws IOException {
+        if (held(value).values().getOrDefault("stack", Set.of()).stream()
+                .allMatch(place -> MADE_WITH.matcher(place).matches())) {
+            found.add(new Gap(type, OUTSIDE + step, "taken", ""));
+        }
+    }
+
+    /** Has {@code stack} know nothing of the tag {@code key}, which it gave its resource, as if somebody else had. */
+    private void forgetTheTag(String key, String stack, JsonNode one) {
+        stacks.describeStacks(stack, one.path("region").asString("us-east-1"),
+                one.path("account").asString("000000000000")).forEach(deployed -> deployed.getResources().get("R")
+                        .getAttributes().replaceAll((name, recorded) -> without(key, recorded)));
+    }
+
+    /** What {@code recorded} is without the tag {@code key}: a list of keys or of tags, a map, or no record of tags. */
+    private static String without(String key, String recorded) {
+        if (recorded == null || !recorded.contains(key)) {
+            return recorded;
+        }
+        if (!recorded.startsWith("[") && !recorded.startsWith("{")) {
+            return Stream.of(recorded.split(",")).filter(each -> !each.equals(key)).collect(Collectors.joining(","));
+        }
+        JsonNode tags = MAPPER.readTree(recorded);
+        if (tags.isObject()) {
+            ((ObjectNode) tags).remove(key);
+            return tags.toString();
+        }
+        ArrayNode left = MAPPER.createArrayNode();
+        tags.forEach(tag -> {
+            if (!key.equals(tag.isObject() ? tag.path("Key").asString("") : tag.asString(""))) {
+                left.add(tag);
+            }
+        });
+        return left.toString();
     }
 
     @Test

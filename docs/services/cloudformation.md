@@ -839,6 +839,15 @@ are all it may need, more than one request takes, so Floci asks for less:
   DB instance, `LoggingProperties` and `DestinationRegion` of a Redshift cluster, `InlinePolicy` of a permission set and
   `ModelPackageGroupPolicy` of a SageMaker model package group. A log group's `RetentionInDays` needs
   `logs:DeleteRetentionPolicy`, for one.
+- An update that changes the tags of a resource leaves those given outside the stack. Eleven types take away every tag
+  the template does not have, as their published handlers do ([that of the log
+  group](https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-logs/blob/5cc1716174e6080698648523b8c5754175592b47/aws-logs-loggroup/src/main/java/software/amazon/logs/loggroup/UpdateHandler.java#L169-L206)
+  is one): `AWS::ACMPCA::CertificateAuthority`, `AWS::Amplify::App`, `AWS::Amplify::Branch`, the three
+  `AWS::AmplifyUIBuilder` types, `AWS::ECR::Repository`, `AWS::EMRContainers::VirtualCluster`,
+  `AWS::EMRServerless::Application`, `AWS::Logs::LogGroup` and `AWS::Redshift::ClusterSubnetGroup`. Taking a tag that
+  the stack did not give needs the action that takes tags away, and a rollback gives it back. An
+  `AWS::CodeBuild::Project` and an `AWS::CloudFormation::StackSet` get their whole list of tags with the update, so a
+  tag given outside the stack goes there, too.
 - AWS has not published the handlers of other types. Where each request that writes a property has to have a value for
   it, as [`PutBucketWebsite`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketWebsite.html) has, and Floci
   takes the property away, the same holds: `WebsiteConfiguration` of a bucket needs `s3:DeleteBucketWebsite`. So do
