@@ -114,6 +114,10 @@ class CloudFormationLostEntryIntegrationTest extends CloudFormationEnforcementFi
         String zone = "{'AvailabilityZone':'us-east-1%s'}";
         String queue = "{'Id':'%1$s','Arn':'arn:aws:sqs:us-east-1:111111111111:%1$s'}";
         String hook = "{'LifecycleHookName':'%s','LifecycleTransition':'autoscaling:EC2_INSTANCE_LAUNCHING'}";
+        String role = "{'RoleArn':{'Fn::Sub':'arn:aws:iam::${AWS::AccountId}:role/%s'}%s}";
+        String imports = role.formatted("first", ",'FeatureName':'s3Import'");
+        String exports = role.formatted("second", ",'FeatureName':'s3Export'");
+        String login = "'MasterUsername':'admin_user','MasterUserPassword':'correct-horse-1',";
         return Stream.of(
                 new Entries("AWS::Transfer::User", "SshPublicKeys", "'ssh-rsa AAAAfirst'", "'ssh-rsa AAAAsecond'",
                         "transfer:ImportSshPublicKey", null)
@@ -203,7 +207,19 @@ class CloudFormationLostEntryIntegrationTest extends CloudFormationEnforcementFi
                                 + "'EngineFamily':'POSTGRESQL','DefaultAuthScheme':'IAM_AUTH',"
                                 + "'RoleArn':" + ROLE + ","
                                 + "'VpcSubnetIds':[{'Ref':'A'},{'Ref':'B'}]}}")
-                        .read("{'Ref':'First'}", null, "rds", "DescribeDBProxyTargets", "DBProxyName", "proxy"));
+                        .read("{'Ref':'First'}", null, "rds", "DescribeDBProxyTargets", "DBProxyName", "proxy"),
+                new Entries("AWS::RDS::DBCluster", "AssociatedRoles", imports, exports, "rds:AddRoleToDBCluster", null)
+                        .having("'Engine':'aurora-postgresql'," + login, "")
+                        .read(":role/first", null, "rds", "DescribeDBClusters", "DBClusterIdentifier", "{Id}"),
+                new Entries("AWS::RDS::DBInstance", "AssociatedRoles", imports, exports, "rds:AddRoleToDBInstance",
+                        null)
+                        .having("'Engine':'postgres','AllocatedStorage':'20','DBInstanceClass':'db.t3.micro'," + login,
+                                "")
+                        .read(":role/first", null, "rds", "DescribeDBInstances", "DBInstanceIdentifier", "{Id}"),
+                new Entries("AWS::Neptune::DBCluster", "AssociatedRoles", role.formatted("first", ""),
+                        role.formatted("second", ""), "rds:AddRoleToDBCluster", "rds:RemoveRoleFromDBCluster")
+                        .having("'BackupRetentionPeriod':7,", "")
+                        .read(":role/first", null, "rds", "DescribeDBClusters", "DBClusterIdentifier", "{Id}"));
     }
 
     private static Entries group(String property, String one, String two, String gives, String resources) {
