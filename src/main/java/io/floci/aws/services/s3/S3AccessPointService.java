@@ -42,7 +42,8 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     private static final Pattern ACCESS_POINT_NAME = Pattern.compile("[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])");
     private static final int MAX_LIST_RESULTS = 1000;
     private static final int MAX_DNS_LABEL_LENGTH = 63;
-    private static final String ALIAS_SUFFIX = "-s3alias";
+    /** Reserved for access point aliases: neither a bucket nor an access point is named with it. */
+    static final String ALIAS_SUFFIX = "-s3alias";
     private static final String EXT_ALIAS_SUFFIX = "-ext-s3alias";
     private static final int ALIAS_HASH_LENGTH = 12;
 
@@ -291,17 +292,15 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         return findByArn(arn).orElseThrow(S3AccessPointService::noSuchAccessPoint);
     }
 
-    public boolean hasAccessPointsForBucket(String bucketAccountId, String bucketName) {
-        if (bucketName == null || bucketName.isBlank()) {
-            return false;
-        }
-        for (S3AccessPoint ap : accessPointStore.scanAllAccounts()) {
-            if (bucketName.equals(ap.getBucket())
-                    && (bucketAccountId == null || bucketAccountId.equals(ap.getBucketAccountId()))) {
-                return true;
-            }
-        }
-        return false;
+    /**
+     * Whether an access point of the bucket's own account keeps the bucket {@code bucketName} of
+     * {@code bucketAccountId} from being deleted: "You can delete buckets only if they don't have any S3 Access Points
+     * [...] attached within the same account".
+     */
+    public boolean hasSameAccountAccessPoints(String bucketAccountId, String bucketName) {
+        return accessPointStore.scanForAccount(bucketAccountId, key -> true).stream()
+                .anyMatch(ap -> bucketName.equals(ap.getBucket())
+                        && bucketAccountId.equals(ap.getBucketAccountId()));
     }
 
     /** The tags of the access point the ARN {@code arn} names; none for an ARN naming no stored access point. */

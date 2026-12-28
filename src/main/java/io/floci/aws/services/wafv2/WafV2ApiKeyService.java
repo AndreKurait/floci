@@ -110,12 +110,8 @@ public class WafV2ApiKeyService {
 
     /** The error for a value WAF cannot read; {@code field} is null where WAF names none. */
     static AwsException invalidFormat(String field, String parameter) {
-        return invalid(field, parameter, "The parameter contains formatting that is not valid.");
-    }
-
-    private static AwsException invalid(String field, String parameter, String reason) {
-        return WafV2Service.invalidParameter(field, parameter, reason,
-                "Error reason: " + reason + ", field: " + field + ", parameter: " + parameter);
+        return WafV2Service.invalidParameter(field, parameter,
+                "The parameter contains formatting that is not valid.");
     }
 
     private String prefix(String scope) {
@@ -149,7 +145,7 @@ public class WafV2ApiKeyService {
         if (!Base64.getEncoder().encodeToString(decoded).equals(encoded)
                 || !MessageDigest.isEqual(Digests.sha256(Arrays.copyOf(decoded, bodyLength)),
                         Arrays.copyOfRange(decoded, bodyLength, KEY_BYTES))) {
-            throw invalid(null, key, "Your request in not valid.");
+            throw WafV2Service.invalidParameter(null, key, "Your request in not valid.");
         }
     }
 

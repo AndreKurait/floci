@@ -30,6 +30,14 @@ final class S3VectorsRequestShapes {
     }
 
     /**
+     * Refuses the {@code name} a create gives as {@code operation}'s {@code member} when it is left out, which the
+     * model requires, or when its length is outside the modeled one.
+     */
+    static void checkName(String operation, String member, String name) {
+        CHECK.check(operation, List.of(member), JacksonConfig.jsonMapper().createObjectNode().put(member, name));
+    }
+
+    /**
      * Checks a CreateVectorBucket request's {@code encryptionConfiguration}, one left out passing. Its key goes with
      * {@code aws:kms} and only with it: the CloudFormation reference requires a bucket's key "if and only if SseType
      * is set to aws:kms".

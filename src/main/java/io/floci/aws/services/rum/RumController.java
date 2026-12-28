@@ -1,6 +1,7 @@
 package io.floci.aws.services.rum;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -71,6 +72,7 @@ public class RumController {
         try {
             JsonNode request = objectMapper.readTree(body);
             if (request instanceof ObjectNode object) {
+                JsonNodes.dropNulls(object);
                 return object;
             }
             throw new AwsException("ValidationException", "Request body must be a JSON object.", 400);

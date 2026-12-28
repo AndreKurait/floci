@@ -61,6 +61,14 @@ public class SesImportJobService implements Resettable {
     // Every record would mean serializing the job per row, so progress lands in batches.
     static final int PROGRESS_RECORD_INTERVAL = 100;
     static final String RESTART_FAILURE_MESSAGE = "The emulator restarted before the import finished";
+    static final long RESET_ADMISSION_WAIT_MILLIS = WorkerResetFence.ADMISSION_WAIT_MILLIS;
+    // The drain only ever waits for the record being applied right now plus the read of the next
+    // one, which is a store get/put and a line off a local file, so this deadline is a safety net
+    // that a healthy import never reaches. 5s is what every other worker wait in Floci uses
+    // (WalStorage, HybridStorage, CloudWatchLogsMetricFilterService, CodePipelineService). Raising
+    // it is the wrong direction: a reset walks every Resettable service in turn, so per-service
+    // deadlines add up.
+    static final long RESET_DRAIN_TIMEOUT_MILLIS = WorkerResetFence.DRAIN_TIMEOUT_MILLIS;
 
     private static final Pattern S3_URL = Pattern.compile("^s3://([^/]+)/(.*?([^/]+)/?)$");
     private static final Set<String> DATA_FORMATS = Set.of(ImportJob.FORMAT_CSV, ImportJob.FORMAT_JSON);
@@ -106,17 +114,16 @@ public class SesImportJobService implements Resettable {
     SesImportJobService(StorageBackend<String, ImportJob> importJobStore, SesSuppressionService suppressionService,
                         SesContactService contactService, ObjectMapper objectMapper, Clock clock, Executor workers,
                         SourceReader sourceReader) {
-        this(importJobStore, suppressionService, contactService, objectMapper, clock, workers,
-                sourceReader, WorkerResetFence.DRAIN_TIMEOUT_MILLIS);
+        this(importJobStore, suppressionService, contactService, objectMapper, clock, workers, sourceReader,
+                SesResetWait.SYSTEM);
     }
 
     SesImportJobService(StorageBackend<String, ImportJob> importJobStore, SesSuppressionService suppressionService,
                         SesContactService contactService, ObjectMapper objectMapper, Clock clock, Executor workers,
-                        SourceReader sourceReader,
-                        long resetDrainTimeoutMillis) {
+                        SourceReader sourceReader, SesResetWait resetWait) {
         this.resetFence = new WorkerResetFence(createLock, "SES import", () -> new AwsException(
                 "TooManyRequestsException", "Import jobs are not accepted while the emulator is resetting.", 429),
-                resetDrainTimeoutMillis);
+                RESET_DRAIN_TIMEOUT_MILLIS, resetWait::nanoTime, resetWait::timedWait);
         this.importJobStore = importJobStore;
         this.sourceReader = sourceReader;
         this.suppressionService = suppressionService;
@@ -143,12 +150,15 @@ public class SesImportJobService implements Resettable {
         return (bucket, key, accountId) -> {
             String partition = s3Service.bucketPartition(bucket);
             String objectArn = S3ResourceArns.object(partition, bucket, key);
-            S3Service.ObjectRead read;
             try {
-                read = s3Service.openObject(bucket, key, null);
+                return s3Service.openObjectForService(bucket, key, null, object -> {
+                    S3Service.NamedKmsKey kmsKey = s3Service.objectKmsKey(object);
+                    return serviceAccess.mayReadForImport(objectArn, object, accountId)
+                            && (kmsKey == null || serviceAccess.mayDecryptForImport(kmsKey, accountId));
+                });
             } catch (AwsException e) {
                 // S3 tells a missing bucket before it reads a policy, as it does an anonymous caller: asked first,
-                // currentObjectMissing answers it as openObject did.
+                // currentObjectMissing answers it as openObjectForService did.
                 boolean missing = s3Service.currentObjectMissing(bucket, key);
                 String bucketArn = S3ResourceArns.bucket(partition, bucket);
                 if (!serviceAccess.mayReadForImport(objectArn, null, accountId)
@@ -157,17 +167,6 @@ public class SesImportJobService implements Resettable {
                 }
                 throw e;
             }
-            S3Service.NamedKmsKey kmsKey = s3Service.objectKmsKey(read.object());
-            if (!serviceAccess.mayReadForImport(objectArn, read.object(), accountId)
-                    || kmsKey != null && !serviceAccess.mayDecryptForImport(kmsKey, accountId)) {
-                try {
-                    read.close();
-                } catch (IOException e) {
-                    LOG.debugv(e, "Could not close the import source {0}/{1}", bucket, key);
-                }
-                throw S3Service.accessDeniedException(bucket, key);
-            }
-            return read;
         };
     }
 

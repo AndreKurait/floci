@@ -9,9 +9,12 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.acm.AcmResourceType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
@@ -56,8 +59,8 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
 
     private static final Logger LOG = Logger.getLogger(SignerService.class);
     private static final String SERVICE = "signer";
-    private static final String PROFILE_RESOURCE = "/signing-profiles/";
-    private static final String JOB_RESOURCE = "/signing-jobs/";
+    private static final String PROFILE_RESOURCE = SignerResourceType.PROFILE.prefix();
+    private static final String JOB_RESOURCE = SignerResourceType.JOB.prefix();
 
     private static final Pattern PROFILE_NAME = Pattern.compile("[0-9a-zA-Z_]{2,64}");
     private static final Pattern PROFILE_VERSION = Pattern.compile("[0-9a-zA-Z]{10}");
@@ -65,7 +68,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private static final Pattern TAG_KEY = Pattern.compile("^(?!aws:)[a-zA-Z+-=._:/]+$");
     private static final Pattern STATEMENT_ID = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
     private static final Pattern CERTIFICATE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":acm:[a-z0-9-]+:[0-9]+:certificate/.+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":acm:[a-z0-9-]+:[0-9]+:" + AcmResourceType.CERTIFICATE.prefix() + ".+");
 
     private static final Pattern PLATFORM_ID = Pattern.compile("^[a-zA-Z0-9_-]+$");
     private static final Pattern PROFILE_VERSION_RESOURCE = Pattern.compile("/signing-profiles/[^/]+/[^/]+");
@@ -156,8 +159,10 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
                                                      String certificateArn, String[] validity, JsonNode overrides,
                                                      Map<String, String> signingParameters,
                                                      Map<String, String> requestedTags, String region) {
-        SigningProfile profile = profiles.get(storageKey(region, profileName)).orElse(null);
-        boolean created = profile == null;
+        SigningProfile existing = profiles.get(storageKey(region, profileName)).orElse(null);
+        boolean created = existing == null;
+        // An existing profile is changed as a copy, which the store replaces it with, so a refused write leaves it.
+        SigningProfile profile = created ? null : existing.copy();
         if (created) {
             profile = new SigningProfile();
             profile.setProfileName(profileName);
@@ -286,9 +291,9 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
      * until {@code PutSigningProfile} creates a new version of it. Listing hides it unless the
      * caller asks for canceled profiles.
      */
-    public void cancelSigningProfile(String profileName, String region) {
+    public synchronized void cancelSigningProfile(String profileName, String region) {
         validateProfileName(profileName);
-        SigningProfile profile = requireProfile(profileName, region);
+        SigningProfile profile = requireProfile(profileName, region).copy();
         if ("Revoked".equals(profile.getStatus())) {
             throw conflict("Signing profile " + profileName + " is revoked and cannot be canceled.");
         }
@@ -301,10 +306,10 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
                 profile.getProfileVersion());
     }
 
-    public SigningProfile revokeSigningProfile(String profileName, JsonNode request, String region) {
+    public synchronized SigningProfile revokeSigningProfile(String profileName, JsonNode request, String region) {
         validateProfileName(profileName);
         requireObject(request, "Request payload");
-        SigningProfile profile = requireProfile(profileName, region);
+        SigningProfile profile = requireProfile(profileName, region).copy();
         String profileVersion = requiredText(request, "profileVersion");
         String reason = requiredText(request, "reason");
         long effectiveTime = requiredTimestamp(request, "effectiveTime");
@@ -326,10 +331,10 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
 
     // ------------------------------------------------------------- permissions
 
-    public String addProfilePermission(String profileName, JsonNode request, String region) {
+    public synchronized String addProfilePermission(String profileName, JsonNode request, String region) {
         validateProfileName(profileName);
         requireObject(request, "Request payload");
-        SigningProfile profile = requireProfile(profileName, region);
+        SigningProfile profile = requireProfile(profileName, region).copy();
         String action = requiredText(request, "action");
         List<String> grantable = IamAuthorizedActions.resourcePolicyActions("signer", "signing-profile");
         if (!grantable.contains(action)) {
@@ -371,10 +376,10 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         return requireProfile(profileName, region).getPermissions();
     }
 
-    public String removeProfilePermission(String profileName, String statementId, String revisionId,
-                                          String region) {
+    public synchronized String removeProfilePermission(String profileName, String statementId, String revisionId,
+                                                       String region) {
         validateProfileName(profileName);
-        SigningProfile profile = requireProfile(profileName, region);
+        SigningProfile profile = requireProfile(profileName, region).copy();
         if (revisionId == null || revisionId.isBlank()) {
             throw validation("revisionId is required.");
         }
@@ -692,8 +697,9 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         SigningProfile profile = requireProfile(profileName, region);
         Map<String, String> resolved = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags);
         validateTags(resolved);
+        Map<String, String> previous = profile.getTags();
         profile.setTags(resolved);
-        profiles.put(storageKey(region, profileName), profile);
+        TagCommits.put(profiles, storageKey(region, profileName), profile, previous, profile::setTags);
     }
 
     @Override
@@ -716,11 +722,12 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         SigningProfile profile = requireProfileFromArn(region, arn);
         Map<String, String> merged = new LinkedHashMap<>(profile.getTags());
         merged.putAll(tags);
-        if (merged.size() > MAX_TAGS) {
+        if (SystemTags.counted(merged) > MAX_TAGS) {
             throw validation("A signing profile supports at most " + MAX_TAGS + " tags.");
         }
+        Map<String, String> previous = profile.getTags();
         profile.setTags(merged);
-        profiles.put(storageKey(region, profile.getProfileName()), profile);
+        TagCommits.put(profiles, storageKey(region, profile.getProfileName()), profile, previous, profile::setTags);
     }
 
     @Override
@@ -728,8 +735,9 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         SigningProfile profile = requireProfileFromArn(region, arn);
         Map<String, String> remaining = new LinkedHashMap<>(profile.getTags());
         tagKeys.forEach(remaining::remove);
+        Map<String, String> previous = profile.getTags();
         profile.setTags(remaining);
-        profiles.put(storageKey(region, profile.getProfileName()), profile);
+        TagCommits.put(profiles, storageKey(region, profile.getProfileName()), profile, previous, profile::setTags);
     }
 
     @Override
@@ -1119,7 +1127,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private static void validateTags(Map<String, String> tags) {
         for (Map.Entry<String, String> tag : tags.entrySet()) {
             String key = tag.getKey() == null ? "" : tag.getKey();
-            if (!TAG_KEY.matcher(key).matches()) {
+            if (!TAG_KEY.matcher(key).matches() && !SystemTags.given(key)) {
                 throw validation("Tag key " + key
                         + " must be 1 to 128 characters and must not use the aws: prefix.");
             }
@@ -1127,7 +1135,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
                 throw validation("Tag value for " + key + " must be at most 256 characters.");
             }
         }
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw validation("A signing profile supports at most " + MAX_TAGS + " tags.");
         }
     }

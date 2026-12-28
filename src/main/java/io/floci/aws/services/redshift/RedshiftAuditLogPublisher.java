@@ -18,7 +18,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -29,6 +28,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -78,19 +78,11 @@ public class RedshiftAuditLogPublisher {
         this(logs, s3, authorizer, regionResolver, Clock.systemUTC());
     }
 
-    public RedshiftAuditLogPublisher(CloudWatchLogsService logs) {
-        this(logs, null, null, null, Clock.systemUTC());
-    }
-
-    public RedshiftAuditLogPublisher(CloudWatchLogsService logs, Clock clock) {
-        this(logs, null, null, null, clock);
-    }
-
     RedshiftAuditLogPublisher(CloudWatchLogsService logs, S3Service s3,
                               ServiceCallAuthorizer authorizer, RegionResolver regionResolver, Clock clock) {
         this.logs = logs;
         this.s3 = s3;
-        this.authorizer = authorizer;
+        this.authorizer = Objects.requireNonNull(authorizer);
         this.regionResolver = regionResolver;
         this.clock = clock;
     }
@@ -354,7 +346,7 @@ public class RedshiftAuditLogPublisher {
             String clusterArn = AwsArnUtils.Arn.of("redshift", region, accountId, target.arnResource()).toString();
             Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
-            if (authorizer != null && authorizer.authorize("redshift",
+            if (authorizer.authorize("redshift",
                     IamAuthorizedActions.actionFor("s3", "PutObject"), objectArn, clusterArn, accountId, requestKeys)
                     != Decision.ALLOW) {
                 String errorMsg = "Access Denied: The bucket policy does not allow Amazon Redshift to put objects.";

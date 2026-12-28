@@ -3,6 +3,7 @@ package io.floci.aws.services.kinesisanalytics.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -230,6 +231,18 @@ public class FlinkApplication {
     public List<VpcConfiguration> getVpcConfigurations() { return vpcConfigurations; }
     public void setVpcConfigurations(List<VpcConfiguration> vpcConfigurations) {
         this.vpcConfigurations = vpcConfigurations != null ? vpcConfigurations : List.of();
+    }
+
+    /**
+     * Reads the one configuration of an application stored before Floci kept a list with each one's ID and VPC. Its ID
+     * is the one DescribeApplication gave it; its VPC is looked up with its subnets.
+     */
+    @JsonSetter("vpcConfiguration")
+    public void setLegacyVpcConfiguration(VpcConfiguration stored) {
+        if (stored != null && vpcConfigurations.isEmpty()) {
+            vpcConfigurations = List.of(new VpcConfiguration("1.1", null, stored.subnetIds(),
+                    stored.securityGroupIds()));
+        }
     }
 
     public String getMaintenanceWindowStartTime() { return maintenanceWindowStartTime; }

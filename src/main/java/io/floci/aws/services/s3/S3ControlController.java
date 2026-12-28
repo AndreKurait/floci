@@ -646,7 +646,9 @@ public class S3ControlController {
         return S3ControlArnUtils.parse(resourceArn).filter(S3ControlArnUtils::namesBucket)
                 .orElseThrow(() -> new AwsException("InvalidRequest",
                         "Unsupported resource type. Only S3 bucket ARNs are supported " +
-                        "(arn:aws:s3:<region>:<account>:bucket/<name> or arn:aws:s3:::<name>).", 400)); // partition-literal: AWS's message text
+                        "(arn:aws:s3:<region>:<account>:" // partition-literal: AWS's message text
+                                + S3ResourceType.REGIONAL_BUCKET.prefix()
+                                + "<name> or arn:aws:s3:::<name>).", 400)); // partition-literal: AWS's message text
     }
 
     /**
@@ -672,11 +674,12 @@ public class S3ControlController {
         return xmlErrorResponse(e);
     }
 
-    private Response xmlErrorResponse(AwsException e) {
+    /** S3 Control's own error envelope, for the refusal the shared tag check gives one of its requests. */
+    public static Response xmlErrorResponse(AwsException e) {
         return xmlErrorResponse(e, null);
     }
 
-    private Response xmlErrorResponse(AwsException e, String accessPointName) {
+    private static Response xmlErrorResponse(AwsException e, String accessPointName) {
         String requestId = AwsRequestIds.current();
         XmlBuilder xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")

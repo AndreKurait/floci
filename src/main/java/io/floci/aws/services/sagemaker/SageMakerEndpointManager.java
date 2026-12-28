@@ -1,14 +1,22 @@
 package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.core.common.docker.StreamedCopies;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -38,13 +46,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 @ApplicationScoped
-public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
+public class SageMakerEndpointManager implements ContainerTeardown, Resettable, AccountPurgeable {
     private static final Logger LOG = Logger.getLogger(SageMakerEndpointManager.class);
+    private static final String SERVICE = "sagemaker";
+    private static final String COMPONENT = "endpoint";
     private static final int PORT = 8080;
     private static final int DEFAULT_FILE_MODE = 0644;
     private static final int PING_LOG_FREQUENCY = 15;
@@ -54,21 +65,39 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
     private final ContainerDetector containerDetector;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     // Replaced by afterReset() after a state reset, whose container teardown shuts this pool down.
     private volatile ExecutorService executor = Executors.newCachedThreadPool();
     // Keyed by account, Region and name, which together identify an endpoint.
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
+    // The starts running now. A purge of their account cannot finish while one is, as it could bring up a container
+    // after the purge looked for them.
+    private final Set<EndpointStart> starts = ConcurrentHashMap.newKeySet();
+    // The accounts this process started an endpoint for, the only ones that can have a container to remove.
+    private final Set<String> accountsWithEndpoints = ConcurrentHashMap.newKeySet();
+    // The accounts that were purged: a start of one of theirs brings up nothing until the next reset.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+
+    /** Authorizes private ECR image pulls; null only where a test builds the manager without enforcement. */
+    private final SageMakerImagePullService imagePulls;
+
+    SageMakerEndpointManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
+                             EmulatorConfig config, ContainerDetector containerDetector,
+                             ServiceRoleS3Access s3Access) {
+        this(containerBuilder, lifecycleManager, config, containerDetector, s3Access, null);
+    }
 
     @Inject
     public SageMakerEndpointManager(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                    EmulatorConfig config, ContainerDetector containerDetector, S3Service s3Service) {
+                                    EmulatorConfig config, ContainerDetector containerDetector,
+                                    ServiceRoleS3Access s3Access, SageMakerImagePullService imagePulls) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.config = config;
         this.containerDetector = containerDetector;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
+        this.imagePulls = imagePulls;
     }
 
     public void startEndpointAsync(EndpointResource endpoint, SageMakerService service) {
@@ -80,16 +109,26 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
     }
 
     private void startEndpoint(EndpointResource endpoint, SageMakerService service, long backoffMillis) {
+        // Recorded before the purged flag is read: a purge sees this start or this start sees the purge.
+        EndpointStart start = new EndpointStart(endpoint.accountId);
+        starts.add(start);
+        if (endpoint.accountId != null) {
+            accountsWithEndpoints.add(endpoint.accountId);
+        }
         String containerId = null;
         try {
+            requireNotPurged(endpoint);
             ModelResource model = service.modelForEndpoint(endpoint);
             endpoint.hostedVariant = service.firstVariant(endpoint).orElse(null);
+            endpoint.hostedRoleArn = model.executionRoleArn;
             Map<String, Object> c = model.primaryContainer;
             String image = string(c.get("Image"));
             if (image == null) {
                 throw new IllegalArgumentException("PrimaryContainer.Image is required");
             }
             String name = containerName(config, endpoint.accountId, endpoint.region, endpoint.endpointName);
+            LaunchedContainerAwsEnv.warnRoleNotVended(LaunchedContainerAwsEnv.iamEnforced(config), "SageMaker",
+                    "endpoint " + endpoint.endpointName, model.executionRoleArn);
             lifecycleManager.removeIfExists(name);
             ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                     .withName(name)
@@ -99,14 +138,17 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
                     .withEmbeddedDns()
                     .withPortBinding(PORT, 0)
                     .withLogRotation()
-                    .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                            "sagemaker", endpoint.endpointName, endpoint.accountId, endpoint.region));
+                    .withLabels(labels(endpoint))
+                    .inVpcOf(endpoint.accountId, endpoint.region, null, subnetIds(model.vpcConfig),
+                            securityGroupIds(model.vpcConfig));
             applyEntrypoint(builder, c, "serve");
             ContainerSpec spec = builder.build();
-            containerId = lifecycleManager.create(spec);
+            containerId = createContainer(endpoint, model, spec);
+            requireNotPurged(endpoint);
             String modelDataUrl = string(c.get("ModelDataUrl"));
             if (modelDataUrl != null && !modelDataUrl.isBlank()) {
-                copyModelData(containerId, modelDataUrl, backoffMillis);
+                copyModelData(containerId, executionRole(endpoint, model.executionRoleArn), endpoint.region,
+                        modelDataUrl, backoffMillis);
             }
             ContainerInfo info = lifecycleManager.startCreated(containerId, spec);
             EndpointInfo ep = info.getEndpoint(PORT);
@@ -114,7 +156,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             endpoint.invokeHost = ep.host();
             endpoint.invokePort = ep.port();
             containers.put(identity(endpoint), containerId);
-            waitForPing(endpoint.invokeHost, endpoint.invokePort);
+            waitForPing(endpoint);
             endpoint.endpointStatus = "InService";
             endpoint.failureReason = null;
             finishStart(endpoint, service);
@@ -126,7 +168,49 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
             endpoint.endpointStatus = "Failed";
             endpoint.failureReason = e.getMessage();
             finishStart(endpoint, service);
+        } finally {
+            starts.remove(start);
         }
+    }
+
+    private Map<String, String> labels(EndpointResource endpoint) {
+        Map<String, String> labels = ContainerStorageHelper.ownedIdentityLabels(
+                config, SERVICE, endpoint.endpointName, endpoint.accountId, endpoint.region);
+        labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
+        return labels;
+    }
+
+    private void requireNotPurged(EndpointResource endpoint) {
+        if (endpoint.accountId != null && purgedAccounts.contains(endpoint.accountId)) {
+            throw new IllegalStateException("The account of the endpoint was closed");
+        }
+    }
+
+    /**
+     * Creates the container, pulling a private ECR image with the credentials of the model's execution role when IAM
+     * enforcement is on; any other image is created as before.
+     */
+    private String createContainer(EndpointResource endpoint, ModelResource model, ContainerSpec spec) {
+        if (imagePulls == null) {
+            return lifecycleManager.create(spec);
+        }
+        return imagePulls.pull(endpoint.accountId, model.executionRoleArn, roleSourceArn(endpoint), spec.image(),
+                credentials -> credentials == null ? lifecycleManager.create(spec)
+                        : lifecycleManager.createWithCredentials(spec, null, credentials));
+    }
+
+    /** {@code roleArn} as SageMaker assumes it to act for {@code endpoint}. */
+    static ServiceRole executionRole(EndpointResource endpoint, String roleArn) {
+        return new ServiceRole(roleArn, endpoint.accountId, ServicePrincipals.of("sagemaker"),
+                roleSourceArn(endpoint));
+    }
+
+    /**
+     * The {@code aws:SourceArn} the execution role is assumed for inference with: the account's in the Region with an
+     * asterisk, which AWS documents as the value itself and not as a wildcard, never the model's or the endpoint's.
+     */
+    private static String roleSourceArn(EndpointResource endpoint) {
+        return AwsArnUtils.Arn.of("sagemaker", endpoint.region, endpoint.accountId, "*").toString();
     }
 
     /**
@@ -177,9 +261,39 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
 
     @Override
     public synchronized void stopManagedContainers() {
-        containers.forEach((name, id) -> lifecycleManager.stopAndRemove(id, null));
+        ContainerTeardowns.stopContainers(List.copyOf(containers.values()),
+                id -> lifecycleManager.stopAndRemove(id, null),
+                "Could not stop every SageMaker endpoint container");
         containers.clear();
+        accountsWithEndpoints.clear();
+        purgedAccounts.clear();
         executor.shutdownNow();
+    }
+
+    /**
+     * Removes the endpoint containers Floci started for the account, found by the labels it put on them, so another
+     * account's containers and ones Floci did not start stay. An endpoint still starting is stopped at its next step
+     * and brings up nothing more, which only a later purge can tell, so a start still running fails the purge until it
+     * has ended. So does one that ended while the purge looked: its container may have come after the listing and
+     * stayed.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        boolean startingBefore = isStarting(accountId);
+        if (accountsWithEndpoints.contains(accountId)) {
+            new AccountContainers(lifecycleManager, config, SERVICE, accountId).removeContainers(COMPONENT::equals);
+        }
+        containers.keySet().removeIf(identity -> identity.startsWith(accountId + "/"));
+        if (startingBefore || isStarting(accountId)) {
+            throw new IllegalStateException("Endpoints of the account are still starting");
+        }
+        accountsWithEndpoints.remove(accountId);
+    }
+
+    /** Whether a start of an endpoint of the account is running. */
+    boolean isStarting(String accountId) {
+        return starts.stream().anyMatch(start -> accountId.equals(start.accountId));
     }
 
     @Override
@@ -211,9 +325,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         env.add("SAGEMAKER_REGION=" + region);
         env.add("AWS_REGION=" + region);
         env.add("AWS_DEFAULT_REGION=" + region);
-        env.add("AWS_ACCESS_KEY_ID=test");
-        env.add("AWS_SECRET_ACCESS_KEY=test");
-        env.add("AWS_SESSION_TOKEN=test");
+        env.addAll(LaunchedContainerAwsEnv.placeholderCredentials(LaunchedContainerAwsEnv.iamEnforced(config), "test"));
         String endpoint = "http://" + resolveEndpointHostname() + ":" + config.port();
         env.add("AWS_ENDPOINT_URL=" + endpoint);
         env.add("FLOCI_ENDPOINT=" + endpoint);
@@ -240,11 +352,13 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         }
     }
 
-    void copyModelData(String containerId, String s3Uri, long backoffMillis) throws Exception {
+    /** Copies the model's data into the container, read as {@code role}, the model's execution role. */
+    void copyModelData(String containerId, ServiceRole role, String region, String s3Uri, long backoffMillis)
+            throws Exception {
         S3Uri uri = S3Uri.parse(s3Uri);
-        S3Object object = s3Service.getObject(uri.bucket(), uri.key());
+        S3Object object = s3Access.read(role, region, uri.bucket(), uri.key(), null);
         byte[] tarData = tarModelData(object.getData(), uri.key());
-        RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
+        StreamedCopies.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
                 "sagemaker-model-data", out -> out.write(tarData),
                 RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, backoffMillis);
     }
@@ -279,11 +393,12 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         tar.closeArchiveEntry();
     }
 
-    private void waitForPing(String host, int port) throws Exception {
+    private void waitForPing(EndpointResource endpoint) throws Exception {
         long deadline = System.currentTimeMillis() + PING_TIMEOUT.toMillis();
-        URI uri = URI.create("http://" + host + ":" + port + "/ping");
+        URI uri = URI.create("http://" + endpoint.invokeHost + ":" + endpoint.invokePort + "/ping");
         int failures = 0;
         while (System.currentTimeMillis() < deadline) {
+            requireNotPurged(endpoint);
             try {
                 HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build();
                 if (httpClient.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() == 200) {
@@ -316,7 +431,30 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable {
         return Map.of();
     }
 
+    /** The subnets of a {@code VpcConfig}; none without one. */
+    static List<String> subnetIds(Map<String, Object> vpcConfig) {
+        return ids(vpcConfig, "Subnets");
+    }
+
+    static List<String> securityGroupIds(Map<String, Object> vpcConfig) {
+        return ids(vpcConfig, "SecurityGroupIds");
+    }
+
+    private static List<String> ids(Map<String, Object> vpcConfig, String member) {
+        return vpcConfig == null || !(vpcConfig.get(member) instanceof List<?> ids) ? List.of()
+                : ids.stream().map(String::valueOf).toList();
+    }
+
     static String string(Object value) {
         return value == null ? null : String.valueOf(value);
+    }
+
+    /** One start of an endpoint's container, which counts on its own however alike two starts are. */
+    private static final class EndpointStart {
+        private final String accountId;
+
+        private EndpointStart(String accountId) {
+            this.accountId = accountId;
+        }
     }
 }

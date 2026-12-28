@@ -47,8 +47,8 @@
         "ConfigurationProfileId"
       ],
       "members": {
-        "ApplicationId": "Name",
         "ConfigurationProfileId": "LongName",
+        "ApplicationId": "Name",
         "DeletionProtectionCheck": "DeletionProtectionCheck"
       }
     },
@@ -223,8 +223,8 @@
         "EnvironmentId"
       ],
       "members": {
-        "ApplicationId": "Name",
         "EnvironmentId": "Name",
+        "ApplicationId": "Name",
         "Name": "Name",
         "Description": "Description",
         "Monitors": "MonitorList"
@@ -243,8 +243,8 @@
         "ConfigurationVersion"
       ],
       "members": {
-        "ApplicationId": "Name",
         "ConfigurationProfileId": "LongName",
+        "ApplicationId": "Name",
         "ConfigurationVersion": "Version"
       }
     },

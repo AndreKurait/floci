@@ -18,7 +18,9 @@ import java.util.function.Supplier;
  * Supplies S3 bucket and access point policies to the IAM policy evaluation pipeline, and the accounts the ACLs of
  * buckets and objects grant. A bucket's is read from the ARN of a bucket or an object, in its global form or the
  * regional form a control tagging route names; an access point's from the ARN of an access point or of an object
- * through one ({@link AccessPointRequests#accessPointOf}); any other S3 ARN names no bucket.
+ * through one ({@link AccessPointRequests#accessPointOf}), for a request made through it alone: "You must
+ * specify S3 policy actions for access point operations in IAM identity-based policies, not in bucket policies or
+ * access point policies"; any other S3 ARN names no bucket.
  */
 @ApplicationScoped
 public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
@@ -41,6 +43,7 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
         if (accessPoint != null) {
             S3AccessPointService service = S3AccessPointLookup.resolveService(accessPoints);
             return service == null ? List.of() : service.findByArn(accessPoint)
+                    .filter(found -> s3Service.madeThrough(accessPoint))
                     .map(found -> List.of(new ResourcePolicy(service.shownPolicy(found), found.getAccountId())))
                     .orElseGet(List::of);
         }
@@ -58,8 +61,15 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
 
     @Override
     public List<ResourcePolicy> getResourcePolicies(String credentialScope, String action, String resourceArn) {
+        return getResourcePolicies(credentialScope, action, action, resourceArn);
+    }
+
+    @Override
+    public List<ResourcePolicy> getResourcePolicies(String credentialScope, String action,
+                                                   String operationAction, String resourceArn) {
         List<ResourcePolicy> policies = getResourcePolicies(credentialScope, resourceArn);
-        if (createsBucket(action) && !policies.isEmpty() && !s3Service.ownsBucket(extractBucketName(resourceArn))) {
+        if (createsBucket(operationAction) && !policies.isEmpty()
+                && !s3Service.ownsBucket(extractBucketName(resourceArn))) {
             return List.of();
         }
         return policies;
@@ -133,7 +143,8 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
      * explicit". A regional tagging ARN's bucket is the one in the account it names, whose policy
      * {@link #getResourcePolicies(String, String)} reads. A bucket creation naming an existing bucket is answered as a
      * name already taken, which reads no policy of the bucket either. A request through an access point is refused on
-     * the access point's own setting and policy ({@link S3AccessPointService#restrictsAccount}).
+     * the access point's own setting and policy ({@link S3AccessPointService#restrictsAccount}), and one through an
+     * access point deleted since it was routed, whose policy can no longer be read, always.
      */
     @Override
     public boolean refuses(String resourceArn, String action, String account) {
@@ -142,7 +153,7 @@ public class S3ResourcePolicyProvider implements ResourcePolicyProvider {
             S3AccessPointService service = S3AccessPointLookup.resolveService(accessPoints);
             return service != null && service.findByArn(accessPoint)
                     .map(found -> service.restrictsAccount(found, account))
-                    .orElse(false);
+                    .orElseGet(() -> s3Service.madeThrough(accessPoint));
         }
         AwsArnUtils.Arn arn = s3Arn(resourceArn);
         String bucketName = arn == null ? null : extractBucketName(arn);

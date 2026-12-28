@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.ReservedTagKeys;
+import io.floci.aws.core.common.TaggingApiMembers;
 import io.floci.aws.services.resourcegroupstagging.model.ComplianceSummary;
 import io.floci.aws.services.resourcegroupstagging.model.RequiredTag;
 import io.floci.aws.services.resourcegroupstagging.model.ResourceTagMapping;
@@ -18,7 +20,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -27,22 +28,31 @@ import java.util.function.Predicate;
 public class ResourceGroupsTaggingJsonHandler {
 
     private final ResourceGroupsTaggingService service;
+    private final ResourceGroupsTaggingAuthorizer authorizer;
     private final TagPolicyService tagPolicies;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public ResourceGroupsTaggingJsonHandler(ResourceGroupsTaggingService service, TagPolicyService tagPolicies,
+    public ResourceGroupsTaggingJsonHandler(ResourceGroupsTaggingService service,
+                                            ResourceGroupsTaggingAuthorizer authorizer, TagPolicyService tagPolicies,
                                             ObjectMapper objectMapper) {
         this.service = service;
+        this.authorizer = authorizer;
         this.tagPolicies = tagPolicies;
         this.objectMapper = objectMapper;
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    /**
+     * @param authorization the caller's credential as {@code IamEnforcementFilter.requestAuthorization} reads it,
+     *                      which the writes use to find the caller the filter verified and check the tagging
+     *                      permission of the service owning each resource they name
+     *                      ({@link ResourceGroupsTaggingAuthorizer})
+     */
+    public Response handle(String action, JsonNode request, String region, String authorization) {
         return switch (action) {
             case "GetResources"   -> handleGetResources(request, region);
-            case "TagResources"   -> handleTagResources(request, region);
-            case "UntagResources" -> handleUntagResources(request, region);
+            case "TagResources"   -> handleTagResources(request, region, authorization);
+            case "UntagResources" -> handleUntagResources(request, region, authorization);
             case "GetTagKeys"     -> handleGetTagKeys(request, region);
             case "GetTagValues"   -> handleGetTagValues(request, region);
             case "ListRequiredTags" -> handleListRequiredTags(request);
@@ -58,7 +68,7 @@ public class ResourceGroupsTaggingJsonHandler {
 
     private Response handleGetResources(JsonNode request, String region) {
         List<String> arnList = toStringList(request.path("ResourceARNList"));
-        if (request.has("ResourceARNList") && (arnList.isEmpty() || arnList.size() > 100)) {
+        if (request.hasNonNull("ResourceARNList") && (arnList.isEmpty() || arnList.size() > 100)) {
             throw new AwsException("InvalidParameterException",
                     "ResourceARNList must contain between 1 and 100 ARNs.", 400);
         }
@@ -105,11 +115,13 @@ public class ResourceGroupsTaggingJsonHandler {
 
     // ─── TagResources ──────────────────────────────────────────────────────────
 
-    private Response handleTagResources(JsonNode request, String region) {
+    private Response handleTagResources(JsonNode request, String region, String authorization) {
         List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
         Map<String, String> tags = toTagsOrNull(request.path("Tags"));
+        ReservedTagKeys.requireNone("tag:TagResources", tags == null ? List.of() : tags.keySet(), List.of(), false);
 
-        Map<String, AwsException> failures = service.applyTags(arns, tags, region);
+        Map<String, AwsException> failures = service.applyTags(arns, tags, region,
+                authorizer.forTagging(authorization, tags));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("FailedResourcesMap", failedResourcesMap(failures));
@@ -118,11 +130,13 @@ public class ResourceGroupsTaggingJsonHandler {
 
     // ─── UntagResources ────────────────────────────────────────────────────────
 
-    private Response handleUntagResources(JsonNode request, String region) {
+    private Response handleUntagResources(JsonNode request, String region, String authorization) {
         List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
         List<String> tagKeys = toStringListOrNull(request.path("TagKeys"));
+        ReservedTagKeys.requireNone("tag:UntagResources", List.of(), tagKeys == null ? List.of() : tagKeys, false);
 
-        Map<String, AwsException> failures = service.removeTags(arns, tagKeys, region);
+        Map<String, AwsException> failures = service.removeTags(arns, tagKeys, region,
+                authorizer.forUntagging(authorization, tagKeys));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("FailedResourcesMap", failedResourcesMap(failures));
@@ -229,24 +243,18 @@ public class ResourceGroupsTaggingJsonHandler {
 
     /** A collection member the body did not carry stays null, so the write can answer it as a missing member. */
     private List<String> toStringListOrNull(JsonNode node) {
-        return node.isArray() ? toStringList(node) : null;
+        return TaggingApiMembers.stringsOrNull(node);
     }
 
+    /** The tags as the role path's checks read them too ({@link TaggingApiMembers}). */
     private Map<String, String> toTagsOrNull(JsonNode node) {
-        if (!node.isObject()) {
-            return null;
-        }
-        Map<String, String> tags = new LinkedHashMap<>();
-        node.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
-        return tags;
+        return TaggingApiMembers.tagsOrNull(node);
     }
 
+    /** As {@link #toStringListOrNull}, a member that is missing or no array naming nothing. */
     private List<String> toStringList(JsonNode node) {
-        List<String> result = new ArrayList<>();
-        if (node != null && node.isArray()) {
-            node.forEach(n -> result.add(JsonNodes.asText(n)));
-        }
-        return result;
+        List<String> strings = TaggingApiMembers.stringsOrNull(node);
+        return strings == null ? List.of() : strings;
     }
 
     private List<ResourceGroupsTaggingService.TagFilter> parseTagFilters(JsonNode node) {

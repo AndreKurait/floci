@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -24,7 +25,7 @@ import java.util.function.Function;
 @ApplicationScoped
 public class ApplicationConfigurations {
 
-    private static final String LOG_GROUP = "log-group:";
+    private static final String LOG_GROUP = CloudWatchLogsResourceType.LOG_GROUP.prefix();
     private static final String LOG_STREAM = ":log-stream:";
 
     private final KinesisAnalyticsV2Service service;
@@ -83,6 +84,18 @@ public class ApplicationConfigurations {
                     JsonNodes.asTexts(configuration.path("SecurityGroupIds")), region));
         }
         return List.copyOf(created);
+    }
+
+    /**
+     * The VPC of the configuration, which is that of its subnets for one stored before Floci kept it; null when none of
+     * them is there any more.
+     */
+    String vpcId(VpcConfiguration configuration, String region) {
+        if (configuration.vpcId() != null) {
+            return configuration.vpcId();
+        }
+        return ec2.subnetMetadata(region, configuration.subnetIds()).stream().findFirst().map(Subnet::getVpcId)
+                .orElse(null);
     }
 
     /** The application's logging options with the streams UpdateApplication gives them, or null when it gives none. */

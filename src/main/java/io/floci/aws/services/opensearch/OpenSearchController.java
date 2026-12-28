@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
@@ -37,8 +38,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -50,8 +49,8 @@ import java.util.UUID;
 public class OpenSearchController {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchController.class);
-    private static final int TAG_KEY_MAX_LENGTH = 128;
-    private static final int TAG_VALUE_MAX_LENGTH = 256;
+    private static final RequiredMembers REQUIRED = new RequiredMembers("opensearch", "ValidationException",
+            SmithyValidationErrors.Violations.QUOTED, false);
 
     private final OpenSearchService service;
     private final OpenSearchVpcEndpointService vpcEndpoints;
@@ -76,20 +75,11 @@ public class OpenSearchController {
             String domainName = JsonNodes.asText(req.path("DomainName"), null);
             String engineVersion = JsonNodes.asText(req.path("EngineVersion"), null);
             String accessPolicies = JsonNodes.asText(req.path("AccessPolicies"), null);
-            ClusterConfig clusterConfig = parseClusterConfig(req.path("ClusterConfig"));
-            EbsOptions ebsOptions = parseEbsOptions(req.path("EBSOptions"));
-            Map<String, String> tags = parseTags(req.path("TagList"));
+            ClusterConfig clusterConfig = OpenSearchRequests.clusterConfig(req.path("ClusterConfig"));
+            EbsOptions ebsOptions = OpenSearchRequests.ebsOptions(req.path("EBSOptions"));
+            Map<String, String> tags = OpenSearchRequests.tags(req.path("TagList"));
 
-            OpenSearchService.DomainOptions options = new OpenSearchService.DomainOptions(
-                    parseVpcOptions(req.path("VPCOptions")),
-                    parseAdvancedSecurityOptions(req.path("AdvancedSecurityOptions")),
-                    parseEncryptionAtRestOptions(req.path("EncryptionAtRestOptions")),
-                    parseNodeToNodeEncryptionOptions(req.path("NodeToNodeEncryptionOptions")),
-                    parseDomainEndpointOptions(req.path("DomainEndpointOptions")),
-                    parseAdvancedOptions(req.path("AdvancedOptions")),
-                    JsonNodes.asText(req.path("IPAddressType"), null),
-                    parseOffPeakWindowOptions(req.path("OffPeakWindowOptions")),
-                    parseSoftwareUpdateOptions(req.path("SoftwareUpdateOptions")));
+            OpenSearchService.DomainOptions options = OpenSearchRequests.domainOptions(req);
 
             Domain domain = service.createDomain(domainName, engineVersion, clusterConfig,
                     ebsOptions, tags, accessPolicies, options, region);
@@ -188,19 +178,10 @@ public class OpenSearchController {
             boolean dryRun = dryRun(req);
             String engineVersion = JsonNodes.asText(req.path("EngineVersion"), null);
             String accessPolicies = JsonNodes.asText(req.path("AccessPolicies"), null);
-            ClusterConfig clusterConfig = parseClusterConfig(req.path("ClusterConfig"));
-            EbsOptions ebsOptions = parseEbsOptions(req.path("EBSOptions"));
+            ClusterConfig clusterConfig = OpenSearchRequests.clusterConfig(req.path("ClusterConfig"));
+            EbsOptions ebsOptions = OpenSearchRequests.ebsOptions(req.path("EBSOptions"));
 
-            OpenSearchService.DomainOptions options = new OpenSearchService.DomainOptions(
-                    parseVpcOptions(req.path("VPCOptions")),
-                    parseAdvancedSecurityOptions(req.path("AdvancedSecurityOptions")),
-                    parseEncryptionAtRestOptions(req.path("EncryptionAtRestOptions")),
-                    parseNodeToNodeEncryptionOptions(req.path("NodeToNodeEncryptionOptions")),
-                    parseDomainEndpointOptions(req.path("DomainEndpointOptions")),
-                    parseAdvancedOptions(req.path("AdvancedOptions")),
-                    JsonNodes.asText(req.path("IPAddressType"), null),
-                    parseOffPeakWindowOptions(req.path("OffPeakWindowOptions")),
-                    parseSoftwareUpdateOptions(req.path("SoftwareUpdateOptions")));
+            OpenSearchService.DomainOptions options = OpenSearchRequests.domainOptions(req);
 
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
                     ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun);
@@ -307,7 +288,7 @@ public class OpenSearchController {
             if (arn == null || arn.isBlank()) {
                 throw new AwsException("ValidationException", "ARN is required.", 400);
             }
-            Map<String, String> tags = parseTags(req.path("TagList"));
+            Map<String, String> tags = OpenSearchRequests.tags(req.path("TagList"));
             service.addTags(arn, tags);
             return Response.ok("{}").build();
         } catch (AwsException e) {
@@ -513,6 +494,7 @@ public class OpenSearchController {
     public Response upgradeDomain(@Context HttpHeaders headers, String body) {
         try {
             JsonNode req = objectMapper.readTree(body);
+            REQUIRED.check("UpgradeDomain", req::hasNonNull);
             String domainName = JsonNodes.asText(req.path("DomainName"), null);
             String targetVersion = JsonNodes.asText(req.path("TargetVersion"), null);
             boolean checkOnly = JsonNodes.asBoolean(req.path("PerformCheckOnly"), false);
@@ -546,6 +528,7 @@ public class OpenSearchController {
     @POST
     @Path("/opensearch/serviceSoftwareUpdate/start")
     public Response startServiceSoftwareUpdate(String body) {
+        REQUIRED.check("StartServiceSoftwareUpdate", readBody(body)::hasNonNull);
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode options = response.putObject("ServiceSoftwareOptions");
         options.put("UpdateAvailable", false);
@@ -578,7 +561,7 @@ public class OpenSearchController {
     public Response createVpcEndpoint(@Context HttpHeaders headers, String body) {
         JsonNode req = readBody(body);
         OpenSearchVpcEndpoint endpoint = vpcEndpoints.create(JsonNodes.asText(req.path("DomainArn"), null),
-                parseVpcOptions(req.path("VpcOptions")), egressEnabled(req), JsonNodes.asText(req.path("ClientToken"), null),
+                OpenSearchRequests.vpcOptions(req.path("VpcOptions")), egressEnabled(req), JsonNodes.asText(req.path("ClientToken"), null),
                 regionResolver.resolveRegion(headers));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("VpcEndpoint", toVpcEndpointNode(endpoint, "CREATING"));
@@ -616,7 +599,7 @@ public class OpenSearchController {
     public Response updateVpcEndpoint(@Context HttpHeaders headers, String body) {
         JsonNode req = readBody(body);
         OpenSearchVpcEndpoint endpoint = vpcEndpoints.update(JsonNodes.asText(req.path("VpcEndpointId"), null),
-                parseVpcOptions(req.path("VpcOptions")), egressEnabled(req), regionResolver.resolveRegion(headers));
+                OpenSearchRequests.vpcOptions(req.path("VpcOptions")), egressEnabled(req), regionResolver.resolveRegion(headers));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("VpcEndpoint", toVpcEndpointNode(endpoint, "UPDATING"));
         return Response.ok(response).build();
@@ -704,8 +687,7 @@ public class OpenSearchController {
         // The Terraform AWS provider's create waiter polls this, not Processing.
         node.put("DomainProcessingStatus",
                 domain.isDeleted() ? "Deleting" : domain.isProcessing() ? "Creating" : "Active");
-        String clientEndpoint = service.clientEndpoint(domain);
-        String endpoint = clientEndpoint != null ? clientEndpoint.replaceFirst("(?i)^https?://", "") : "";
+        String endpoint = service.endpointHost(domain);
         if (domain.getVpcOptions() == null) {
             node.put("Endpoint", endpoint);
         } else if (!endpoint.isEmpty()) {
@@ -944,198 +926,5 @@ public class OpenSearchController {
         status.put("UpdateDate", epochSeconds);
         status.put("State", "Active");
         return status;
-    }
-
-    private ClusterConfig parseClusterConfig(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        // Omitted fields stay null so the service only applies what the request supplied.
-        ClusterConfig cc = new ClusterConfig();
-        cc.setInstanceType(node.has("InstanceType") ? JsonNodes.asText(node.get("InstanceType")) : null);
-        cc.setInstanceCount(node.has("InstanceCount") ? JsonNodes.asInt(node.get("InstanceCount"), 0) : null);
-        cc.setDedicatedMasterEnabled(node.has("DedicatedMasterEnabled")
-                ? JsonNodes.asBoolean(node.get("DedicatedMasterEnabled"), false) : null);
-        cc.setZoneAwarenessEnabled(node.has("ZoneAwarenessEnabled")
-                ? JsonNodes.asBoolean(node.get("ZoneAwarenessEnabled"), false) : null);
-        JsonNode azCount = node.path("ZoneAwarenessConfig").path("AvailabilityZoneCount");
-        cc.setAvailabilityZoneCount(azCount.isNumber() ? JsonNodes.asInt(azCount, 0) : null);
-        cc.setDedicatedMasterType(node.has("DedicatedMasterType") ? JsonNodes.asText(node.get("DedicatedMasterType")) : null);
-        cc.setDedicatedMasterCount(node.has("DedicatedMasterCount") ? JsonNodes.asInt(node.get("DedicatedMasterCount"), 0) : null);
-        return cc;
-    }
-
-    private EbsOptions parseEbsOptions(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        // Omitted fields stay null so the service only applies what the request supplied.
-        EbsOptions ebs = new EbsOptions();
-        ebs.setEbsEnabled(node.has("EBSEnabled") ? JsonNodes.asBoolean(node.get("EBSEnabled"), false) : null);
-        ebs.setVolumeType(node.has("VolumeType") ? JsonNodes.asText(node.get("VolumeType")) : null);
-        ebs.setVolumeSize(node.has("VolumeSize") ? JsonNodes.asInt(node.get("VolumeSize"), 0) : null);
-        ebs.setIops(node.has("Iops") ? JsonNodes.asInt(node.get("Iops"), 0) : null);
-        ebs.setThroughput(node.has("Throughput") ? JsonNodes.asInt(node.get("Throughput"), 0) : null);
-        return ebs;
-    }
-
-    /** {@code AdvancedOptions} as given; null when the request leaves it out. */
-    private static Map<String, String> parseAdvancedOptions(JsonNode node) {
-        if (node == null || !node.isObject()) {
-            return null;
-        }
-        Map<String, String> options = new LinkedHashMap<>();
-        node.properties().forEach(entry -> options.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
-        return options;
-    }
-
-    private static OffPeakWindowOptions parseOffPeakWindowOptions(JsonNode node) {
-        if (node == null || !node.isObject()) {
-            return null;
-        }
-        JsonNode start = node.path("OffPeakWindow").path("WindowStartTime");
-        return new OffPeakWindowOptions(
-                node.has("Enabled") ? JsonNodes.asBoolean(node.get("Enabled"), false) : null,
-                start.path("Hours").isNumber() ? JsonNodes.asLong(start.get("Hours"), 0L) : null,
-                start.path("Minutes").isNumber() ? JsonNodes.asLong(start.get("Minutes"), 0L) : null);
-    }
-
-    private static SoftwareUpdateOptions parseSoftwareUpdateOptions(JsonNode node) {
-        if (node == null || !node.isObject()) {
-            return null;
-        }
-        return new SoftwareUpdateOptions(node.has("AutoSoftwareUpdateEnabled")
-                ? JsonNodes.asBoolean(node.get("AutoSoftwareUpdateEnabled"), false) : null);
-    }
-
-    private VpcOptions parseVpcOptions(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        VpcOptions opts = new VpcOptions();
-        List<String> subnets = new ArrayList<>();
-        node.path("SubnetIds").forEach(n -> subnets.add(JsonNodes.asText(n)));
-        opts.setSubnetIds(subnets);
-        List<String> sgs = new ArrayList<>();
-        node.path("SecurityGroupIds").forEach(n -> sgs.add(JsonNodes.asText(n)));
-        opts.setSecurityGroupIds(sgs);
-        // AvailabilityZones / VPCId are AWS-derived in real life (placement
-        // engine reads them from the subnets), but Terraform plans round-trip
-        // whatever was last seen, so accept them on update too.
-        List<String> azs = new ArrayList<>();
-        node.path("AvailabilityZones").forEach(n -> azs.add(JsonNodes.asText(n)));
-        opts.setAvailabilityZones(azs);
-        if (node.has("VPCId")) {
-            opts.setVpcId(JsonNodes.asText(node.get("VPCId")));
-        }
-        return opts;
-    }
-
-    private AdvancedSecurityOptions parseAdvancedSecurityOptions(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        AdvancedSecurityOptions opts = new AdvancedSecurityOptions();
-        if (node.has("Enabled")) {
-            opts.setEnabled(JsonNodes.asBoolean(node.get("Enabled"), false));
-        }
-        if (node.has("InternalUserDatabaseEnabled")) {
-            opts.setInternalUserDatabaseEnabled(JsonNodes.asBoolean(node.get("InternalUserDatabaseEnabled"), false));
-        }
-        if (node.has("AnonymousAuthEnabled")) {
-            opts.setAnonymousAuthEnabled(JsonNodes.asBoolean(node.get("AnonymousAuthEnabled"), false));
-        }
-        if (node.has("AnonymousAuthDisableDate")) {
-            opts.setAnonymousAuthDisableDate(JsonNodes.asText(node.get("AnonymousAuthDisableDate")));
-        }
-        JsonNode mu = node.path("MasterUserOptions");
-        if (!mu.isMissingNode() && !mu.isNull()) {
-            AdvancedSecurityOptions.MasterUserOptions m = new AdvancedSecurityOptions.MasterUserOptions();
-            if (mu.has("MasterUserName")) {
-                m.setMasterUserName(JsonNodes.asText(mu.get("MasterUserName")));
-            }
-            if (mu.has("MasterUserARN")) {
-                m.setMasterUserArn(JsonNodes.asText(mu.get("MasterUserARN")));
-            }
-            if (mu.has("MasterUserPassword")) {
-                // Held only until the service hashes it; it is never stored or answered.
-                m.setMasterUserPassword(JsonNodes.asText(mu.get("MasterUserPassword")));
-            }
-            opts.setMasterUserOptions(m);
-        }
-        return opts;
-    }
-
-    private EncryptionAtRestOptions parseEncryptionAtRestOptions(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        EncryptionAtRestOptions opts = new EncryptionAtRestOptions();
-        if (node.has("Enabled")) {
-            opts.setEnabled(JsonNodes.asBoolean(node.get("Enabled"), false));
-        }
-        if (node.has("KmsKeyId")) {
-            opts.setKmsKeyId(JsonNodes.asText(node.get("KmsKeyId")));
-        }
-        return opts;
-    }
-
-    private NodeToNodeEncryptionOptions parseNodeToNodeEncryptionOptions(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        NodeToNodeEncryptionOptions opts = new NodeToNodeEncryptionOptions();
-        if (node.has("Enabled")) {
-            opts.setEnabled(JsonNodes.asBoolean(node.get("Enabled"), false));
-        }
-        return opts;
-    }
-
-    private DomainEndpointOptions parseDomainEndpointOptions(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
-        }
-        DomainEndpointOptions opts = new DomainEndpointOptions();
-        if (node.has("EnforceHTTPS")) {
-            opts.setEnforceHttps(JsonNodes.asBoolean(node.get("EnforceHTTPS"), false));
-        }
-        if (node.has("TLSSecurityPolicy")) {
-            opts.setTlsSecurityPolicy(JsonNodes.asText(node.get("TLSSecurityPolicy")));
-        }
-        if (node.has("CustomEndpointEnabled")) {
-            opts.setCustomEndpointEnabled(JsonNodes.asBoolean(node.get("CustomEndpointEnabled"), false));
-        }
-        if (node.has("CustomEndpoint")) {
-            opts.setCustomEndpoint(JsonNodes.asText(node.get("CustomEndpoint")));
-        }
-        if (node.has("CustomEndpointCertificateArn")) {
-            opts.setCustomEndpointCertificateArn(JsonNodes.asText(node.get("CustomEndpointCertificateArn")));
-        }
-        return opts;
-    }
-
-    /**
-     * The tags a request carries, refused unless as the model has them: a list of structures, each with a {@code Key}
-     * and a {@code Value} of text within their lengths. What the IAM check reads as tags is then what a domain gets.
-     */
-    private Map<String, String> parseTags(JsonNode node) {
-        Map<String, String> tags = new HashMap<>();
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return tags;
-        }
-        if (!node.isArray()) {
-            throw new AwsException("ValidationException", "TagList must be a list of tags.", 400);
-        }
-        for (JsonNode tag : node) {
-            JsonNode key = tag.path("Key");
-            JsonNode value = tag.path("Value");
-            if (!key.isString() || JsonNodes.asText(key).isEmpty() || JsonNodes.asText(key).length() > TAG_KEY_MAX_LENGTH
-                    || !value.isString() || JsonNodes.asText(value).length() > TAG_VALUE_MAX_LENGTH) {
-                throw new AwsException("ValidationException", "Each tag needs a Key of 1 to " + TAG_KEY_MAX_LENGTH
-                        + " characters and a Value of up to " + TAG_VALUE_MAX_LENGTH + " characters.", 400);
-            }
-            tags.put(JsonNodes.asText(key), JsonNodes.asText(value));
-        }
-        return tags;
     }
 }

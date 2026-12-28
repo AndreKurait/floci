@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRestJsonErrorHeaderFilter;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RoutedResource;
@@ -257,7 +258,7 @@ public class S3VectorsAccessLogFilter implements ContainerRequestFilter, Contain
         }
         return AccountResolver.rootAccountOf(accessKeyId, regionResolver.getAccountId())
                 .map(account -> AwsArnUtils.Arn.global(regionResolver.partitionForRegion(regionResolver.getRegion()),
-                        "iam", account, "root").toString())
+                        "iam", account, IamResourceType.ROOT.prefix()).toString())
                 .or(() -> iamService.resolveCallerArns(accessKeyId).map(IamService.CallerArns::callerArn))
                 .orElse(null);
     }

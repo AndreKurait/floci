@@ -45,9 +45,39 @@ public class SnsStoredResourceArns implements StoredResourceArns {
             return Map.of();
         }
         String account = AwsArnUtils.parse(arn).accountId();
-        if (account.isEmpty()) {
+        if (account.isBlank()) {
             return Map.of();
         }
         return StoredResourceArns.withEmptyValues(sns.topicTagsInAccount(account, arn));
+    }
+
+    /**
+     * Whether the topic {@code arn} names is there, tagged or not. Unknown for a subscription, named below its topic,
+     * and for a platform application or an endpoint, whose names have a slash that no topic's has.
+     */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, NAMESPACE)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn topic = AwsArnUtils.parse(arn);
+        return topic.accountId().isBlank() || !topic.resource().matches("[^:/]+") ? Optional.empty()
+                : Optional.of(sns.holdsTopicInAccount(topic.accountId(), arn));
+    }
+
+    /**
+     * A topic or subscription of another account, which SNS looks up under its whole ARN: never the caller's topic of
+     * that name.
+     */
+    @Override
+    public boolean reachedInItsAccount(String arn, String accountId) {
+        return AwsArnUtils.isArnFor(arn, NAMESPACE);
+    }
+
+    /** A subscription is its {@code Owner}'s, the account that subscribed, under the ARN of the topic's account. */
+    @Override
+    public boolean ownedByCaller(String action, String arn, String accountId) {
+        return AwsArnUtils.isArnFor(arn, NAMESPACE)
+                && sns.subscriptionOwner(arn).filter(accountId::equals).isPresent();
     }
 }

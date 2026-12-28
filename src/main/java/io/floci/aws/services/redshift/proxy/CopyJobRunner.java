@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.proxy.S3CopySimulator.S3TransferException;
 import io.floci.aws.services.s3.S3Service;
@@ -46,9 +47,11 @@ final class CopyJobRunner {
         if (!(parsed instanceof CopyStatementParser.S3CopyFrom copy)) {
             throw new S3TransferException("0A000", "Unsupported COPY options in job " + name, null);
         }
-        RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveRoleSession(copy.iamRoleArn(), iam, caller);
+        RedshiftRoleAccess.RoleSession session =
+                RedshiftRoleAccess.resolveBackendRoleSession(copy.iamRoleArn(), iam, caller);
         try {
-            RedshiftRoleAccess.authorizeRoleList(s3, iam, session, copy.iamRoleArn(), copy.bucket(), copy.keyOrPrefix());
+            RequestScopes.runAs(caller.accountId(), () -> RedshiftRoleAccess.authorizeRoleList(s3, iam, session,
+                    copy.iamRoleArn(), copy.bucket(), copy.keyOrPrefix()));
             String currentUser = backend.query("SELECT current_user").getFirst().getFirst();
             backend.execute("SET LOCAL ROLE " + identifier(job.get(5)));
             long count = loadFiles(backend, job, copy, s3, iam, caller, parquetWriter);
@@ -84,7 +87,9 @@ final class CopyJobRunner {
         long count = 0;
         String token = null;
         do {
-            S3Service.ListObjectsResult page = s3.listObjectsWithPrefixes(job.get(2), job.get(3), null, 1000, token, null);
+            String pageToken = token;
+            S3Service.ListObjectsResult page = RequestScopes.callAs(caller.accountId(),
+                    () -> s3.listObjectsWithPrefixes(job.get(2), job.get(3), null, 1000, pageToken, null));
             for (S3Object object : page.objects()) {
                 if (object.getLastModified() != null && object.getLastModified().isBefore(created)) {
                     continue;

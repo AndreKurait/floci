@@ -246,7 +246,7 @@ public class MarketplaceMeteringService implements Resettable {
         ObjectNode response = mapper.createObjectNode();
         response.put("ProductCode", productCode);
         response.put("CustomerAWSAccountId", customerAccount);
-        response.put("LicenseArn", AwsArnUtils.Arn.of("license-manager", region, customerAccount, "license:l-" + licenseId).toString());
+        response.put("LicenseArn", AwsArnUtils.Arn.of("license-manager", region, customerAccount, LicenseManagerResourceType.LICENSE.resource("l-" + licenseId)).toString());
         customerMappings.put(region + "/" + token, response);
         calls.record("ResolveCustomer", productCode, Instant.now());
         return response.deepCopy();

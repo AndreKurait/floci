@@ -1,6 +1,8 @@
 package io.floci.aws.services.redshiftserverless;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.redshift.RedshiftCredentialBroker;
 import io.floci.aws.services.redshift.TempCredential;
@@ -18,6 +20,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -48,10 +51,17 @@ public class RedshiftServerlessRuntime {
     public record Backend(String host, int port) {
     }
 
+    /** Where a workgroup is in its VPC, as its proxy asks on each connection. */
+    @FunctionalInterface
+    public interface WorkgroupVpcs {
+        VpcResource of(String accountId, String region, String workgroupName);
+    }
+
     private final RedshiftContainerManager containerManager;
     private final RedshiftProxyManager proxyManager;
     private final RedshiftCredentialBroker credentialBroker;
     private final SecureRandom random = new SecureRandom();
+    private volatile WorkgroupVpcs workgroupVpcs = (accountId, region, workgroupName) -> VpcResource.UNKNOWN;
 
     @Inject
     public RedshiftServerlessRuntime(RedshiftContainerManager containerManager, RedshiftProxyManager proxyManager,
@@ -61,8 +71,12 @@ public class RedshiftServerlessRuntime {
         this.credentialBroker = credentialBroker;
     }
 
+    public void workgroupVpcs(WorkgroupVpcs workgroupVpcs) {
+        this.workgroupVpcs = workgroupVpcs;
+    }
+
     public static String backendId(String region, String workgroupName) {
-        return "serverless_" + region + "_" + workgroupName;
+        return RedshiftContainerManager.SERVERLESS_PREFIX + region + "_" + workgroupName;
     }
 
     /**
@@ -81,7 +95,8 @@ public class RedshiftServerlessRuntime {
             proxyManager.startProxy(relayKey(accountId, backendId), endpoint.getPort(),
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     masterUsername, masterPassword, dbName,
-                    validator(accountId, backendId, admin), List.of(), null, workgroupArn);
+                    PasswordValidator.in(() -> workgroupVpcs.of(accountId, region, workgroupName),
+                            validator(accountId, backendId, admin)), List.of(), null, workgroupArn);
             return new Backend(handle.getHost(), handle.getPort());
         } catch (RuntimeException e) {
             rollback(accountId, backendId);
@@ -153,9 +168,32 @@ public class RedshiftServerlessRuntime {
      * port must stay reserved and the workgroup must stay on record, so the caller can retry.
      */
     public void stop(String accountId, String region, String workgroupName) {
-        String backendId = backendId(region, workgroupName);
+        stopBackend(accountId, backendId(region, workgroupName), containerManager::stop);
+    }
+
+    /** As {@link #stop}, for a reset: see {@link RedshiftContainerManager#stopForReset}. */
+    public void stopForReset(String accountId, String region, String workgroupName) {
+        stopBackend(accountId, backendId(region, workgroupName), containerManager::stopForReset);
+    }
+
+    /** As {@link #stopAll(String)}, for every account. */
+    public void stopAll() {
+        AccountPurgeable.purgeEach(containerManager.accountIds(), this::stopAll);
+    }
+
+    /**
+     * Stops every workgroup backend the account still has, including one a failed create could not remove, for which
+     * no workgroup is on record. The account's provisioned clusters are left alone.
+     */
+    public void stopAll(String accountId) {
+        AccountPurgeable.purgeEach(containerManager.clusterIdentifiers(accountId).stream()
+                .filter(id -> id.startsWith(RedshiftContainerManager.SERVERLESS_PREFIX)).toList(),
+                id -> stopBackend(accountId, id, containerManager::stop));
+    }
+
+    private void stopBackend(String accountId, String backendId, BiConsumer<String, String> stopContainer) {
         proxyManager.stopProxy(relayKey(accountId, backendId));
-        containerManager.stop(accountId, backendId);
+        stopContainer.accept(accountId, backendId);
         proxyManager.forgetSpectrumRuntime(relayKey(accountId, backendId));
         credentialBroker.revokeCluster(accountId, backendId);
     }

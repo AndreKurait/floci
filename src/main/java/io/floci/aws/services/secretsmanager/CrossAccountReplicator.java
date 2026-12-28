@@ -3,6 +3,7 @@ package io.floci.aws.services.secretsmanager;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.Secret.CrossAccountPrimary;
@@ -10,7 +11,6 @@ import io.floci.aws.services.secretsmanager.model.Secret.CrossAccountReplica;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import org.jboss.logging.Logger;
 
-import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -38,8 +38,8 @@ final class CrossAccountReplicator {
     static final String DETACHED = "Detached";
     static final String NO_RESTRICTION = "NoRestriction";
 
-    /** The credential of the request being served, whose caller replicates a change where no role does. */
-    private static final ScopedValue<String> CALLER = ScopedValue.newInstance();
+    /** The caller of the request being served, who replicates a change where no role does. */
+    private static final ScopedValue<Caller> CALLER = ScopedValue.newInstance();
 
     private final SecretsManagerService secrets;
     private final KmsService kms;
@@ -52,12 +52,12 @@ final class CrossAccountReplicator {
         this.access = access;
     }
 
-    /** Serves a request of the caller {@code authorization} names, null for one that names none. */
-    static <T> T servedFor(String authorization, Supplier<T> served) {
-        return authorization == null ? served.get() : ScopedValue.where(CALLER, authorization).call(served::get);
+    /** Serves a request of {@code caller}, null for a change no request makes. */
+    static <T> T servedFor(Caller caller, Supplier<T> served) {
+        return caller == null ? served.get() : ScopedValue.where(CALLER, caller).call(served::get);
     }
 
-    private static String caller() {
+    private static Caller caller() {
         return CALLER.isBound() ? CALLER.get() : null;
     }
 
@@ -149,7 +149,7 @@ final class CrossAccountReplicator {
                     .filter(stored -> isReplicaOf(stored, primaryArn))
                     .orElseThrow(() -> invalidRequest("The secret is no longer a replica of the original primary."));
             replica.setCrossAccountPrimary(null);
-            replica.setLastChangedDate(Instant.now());
+            replica.setLastChangedDate(secrets.now());
             store(replica);
             secrets.storedByArn(primaryArn).ifPresent(primary -> {
                 CrossAccountReplica held = primary.getCrossAccountReplica();
@@ -205,8 +205,8 @@ final class CrossAccountReplicator {
     static Set<String> keysOfValues(Secret secret) {
         Set<String> keys = new LinkedHashSet<>();
         if (secret.getVersions() != null) {
-            secret.getVersions().values().forEach(version -> keys.add(version.getEncryptionKeyArn() == null
-                    ? secret.getKmsKeyId() : version.getEncryptionKeyArn()));
+            secret.getVersions().values().forEach(version -> keys.add(version.getKmsKey() == null
+                    ? secret.getKmsKeyId() : version.getKmsKey()));
         }
         if (keys.isEmpty()) {
             keys.add(secret.getKmsKeyId());
@@ -216,7 +216,7 @@ final class CrossAccountReplicator {
 
     /** Why {@code key}, one of the secret's, can't be used, or empty when it can. */
     private Optional<String> unusableKey(Secret secret, String key) {
-        if (SecretsManagerService.isAwsManagedKey(key)) {
+        if (SecretsManagerService.namesAwsManagedKey(key)) {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(secret.getArn());
@@ -226,15 +226,15 @@ final class CrossAccountReplicator {
                 : Optional.of("the KMS key " + key + " isn't available and enabled.");
     }
 
-    private static void copy(Secret primary, Secret replica) {
+    private void copy(Secret primary, Secret replica) {
         Map<String, SecretVersion> before = replica.getVersions() == null ? Map.of() : replica.getVersions();
         Map<String, SecretVersion> versions = new HashMap<>();
+        // The replica's own key encrypts its copy: the one recorded when a value was first written, else today's.
+        String key = secrets.encryptionKey(replica.getKmsKeyId(), replica.getArn());
         if (primary.getVersions() != null) {
             primary.getVersions().forEach((id, version) -> {
-                SecretVersion copy = SecretsManagerService.copyVersion(version);
-                // The replica's own key encrypts its copy: the one recorded when it was first written, else today's.
                 SecretVersion held = before.get(id);
-                copy.setEncryptionKeyArn(held == null ? null : held.getEncryptionKeyArn());
+                SecretVersion copy = SecretsManagerService.copyVersion(version, key, held);
                 copy.setLastAccessedDate(held == null ? null : held.getLastAccessedDate());
                 versions.put(id, copy);
             });
@@ -242,7 +242,7 @@ final class CrossAccountReplicator {
         replica.setVersions(versions);
         replica.setCurrentVersionId(primary.getCurrentVersionId());
         replica.setDescription(primary.getDescription());
-        replica.setLastChangedDate(Instant.now());
+        replica.setLastChangedDate(secrets.now());
     }
 
     private static boolean holdsSameValue(Secret primary, Secret replica) {
@@ -280,7 +280,7 @@ final class CrossAccountReplicator {
             throw invalidParameter(
                     "ReplicationRoleARN must be the ARN of an IAM role in the primary secret's account.");
         }
-        if (SecretsManagerService.isAwsManagedKey(primary.getKmsKeyId())) {
+        if (SecretsManagerService.namesAwsManagedKey(primary.getKmsKeyId())) {
             throw invalidRequest("The primary secret must use a customer managed KMS key when you specify a "
                     + "ReplicationRoleARN.");
         }

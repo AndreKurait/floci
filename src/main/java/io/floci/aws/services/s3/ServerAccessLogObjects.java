@@ -18,7 +18,8 @@ import java.util.function.Predicate;
 /**
  * Writes a source bucket's server access log records to its target bucket as log objects of a limited number of
  * records, under the key the target's format gives: S3 buckets' logs and S3 Vectors' share both. With {@code EventTime}
- * the records are partitioned into one object per day, keyed at that day's midnight.
+ * the records are partitioned into one object per day, keyed at that day's midnight. A log whose target was read with
+ * its request ({@link S3AccessLogs.Log#capturedTarget}) is written only while that target still takes it.
  */
 public final class ServerAccessLogObjects {
 
@@ -68,10 +69,22 @@ public final class ServerAccessLogObjects {
                 continue;
             }
             StringBuilder body = new StringBuilder();
-            batch.forEach(record -> body.append(line.apply(record)).append('\n'));
+            batch.forEach(record -> {
+                String text = line.apply(record);
+                if (text != null) {
+                    body.append(text).append('\n');
+                }
+            });
+            if (body.isEmpty()) {
+                continue;
+            }
             try {
-                s3Service.putObject(target, key, body.toString().getBytes(StandardCharsets.UTF_8), "text/plain",
-                        Map.of());
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                if (log.capturedTarget() == null) {
+                    s3Service.putObject(target, key, bytes, "text/plain", Map.of());
+                } else {
+                    s3Service.deliverAccessLogBatch(log.capturedTarget(), key, bytes);
+                }
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Dropped {0} server access log records of bucket {1}: target bucket {2} took none",
                         batch.size(), log.sourceBucket(), target);

@@ -6,9 +6,11 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
@@ -58,9 +60,9 @@ public class S3VectorsService implements StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(S3VectorsService.class);
     private static final Pattern TAG_CHARACTERS = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
     /** What a vector bucket's ARN resource starts with, its name following. */
-    private static final String BUCKET_RESOURCE = "bucket/";
+    private static final String BUCKET_RESOURCE = S3VectorsResourceType.BUCKET.prefix();
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */
-    static final String INDEX_SEGMENT = "/index/";
+    static final String INDEX_SEGMENT = S3VectorsResourceType.INDEX.prefix();
 
     static final String CLASSIC = "CLASSIC";
     static final String ENHANCED = "ENHANCED";
@@ -119,7 +121,7 @@ public class S3VectorsService implements StoredResourceArns {
 
     public VectorBucket createVectorBucket(String bucketName, Object encryptionConfiguration,
                                           Map<String, String> tags, String region) {
-        requireValidName(bucketName, "vectorBucketName", "Invalid vector bucket name");
+        requireValidName(bucketName, "CreateVectorBucket", "vectorBucketName", "Invalid vector bucket name");
         validateTags(tags);
         synchronized (lockFor(bucketName, region)) {
             String key = buildStorageKey(region, bucketName);
@@ -238,12 +240,16 @@ public class S3VectorsService implements StoredResourceArns {
         }
     }
 
-    /** Sets where the bucket's server access logs go, or with null turns them off. */
+    /**
+     * Sets where the bucket's server access logs go, or with null turns them off. {@link S3VectorsLogging}, which every
+     * request goes through, checks the caller's permissions and the target first.
+     */
     public void putLogging(String bucketName, VectorBucketLogging logging, String region) {
         synchronized (lockFor(bucketName, region)) {
             VectorBucket bucket = getVectorBucket(bucketName, region);
             bucket.setLogging(logging);
             store.put(buildStorageKey(region, bucketName), bucket);
+            LOG.infov("Set logging of Vector Bucket: {0} in region {1}", bucketName, region);
         }
     }
 
@@ -423,17 +429,10 @@ public class S3VectorsService implements StoredResourceArns {
     /**
      * Refuses, on create, a name S3 Vectors refuses (measured on AWS): one of fewer than 3 or more than 63 characters
      * with its length message, any other outside its naming rules with {@code invalidMessage}, "Invalid vector bucket
-     * name" or "Invalid index name". A name left out is taken as before.
+     * name" or "Invalid index name". A name left out is refused as the required member it is.
      */
-    private static void requireValidName(String name, String member, String invalidMessage) {
-        if (name == null) {
-            return;
-        }
-        if (!hasValidLength(name)) {
-            throw new AwsException("ValidationException", "1 validation error detected. Value with length "
-                    + name.length() + " at '/" + member
-                    + "' failed to satisfy constraint: Member must have length between 3 and 63, inclusive", 400);
-        }
+    private static void requireValidName(String name, String operation, String member, String invalidMessage) {
+        S3VectorsRequestShapes.checkName(operation, member, name);
         if (!followsNamingRules(name)) {
             throw new AwsException("ValidationException", invalidMessage, 400);
         }
@@ -507,8 +506,8 @@ public class S3VectorsService implements StoredResourceArns {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String[] parts = parsed.resource().split("/", -1);
             if (!"s3vectors".equals(parsed.service()) || parts.length != (index ? 4 : 2)
-                    || !"bucket".equals(parts[0]) || parts[1].isBlank()
-                    || (index && (!"index".equals(parts[2]) || parts[3].isBlank()))) {
+                    || !S3VectorsResourceType.BUCKET.kind().equals(parts[0]) || parts[1].isBlank()
+                    || (index && (!S3VectorsResourceType.INDEX.kind().equals(parts[2]) || parts[3].isBlank()))) {
                 throw new AwsException(errorCode, "Invalid S3 Vectors ARN: " + arn, 400);
             }
             return parts;
@@ -541,7 +540,7 @@ public class S3VectorsService implements StoredResourceArns {
                                    String distanceMetric, List<String> nonFilterableMetadataKeys,
                                    List<TextSearchConfiguration> textSearchConfigurations,
                                    Object encryptionConfiguration, Map<String, String> tags, String region) {
-        requireValidName(indexName, "indexName", "Invalid index name");
+        requireValidName(indexName, "CreateIndex", "indexName", "Invalid index name");
         validateTags(tags);
         if (dimension < 1 || dimension > 4096) {
             throw new AwsException("ValidationException", "Dimension must be between 1 and 4096.", 400);
@@ -647,8 +646,9 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the vector bucket or the index whose ARN is {@code arn}, in the request's account, where the handlers
-     * read: an ARN of another account names none, and an index's ARN names the index's own tags, not its bucket's.
+     * The tags of the vector bucket or the index whose ARN is {@code arn}, in the account the ARN names, whichever
+     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too. An
+     * index's ARN names the index's own tags, not its bucket's.
      * The bucket is read in place under the Region the ARN names and its name, a bucket stored before storage was
      * account-aware included, and the bucket or the index matched on the whole ARN. Tags are only ever replaced by a
      * new map, so the read is of one whole set.
@@ -659,7 +659,7 @@ public class S3VectorsService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(store.accountId()) || !parsed.resource().startsWith(BUCKET_RESOURCE)) {
+        if (parsed.accountId().isBlank() || !parsed.resource().startsWith(BUCKET_RESOURCE)) {
             return Map.of();
         }
         String path = parsed.resource().substring(BUCKET_RESOURCE.length());
@@ -748,7 +748,7 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     private void validateTagCount(Map<String, String> tags) {
-        String violation = SmithyValidationErrors.sizeOutOfRange("tags", tags.size(), 0, 50);
+        String violation = SmithyValidationErrors.sizeOutOfRange("tags", SystemTags.counted(tags), 0, 50);
         if (violation != null) {
             throw SmithyValidationErrors.validationException(violation);
         }
@@ -756,10 +756,26 @@ public class S3VectorsService implements StoredResourceArns {
 
     private void validateTagKey(String key, String path) {
         validateTagString(key, path, 1, 128);
-        if (key.regionMatches(true, 0, "aws:", 0, 4)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.Violations.QUOTED
-                    .constraint(path, key, "Member must not start with aws:"));
+        reservedTagKeyViolation(key, path).ifPresent(violation -> {
+            throw SmithyValidationErrors.validationException(violation);
+        });
+    }
+
+    /**
+     * The refusal this service's own check gives a reserved tag key of an operation, for {@link ReservedTagKeys}: the
+     * Smithy violation at the path the operation names its keys by, {@code tagKeys} for an untag, {@code tags.key} else.
+     */
+    public static Optional<AwsException> reservedTagKeyRefusal(String operation, String key, String resourceType) {
+        String path = operation.endsWith(":UntagResource") ? "tagKeys" : "tags.key";
+        return reservedTagKeyViolation(key, path).map(SmithyValidationErrors::validationException);
+    }
+
+    private static Optional<String> reservedTagKeyViolation(String key, String path) {
+        if (!ReservedTagKeys.isReserved(key) || SystemTags.given(key)) {
+            return Optional.empty();
         }
+        return Optional.of(SmithyValidationErrors.Violations.QUOTED
+                .constraint(path, key, "Member must not start with aws:"));
     }
 
     private void validateTagString(String value, String path, int minLength, int maxLength) {

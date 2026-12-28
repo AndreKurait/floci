@@ -12,6 +12,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -22,7 +23,8 @@ import java.util.List;
  * writes a source bucket's records as log objects of at most {@value #MAX_RECORDS_PER_OBJECT} records, partitioned by
  * event time into one day each, under the key the S3 API Reference's {@code SimplePrefix} and {@code PartitionedPrefix}
  * describe. Delivery is best-effort, as S3's is: records whose target bucket is gone, or is not the source bucket
- * owner's, are dropped, and so are those beyond {@value LogDeliveryBuffer#MAX_PENDING_RECORDS} waiting for one bucket's next delivery.
+ * owner's, are dropped, and so are those beyond {@value LogDeliveryBuffer#MAX_PENDING_RECORDS} waiting for one bucket's
+ * next delivery.
  */
 @ApplicationScoped
 public class S3AccessLogs implements Resettable, ShutdownHook {
@@ -32,16 +34,24 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
     private static final Logger LOG = Logger.getLogger(S3AccessLogs.class);
 
     /** The log a record goes to: a source bucket, in its account and Region, and where its logs go. */
-    public record Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target) {
+    public record Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target,
+               S3Service.AccessLogTarget capturedTarget) {
+        public Log(String accountId, String region, String sourceBucket, S3AccessLogTarget target) {
+            this(accountId, region, sourceBucket, target, null);
+        }
     }
 
     private final S3Service s3Service;
     private final ServerAccessLogObjects objects;
     private final LogDeliveryBuffer<Log, S3AccessLogRecord> buffer;
 
-    @Inject
     public S3AccessLogs(S3Service s3Service, EmulatorConfig config) {
-        this(s3Service, config, Clock.systemUTC(), MAX_RECORDS_PER_OBJECT,
+        this(s3Service, config, Clock.systemUTC());
+    }
+
+    @Inject
+    public S3AccessLogs(S3Service s3Service, EmulatorConfig config, Clock clock) {
+        this(s3Service, config, clock, MAX_RECORDS_PER_OBJECT,
                 LogDeliveryBuffer.MAX_PENDING_RECORDS);
     }
 
@@ -63,7 +73,20 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
 
     /** Keeps {@code record} for the next delivery of {@code log}. */
     void record(Log log, S3AccessLogRecord record) {
-        buffer.record(log, record);
+        if (recordFits(record.line())) {
+            buffer.record(log, record);
+        }
+    }
+
+    private static boolean recordFits(String line) {
+        return line.getBytes(StandardCharsets.UTF_8).length + 1 <= S3AccessLogRecord.MAX_RECORD_BYTES
+                && line.chars().noneMatch(character -> character < 32 || character == 127);
+    }
+
+    /** The line a delivery writes for {@code record}, or null for one that does not fit, which is not written. */
+    private static String deliverableLine(S3AccessLogRecord record) {
+        String line = record.line();
+        return recordFits(line) ? line : null;
     }
 
     /** Delivers every record kept so far, unless a reset is under way. */
@@ -111,6 +134,6 @@ public class S3AccessLogs implements Resettable, ShutdownHook {
                     records.size(), log.sourceBucket(), log.accountId(), log.target().bucket());
             return;
         }
-        objects.write(log, records, S3AccessLogRecord::time, S3AccessLogRecord::line, now, key -> true);
+        objects.write(log, records, S3AccessLogRecord::time, S3AccessLogs::deliverableLine, now, key -> true);
     }
 }

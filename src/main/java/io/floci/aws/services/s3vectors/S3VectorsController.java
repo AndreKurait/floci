@@ -3,8 +3,10 @@ package io.floci.aws.services.s3vectors;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
@@ -20,6 +22,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -37,15 +40,15 @@ public class S3VectorsController {
     private static final Logger LOG = Logger.getLogger(S3VectorsController.class);
 
     private final S3VectorsService service;
-    private final S3VectorsAccessLogs accessLogs;
+    private final S3VectorsLogging logging;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public S3VectorsController(S3VectorsService service, S3VectorsAccessLogs accessLogs, RegionResolver regionResolver,
+    public S3VectorsController(S3VectorsService service, S3VectorsLogging logging, RegionResolver regionResolver,
                                ObjectMapper objectMapper) {
         this.service = service;
-        this.accessLogs = accessLogs;
+        this.logging = logging;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -521,11 +524,14 @@ public class S3VectorsController {
 
     @POST
     @Path("/PutVectorBucketLogging")
-    public Response putVectorBucketLogging(@Context HttpHeaders headers, PutVectorBucketLoggingRequest request) {
-        VectorBucketLogging logging = S3VectorsAccessLogs.loggingOf(request.vectorBucketLoggingStatus());
+    public Response putVectorBucketLogging(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                           PutVectorBucketLoggingRequest request) {
+        VectorBucketLogging configuration = S3VectorsAccessLogs.loggingOf(request.vectorBucketLoggingStatus());
         S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
                 request.vectorBucketArn());
-        accessLogs.putLoggingAsCaller(target.bucketName(), logging, target.region());
+        Caller caller = Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
+        logging.put(caller, target.bucketName(), configuration, target.region());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -534,15 +540,15 @@ public class S3VectorsController {
     public Response getVectorBucketLogging(@Context HttpHeaders headers, GetVectorBucketLoggingRequest request) {
         S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
                 request.vectorBucketArn());
-        VectorBucketLogging logging = service.getVectorBucket(target.bucketName(), target.region()).getLogging();
+        VectorBucketLogging configuration = service.getVectorBucket(target.bucketName(), target.region()).getLogging();
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode status = response.putObject("vectorBucketLoggingStatus");
-        if (logging != null) {
+        if (configuration != null) {
             ObjectNode enabled = status.putObject("loggingEnabled");
-            enabled.put("targetBucket", logging.targetBucket());
-            enabled.put("targetPrefix", logging.targetPrefix());
+            enabled.put("targetBucket", configuration.targetBucket());
+            enabled.put("targetPrefix", configuration.targetPrefix());
             enabled.putObject("targetObjectKeyFormat").putObject("partitionedPrefix")
-                    .put("partitionDateSource", logging.partitionDateSource());
+                    .put("partitionDateSource", configuration.partitionDateSource());
         }
         return Response.ok(response).build();
     }

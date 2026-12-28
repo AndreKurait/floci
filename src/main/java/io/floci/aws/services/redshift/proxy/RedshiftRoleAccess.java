@@ -3,7 +3,9 @@ package io.floci.aws.services.redshift.proxy;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -29,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Role resolution and S3 authorization shared by {@code COPY}, {@code UNLOAD}, and Redshift
@@ -56,7 +59,8 @@ public final class RedshiftRoleAccess {
     // S3Service's signed-request authorization only checks the bucket's resource policy: for a
     // genuine HTTP request the identity-policy gate already happened upstream in
     // IamEnforcementFilter before the request ever reached S3Service. This in-process call never
-    // goes through that filter, so the role's identity policy is evaluated here explicitly.
+    // goes through that filter, so the role's identity policy is evaluated here explicitly. What the bucket's
+    // policy says, S3 decides with the evaluator that knows the members of the service principals it names.
     // Stateless (only needs an ObjectMapper), so a local instance avoids threading a new
     // dependency through the whole proxy chain for this one check.
     private static final IamPolicyEvaluator ROLE_POLICY_EVALUATOR = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
@@ -217,8 +221,11 @@ public final class RedshiftRoleAccess {
                     null);
         }
 
-        for (int i = 0; i < chain.size() - 1; i++) {
-            verifyChainHop(chain.roleArns().get(i), chain.roleArns().get(i + 1), iamService);
+        // The proxy knows no Region the assumptions are called in, so their requests have no aws:RequestedRegion.
+        Optional<String> refusedHop = chainRefusal(chain.roleArns(),
+                new RoleAssumptionAuthorizer(iamService, ROLE_POLICY_EVALUATOR, ROLE_TRUST_POLICY_EVALUATOR), null);
+        if (refusedHop.isPresent()) {
+            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE, refusedHop.get(), null);
         }
 
         String terminalRoleArn = chain.terminal();
@@ -236,28 +243,61 @@ public final class RedshiftRoleAccess {
     }
 
     /**
-     * Has IAM decide the source role assuming the target one, as it decides any role a service has assume another. The
-     * proxy knows no Region the assumption is called in, so the request has no {@code aws:RequestedRegion}.
+     * Returns why one of {@code roleArns}, a chain, may not assume the next, or nothing when each may, as a single role
+     * may. The role the cluster itself assumes, the first, is the caller's to check. {@code region} is the one the
+     * assumptions are called in, null when it is not known.
      */
-    private static void verifyChainHop(String sourceRoleArn, String targetRoleArn, IamService iamService) {
+    public static Optional<String> chainRefusal(List<String> roleArns, RoleAssumptionAuthorizer assumptions,
+                                                String region) {
+        for (int i = 0; i < roleArns.size() - 1; i++) {
+            Optional<String> refusal = hopRefusal(roleArns.get(i), roleArns.get(i + 1), assumptions, region);
+            if (refusal.isPresent()) {
+                return refusal;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Has IAM decide the source role assuming the target one, as it decides any role a service has assume another. */
+    private static Optional<String> hopRefusal(String sourceRoleArn, String targetRoleArn,
+                                               RoleAssumptionAuthorizer assumptions, String region) {
         String refused = "IAM Role '" + targetRoleArn + "' could not be assumed by '" + sourceRoleArn + "': ";
         if (CHAIN.assumedInPartition()
                 && !AwsArnUtils.parse(sourceRoleArn).partition().equals(AwsArnUtils.parse(targetRoleArn).partition())) {
-            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    refused + "cannot assume role across partitions", null);
+            return Optional.of(refused + "cannot assume role across partitions");
         }
-        Optional<String> refusal;
         try {
-            refusal = new RoleAssumptionAuthorizer(iamService, ROLE_POLICY_EVALUATOR, ROLE_TRUST_POLICY_EVALUATOR)
-                    .refusal(sourceRoleArn, CHAIN.action(), targetRoleArn, null, Map.of());
+            return assumptions.refusal(sourceRoleArn, CHAIN.action(), targetRoleArn, region, Map.of())
+                    .map(reason -> refused + reason);
         } catch (AwsException e) {
-            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    refused + e.getMessage(), e);
+            return Optional.of(refused + e.getMessage());
         }
-        if (refusal.isPresent()) {
-            throw new S3CopySimulator.S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                    refused + refusal.get(), null);
-        }
+    }
+
+    /**
+     * As {@link #resolveRoleSession(String, IamService, String, List)}, for a session Floci's own backends use for S3
+     * alone: floci-duck's reads and writes and the transfer's own checks. It is restricted to S3's own signature checks
+     * ({@link IamService#restrictToS3Verification}), so no other verifier takes it for the role. Credentials a
+     * {@code COPY} statement carries to the cluster are not of this kind.
+     */
+    public static RoleSession resolveBackendRoleSession(String iamRoleArn, IamService iamService,
+                                                        String clusterAccountId, List<String> associatedRoleArns) {
+        return resolveBackendRoleSession(iamRoleArn, iamService,
+                new RedshiftRoleCaller(clusterAccountId, associatedRoleArns));
+    }
+
+    /** As {@link #resolveBackendRoleSession(String, IamService, String, List)}, for the caller given. */
+    public static RoleSession resolveBackendRoleSession(String iamRoleArn, IamService iamService,
+                                                        RedshiftRoleCaller caller) {
+        return resolveBackendRoleSession(iamRoleArn, iamService, caller, ROLE_SESSION_TTL);
+    }
+
+    /** As {@link #resolveBackendRoleSession(String, IamService, RedshiftRoleCaller)}, living {@code sessionTtl}. */
+    public static RoleSession resolveBackendRoleSession(String iamRoleArn, IamService iamService,
+                                                        RedshiftRoleCaller caller, Duration sessionTtl) {
+        RoleSession session = resolveRoleSession(iamRoleArn, iamService, caller, sessionTtl);
+        iamService.restrictToS3Verification(session.accessKeyId());
+        return session;
     }
 
     /**
@@ -270,9 +310,12 @@ public final class RedshiftRoleAccess {
         String sessionToken = randomString(SECRET_CHARACTERS, 200);
         String secretAccessKey = randomString(SECRET_CHARACTERS, 40);
         String stagingRoleArn = AwsArnUtils.Arn.global(
-                partition, "iam", accountId, "role/floci-internal-redshift-staging").toString();
+                partition, "iam", accountId, IamResourceType.ROLE.prefix() + "floci-internal-redshift-staging")
+                .toString();
         iamService.registerSessionForAccount(accountId, accessKeyId, secretAccessKey, sessionToken,
                 stagingRoleArn, Instant.now().plus(ROLE_SESSION_TTL), null);
+        // floci-duck's staging writes are S3 calls alone, so no other verifier takes the session.
+        iamService.restrictToS3Verification(accessKeyId);
         return new RoleSession(accessKeyId, secretAccessKey, sessionToken);
     }
 
@@ -289,7 +332,7 @@ public final class RedshiftRoleAccess {
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
-        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
+        if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith(IamResourceType.ROLE.prefix())) {
             return Optional.empty();
         }
         String roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
@@ -367,6 +410,16 @@ public final class RedshiftRoleAccess {
         }
     }
 
+    /**
+     * Makes {@code request}, an S3 request {@code session} was found to be allowed, in {@code account} as that
+     * session, anonymously when it is null: whatever S3 asks for its caller while it serves the request, such as AWS
+     * KMS for the key of an encrypted object, it then asks for the session.
+     */
+    public static <T> T asSession(RoleSession session, String account, Supplier<T> request) {
+        return session == null ? RequestScopes.callAs(account, request)
+                : RequestScopes.callAsCaller(account, null, session.accessKeyId(), session.sessionToken(), request);
+    }
+
     public static void releaseRoleSession(RoleSession roleSession, String iamRoleArn, IamService iamService) {
         if (roleSession == null || (iamRoleArn == null && roleSession.terminalRoleArn() == null)) {
             return;
@@ -426,12 +479,9 @@ public final class RedshiftRoleAccess {
                                                             Map<String, List<String>> context) {
         List<List<String>> scpLevels = accountId == null ? null : iamService.effectiveScpLevels(accountId);
         CallerContext capped = scpLevels == null ? caller : caller.withScpLevels(scpLevels);
-        Optional<String> bucketPolicy = accountId == null ? Optional.empty()
-                : s3.policyOfBucketOwnedBy(S3ResourceArns.bucketOf(resourceArn), accountId);
-        ResourcePolicyDecision bucketDecision = bucketPolicy
-                .map(policy -> ROLE_POLICY_EVALUATOR.evaluateResourcePolicyFor(List.of(policy), principal, action,
-                        resourceArn, context))
-                .orElse(ResourcePolicyDecision.NEUTRAL);
+        ResourcePolicyDecision bucketDecision = accountId == null ? ResourcePolicyDecision.NEUTRAL
+                : s3.policyDecisionOfBucketOwnedBy(accountId, principal, action, resourceArn, context)
+                        .orElse(ResourcePolicyDecision.NEUTRAL);
         return ROLE_POLICY_EVALUATOR.evaluateResolvedResourcePolicy(capped, bucketDecision,
                 ResourceAccountRelationship.SAME_ACCOUNT, action, resourceArn, context)
                 == IamPolicyEvaluator.Decision.ALLOW;

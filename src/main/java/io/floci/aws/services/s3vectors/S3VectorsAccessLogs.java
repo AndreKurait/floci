@@ -2,7 +2,6 @@ package io.floci.aws.services.s3vectors;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.LogDeliveryBuffer;
 import io.floci.aws.core.common.RegionResolver;
@@ -42,8 +41,6 @@ import java.util.Optional;
 @ApplicationScoped
 public class S3VectorsAccessLogs implements Resettable, ShutdownHook {
 
-    private static final String NAMESPACE = "s3vectors";
-    private static final String PUT_OPERATION = "PutVectorBucketLogging";
     private static final int MAX_PREFIX_BYTES = 800;
     private static final Logger LOG = Logger.getLogger(S3VectorsAccessLogs.class);
 
@@ -53,25 +50,23 @@ public class S3VectorsAccessLogs implements Resettable, ShutdownHook {
 
     private final S3VectorsService service;
     private final S3Service s3Service;
-    private final IamEnforcementFilter iam;
     private final ServiceCallAuthorizer authorizer;
     private final RegionResolver regionResolver;
     private final ServerAccessLogObjects objects;
     private final LogDeliveryBuffer<Source, S3VectorsAccessLogRecord> buffer;
 
     @Inject
-    public S3VectorsAccessLogs(S3VectorsService service, S3Service s3Service, IamEnforcementFilter iam,
+    public S3VectorsAccessLogs(S3VectorsService service, S3Service s3Service,
                                ServiceCallAuthorizer authorizer, RegionResolver regionResolver,
                                EmulatorConfig config) {
-        this(service, s3Service, iam, authorizer, regionResolver, config, Clock.systemUTC());
+        this(service, s3Service, authorizer, regionResolver, config, Clock.systemUTC());
     }
 
-    S3VectorsAccessLogs(S3VectorsService service, S3Service s3Service, IamEnforcementFilter iam,
+    S3VectorsAccessLogs(S3VectorsService service, S3Service s3Service,
                         ServiceCallAuthorizer authorizer, RegionResolver regionResolver, EmulatorConfig config,
                         Clock clock) {
         this.service = service;
         this.s3Service = s3Service;
-        this.iam = iam;
         this.authorizer = authorizer;
         this.regionResolver = regionResolver;
         this.objects = new ServerAccessLogObjects(s3Service, ServerAccessLogObjects.MAX_RECORDS);
@@ -103,29 +98,9 @@ public class S3VectorsAccessLogs implements Resettable, ShutdownHook {
     }
 
     /**
-     * {@link #putLogging}, for a request of the current caller, whose own permissions on the target bucket S3 Vectors
-     * checks its requirements with ("S3 Vectors uses these permissions to check the destination bucket requirements
-     * when you turn on logging"): the ones the generated table gives PutVectorBucketLogging
-     * ({@link IamAuthorizedActions#callerRequests}).
-     */
-    void putLoggingAsCaller(String bucketName, VectorBucketLogging logging, String region) {
-        service.getVectorBucket(bucketName, region);
-        if (logging != null) {
-            String target = S3ResourceArns.bucket(regionResolver.partitionForRegion(region), logging.targetBucket());
-            IamEnforcementFilter.CallerRequestCheck check = iam.callerRequestCheck();
-            for (IamAuthorizedActions.RunRequest request
-                    : IamAuthorizedActions.callerRequests(NAMESPACE, PUT_OPERATION)) {
-                check.refusal(request.endpoint(), request.action(), target).ifPresent(refusal -> {
-                    throw new AwsException("AccessDeniedException", refusal, 403);
-                });
-            }
-        }
-        putLogging(bucketName, logging, region);
-    }
-
-    /**
      * Sends the server access logs of a vector bucket to {@code logging}, or with null turns them off. A target that
-     * does not meet the requirements is refused ({@link #requireTarget}).
+     * does not meet the requirements is refused ({@link #requireTarget}). {@link S3VectorsLogging} checks the
+     * caller's own permissions on the target before.
      */
     void putLogging(String bucketName, VectorBucketLogging logging, String region) {
         service.getVectorBucket(bucketName, region);

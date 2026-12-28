@@ -44,12 +44,10 @@ public final class SpectrumS3Reader {
         this.iamService = iamService;
     }
 
-    public Stream<SpectrumRow> read(SpectrumExternalSchema schema, SpectrumExternalTable table) {
-        // The phase-one interceptor knows only the account and database, not the cluster's roles, so the
-        // role is enforced here without the cluster-association check. The session overload has both.
-        return read(schema, table, schema.iamRoleArn(), new RedshiftRoleCaller(schema.accountId(), null));
-    }
-
+    /**
+     * The rows of {@code table}, read as the role of {@code schema}, which has to be associated with the session's
+     * cluster.
+     */
     public Stream<SpectrumRow> read(SpectrumSession session, SpectrumExternalSchema schema,
                                     SpectrumExternalTable table) {
         if (session == null || !session.accountId().equals(schema.accountId())
@@ -70,7 +68,7 @@ public final class SpectrumS3Reader {
         RedshiftRoleAccess.RoleSession roleSession = null;
         try {
             if (roleArn != null) {
-                roleSession = RedshiftRoleAccess.resolveRoleSession(roleArn, iamService, caller,
+                roleSession = RedshiftRoleAccess.resolveBackendRoleSession(roleArn, iamService, caller,
                         RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
             }
             RedshiftRoleAccess.RoleSession session = roleSession;
@@ -177,7 +175,8 @@ public final class SpectrumS3Reader {
                                 RedshiftRoleAccess.authorizeRoleRead(s3Service, iamService, roleSession, roleArn,
                                         bucket, key);
                             }
-                            return s3Service.getObject(bucket, key);
+                            return RedshiftRoleAccess.asSession(roleSession, accountId,
+                                    () -> s3Service.getObject(bucket, key));
                         });
                         reader = new BufferedReader(new InputStreamReader(
                                 new ByteArrayInputStream(object.getData()), StandardCharsets.UTF_8));

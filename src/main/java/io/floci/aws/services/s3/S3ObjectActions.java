@@ -1,11 +1,17 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -19,7 +25,51 @@ import java.util.function.Function;
  */
 public final class S3ObjectActions {
 
+    /** The header a PutObject names the server-side encryption it asks for in. */
+    private static final String ENCRYPTION_HEADER = "x-amz-server-side-encryption";
+    /** The header a PutObject names the KMS key it asks its object be encrypted with in. */
+    private static final String KMS_KEY_HEADER = "x-amz-server-side-encryption-aws-kms-key-id";
+
+    /**
+     * The member botocore gives each header {@link #settingActionsNamingNoMember} reads, and the two the tag-on-create
+     * table reads an object's tags from ({@code TagOnCreate}), for a request one service sends another as JSON rather
+     * than as headers: every header the generated table names for an S3 operation
+     * ({@link IamAuthorizedActions#settingHeaders}), each the {@code locationName} of the member named here in the
+     * operation's botocore input shape.
+     */
+    private static final Map<String, String> HEADER_MEMBERS = Map.ofEntries(
+            Map.entry("x-amz-grant-read", "GrantRead"),
+            Map.entry("x-amz-grant-write", "GrantWrite"),
+            Map.entry("x-amz-grant-read-acp", "GrantReadACP"),
+            Map.entry("x-amz-grant-write-acp", "GrantWriteACP"),
+            Map.entry("x-amz-grant-full-control", "GrantFullControl"),
+            Map.entry("x-amz-object-lock-mode", "ObjectLockMode"),
+            Map.entry("x-amz-object-lock-retain-until-date", "ObjectLockRetainUntilDate"),
+            Map.entry("x-amz-object-lock-legal-hold", "ObjectLockLegalHoldStatus"),
+            Map.entry("x-amz-object-lock-event-hold", "ObjectLockEventHold"),
+            Map.entry("x-amz-object-lock-event-hold-duration-days", "ObjectLockEventHoldDurationDays"),
+            Map.entry("x-amz-object-lock-event-hold-duration-years", "ObjectLockEventHoldDurationYears"),
+            Map.entry("x-amz-tagging", "Tagging"),
+            Map.entry("x-amz-tagging-directive", "TaggingDirective"));
+
+    /** Every header {@link #headersOfMembers} reads from a member. */
+    static Set<String> headersReadFromMembers() {
+        return HEADER_MEMBERS.keySet();
+    }
+
     private S3ObjectActions() {
+    }
+
+    /**
+     * Reads the headers {@link #settingActionsNamingNoMember} reads from their botocore members, as {@code member} gives
+     * them: a request sent as JSON carries {@code GrantFullControl} where one made directly sends
+     * {@code x-amz-grant-full-control}. Any other header is absent.
+     */
+    public static Function<String, String> headersOfMembers(Function<String, String> member) {
+        return header -> {
+            String name = HEADER_MEMBERS.get(header);
+            return name == null ? null : member.apply(name);
+        };
     }
 
     /**
@@ -71,7 +121,7 @@ public final class S3ObjectActions {
     /**
      * The actions {@code operation}, as {@code s3:<Operation>}, needs besides its own for what its headers set on what
      * it creates: each companion the generated table gives it that the request sets
-     * ({@link IamAuthorizedActions.Companion#setIn}), a CreateBucket's {@code x-amz-object-ownership} needing
+     * ({@link IamAuthorizedActions.Companion#setIn}), except the default private ACL, a CreateBucket's {@code x-amz-object-ownership} needing
      * s3:PutBucketOwnershipControls, and those of {@link #settingActionsNamingNoMember}. The s3:PutObjectTagging the
      * tags it sets need is the tag-on-create table's. A companion needed on a copy's source, or for what a copy
      * carries over from it ({@link IamAuthorizedActions.Companion#copied}), is not among them.
@@ -82,6 +132,7 @@ public final class S3ObjectActions {
         List<String> actions = new ArrayList<>();
         for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(operation)) {
             if (!companion.source() && !companion.copied() && companion.setIn(header)
+                    && !isDefaultPrivateAcl(companion, header)
                     && !actions.contains(companion.action())) {
                 actions.add(companion.action());
             }
@@ -92,6 +143,22 @@ public final class S3ObjectActions {
             }
         }
         return actions;
+    }
+
+    /** botocore's member of an S3 request's canned ACL. */
+    private static final String ACL_MEMBER = "ACL";
+    /** The grant headers of a creation, a bucket's as well as an object's. */
+    private static final List<String> GRANT_HEADERS = List.of(
+            "x-amz-grant-read", "x-amz-grant-write", "x-amz-grant-read-acp", "x-amz-grant-write-acp",
+            "x-amz-grant-full-control");
+
+    /** A creation's explicit private ACL changes no ACL unless a grant header sets one too. */
+    public static boolean isDefaultPrivateAcl(IamAuthorizedActions.Companion companion,
+                                              Function<String, String> header) {
+        return ("s3:PutObjectAcl".equals(companion.action()) || "s3:PutBucketAcl".equals(companion.action()))
+                && ACL_MEMBER.equals(companion.member()) && "x-amz-acl".equals(companion.header())
+                && "private".equals(header.apply("x-amz-acl"))
+                && GRANT_HEADERS.stream().noneMatch(name -> !isBlank(header.apply(name)));
     }
 
     /**
@@ -115,21 +182,131 @@ public final class S3ObjectActions {
         return actions;
     }
 
+    /** Additional permissions a bucket creation needs for its requested settings. */
+    public static List<String> bucketCreationActions(Function<String, String> header) {
+        List<String> actions = new ArrayList<>();
+        String cannedAcl = header.apply("x-amz-acl");
+        if ((!isBlank(cannedAcl) && !"private".equals(cannedAcl))
+                || GRANT_HEADERS.stream().anyMatch(name -> !isBlank(header.apply(name)))) {
+            actions.add("s3:PutBucketAcl");
+        }
+        if ("true".equalsIgnoreCase(header.apply("x-amz-bucket-object-lock-enabled"))) {
+            actions.add("s3:PutBucketObjectLockConfiguration");
+            actions.add("s3:PutBucketVersioning");
+        }
+        if (!isBlank(header.apply("x-amz-object-ownership"))) {
+            actions.add("s3:PutBucketOwnershipControls");
+        }
+        return actions;
+    }
+
     /**
      * The condition keys an object creation, a request of {@code entry} ({@code s3:PutObject}, or an operation the
      * request condition key table gives apart, such as {@code s3:CopyObject}), names a resource by in its headers, which
      * S3 finds itself: the KMS key its encryption asks for, which S3 finds in the bucket's Region, the table's
      * {@code arnKeyResources} giving the key and its resource ({@link IamConditionContextResolver#headerConditions}).
-     * Null when it names none. Its other headers' keys are the table's reading of the request, and its
-     * {@code s3:RequestObjectTag} keys the tag-on-create table's. A bucket's default encryption fills none. The Object
-     * Lock keys ({@code s3:object-lock-mode} and the others) are not read: no AWS source says which value of a request
-     * each holds.
+     * With them come the Object Lock keys of its headers ({@link #objectLockConditions}). Null when it offers none. Its
+     * other headers' keys are the table's reading of the request, and its {@code s3:RequestObjectTag} keys the
+     * tag-on-create table's. A bucket's default encryption fills none.
      *
      * @param header reads one request header, null when it is absent
+     * @param now    the moment {@code s3:object-lock-remaining-retention-days} counts from
      */
-    public static Map<String, List<String>> objectCreationConditions(String entry, Function<String, String> header) {
-        Map<String, List<String>> conditions = IamConditionContextResolver.headerConditions(entry, true, header);
+    public static Map<String, List<String>> objectCreationConditions(String entry, Function<String, String> header,
+                                                                      Instant now) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>(
+                IamConditionContextResolver.headerConditions(entry, true, header));
+        // Beside the found keys: the canned ACL and the encryption keys dev offered every creation, which a request
+        // carrying none of the table's keys (an anonymous one, without IAM enforcement) would otherwise lose.
+        conditions.putAll(cannedAclConditions(header));
+        conditions.putAll(encryptionConditions(header.apply(ENCRYPTION_HEADER), header.apply(KMS_KEY_HEADER)));
+        Map<String, List<String>> lock = objectLockConditions(header.apply("x-amz-object-lock-mode"),
+                header.apply("x-amz-object-lock-retain-until-date"), header.apply("x-amz-object-lock-legal-hold"),
+                now);
+        if (lock != null) {
+            conditions.putAll(lock);
+        }
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /** The requested canned ACL, without inventing a private ACL when the header is absent. */
+    public static Map<String, List<String>> cannedAclConditions(Function<String, String> header) {
+        String acl = header.apply("x-amz-acl");
+        return acl == null ? Map.of() : Map.of("s3:x-amz-acl", List.of(acl));
+    }
+
+    /**
+     * {@code s3:x-amz-server-side-encryption} and {@code s3:x-amz-server-side-encryption-aws-kms-key-id} of a PutObject
+     * a service sends for a caller, each value as sent, which the request condition key table reads from the headers of
+     * these names ({@link IamConditionContextResolver#headerConditions}); a check finds the ARN of the KMS key an ID or
+     * an alias names ({@link IamConditionContextResolver#withFoundResourceArns}). A bucket's default encryption fills
+     * neither.
+     */
+    public static Map<String, List<String>> encryptionConditions(String encryption, String kmsKeyId) {
+        return new LinkedHashMap<>(IamConditionContextResolver.headerConditions(forOperation("PutObject"), false,
+                header -> switch (header) {
+                    case ENCRYPTION_HEADER -> encryption;
+                    case KMS_KEY_HEADER -> kmsKeyId;
+                    default -> null;
+                }));
+    }
+
+    /** The Object Lock keys a PutObjectRetention's {@code <Retention>} body sets (see {@link #objectLockConditions}). */
+    public static Map<String, List<String>> retentionBodyConditions(String body, Instant now) {
+        return objectLockConditions(XmlParser.extractFirst(body, "Mode", null),
+                XmlParser.extractFirst(body, "RetainUntilDate", null), null, now);
+    }
+
+    /** The Object Lock key a PutObjectLegalHold's {@code <LegalHold>} body sets (see {@link #objectLockConditions}). */
+    public static Map<String, List<String>> legalHoldBodyConditions(String body, Instant now) {
+        return objectLockConditions(null, null, XmlParser.extractFirst(body, "Status", null), now);
+    }
+
+    /**
+     * {@code s3:object-lock-mode}, {@code s3:object-lock-retain-until-date},
+     * {@code s3:object-lock-remaining-retention-days} and {@code s3:object-lock-legal-hold} from the
+     * Object Lock settings a request applies. A setting the request leaves out offers no key, and
+     * null is returned when it leaves out all of them.
+     */
+    public static Map<String, List<String>> objectLockConditions(String mode, String retainUntilDate,
+                                                                 String legalHold, Instant now) {
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        if (mode != null && !mode.isBlank()) {
+            conditions.put(IamConditionContextResolver.OBJECT_LOCK_MODE, List.of(mode));
+        }
+        if (legalHold != null && !legalHold.isBlank()) {
+            conditions.put(IamConditionContextResolver.OBJECT_LOCK_LEGAL_HOLD, List.of(legalHold));
+        }
+        if (retainUntilDate != null && !retainUntilDate.isBlank()) {
+            conditions.put(IamConditionContextResolver.OBJECT_LOCK_RETAIN_UNTIL_DATE, List.of(retainUntilDate));
+            Long days = remainingRetentionDays(retainUntilDate, now);
+            if (days != null) {
+                conditions.put(IamConditionContextResolver.OBJECT_LOCK_REMAINING_RETENTION_DAYS,
+                        List.of(Long.toString(days)));
+            }
+        }
+        return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * Days from {@code now} until {@code retainUntilDate}, a part day counted as a whole one, and 0
+     * for a date that has passed. AWS documents the key but not its arithmetic. Rounding up keeps a
+     * Deny on retention longer than N days, the user guide's example, from letting through a date
+     * some hours past N days. Null for a date S3Controller would not parse either.
+     */
+    private static Long remainingRetentionDays(String retainUntilDate, Instant now) {
+        Instant until;
+        try {
+            until = Instant.parse(retainUntilDate);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+        Duration remaining = Duration.between(now, until);
+        if (remaining.isNegative() || remaining.isZero()) {
+            return 0L;
+        }
+        long days = remaining.toDays();
+        return remaining.minusDays(days).isZero() ? days : days + 1;
     }
 
     private static boolean isBlank(String value) {

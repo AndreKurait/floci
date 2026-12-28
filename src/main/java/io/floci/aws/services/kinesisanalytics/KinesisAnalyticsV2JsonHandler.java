@@ -6,6 +6,8 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequiredMembers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.kinesisanalytics.model.ApplicationVersion;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.LoggingOption;
@@ -33,6 +35,9 @@ import java.util.Optional;
  */
 @ApplicationScoped
 public class KinesisAnalyticsV2JsonHandler {
+
+    private static final RequiredMembers REQUIRED = new RequiredMembers("kinesisanalyticsv2", "ValidationException",
+            SmithyValidationErrors.Violations.QUOTED, false);
 
     private final KinesisAnalyticsV2Service service;
     private final ApplicationConfigurations configurations;
@@ -118,7 +123,8 @@ public class KinesisAnalyticsV2JsonHandler {
         KinesisAnalyticsRequestShapes.check("AddApplicationVpcConfiguration", request);
         FlinkApplication app = configurations.addVpcConfiguration(request, region);
         ObjectNode response = versionNode(app);
-        response.set("VpcConfigurationDescription", vpcConfigurationNode(app.getVpcConfigurations().getLast()));
+        response.set("VpcConfigurationDescription",
+                vpcConfigurationNode(app.getVpcConfigurations().getLast(), region));
         return Response.ok(response).build();
     }
 
@@ -164,10 +170,13 @@ public class KinesisAnalyticsV2JsonHandler {
                 .put("ApplicationMaintenanceWindowEndTime", MaintenanceWindows.end(start));
     }
 
-    private ObjectNode vpcConfigurationNode(VpcConfiguration configuration) {
+    private ObjectNode vpcConfigurationNode(VpcConfiguration configuration, String region) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("VpcConfigurationId", configuration.id());
-        node.put("VpcId", configuration.vpcId());
+        String vpcId = configurations.vpcId(configuration, region);
+        if (vpcId != null) {
+            node.put("VpcId", vpcId);
+        }
         configuration.subnetIds().forEach(node.putArray("SubnetIds")::add);
         configuration.securityGroupIds().forEach(node.putArray("SecurityGroupIds")::add);
         return node;
@@ -206,6 +215,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleCreateApplicationPresignedUrl(JsonNode request, String region) {
+        REQUIRED.check("CreateApplicationPresignedUrl", request::hasNonNull);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         String urlType = JsonNodes.asText(request.path("UrlType"), null);
         Long sessionExpirationDurationInSeconds = request.hasNonNull("SessionExpirationDurationInSeconds")
@@ -254,6 +264,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleStartApplication(JsonNode request, String region) {
+        REQUIRED.check("StartApplication", request::hasNonNull);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         service.startApplication(applicationName, region);
         // AWS StartApplication returns an empty body.
@@ -268,6 +279,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleUpdateApplication(JsonNode request, String region) {
+        REQUIRED.check("UpdateApplication", request::hasNonNull);
         KinesisAnalyticsRequestShapes.check("UpdateApplication", request);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         // CurrentApplicationVersionId or ConditionalToken gates the update (optimistic concurrency); the service
@@ -313,6 +325,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleCreateApplicationSnapshot(JsonNode request, String region) {
+        REQUIRED.check("CreateApplicationSnapshot", request::hasNonNull);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         String snapshotName = JsonNodes.asText(request.path("SnapshotName"), null);
         service.createApplicationSnapshot(applicationName, snapshotName, region);
@@ -472,7 +485,8 @@ public class KinesisAnalyticsV2JsonHandler {
         ObjectNode config = objectMapper.createObjectNode();
         if (!app.getVpcConfigurations().isEmpty()) {
             ArrayNode descriptions = config.putArray("VpcConfigurationDescriptions");
-            app.getVpcConfigurations().forEach(vpc -> descriptions.add(vpcConfigurationNode(vpc)));
+            String region = AwsArnUtils.parse(app.getApplicationArn()).region();
+            app.getVpcConfigurations().forEach(vpc -> descriptions.add(vpcConfigurationNode(vpc, region)));
         }
         if (!app.hasCode()) {
             return config;

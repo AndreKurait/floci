@@ -3,26 +3,19 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.RequestChecks;
-import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
+import io.floci.aws.services.redshift.RedshiftResourceType;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.core.MultivaluedHashMap;
-import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
 
@@ -38,10 +31,6 @@ public class RedshiftDataTargetSubmitter {
 
     private static final Logger LOG = Logger.getLogger(RedshiftDataTargetSubmitter.class);
     private static final String SERVICE = "redshift-data";
-    private static final String GET_SECRET_VALUE = IamAuthorizedActions.actionFor("secretsmanager", "GetSecretValue");
-    /** The members of the request for a cluster's credentials, by the Data API member giving each its value. */
-    private static final Map<String, String> CREDENTIAL_MEMBERS = Map.of(
-            "ClusterIdentifier", "ClusterIdentifier", "Database", "DbName", "DbUser", "DbUser");
 
     /** The Data API fields of a target, as the service stored them, before any dynamic path is resolved. */
     public record Statement(String database, String dbUser, String secretArn, String sql, List<String> sqls,
@@ -75,9 +64,9 @@ public class RedshiftDataTargetSubmitter {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
         ObjectNode request = objectMapper.createObjectNode();
         String resource = arn.resource();
-        if ("redshift".equals(arn.service()) && resource.startsWith("cluster:")) {
-            request.put("ClusterIdentifier", resource.substring("cluster:".length()));
-        } else if ("redshift-serverless".equals(arn.service()) && resource.startsWith("workgroup/")) {
+        if ("redshift".equals(arn.service()) && resource.startsWith(RedshiftResourceType.CLUSTER.prefix())) {
+            request.put("ClusterIdentifier", resource.substring(RedshiftResourceType.CLUSTER.prefix().length()));
+        } else if ("redshift-serverless".equals(arn.service()) && resource.startsWith(RedshiftServerlessResourceType.WORKGROUP.prefix())) {
             request.put("WorkgroupName", targetArn);
         } else {
             LOG.warnv("Redshift Data target has an unsupported resource ARN: {0}", targetArn);
@@ -114,79 +103,23 @@ public class RedshiftDataTargetSubmitter {
     }
 
     /**
-     * The service assumes the target's role to call the Data API, so the role has to be allowed the Data
-     * API action and whatever authenticates it: a secret, temporary credentials for the database user,
-     * or the Serverless workgroup's credentials. A refusal is an {@code AccessDeniedException}.
+     * The service assumes the target's role to call the Data API, so the role has to be allowed the Data API action. A
+     * refusal is an {@code AccessDeniedException}. What signs in to the database, a secret or temporary credentials, is
+     * decided where the Data API gets it as the role ({@code RedshiftDataResourceResolver}), as for any other caller.
      */
     private void authorize(String targetArn, ObjectNode request, boolean batch, String account, String region,
                            RoleCheck roleCheck) {
         // A cluster runs by name in the owning account, whatever account the target ARN names, so that is the
         // cluster the role has to be allowed on.
-        String statementTarget = request.has("ClusterIdentifier")
+        String statementTarget = request.hasNonNull("ClusterIdentifier")
                 ? AwsArnUtils.Arn.of("redshift", region, account,
-                        "cluster:" + JsonNodes.asText(request.path("ClusterIdentifier"))).toString()
+                        RedshiftResourceType.CLUSTER.prefix() + JsonNodes.asText(request.path("ClusterIdentifier"))).toString()
                 : targetArn;
-        List<Permission> permissions = permissions(
-                batch ? "BatchExecuteStatement" : "ExecuteStatement",
-                statementTarget, request, account, region);
-        Optional<String> refusal = roleCheck.refusal(permissions);
+        String action = IamAuthorizedActions.actionFor(SERVICE, batch ? "BatchExecuteStatement" : "ExecuteStatement");
+        Optional<String> refusal = roleCheck.refusal(List.of(new Permission(action, statementTarget)));
         if (refusal.isPresent()) {
             throw new AwsException("AccessDeniedException", refusal.get(), 403);
         }
-    }
-
-    /**
-     * What a call of the Data API's {@code operation} on {@code target} needs: its action there and whatever
-     * authenticates it, read from the request: a secret, or the operation botocore documents the temporary credentials
-     * of its cluster or workgroup by ({@link IamAuthorizedActions#credentialOperation}), on what the same request made
-     * directly is checked on. A call on a session's target, which names neither a cluster nor a workgroup, has a
-     * session's own credentials, so it needs only the action.
-     */
-    public static List<Permission> permissions(String operation, String target, JsonNode request, String account,
-                                               String region) {
-        List<Permission> permissions = new ArrayList<>();
-        permissions.add(new Permission(IamAuthorizedActions.actionFor(SERVICE, operation), target));
-        // The Data API ignores a blank value, so it picks the credentials the same way.
-        String secret = JsonNodes.asText(request.path("SecretArn"), "");
-        if (!secret.isBlank()) {
-            // A secret named without its ARN has no resource to authorize against, and the Data API
-            // rejects it as an invalid SecretArn before reading it, so no permission is checked for it.
-            if (AwsArnUtils.isArn(secret)) {
-                permissions.add(new Permission(GET_SECRET_VALUE, secret));
-            }
-            return permissions;
-        }
-        IamAuthorizedActions.credentialOperation(SERVICE, operation,
-                        member -> !JsonNodes.asText(request.path(member), "").isBlank())
-                .ifPresent(credentials -> permissions.addAll(
-                        credentialPermissions(credentials, target, request, account, region)));
-        return permissions;
-    }
-
-    /** The action of {@code credentials} on {@code target} where it acts on one, else on what it names in the request. */
-    private static List<Permission> credentialPermissions(String credentials, String target, JsonNode request,
-                                                          String account, String region) {
-        String namespace = credentials.substring(0, credentials.indexOf(':'));
-        String operation = credentials.substring(namespace.length() + 1);
-        String action = IamAuthorizedActions.actionFor(namespace, operation);
-        boolean onTarget = RequestResources.policyActions(namespace)
-                .getOrDefault(operation.toLowerCase(Locale.ROOT), List.of()).stream()
-                .anyMatch(type -> RequestResources.isOfType(namespace, type, target));
-        if (onTarget) {
-            return List.of(new Permission(action, target));
-        }
-        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
-        CREDENTIAL_MEMBERS.forEach((member, sent) -> {
-            String value = JsonNodes.asText(request.path(member), "");
-            if (!value.isBlank()) {
-                form.putSingle(sent, value);
-            }
-        });
-        List<Permission> named = RequestChecks.of(credentials, SentRequest.form(form),
-                        AwsArnUtils.parse(target).partition(), region, account, null, null).stream()
-                .map(check -> new Permission(check.action(), check.resource())).toList();
-        // A request naming nothing the credentials are for is checked on any resource rather than let through.
-        return named.isEmpty() ? List.of(new Permission(action, "*")) : named;
     }
 
     private static void putIfPresent(ObjectNode request, String field, String value) {

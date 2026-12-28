@@ -195,6 +195,13 @@ public class RumDataService {
         RumKeys.deleteAll(events, region, monitor.getId());
     }
 
+    /** As {@link #deleteAppMonitor(String, String)}, while the monitor of that name is still the one of {@code id}. */
+    public synchronized void deleteAppMonitor(String region, String name, String id) {
+        if (id.equals(monitors.getAppMonitor(region, name).getId())) {
+            deleteAppMonitor(region, name);
+        }
+    }
+
     private RumResourcePolicy requirePolicy(String region, AppMonitor monitor) {
         return policies.get(key(region, monitor)).orElseThrow(() -> new AwsException("PolicyNotFoundException",
                 "App monitor " + monitor.getName() + " has no resource policy.", 404));

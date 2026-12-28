@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.kinesis.KinesisResourceType;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -193,9 +194,13 @@ public class KinesisStreamingViews {
     private void requireAuthorized(KinesisViewBinding view, KinesisSchemaBinding schema, String region,
                                    RedshiftRoleCaller caller) {
         String streamArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "kinesis", region,
-                view.accountId(), "stream/" + view.streamName()).toString();
+                view.accountId(), KinesisResourceType.STREAM.prefix() + view.streamName()).toString();
+        // a call that names no resource, as ListStreams, gives its Region with it: the stream's, not the cluster's
         List<ServiceRoleAuthorizer.Permission> reads = IamAuthorizedActions.guideRolePermissions("redshift", "kinesis",
-                List.of(streamArn));
+                        List.of(streamArn)).stream()
+                .map(read -> AwsArnUtils.isArn(read.resourceArn()) ? read
+                        : new ServiceRoleAuthorizer.Permission(read.action(), read.resourceArn(), region))
+                .toList();
         Optional<String> refusal = authorizer.refusal(schema.iamRoleArn(), view.accountId(), caller.service(),
                 reads).or(() -> keyRefusal(schema.iamRoleArn(), reads, streamArn));
         if (refusal.isPresent()) {
@@ -230,7 +235,8 @@ public class KinesisStreamingViews {
             }
             byte[] data = record.getData() == null ? new byte[0] : record.getData();
             rows.append('(').append(timestamp(record.getApproximateArrivalTimestamp())).append(", ")
-                    .append(PostgresWire.quoteLiteral(record.getPartitionKey())).append(", ")
+                    .append(record.getPartitionKey() == null ? "NULL"
+                            : PostgresWire.quoteLiteral(record.getPartitionKey())).append(", ")
                     .append(PostgresWire.quoteLiteral(shardId)).append(", ")
                     .append(PostgresWire.quoteLiteral(record.getSequenceNumber())).append(", ")
                     .append(timestamp(refreshTime)).append(", decode('").append(HexFormat.of().formatHex(data))

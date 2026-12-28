@@ -18,13 +18,11 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.RequestPrincipal;
-import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.lambdaweb.LambdaWebService.WebFunctionTarget;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpServerRequest;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -64,17 +62,14 @@ public class LambdaWebIamAuth {
     private final EmulatorConfig config;
     private final IamService iamService;
     private final IamPolicyEvaluator evaluator;
-    private final Instance<ScpProvider> scpProvider;
     private final SigV4HttpRequestAuthenticator authenticator;
     private final String cloudFrontKey;
 
     @Inject
-    public LambdaWebIamAuth(EmulatorConfig config, IamService iamService, IamPolicyEvaluator evaluator,
-                            Instance<ScpProvider> scpProvider) {
+    public LambdaWebIamAuth(EmulatorConfig config, IamService iamService, IamPolicyEvaluator evaluator) {
         this.config = config;
         this.iamService = iamService;
         this.evaluator = evaluator;
-        this.scpProvider = scpProvider;
         this.authenticator = new SigV4HttpRequestAuthenticator(iamService);
         byte[] key = new byte[32];
         new SecureRandom().nextBytes(key);
@@ -130,7 +125,14 @@ public class LambdaWebIamAuth {
         return distributionArn;
     }
 
-    /** CloudFront calls as its service principal, so the function's resource policy decides alone. */
+    /**
+     * CloudFront calls as its service principal, so the function's resource policy decides alone. It sends the
+     * request to the HTTPS endpoint of the function ("The request body is protected in transit by the HTTPS
+     * connection between CloudFront and the endpoint", CloudFront Developer Guide, restricting access to a Lambda web
+     * function), whatever protocol the viewer used, so the request carries aws:SecureTransport as true. This
+     * request is the one CloudFront signed with the key of this process; a caller's own request is decided by
+     * {@link #authorize} on the transport its connection really has.
+     */
     private boolean authorizeCloudFront(String distributionArn, WebFunctionTarget target) {
         if (!config.services().iam().enforcementEnabled()) {
             return true;
@@ -142,6 +144,7 @@ public class LambdaWebIamAuth {
                 distributionArn, AwsArnUtils.parse(distributionArn).accountId()));
         // The endpoint ARN names the home region, not the region that serves.
         IamConditionContextResolver.putRegionCalled(context, target.servingRegion());
+        IamConditionContextResolver.putServiceCallTransport(context);
         String policy = target.function().policy;
         boolean allowed = evaluator.evaluateServicePrincipal(isBlank(policy) ? null : List.of(policy), principal,
                 ACTION, endpointArn, context) == Decision.ALLOW;
@@ -213,8 +216,7 @@ public class LambdaWebIamAuth {
             // A known credential with no policies to evaluate, as the enforcement filter treats it.
             return true;
         }
-        List<List<String>> scpLevels = scpProvider.isResolvable()
-                ? scpProvider.get().effectiveScpLevels(callerAccount) : null;
+        List<List<String>> scpLevels = iamService.effectiveScpLevels(callerAccount);
         if (scpLevels != null) {
             caller = caller.withScpLevels(scpLevels);
         }

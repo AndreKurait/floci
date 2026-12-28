@@ -66,11 +66,13 @@ final class KmsRequestShapes {
 
     /**
      * The statement the developer guide says is in the key policy of an AWS managed key, its caller's account
-     * {@code ${Account}} and its service's ViaService name {@code ${ViaService}}; by the service name an AWS managed
-     * key's alias holds after {@code aliasPrefix}, the service whose regional endpoint is its ViaService name, as the
-     * guide's table gives it.
+     * {@code ${Account}} and its service's ViaService name {@code ${ViaService}}; the policy's other statement, on the
+     * account, as the EFS user guide gives its AWS managed key's whole policy, its principal the account's root ARN
+     * {@code ${AccountRoot}}; and, by the service name an AWS managed key's alias holds after {@code aliasPrefix}, the
+     * service whose regional endpoint is its ViaService name, as the guide's table gives it.
      */
-    record ManagedKeyPolicy(JsonNode statement, Map<String, String> viaServices, String aliasPrefix) {
+    record ManagedKeyPolicy(JsonNode statement, JsonNode accountStatement, Map<String, String> viaServices,
+            String aliasPrefix) {
     }
 
     /**
@@ -192,6 +194,19 @@ final class KmsRequestShapes {
                 operation + "." + member + " range");
     }
 
+    /** Refuses a {@code value} outside the range the model gives {@code operation}'s integer {@code member}. */
+    static void requireInRange(String operation, String member, long value) {
+        Range range = range(operation, member);
+        if (range.min() <= value && value <= range.max()) {
+            return;
+        }
+        throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
+                + Character.toLowerCase(member.charAt(0)) + member.substring(1)
+                + "' failed to satisfy constraint: Member must have value "
+                + (value < range.min() ? "greater than or equal to " + range.min()
+                        : "less than or equal to " + range.max()));
+    }
+
     /**
      * The shortest and longest value the model gives {@code operation}'s string {@code member}, either bound open where
      * it gives none; refused where it gives neither.
@@ -307,15 +322,16 @@ final class KmsRequestShapes {
                 JsonNodes.asText(service.getValue())));
         if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty() || quotas.isEmpty()
                 || !root.path("defaultKeyPolicy").isObject()
-                || !managed.path("statement").isObject() || viaServices.isEmpty()
+                || !managed.path("statement").isObject() || !managed.path("accountStatement").isObject()
+                || viaServices.isEmpty()
                 || JsonNodes.asText(managed.path("aliasPrefix"), "").isEmpty()) {
             throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths, patterns, "
                     + "resource quotas, default key policy or AWS managed key policy");
         }
         return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows),
                 Map.copyOf(quotas), root.path("defaultKeyPolicy").toString(),
-                new ManagedKeyPolicy(managed.path("statement"), Map.copyOf(viaServices),
-                        JsonNodes.asText(managed.path("aliasPrefix"))),
+                new ManagedKeyPolicy(managed.path("statement"), managed.path("accountStatement"),
+                        Map.copyOf(viaServices), JsonNodes.asText(managed.path("aliasPrefix"))),
                 enumsByOperation(root.path("enums")), membersByOperation(root.path("sensitive")),
                 attestation(root.path("attestation")));
     }

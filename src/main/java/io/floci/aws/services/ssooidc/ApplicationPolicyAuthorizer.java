@@ -62,7 +62,7 @@ class ApplicationPolicyAuthorizer {
         IamConditionContextResolver.putConnectionKeys(context, RequestConnection.ofCurrent(currentVertxRequest), action);
         return switch (evaluator.evaluateResourcePolicyFor(List.of(policy.get()), RequestPrincipal.caller(caller),
                 action, applicationArn, context)) {
-            case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT -> true;
+            case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT, GRANT_TO_SESSION -> true;
             case EXPLICIT_DENY, NEUTRAL, MISSING_REQUIRED_ALLOW -> false;
         };
     }

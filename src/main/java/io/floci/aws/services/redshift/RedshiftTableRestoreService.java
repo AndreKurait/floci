@@ -56,7 +56,7 @@ public class RedshiftTableRestoreService implements Resettable {
     }
 
     public TableRestoreStatus restoreTable(Request request) {
-        return redshift.withResourceLock(regionResolver.getAccountId(), "cluster", request.clusterIdentifier(),
+        return redshift.withResourceLock(regionResolver.getAccountId(), RedshiftResourceType.CLUSTER.stem(), request.clusterIdentifier(),
                 () -> restore(request));
     }
 

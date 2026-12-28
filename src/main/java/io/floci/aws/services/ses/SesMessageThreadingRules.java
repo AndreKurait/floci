@@ -1,7 +1,6 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SmithyValidationErrors.Violations;
 import io.floci.aws.services.ses.model.MessageThreading;

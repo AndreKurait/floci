@@ -25,7 +25,7 @@ public class Secret {
     private Instant lastChangedDate;
     private Instant lastAccessedDate;
     private Instant deletedDate;
-    private List<Tag> tags;
+    private volatile List<Tag> tags;
     private Map<String, SecretVersion> versions;
     private String currentVersionId;
     private String rotationLambdaArn;
@@ -35,8 +35,14 @@ public class Secret {
     private String targetAttachmentOwner;
     /** The AWS service that owns this secret and rotates it itself, such as {@code rds}. */
     private String owningService;
+    /**
+     * The {@code Type} of a managed external secret, which names the partner that holds it; null for any other, which
+     * is then stored as it was before there was a type.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String type;
     /** Resource-based policy JSON attached via PutResourcePolicy, or null when none is attached. */
-    private String resourcePolicy;
+    private volatile String resourcePolicy;
     /** Replicas of this secret in other regions. Only a primary carries these. */
     private List<ReplicaStatus> replicationStatus;
     /**
@@ -266,6 +272,14 @@ public class Secret {
 
     public void setOwningService(String owningService) {
         this.owningService = owningService;
+    }
+
+    public String getType() {
+        return type;
+    }
+
+    public void setType(String type) {
+        this.type = type;
     }
 
     public String getResourcePolicy() {
