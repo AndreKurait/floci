@@ -2,17 +2,21 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
 import software.amazon.awssdk.services.cloudformation.model.ResourceSignalStatus;
+import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -99,9 +103,44 @@ class CloudFormationStackResourceMetadataIntegrationTest {
         instance.join();
     }
 
+    /** The request as cfn-init and cfn-signal of aws-cfn-bootstrap 2.0 make it, and what they read of the answer. */
+    @Test
+    void theInstanceToolsGetJson() {
+        stack.create(TEMPLATE.formatted(""));
+
+        JsonNode detail = json.readTree(tool("DescribeStackResource", "Topic").then().statusCode(200)
+                        .contentType("application/json").extract().asString())
+                .path("DescribeStackResourceResponse").path("DescribeStackResourceResult").path("StackResourceDetail");
+        assertEquals(metadata("Topic"), detail.path("Metadata").asString());
+        assertEquals("AWS::SNS::Topic", detail.path("ResourceType").asString());
+        assertEquals("CREATE_COMPLETE", detail.path("ResourceStatus").asString());
+        assertTrue(detail.path("LastUpdatedTimestamp").isNumber(), detail.toString());
+        assertEquals(detail("Topic").lastUpdatedTimestamp().toEpochMilli() / 1000.0,
+                detail.path("LastUpdatedTimestamp").asDouble());
+
+        for (String action : new String[] {"DescribeStackResource", "SignalResource"}) {
+            JsonNode error = json.readTree(tool(action, "Nothing").then().statusCode(400)
+                    .contentType("application/json").extract().asString()).path("Error");
+            assertEquals("ValidationError", error.path("Code").asString());
+            assertEquals("Sender", error.path("Type").asString());
+            assertTrue(error.path("Message").asString().contains("Nothing"), error.toString());
+        }
+    }
+
+    private Response tool(String action, String logicalId) {
+        return given().header("Authorization", auth("test", "cloudformation")).accept("application/json")
+                .queryParam("Action", action).queryParam("ContentType", "JSON").queryParam("Version", "2010-05-15")
+                .queryParam("StackName", stack.name()).queryParam("LogicalResourceId", logicalId)
+                .queryParam("UniqueId", "i-1").queryParam("Status", "SUCCESS").get("/");
+    }
+
     private String metadata(String logicalId) {
+        return detail(logicalId).metadata();
+    }
+
+    private StackResourceDetail detail(String logicalId) {
         return stack.client(CloudFormationClient.builder()).describeStackResource(request -> request
-                .stackName(stack.name()).logicalResourceId(logicalId)).stackResourceDetail().metadata();
+                .stackName(stack.name()).logicalResourceId(logicalId)).stackResourceDetail();
     }
 
     private static void sleep() {
