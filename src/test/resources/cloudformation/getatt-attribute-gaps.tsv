@@ -72,7 +72,6 @@ AWS::IoT::SoftwarePackageVersion	SbomValidationStatus	Floci serves no SBOM opera
 AWS::Kinesis::Stream	WarmThroughputObject	the dotted WarmThroughputObject.TargetMiBps and WarmThroughputObject.CurrentMiBps are set instead, the form AWS's GetAtt exposes for the nested object
 AWS::Lambda::MicrovmImage	CreatedAt	microvm image lifecycle fields are not tracked
 AWS::Lambda::MicrovmImage	LatestFailedImageVersion	failure history is not tracked
-AWS::Lambda::MicrovmImage	State	microvm image state is not modelled
 AWS::Lambda::MicrovmImage	UpdatedAt	microvm image lifecycle fields are not tracked
 AWS::Lambda::NetworkConnector	State	network connector state is not modelled
 AWS::Lambda::Permission	Id	schema gives no description and AWS's value is unclear; the physical id is a composite functionName|statementId

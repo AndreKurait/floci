@@ -147,12 +147,18 @@ class CloudFormationLambdaMicrovmsIntegrationTest {
                         "CodeArtifact": { "Uri": "s3://cfn-bucket/context.zip" },
                         "Description": "cfn e2e image",
                         "EgressNetworkConnectors": [{"Fn::GetAtt": ["Connector", "Arn"]}],
+                        "BaseImageVersion": "3",
                         "CpuConfigurations": [{"Architecture": "ARM_64"}],
-                        "Resources": [{"MinimumMemoryInMiB": 2048}]
+                        "Resources": [{"MinimumMemoryInMiB": 512}],
+                        "AdditionalOsCapabilities": ["ALL"],
+                        "Logging": {"CloudWatch": {"LogGroup": "/images", "LogStream": "builds"}},
+                        "Hooks": {"Port": 9000, "MicrovmHooks": {"Run": "ENABLED", "RunTimeoutInSeconds": 30}},
+                        "EnvironmentVariables": [{"Key": "STAGE", "Value": "first"}]
                       }
                     }
                   },
                   "Outputs": {
+                    "ImageState": {"Value": {"Fn::GetAtt": ["Image", "State"]}},
                     "ImageArn": {"Value": {"Fn::GetAtt": ["Image", "ImageArn"]}},
                     "ConnectorArn": {"Value": {"Fn::GetAtt": ["Connector", "Arn"]}}
                   }
@@ -182,6 +188,7 @@ class CloudFormationLambdaMicrovmsIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"))
             .body(containsString(":microvm-image:" + imageName))
+            .body(containsString("<OutputValue>CREATED</OutputValue>"))
             .body(containsString(":network-connector:nc-"));
 
         // Both resources really exist in the MicroVMs service.
@@ -192,6 +199,17 @@ class CloudFormationLambdaMicrovmsIntegrationTest {
             .statusCode(200)
             .body("state", equalTo("CREATED"))
             .body("latestActiveImageVersion", equalTo("1.0"));
+        given().get("/2025-09-09/microvm-images/" + imageName + "/versions/1.0").then().statusCode(200)
+            .body("description", equalTo("cfn e2e image"))
+            .body("baseImageVersion", equalTo("3"))
+            .body("egressNetworkConnectors[0]", containsString(":network-connector:nc-"))
+            .body("cpuConfigurations", equalTo(List.of(Map.of("architecture", "ARM_64"))))
+            .body("resources", equalTo(List.of(Map.of("minimumMemoryInMiB", 512))))
+            .body("additionalOsCapabilities", equalTo(List.of("ALL")))
+            .body("logging.cloudWatch", equalTo(Map.of("logGroup", "/images", "logStream", "builds")))
+            .body("hooks", equalTo(Map.of("port", 9000,
+                    "microvmHooks", Map.of("run", "ENABLED", "runTimeoutInSeconds", 30))))
+            .body("environmentVariables", equalTo(Map.of("STAGE", "first")));
 
         // Delete the stack and both resources go away.
         given()

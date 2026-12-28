@@ -68,7 +68,7 @@ inputs cannot be reconstructed.
 
 ## CloudFormation
 
-`AWS::Lambda::MicrovmImage` and `AWS::Lambda::NetworkConnector` provision and delete through the resource registry, so a template declaring either is handled rather than skipped. A connector returns `LatestVersion` and `LatestVersionArn` through `Fn::GetAtt`.
+`AWS::Lambda::MicrovmImage` and `AWS::Lambda::NetworkConnector` provision and delete through the resource registry, so a template declaring either is handled rather than skipped. Every property of an image is applied on create and update, `KmsKeyIdentifier` included, and an update that leaves one out sets it back to its default, as `UpdateMicrovmImage` replaces them all. AWS requires most of them; Floci also accepts a template that leaves them out. An image also returns its `State`. A connector returns `LatestVersion` and `LatestVersionArn` through `Fn::GetAtt`.
 
 ## Verification
 

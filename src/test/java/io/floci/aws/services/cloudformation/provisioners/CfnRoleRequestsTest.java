@@ -290,6 +290,15 @@ class CfnRoleRequestsTest {
                 UnaryOperator.identity()));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"%s\"]", "{\"Fn::Split\":[\",\",\"%s\"]}"})
+    void anImageThatNamesAConnectorPassesThatOneAlone(String list) {
+        String connector = "arn:aws:lambda:us-east-1:000000000000:network-connector:nc-0123456789abcdef0";
+        assertEquals("a>lambda " + connector, passed("AWS::Lambda::MicrovmImage",
+                "{\"BuildRoleArn\":\"@a\",\"EgressNetworkConnectors\":" + list.formatted(connector) + "}",
+                UnaryOperator.identity()));
+    }
+
     // Catches: a stack giving a web function another's way into a VPC with nobody asked for it.
     @Test
     void theConnectorOfAWebFunctionRevisionIsPassedWithItsRole() {

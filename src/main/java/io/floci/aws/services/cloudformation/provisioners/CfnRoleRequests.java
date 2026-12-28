@@ -36,8 +36,8 @@ import static java.util.Map.entry;
  */
 final class CfnRoleRequests {
 
-    /** Properties holding a list of role ARNs, which a list function or a comma-joined value can give as well. */
-    private static final Set<String> ROLE_LISTS = Set.of("IamRoles", "RoleArns");
+    /** Properties holding a list of ARNs, which a list function or a comma-joined value can give as well. */
+    private static final Set<String> ROLE_LISTS = Set.of("EgressNetworkConnectors", "IamRoles", "RoleArns");
 
     /** The members of a structure that name a role, or the instance profile or launch template that holds one. */
     private static final Pattern ROLE_MEMBER = Pattern.compile(
@@ -169,7 +169,8 @@ final class CfnRoleRequests {
                     "RedshiftDestinationConfiguration", "SnowflakeDestinationConfiguration",
                     "SplunkDestinationConfiguration", "DatabaseSourceConfiguration",
                     "KinesisStreamSourceConfiguration", "MSKSourceConfiguration")),
-            entry("AWS::Lambda::MicrovmImage", lower("lambda:CreateMicrovmImage", "BuildRoleArn")),
+            entry("AWS::Lambda::MicrovmImage",
+                    lower("lambda:CreateMicrovmImage", "BuildRoleArn", "EgressNetworkConnectors")),
             entry("AWS::Lambda::NetworkConnector", same("lambda:CreateNetworkConnector", "OperatorRole")),
             entry("AWS::Lambda::WebFunctionRevision", lower("lambda:CreateWebFunctionRevision", "ServiceConfig")),
             entry("AWS::Logs::AccountPolicy",

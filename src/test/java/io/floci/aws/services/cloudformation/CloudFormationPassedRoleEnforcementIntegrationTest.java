@@ -228,6 +228,21 @@ class CloudFormationPassedRoleEnforcementIntegrationTest extends CloudFormationE
         deploy("CreateStack", caller(PASSES_NO_CONNECTOR, passConnector(MANAGED_EGRESS)), image, "CREATE_COMPLETE");
     }
 
+    @Test
+    void anImageThatNamesAConnectorIsBuiltOnlyByWhoMayPassThatOne() {
+        String connector = "arn:aws:lambda:us-east-1:" + account + ":network-connector:nc-0123456789abcdef0";
+        String image = resource("AWS::Lambda::MicrovmImage", """
+                "Name":"named-%s","BuildRoleArn":"%s","CodeArtifact":{"Uri":"s3://code/app.zip"},
+                "BaseImageArn":"arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1",
+                "EgressNetworkConnectors":["%s"]"""
+                .formatted(suffix, first, connector));
+
+        assertCreateRefused(caller(PASSES_NO_CONNECTOR, passConnector(MANAGED_EGRESS)), image,
+                "lambda:PassNetworkConnector", connector);
+        deleteStack(root);
+        deploy("CreateStack", caller(PASSES_NO_CONNECTOR, passConnector(connector)), image, "CREATE_COMPLETE");
+    }
+
     /** The function does not exist, which is said only once the connector may be passed. */
     @Test
     void aWebFunctionRevisionIsGivenItsNetworkConnectorOnlyByWhoMayPassIt() {

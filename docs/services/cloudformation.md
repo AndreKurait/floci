@@ -770,8 +770,8 @@ A role the template gives to a resource of another service needs
 - `AWS::Cognito::UserPoolUser` needs none, though its schema lists the permission: neither the type nor
   `AdminCreateUser` names a role.
 - `AWS::Lambda::WebFunctionRevision` and `AWS::Lambda::MicrovmImage` also need `lambda:PassNetworkConnector`, which
-  their schemas list too, in the same way: on the `EgressNetworkConnectorArn` of the revision's `ServiceConfig`, and for
-  an image on the [Lambda-managed `INTERNET_EGRESS` connector](iam.md).
+  their schemas list too, in the same way: on the `EgressNetworkConnectorArn` of the revision's `ServiceConfig`, and on
+  the image's `EgressNetworkConnectors`, or the [Lambda-managed `INTERNET_EGRESS` connector](iam.md) when it names none.
 
 To create, change or delete a resource, the stack operation needs what the handler of its type cannot do without. The
 types of IAM, the [resource policy types](#resource-policy-types), `AWS::EKS::AccessEntry`, `AWS::SNS::TopicPolicy` and
