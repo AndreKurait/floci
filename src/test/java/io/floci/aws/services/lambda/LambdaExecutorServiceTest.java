@@ -7,6 +7,7 @@ import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.cloudwatch.metrics.MetricSamples;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
+import io.floci.aws.services.lambda.launcher.FileSystemMountException;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -1520,6 +1521,19 @@ class LambdaExecutorServiceTest {
 
         assertEquals("KMSDisabledException", ex.getErrorCode());
         assertEquals(502, ex.getHttpStatus());
+    }
+
+    @Test
+    void syncInvocation_whoseFileSystemIsRefusedAtTheStartOfTheEnvironment_answersTheMountError() {
+        when(warmPool.acquire(eq(fn), any())).thenThrow(new IllegalStateException("launch failed",
+                new FileSystemMountException("arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-1",
+                        "access denied by server")));
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> executor.invoke(fn, "{}".getBytes(), InvocationType.RequestResponse));
+
+        assertEquals("EFSMountFailureException", ex.getErrorCode());
+        assertEquals(403, ex.getHttpStatus());
     }
 
     @Test

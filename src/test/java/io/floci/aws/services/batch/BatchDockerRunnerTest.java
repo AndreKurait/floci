@@ -26,6 +26,7 @@ import io.floci.aws.services.batch.model.BatchRunResult;
 import io.floci.aws.services.batch.model.BatchTimeout;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.efs.EfsClientAccess;
 import io.floci.aws.testing.TestTime;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.Test;
@@ -718,7 +719,7 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, logStreamer, config,
                 mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, roles, null,
-                null, null);
+                null, null, null);
     }
 
     private ContainerLifecycleManager pullingLifecycleManager() {
@@ -740,7 +741,7 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(spec);
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM,
-                imagePulls, null, null, null);
+                imagePulls, null, null, null, null);
     }
 
     private BatchJob job() {
@@ -931,7 +932,7 @@ class BatchDockerRunnerTest {
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, null,
-                secrets, null, null);
+                secrets, null, null, null);
     }
 
     @Test
@@ -1002,6 +1003,56 @@ class BatchDockerRunnerTest {
         verify(lifecycleManager, never()).create(any());
     }
 
+    /** The file system is asked for the job's own account, Region, role and VPC, and a refusal is the job's reason. */
+    @Test
+    void aJobWhoseFileSystemRefusesItFailsWithTheReasonAndGetsNoContainer() throws Exception {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId("subnet-a");
+        subnet.setVpcId("vpc-1");
+        when(ec2.describeSubnets("eu-west-1", List.of("subnet-a"), Map.of())).thenReturn(List.of(subnet));
+        EfsClientAccess access = mock(EfsClientAccess.class);
+        AtomicReference<String> vpc = new AtomicReference<>();
+        ArgumentCaptor<EfsClientAccess.Client> client = ArgumentCaptor.captor();
+        when(access.require(client.capture(), eq("fs-1"), isNull())).thenAnswer(invocation -> {
+            vpc.set(client.getValue().vpcId().get());
+            throw new EfsClientAccess.MountRefusedException("mount.nfs4: access denied by server");
+        });
+        ContainerLifecycleManager lifecycleManager = pulledContainer();
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        when(containerBuilder.newContainer(anyString())).thenReturn(
+                mock(ContainerBuilder.Builder.class, RETURNS_SELF));
+        EmulatorConfig config = batchConfig();
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        BatchJobRoleCredentials roles = mock(BatchJobRoleCredentials.class);
+        when(roles.provision(any(), anyString(), any(), any())).thenReturn(
+                new BatchJobRoleCredentials.JobCredentials(Map.of(), null));
+        BatchDockerRunner runner = new BatchDockerRunner(containerBuilder, lifecycleManager,
+                mock(ContainerLogStreamer.class), config, mock(ContainerDetector.class),
+                new RegionResolver("us-east-1", "000000000000"), ec2, BatchDockerRunner.RunTimer.SYSTEM, null, null,
+                roles, null, access);
+        BatchJob job = jobWithRole();
+        job.setAccountId("111122223333");
+        job.setRegion("eu-west-1");
+        job.getContainerProperties().setVolumes(List.of(Map.of("name", "shared", "efsVolumeConfiguration",
+                Map.of("fileSystemId", "fs-1", "transitEncryption", "ENABLED", "authorizationConfig",
+                        Map.of("iam", "ENABLED")))));
+        job.getContainerProperties().setMountPoints(List.of(
+                Map.of("sourceVolume", "shared", "containerPath", "/shared")));
+
+        BatchRunResult result = runner.run(job, 1, JobSubnet.in("subnet-a", List.of()));
+
+        assertEquals("ResourceInitializationError: failed to invoke EFS utils commands to set up EFS volumes: "
+                + "mount.nfs4: access denied by server", result.statusReason());
+        assertEquals(1, result.exitCode());
+        assertEquals("111122223333", client.getValue().account());
+        assertEquals("eu-west-1", client.getValue().region());
+        assertEquals("arn:aws:iam::000000000000:role/job", client.getValue().roleArn());
+        assertTrue(client.getValue().iam());
+        assertEquals("vpc-1", vpc.get());
+        verify(lifecycleManager, never()).create(any());
+    }
+
     private BatchJob jobWithRole() {
         BatchContainerProperties container = new BatchContainerProperties();
         container.setJobRoleArn("arn:aws:iam::000000000000:role/job");
@@ -1032,7 +1083,7 @@ class BatchDockerRunnerTest {
                         "/v2/credentials/1"), "169.254.170.3"));
         return new BatchDockerRunner(containerBuilder, lifecycleManager, mock(ContainerLogStreamer.class),
                 batchConfig(), mock(ContainerDetector.class), null, null, BatchDockerRunner.RunTimer.SYSTEM, null,
-                null, roles, null);
+                null, roles, null, null);
     }
 
     private static List<String> environmentOf(ContainerBuilder.Builder builder) {

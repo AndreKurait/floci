@@ -51,13 +51,13 @@ final class BatchContainerSettings {
     }
 
     /**
-     * @param region       the job's Region, whose EFS access points its volumes name
+     * @param task         the job as the ECS task it runs as, for which its EFS volumes are mounted
      * @param container    what the job definition says about the container; null for a job an older Floci stored
      * @param requirements the resources the job was submitted with, which stand before the container's own members
      * @throws AwsException when the container needs what the operator does not allow
      */
-    void apply(ContainerBuilder.Builder builder, String jobId, String region, BatchContainerProperties container,
-               List<BatchResourceRequirement> requirements) {
+    void apply(ContainerBuilder.Builder builder, String jobId, EcsEfsVolumes.Task task,
+               BatchContainerProperties container, List<BatchResourceRequirement> requirements) {
         BigDecimal vcpus = requirement(requirements, "VCPU", jobId);
         BigDecimal requiredMemory = requirement(requirements, "MEMORY", jobId);
         Integer memoryMb = requiredMemory == null ? null : requiredMemory.intValue();
@@ -96,7 +96,7 @@ final class BatchContainerSettings {
         }
         EcsLinuxParameters.apply(builder, definition, memoryMb);
         EcsUlimits.apply(builder, definition);
-        mountVolumes(builder, jobId, region, container);
+        mountVolumes(builder, jobId, task, container);
     }
 
     /** The container as ECS holds one, with what ECS and Batch write the same way. */
@@ -117,7 +117,7 @@ final class BatchContainerSettings {
      * One with neither that nor a host path is Docker's own and goes with the container: "the data isn't guaranteed to
      * persist after the containers that are associated with it stop running."
      */
-    private void mountVolumes(ContainerBuilder.Builder builder, String jobId, String region,
+    private void mountVolumes(ContainerBuilder.Builder builder, String jobId, EcsEfsVolumes.Task task,
                               BatchContainerProperties container) {
         Map<String, Map<String, Object>> volumes = new HashMap<>();
         container.getVolumes().forEach(volume -> volumes.put(text(volume, "name"), volume));
@@ -133,7 +133,7 @@ final class BatchContainerSettings {
             }
             boolean readOnly = Boolean.TRUE.equals(mountPoint.get("readOnly"));
             if (volume.get("efsVolumeConfiguration") instanceof Map<?, ?> efs) {
-                efsVolumes.mount(builder, BatchEfsVolumes.configuration(efs), path, readOnly, region);
+                efsVolumes.mount(builder, BatchEfsVolumes.configuration(efs), path, readOnly, task);
                 continue;
             }
             String hostPath = volume.get("host") instanceof Map<?, ?> host ? text(host, "sourcePath") : null;

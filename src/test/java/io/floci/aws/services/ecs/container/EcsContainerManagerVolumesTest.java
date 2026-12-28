@@ -17,6 +17,7 @@ import io.floci.aws.services.ecs.model.EfsVolumeConfiguration;
 import io.floci.aws.services.ecs.model.MountPoint;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.Volume;
+import io.floci.aws.services.efs.EfsClientAccess;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreationInfo;
@@ -47,6 +48,7 @@ import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRe
 import static io.floci.aws.core.common.docker.ContainerLifecycleManager.VolumeRemoval.REMOVED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -58,6 +60,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -568,6 +571,106 @@ class EcsContainerManagerVolumesTest {
                         accessPointDefinition("fsap-test"), List.of(), "us-east-1"));
         assertEquals("ClientException", failure.getErrorCode());
         assertTrue(failure.getMessage().contains("permissions"));
+    }
+
+    /** With IAM enforcement on, the file system decides about each task, and one that may not write only reads. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEnforcedMountIsWritableOnlyToATaskThatMayWrite(boolean mayWrite) throws Exception {
+        EfsClientAccess access = mock(EfsClientAccess.class);
+        when(access.require(any(), any(), any())).thenReturn(new EfsClientAccess.Mount(null, mayWrite));
+
+        enforcedManager(access, mock(EcsRoleTrust.class)).startTask(task("111122223333", "eu-west-1"),
+                authorizedDefinition("ENABLED", "ENABLED"), List.of(), "eu-west-1");
+
+        verify(builder).withNamedVolume(anyString(), eq("/data"), eq(!mayWrite));
+        ArgumentCaptor<EfsClientAccess.Client> client = ArgumentCaptor.captor();
+        verify(access).require(client.capture(), eq("fs-test"), eq("fsap-test"));
+        assertEquals("111122223333", client.getValue().account());
+        assertEquals("eu-west-1", client.getValue().region());
+        assertEquals("arn:aws:iam::111122223333:role/task", client.getValue().roleArn());
+        assertTrue(client.getValue().iam());
+        assertTrue(client.getValue().tls());
+        assertNull(client.getValue().vpcId().get());
+    }
+
+    /** A volume that asks for neither is mounted as nobody, in plain text, although the task has a role. */
+    @Test
+    void anEnforcedMountWithoutIamAuthorizationNamesNoRole() throws Exception {
+        EfsClientAccess access = mock(EfsClientAccess.class);
+        when(access.require(any(), any(), any())).thenReturn(new EfsClientAccess.Mount(null, true));
+
+        enforcedManager(access, mock(EcsRoleTrust.class)).startTask(task("111122223333", "eu-west-1"),
+                authorizedDefinition(null, null), List.of(), "eu-west-1");
+
+        ArgumentCaptor<EfsClientAccess.Client> client = ArgumentCaptor.captor();
+        verify(access).require(client.capture(), eq("fs-test"), eq("fsap-test"));
+        assertNull(client.getValue().roleArn());
+        assertFalse(client.getValue().iam());
+        assertFalse(client.getValue().tls());
+    }
+
+    @Test
+    void aMountTheFileSystemRefusesStopsTheTaskBeforeItHasAContainer() throws Exception {
+        EfsClientAccess access = mock(EfsClientAccess.class);
+        when(access.require(any(), any(), any())).thenThrow(
+                new EfsClientAccess.MountRefusedException("mount.nfs4: access denied by server"));
+        EcsContainerManager enforced = enforcedManager(access, mock(EcsRoleTrust.class));
+
+        AwsException failure = assertThrows(AwsException.class, () -> enforced.startTask(
+                task("111122223333", "eu-west-1"), authorizedDefinition("ENABLED", "ENABLED"), List.of(),
+                "eu-west-1"));
+
+        assertEquals("ResourceInitializationError: failed to invoke EFS utils commands to set up EFS volumes: "
+                + "mount.nfs4: access denied by server", failure.getMessage());
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
+        verify(builder, never()).withNamedVolume(any(), any(), anyBoolean());
+    }
+
+    /** The role a volume is mounted as is one ECS assumes, whether or not the task gets its credentials. */
+    @Test
+    void aFileSystemIsNotMountedAsARoleThatEcsMayNotAssume() throws Exception {
+        EfsClientAccess access = mock(EfsClientAccess.class);
+        EcsRoleTrust trust = mock(EcsRoleTrust.class);
+        doThrow(new AwsException("ResourceInitializationError", "not assumable", 400)).when(trust)
+                .requireAssumable(any(), eq("arn:aws:iam::111122223333:role/task"), eq("111122223333"), any());
+        EcsContainerManager enforced = enforcedManager(access, trust);
+
+        AwsException failure = assertThrows(AwsException.class, () -> enforced.startTask(
+                task("111122223333", "eu-west-1"), authorizedDefinition("ENABLED", "ENABLED"), List.of(),
+                "eu-west-1"));
+
+        assertEquals("not assumable", failure.getMessage());
+        verify(access, never()).require(any(), any(), any());
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
+    }
+
+    @Test
+    void withoutAnAuthorizerAnEnforcedMountFails() {
+        EcsContainerManager enforced = enforcedManager(null, mock(EcsRoleTrust.class));
+
+        assertThrows(NullPointerException.class, () -> enforced.startTask(task("111122223333", "eu-west-1"),
+                authorizedDefinition("ENABLED", "ENABLED"), List.of(), "eu-west-1"));
+
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
+    }
+
+    private EcsContainerManager enforcedManager(EfsClientAccess access, EcsRoleTrust trust) {
+        EmulatorConfig cfg = efsFallbackConfig();
+        when(cfg.services().iam().enforcementEnabled()).thenReturn(true);
+        return new EcsContainerManager(containerBuilder, lifecycleManager,
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), cfg,
+                mock(RegionResolver.class), awsEnv, mock(SsmService.class),
+                mock(SecretsManagerService.class), mock(S3Service.class), ecrRegistryManager, new HostVolumePolicy(cfg),
+                null, null, null, null, null, efsService, null, null, null, null, trust, access);
+    }
+
+    private static TaskDefinition authorizedDefinition(String transitEncryption, String iam) {
+        TaskDefinition definition = accessPointDefinition("fsap-test");
+        definition.setTaskRoleArn("arn:aws:iam::111122223333:role/task");
+        definition.setVolumes(List.of(new Volume("data", null,
+                new EfsVolumeConfiguration("fs-test", null, transitEncryption, null, "fsap-test", iam))));
+        return definition;
     }
 
     private EmulatorConfig efsFallbackConfig() {

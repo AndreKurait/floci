@@ -2156,6 +2156,14 @@ container user by default. For an owner-only root such as `0700`, set
 different UID. When access-point metadata is absent, `floci.storage.efs`
 provides the same [fallback settings](ecs.md#efs-volume-ownership) as ECS mounts.
 
+With IAM enforcement on, the function's execution role needs
+`elasticfilesystem:ClientMount`, from its own policies or from the file system
+policy, and `elasticfilesystem:ClientWrite` to write: without it the file system
+is mounted read-only. A file system without a policy lets every client mount and
+write. The [rules](ecs.md#efs-mounts-under-iam-enforcement) are those of ECS
+tasks with IAM authorization and encryption in transit. A refused mount fails
+`Invoke` with `EFSMountFailureException` (403) and starts no container.
+
 This configuration is supported through the Lambda API, `AWS::Lambda::Function`
 resources, and `AWS::Serverless::Function` resources.
 

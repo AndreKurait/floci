@@ -151,8 +151,9 @@ as ECS gives them to a task's container:
 
 As [AWS's page](https://docs.aws.amazon.com/batch/latest/APIReference/API_EFSVolumeConfiguration.html) says, an EFS access
 point or IAM authorization needs `transitEncryption` `ENABLED`, IAM authorization needs a `jobRoleArn`, and a volume with
-an access point has no `rootDirectory` other than `/`. Floci does not evaluate the file system's policy or the job
-role's permissions for the mount.
+an access point has no `rootDirectory` other than `/`. With IAM enforcement on, the file system policy and, with IAM
+authorization, the job role's own policies decide whether the job may mount the file system and write to it, by the
+[rules for ECS tasks](ecs.md#efs-mounts-under-iam-enforcement). A refused mount fails the attempt with its reason.
 
 `repositoryCredentials`, the options of other log drivers and `secretOptions` are returned but not applied.
 

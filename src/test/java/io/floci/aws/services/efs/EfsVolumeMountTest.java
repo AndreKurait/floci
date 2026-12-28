@@ -50,7 +50,7 @@ class EfsVolumeMountTest {
         }
 
         AwsException exception = assertThrows(AwsException.class, () -> EfsVolumeMount.attachLambda(
-                builder, lifecycle, config, accessPoint, "volume", "/mnt/test"));
+                builder, lifecycle, config, accessPoint, "volume", "/mnt/test", false));
 
         assertTrue(exception.getMessage().contains(accessPoint.getAccessPointId()));
         assertTrue(exception.getMessage().contains(String.valueOf(unsupportedGroup)));
@@ -66,7 +66,7 @@ class EfsVolumeMountTest {
         when(config.mountUser()).thenReturn(Optional.of("1000:1000"));
         AccessPointDescription accessPoint = accessPoint(1000L, (long) Integer.MAX_VALUE);
 
-        EfsVolumeMount.attachLambda(builder, lifecycle, config, accessPoint, "volume", "/mnt/test");
+        EfsVolumeMount.attachLambda(builder, lifecycle, config, accessPoint, "volume", "/mnt/test", false);
 
         verify(lifecycle).ensureAccessPointVolume("volume", 1000L, 1000L, "0700", "busybox");
         verify(builder).withUser("1000:1000");

@@ -54,6 +54,12 @@ A replication configuration names one source and one destination file system, an
 
 Account preferences are always `LONG_ID`: `PutAccountPreferences` refuses `SHORT_ID`, as AWS has since October 2021.
 
+### File system policies under IAM enforcement
+
+With IAM enforcement on, a file system policy takes part in the decision on every EFS API call on its file system, beside the caller's own policies. A policy that denies what is not sent over TLS (`aws:SecureTransport` `false`) therefore refuses calls to Floci's plain HTTP endpoint too. `PutFileSystemPolicy` makes no lockout check, so a policy can lock every caller out of the file system, the account's root user too.
+
+It also decides which ECS tasks, AWS Batch jobs and Lambda functions may mount the file system and write to it. See [EFS mounts under IAM enforcement](ecs.md#efs-mounts-under-iam-enforcement).
+
 ## CloudFormation
 
 A template can create `AWS::EFS::FileSystem`, `AWS::EFS::MountTarget` and `AWS::EFS::AccessPoint`. They go through the same metadata control plane as the API, so a stack and a direct call see the same file systems.
@@ -76,6 +82,6 @@ A template can create `AWS::EFS::FileSystem`, `AWS::EFS::MountTarget` and `AWS::
 - **Not supported**: `BypassPolicyLockoutSafetyCheck` is accepted and ignored: a file system policy is applied without a lockout check.
 
 ## Limitations
-- **Metadata Only**: Floci provides an EFS API simulation (the control plane) so you can provision file systems for your ECS tasks and Lambda functions. It does not provide an actual NFSv4.1 data plane endpoint. Reading or writing files via standard file-system mounts will fail.
+- **Metadata Only**: Floci provides an EFS API simulation (the control plane) so you can provision file systems for your ECS tasks, AWS Batch jobs and Lambda functions, which share the files of a file system through local Docker volumes. It does not provide an actual NFSv4.1 data plane endpoint. Reading or writing files via standard file-system mounts will fail.
 - **Lifecycle Evaluation**: Lifecycle policies are saved but no background worker evaluates them to move data across storage classes. Transition fields will remain static.
 - **Backup**: Backup policies are recorded, but Floci does not currently interface with the AWS Backup emulator to generate real snapshot resources.

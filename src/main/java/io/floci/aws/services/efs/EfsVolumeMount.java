@@ -28,8 +28,8 @@ public final class EfsVolumeMount {
 
     public static void attachLambda(ContainerBuilder.Builder specBuilder, ContainerLifecycleManager lifecycleManager,
                                      EmulatorConfig.EfsSharingConfig efsCfg, AccessPointDescription accessPoint,
-                                     String volumeName, String mountPath) {
-        attach(specBuilder, lifecycleManager, efsCfg, accessPoint, volumeName, mountPath, false, true);
+                                     String volumeName, String mountPath, boolean readOnly) {
+        attach(specBuilder, lifecycleManager, efsCfg, accessPoint, volumeName, mountPath, readOnly, true);
     }
 
     private static void attach(ContainerBuilder.Builder specBuilder, ContainerLifecycleManager lifecycleManager,

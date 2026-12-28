@@ -1700,6 +1700,19 @@ Unlike [real EFS user enforcement](https://docs.aws.amazon.com/efs/latest/ug/enf
 
 `owner-uid` and `owner-gid` must be set together (a partial `CreationInfo` is not valid on AWS). The volume root is initialised once per volume per Floci process; express the setgid bit through a 4-digit `root-permissions` (e.g. `2775`) so subdirectories inherit the owner gid. Initialisation changes only the root's ownership and permissions and preserves existing files. A Floci restart reapplies these settings on the next mount, unlike real EFS, which preserves permissions on an existing root directory.
 
+### EFS mounts under IAM enforcement
+
+With IAM enforcement on, a file system is mounted only for a task that may mount it, as [Using IAM to control access to file systems](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html) describes:
+
+- `elasticfilesystem:ClientMount` decides the mount and `elasticfilesystem:ClientWrite` whether it is writable. Without `ClientWrite` the volume is mounted read-only, whatever the mount point says.
+- With `authorizationConfig.iam` `ENABLED`, the client is the task role: the file system policy and the role's own policies decide together. The role has to be in the task's account and Amazon ECS has to be allowed to assume it. A task without a task role is refused.
+- Without it the client is anonymous, and the file system policy alone decides.
+- A file system without a policy has [the default one](https://docs.aws.amazon.com/efs/latest/ug/iam-access-control-nfs-efs.html#default-filesystempolicy), which grants full access to every client. A role needs no permission there, not even one of another account; only what explicitly denies it the mount refuses it.
+- The policy's conditions can read `aws:SecureTransport` (whether `transitEncryption` is `ENABLED`), `elasticfilesystem:AccessPointArn`, `elasticfilesystem:AccessedViaMountTarget`, which is always `true`, and `elasticfilesystem:AccessedViaRegionalEndpoint`, which is always `false`.
+- The file system and the access point have to exist. The file system of another account, in a VPC that account shares, needs a mount target in the task's VPC. For one of the task's own account Floci doesn't ask for a mount target.
+
+A refused mount stops the task before its container exists, with a `stoppedReason` that starts with `ResourceInitializationError: failed to invoke EFS utils commands to set up EFS volumes`. `elasticfilesystem:ClientRootAccess` is not applied: a container's root user keeps its rights on the local volume. The decision is made when the task starts, so a later change of the policy reaches the next task. The [same rules](batch.md#container-properties) hold for AWS Batch jobs, and for Lambda functions with their [execution role](lambda.md#file-system-configs).
+
 ### Mock mode
 
 Set `FLOCI_SERVICES_ECS_MOCK=true` to run without Docker. In this mode tasks skip container launch and reach `RUNNING` right after `RunTask` answers, then `STOPPED` when stopped. The task still reports a container per container definition and, for `awsvpc`, a real ENI, so a client reading `containers[]` or waiting on the task's address behaves as it does against AWS; nothing is running behind those containers, so ECS Exec answers `TargetNotConnectedException` and no logs are streamed. This is the recommended mode for unit/integration tests and CI pipelines where Docker-in-Docker is unavailable.

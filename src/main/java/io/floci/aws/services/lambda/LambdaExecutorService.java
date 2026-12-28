@@ -9,6 +9,7 @@ import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
+import io.floci.aws.services.lambda.launcher.FileSystemMountException;
 import io.floci.aws.services.lambda.launcher.InvocationLogTail;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
@@ -822,6 +823,10 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             if (keyRefused != null) {
                 // The key went unusable since the check before this call: the error Invoke lists, not an init error.
                 throw keyRefused;
+            }
+            FileSystemMountException notMounted = FileSystemMountException.findIn(e);
+            if (notMounted != null) {
+                throw notMounted;
             }
             LOG.warnv("Failed to acquire container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
             return new Run(new InvokeResult(200, "Unhandled",

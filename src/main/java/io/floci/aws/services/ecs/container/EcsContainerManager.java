@@ -79,6 +79,7 @@ import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.ecs.model.TaskStatus;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.ecs.model.VolumeFrom;
+import io.floci.aws.services.efs.EfsClientAccess;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
@@ -223,7 +224,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                EcsImagePullService imagePulls,
                                EcsServiceConnectProxy serviceConnectProxy,
                                EcsTaskSecrets taskSecrets,
-                               EcsRoleTrust roleTrust) {
+                               EcsRoleTrust roleTrust,
+                               EfsClientAccess efsAccess) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -242,7 +244,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         this.taskRoleCredentials = taskRoleCredentials;
         this.credentialsProxy = credentialsProxy;
         this.linkLocalAddresses = linkLocalAddresses;
-        this.efsMounts = new EcsEfsVolumes(config, lifecycleManager, efsService);
+        this.efsMounts = new EcsEfsVolumes(config, lifecycleManager, efsService, efsAccess);
         this.serviceConnectProxy = serviceConnectProxy;
         this.taskSecrets = taskSecrets;
         this.roleTrust = roleTrust;
@@ -276,7 +278,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
                 awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
                 ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService,
-                vpcNetworks, imagePulls, serviceConnectProxy, taskSecrets, null);
+                vpcNetworks, imagePulls, serviceConnectProxy, taskSecrets, null, null);
     }
 
     public EcsContainerManager(ContainerBuilder containerBuilder,
@@ -963,7 +965,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                             }
                         } else if (efs != null) {
                             efsMounts.mount(specBuilder, efs, mp.containerPath(), Boolean.TRUE.equals(mp.readOnly()),
-                                    region);
+                                    efsClient(task, taskDef, efs, region, dnsVpc));
                         } else if (ephemeralVolume != null) {
                             if (taskVolumeNames.add(ephemeralVolume)) {
                                 Map<String, String> labels = new LinkedHashMap<>(ownerLabels());
@@ -3075,6 +3077,15 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw e;
         }
         return new TaskRoleCredentialEndpoint(relativeUri.get(), network.get());
+    }
+
+    /** The task as it mounts {@code efs}: with IAM authorization as its task role, which ECS has to be let assume. */
+    private EcsEfsVolumes.Task efsClient(EcsTask task, TaskDefinition taskDef, EfsVolumeConfiguration efs,
+                                         String region, ClientVpc vpc) {
+        String roleArn = "ENABLED".equals(efs.iam()) ? taskRoleArn(task, taskDef) : null;
+        requireRoleAssumable(task, roleArn, "task role");
+        return new EcsEfsVolumes.Task(AwsArnUtils.accountOrDefault(task.getTaskArn(), regionResolver.getAccountId()),
+                region, roleArn, () -> vpc == null ? null : vpc.vpcId());
     }
 
     /** The role RunTask's {@code overrides.taskRoleArn} names, else the task definition's. */

@@ -301,7 +301,8 @@ public final class VpcContainerLeases {
         return pass;
     }
 
-    private String vpcOf(String region, String subnetId) {
+    /** The VPC of the subnet, one that another account shares among them; null when the caller's account has none. */
+    public String vpcOf(String region, String subnetId) {
         List<Subnet> subnets = ec2.describeSubnets(region, List.of(subnetId), Map.of());
         return subnets.size() == 1 ? subnets.getFirst().getVpcId() : null;
     }

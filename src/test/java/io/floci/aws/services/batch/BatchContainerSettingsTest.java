@@ -11,6 +11,7 @@ import io.floci.aws.services.batch.model.BatchContainerProperties;
 import io.floci.aws.services.batch.model.BatchResourceRequirement;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsEfsVolumes;
+import io.floci.aws.services.efs.EfsClientAccess;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.PosixUser;
@@ -38,6 +39,9 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class BatchContainerSettingsTest {
+
+    private static final EcsEfsVolumes.Task TASK = new EcsEfsVolumes.Task("000000000000", "us-east-1", null,
+            () -> null);
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -86,7 +90,7 @@ class BatchContainerSettingsTest {
         container.setReadonlyRootFilesystem(false);
 
         apply();
-        settings().apply(builder, "job-1", "us-east-1", null, null);
+        settings().apply(builder, "job-1", TASK, null, null);
 
         verifyNoInteractions(builder);
     }
@@ -267,6 +271,26 @@ class BatchContainerSettingsTest {
         verifyNoInteractions(builder);
     }
 
+    /** With IAM enforcement on, the file system decides about the job, and one that may not write only reads. */
+    @Test
+    void anEnforcedMountIsDecidedForTheJob() throws Exception {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EfsClientAccess access = mock(EfsClientAccess.class);
+        when(access.require(any(), any(), any())).thenReturn(new EfsClientAccess.Mount(null, false));
+        container.setVolumes(List.of(Map.of("name", "shared", "efsVolumeConfiguration", Map.of("fileSystemId", "fs-1",
+                "transitEncryption", "ENABLED", "authorizationConfig", Map.of("iam", "ENABLED")))));
+        container.setMountPoints(List.of(Map.of("sourceVolume", "shared", "containerPath", "/shared")));
+        EcsEfsVolumes.Task task = new EcsEfsVolumes.Task("111122223333", "eu-west-1",
+                "arn:aws:iam::111122223333:role/job", () -> "vpc-1");
+
+        new BatchContainerSettings(config, new EcsEfsVolumes(config, containers, efs, access))
+                .apply(builder, "job-1", task, container, List.of());
+
+        verify(access).require(new EfsClientAccess.Client("111122223333", "eu-west-1", task.vpcId(), true, true,
+                "arn:aws:iam::111122223333:role/job"), "fs-1", null);
+        verify(builder).withNamedVolume(volumeName("fs-1", null, null), "/shared", true);
+    }
+
     private String volumeName(String fileSystem, String accessPoint, String root) {
         return ContainerStorageHelper.dockerName(config,
                 EcsContainerManager.efsVolumeToken(fileSystem, accessPoint, root));
@@ -286,11 +310,11 @@ class BatchContainerSettingsTest {
     }
 
     private BatchContainerSettings settings() {
-        return new BatchContainerSettings(config, new EcsEfsVolumes(config, containers, efs));
+        return new BatchContainerSettings(config, new EcsEfsVolumes(config, containers, efs, null));
     }
 
     private void apply(BatchResourceRequirement... requirements) {
-        settings().apply(builder, "job-1", "us-east-1", container, List.of(requirements));
+        settings().apply(builder, "job-1", TASK, container, List.of(requirements));
     }
 
     private static BatchResourceRequirement requirement(String type, String value) {
