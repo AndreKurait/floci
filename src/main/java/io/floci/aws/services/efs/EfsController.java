@@ -62,11 +62,13 @@ import java.util.List;
 public class EfsController {
 
     private final EfsService efsService;
+    private final EfsFileSystemPolicies policies;
     private final RegionResolver regionResolver;
 
     @Inject
-    public EfsController(EfsService efsService, RegionResolver regionResolver) {
+    public EfsController(EfsService efsService, EfsFileSystemPolicies policies, RegionResolver regionResolver) {
         this.efsService = efsService;
+        this.policies = policies;
         this.regionResolver = regionResolver;
     }
 
@@ -301,10 +303,12 @@ public class EfsController {
     @Path("/file-systems/{FileSystemId}/policy")
     public Response putFileSystemPolicy(@Context HttpHeaders headers, @PathParam("FileSystemId") String fileSystemId, PutFileSystemPolicyRequest request) {
         String region = regionResolver.resolveRegion(headers);
-        efsService.putFileSystemPolicy(region, fileSystemId, request.getPolicy());
+        String policy = request == null ? null : request.getPolicy();
+        policies.put(region, fileSystemId, policy,
+                request != null && Boolean.TRUE.equals(request.getBypassPolicyLockoutSafetyCheck()));
         PutFileSystemPolicyResponse res = new PutFileSystemPolicyResponse();
         res.setFileSystemId(fileSystemId);
-        res.setPolicy(request.getPolicy());
+        res.setPolicy(policy);
         return Response.ok(res).build();
     }
 

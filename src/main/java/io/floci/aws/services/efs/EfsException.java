@@ -77,6 +77,10 @@ public class EfsException extends AwsException {
         return new EfsException(Status.BAD_REQUEST, "ValidationException", message);
     }
 
+    public static EfsException invalidPolicy(String message) {
+        return new EfsException(Status.BAD_REQUEST, "InvalidPolicyException", message);
+    }
+
     public static EfsException badRequest(String message) {
         return new EfsException(Status.BAD_REQUEST, "BadRequest", message);
     }

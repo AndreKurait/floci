@@ -425,6 +425,7 @@ import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
+import io.floci.aws.services.efs.EfsFileSystemPolicies;
 import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.eks.EksAddonInstaller;
 import io.floci.aws.services.eks.EksAddonService;
@@ -1079,7 +1080,7 @@ final class CfnProvisionerFixture {
                         objectMapper, Mockito.mock(HostVolumePolicy.class))));
             }
             if (efsService != null) {
-                discovered.add(new EfsCfnProvisioner(efsService));
+                discovered.add(new EfsCfnProvisioner(efsService, mock(EfsFileSystemPolicies.class)));
             }
             if (apiGatewayService != null) {
                 discovered.add(new ApiGatewayAccountCfnProvisioner(apiGatewayService));
