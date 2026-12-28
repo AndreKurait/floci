@@ -435,6 +435,7 @@ REQUEST_TYPES = [
     'AWS::Cognito::UserPoolDomain',
     'AWS::DynamoDB::GlobalTable',
     'AWS::EC2::EIP',
+    'AWS::EC2::NatGateway',
     'AWS::EC2::SecurityGroup',
     'AWS::EC2::TransitGateway',
     'AWS::EC2::VPCPeeringConnection',

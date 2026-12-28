@@ -13600,7 +13600,9 @@
             "members": {
               "AllocationId": "AllocationId",
               "SubnetId": "SubnetId",
-              "VpcId": "VpcId"
+              "VpcId": "VpcId",
+              "AvailabilityZoneAddresses[].AllocationIds[]": "AvailabilityZoneAddresses[]/AllocationIds",
+              "SecondaryAllocationIds[]": "SecondaryAllocationIds"
             },
             "requestTags": true
           }
@@ -13610,7 +13612,6 @@
             "action": "ec2:AssociateNatGatewayAddress",
             "call": "ec2:AssociateNatGatewayAddress",
             "members": {
-              "AllocationIds[]": "AllocationId",
               "NatGatewayId": "NatGatewayId"
             }
           },

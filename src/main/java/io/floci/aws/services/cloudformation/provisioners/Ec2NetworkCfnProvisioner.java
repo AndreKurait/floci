@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -541,6 +542,57 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return true;
+    }
+
+    /**
+     * Requires the requests that take secondary addresses from the gateway and give it others, and has the rollback ask
+     * for those that undo them. An address the gateway holds already is in none of them, as
+     * {@link Ec2Service#updateNatGatewaySecondaryAddresses} keeps it.
+     */
+    private static void requireSecondaries(StackResource r, NatGateway nat, List<String> allocationIds,
+                                           List<String> privateIps, int count, ProvisionContext ctx) {
+        List<NatGatewayAddress> taken = new ArrayList<>(nat.getNatGatewayAddresses().stream()
+                .filter(a -> !a.isPrimary()).toList());
+        List<String> givenEips = new ArrayList<>();
+        int given = 0;
+        for (int i = 0; i < Math.max(allocationIds.size(), privateIps.size()); i++) {
+            String eip = i < allocationIds.size() ? allocationIds.get(i) : null;
+            String ip = i < privateIps.size() ? privateIps.get(i) : null;
+            Optional<NatGatewayAddress> kept = taken.stream()
+                    .filter(a -> Objects.equals(eip, a.getAllocationId()) && (ip == null || a.getPrivateIp() != null
+                            && CidrCanonicalizer.sameBlock(ip + "/32", a.getPrivateIp() + "/32")))
+                    .findFirst();
+            if (kept.isPresent()) {
+                taken.remove(kept.get());
+            } else {
+                given++;
+                if (eip != null) {
+                    givenEips.add(eip);
+                }
+            }
+        }
+        int counted = Math.min(count, taken.size());
+        boolean privateGateway = "private".equalsIgnoreCase(nat.getConnectivityType());
+        String give = privateGateway ? "ec2:AssignPrivateNatGatewayAddress" : "ec2:AssociateNatGatewayAddress";
+        String take = privateGateway ? "ec2:UnassignPrivateNatGatewayAddress" : "ec2:DisassociateNatGatewayAddress";
+        if (taken.size() > counted) {
+            ctx.requireUpdateCall(r, take, natAddresses(nat, List.of()));
+            ctx.undoneBy(r, give, natAddresses(nat, taken.stream().map(NatGatewayAddress::getAllocationId)
+                    .filter(Objects::nonNull).toList()));
+        }
+        if (given + count > counted) {
+            ctx.requireUpdateCall(r, give, natAddresses(nat, givenEips));
+            ctx.undoneBy(r, take, natAddresses(nat, List.of()));
+        }
+    }
+
+    /** A request on the gateway's addresses, with the Elastic IPs that it names. */
+    private static ObjectNode natAddresses(NatGateway nat, List<String> allocationIds) {
+        ObjectNode request = MAPPER.createObjectNode().put("NatGatewayId", nat.getNatGatewayId());
+        if (!allocationIds.isEmpty()) {
+            allocationIds.forEach(request.putArray("AllocationIds")::add);
+        }
+        return request;
     }
 
     /**
@@ -1064,6 +1116,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 if (managesSecondaries && !leavesSecondaries && !holdsSecondaries(existing, secondaryAllocationIds,
                         secondaryPrivateIps, secondaryCountValue)) {
+                    requireSecondaries(r, existing, secondaryAllocationIds, secondaryPrivateIps, secondaryCountValue,
+                            ctx);
                     ObjectNode prior = inPlacePrior(r, existing.getNatGatewayId(), ctx);
                     if (!prior.has("natSecondaries")) {
                         prior.set("natSecondaries", natSecondaries(existing));
