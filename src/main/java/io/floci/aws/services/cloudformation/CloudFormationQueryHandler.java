@@ -1364,9 +1364,6 @@ public class CloudFormationQueryHandler {
 
     /** A tag that an update of a stack set leaves out goes, which needs the right to take tags away beside its own. */
     private void requireUntag(StackSet stackSet, Set<String> keys, String region) {
-        if (enforcement == null) {
-            return;
-        }
         enforcement.operationRefusal("cloudformation:UntagResource", stackSetService.stackSetArn(stackSet, region),
                 Map.of("aws:TagKeys", List.copyOf(keys))).ifPresent(refusal -> {
                     throw new AwsException("AccessDenied", refusal, 403);
