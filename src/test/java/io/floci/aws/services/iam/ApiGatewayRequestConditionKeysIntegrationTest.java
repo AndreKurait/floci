@@ -302,6 +302,46 @@ class ApiGatewayRequestConditionKeysIntegrationTest {
                 .body("disableExecuteApiEndpoint", equalTo(true)), "/v2/apis/", "apiId");
     }
 
+    /**
+     * An update has no value of its own for the key, so a blank member gives it none and passes the Deny. It is
+     * refused, as for a REST API, and does not turn the default endpoint on.
+     */
+    @Test
+    void anUpdateOfAnHttpApiWithABlankOrUnknownDisableExecuteApiEndpointIsRefusedAndChangesNothing() {
+        String user = user("apigw-keys-v2-blank");
+        policy(user, allow("apigateway:PATCH") + "," + denyWhen("apigateway:PATCH", "Bool",
+                "apigateway:Request/DisableExecuteApiEndpoint", "false"));
+        String api = "/v2/apis/" + createHttpApi();
+        admin("PATCH", api, "{\"description\":\"before\",\"disableExecuteApiEndpoint\":true}").statusCode(200);
+
+        refused(send(user, "PATCH", api, "{\"disableExecuteApiEndpoint\":false}"));
+        for (String value : List.of("\"\"", "\" \"", "0", "\"maybe\"")) {
+            send(user, "PATCH", api, "{\"description\":\"after\",\"disableExecuteApiEndpoint\":" + value + "}")
+                    .statusCode(400).body(containsString("disableExecuteApiEndpoint: expected true or false"));
+        }
+        send(user, "PATCH", api, "{\"description\":\"after\",\"disableSchemaValidation\":5}").statusCode(400)
+                .body(containsString("disableSchemaValidation: expected true or false"));
+        admin("GET", api, "").statusCode(200).body("description", equalTo("before"))
+                .body("disableExecuteApiEndpoint", equalTo(true));
+        send(user, "PATCH", api, "{\"description\":\"after\"}").statusCode(200)
+                .body("description", equalTo("after")).body("disableExecuteApiEndpoint", equalTo(true));
+    }
+
+    @Test
+    void anUpdateOfARouteRefusedForItsApiKeyRequiredLeavesItsAuthorization() {
+        String routes = "/v2/apis/" + createHttpApi() + "/routes";
+        String route = routes + "/" + admin("POST", routes,
+                "{\"routeKey\":\"GET /a\",\"authorizationType\":\"AWS_IAM\"}").statusCode(201)
+                .extract().path("routeId");
+
+        for (String value : List.of("5", "\"\"")) {
+            admin("PATCH", route, "{\"routeKey\":\"GET /b\",\"authorizationType\":\"NONE\",\"apiKeyRequired\":" + value
+                    + "}").statusCode(400).body(containsString("apiKeyRequired: expected true or false"));
+        }
+        admin("GET", route, "").statusCode(200).body("authorizationType", equalTo("AWS_IAM"))
+                .body("routeKey", equalTo("GET /a"));
+    }
+
     @Test
     void aRestApiIsUpdatedToHaveItsDefaultEndpointOnlyByWhoMayGiveItThat() {
         String user = user("apigw-keys-update");
