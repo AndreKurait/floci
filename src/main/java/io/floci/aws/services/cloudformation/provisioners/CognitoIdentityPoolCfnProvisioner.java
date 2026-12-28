@@ -183,6 +183,13 @@ public class CognitoIdentityPoolCfnProvisioner implements CfnResourceProvisioner
         }, "ResourceNotFoundException");
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> before.set("pool",
+                CognitoIdentityJsonHandler.identityPoolNode(pools.describeIdentityPool(resource.getPhysicalId(),
+                        CfnRollback.snapshotText(before, "region")))));
+    }
+
     /** A developer provider name the update set stays, as no request takes it off. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {

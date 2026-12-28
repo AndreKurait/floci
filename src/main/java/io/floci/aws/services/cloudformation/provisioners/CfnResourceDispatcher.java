@@ -566,6 +566,7 @@ public class CfnResourceDispatcher {
             }
             SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
                     () -> owner.undoFailedCreate(resource, ctx, e));
+            ChangedMembers.note(resource, owner, before);
             // The record of an earlier update, which this one never came to replace, is no sign that this one wrote.
             if (!restores && keptItsPlace(resource, properties, ctx)) {
                 boolean recordedNothing = CfnHandlerWork.recordedNothing(resource, before);
@@ -582,6 +583,7 @@ public class CfnResourceDispatcher {
             }
             throw e;
         }
+        ChangedMembers.note(resource, owner, before);
         CfnHandlerAccess.keep(resource, told);
         MovedTags.keep(resource, tags);
         if (ctx.leavesTags(resource)) {
@@ -896,9 +898,13 @@ public class CfnResourceDispatcher {
      * the {@link #claimingPeers} of the resource.
      */
     public boolean undoTakeover(StackResource resource, String region, Collection<StackResource> peers) {
-        return registry.forType(resource.getResourceType())
-                .filter(owner -> SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
-                        () -> owner.undoTakeover(resource, region, peers))).isPresent();
+        CfnResourceProvisioner owner = registry.forType(resource.getResourceType()).orElse(null);
+        if (owner == null) {
+            return false;
+        }
+        ChangedMembers.leaveTheRest(resource, owner);
+        return SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
+                () -> owner.undoTakeover(resource, region, peers));
     }
 
     /** As above, for what the stack had when it was last stable ({@link CfnResourceProvisioner#putBackStableState}). */
@@ -1297,6 +1303,7 @@ public class CfnResourceDispatcher {
         }
         UndeletedReplacement.refuse(resource, handlers.enforces()
                 ? owner.undoDeletes(resource).flatMap(made -> deleteRefusal(made, region)) : Optional.empty());
+        ChangedMembers.leaveTheRest(resource, owner);
         String physicalId = resource.getPhysicalId();
         Map<String, String> attributes = SettledValues.without(resource);
         BooleanSupplier rollback = () -> {

@@ -105,9 +105,7 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
         }
         requirePolicy(wanted.getDestinationName(), held.getAccessPolicy(), wanted.getAccessPolicy(), region);
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
-        ObjectNode snapshot = MAPPER.createObjectNode().put("arn", arn).put("region", region)
-                .put("target", held.getTargetArn()).put("role", held.getRoleArn())
-                .put("policy", held.getAccessPolicy());
+        ObjectNode snapshot = put(MAPPER.createObjectNode().put("arn", arn).put("region", region), held);
         CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
@@ -183,6 +181,17 @@ public class LogsDestinationCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete("log destination", physicalId,
                 () -> destinations.deleteDestination(physicalId, region), "ResourceNotFoundException");
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> put(before, destinations.resolveDestination(
+                CfnRollback.snapshotText(before, "arn"), CfnRollback.snapshotText(before, "region"))));
+    }
+
+    private static ObjectNode put(ObjectNode snapshot, LogDestination held) {
+        return snapshot.put("target", held.getTargetArn()).put("role", held.getRoleArn())
+                .put("policy", held.getAccessPolicy());
     }
 
     @Override

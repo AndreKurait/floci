@@ -153,6 +153,21 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, before -> {
+            String region = CfnRollback.snapshotText(before, "region");
+            return MAPPER.valueToTree(snapshotOf(
+                    requireAutoScalingGroup(region, CfnRollback.snapshotText(before, "name")), region, name -> false,
+                    false, false, texts(before.path("touchedLifecycleHooks")),
+                    texts(before.path("touchedNotificationTopics"))));
+        });
+    }
+
+    private static List<String> texts(JsonNode array) {
+        return array.valueStream().map(JsonNodes::asText).toList();
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
@@ -242,7 +257,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 snapshot.mixedInstancesPolicy(),
                 snapshot.minSize(),
                 snapshot.maxSize(),
-                snapshot.desiredCapacity(),
+                sizeWithinLimits(snapshot),
                 snapshot.cooldown(),
                 snapshot.availabilityZones(),
                 snapshot.subnetIds(),
@@ -252,6 +267,16 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 optionalFields
         );
         clearUnsetSnapshotMembers(snapshot);
+    }
+
+    /**
+     * The size of the group, which stays as it is where the update did not change it, moved to a limit that is put back
+     * and that it does not keep. That is what UpdateAutoScalingGroup does with a limit that comes without a size:
+     * https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_UpdateAutoScalingGroup.html
+     */
+    private static Integer sizeWithinLimits(AsgSnapshot snapshot) {
+        return snapshot.desiredCapacity() == null ? null
+                : Math.max(snapshot.minSize(), Math.min(snapshot.maxSize(), snapshot.desiredCapacity()));
     }
 
     @Override
@@ -628,51 +653,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             Map<String, List<String>> priorNotifications = notifies
                     ? resolveNotificationConfigurations(priorProps, ctx.priorEngine()) : Map.of();
             List<String> touchedTopics = notifies ? touchedTopics(priorNotifications, notifications) : List.of();
-            AsgSnapshot snapshot = new AsgSnapshot(
-                    region,
-                    name,
-                    existing.getLaunchConfigurationName(),
-                    existing.getLaunchTemplateId(),
-                    existing.getLaunchTemplateName(),
-                    existing.getLaunchTemplateVersion(),
-                    existing.getMixedInstancesPolicy(),
-                    leavesFields ? null : existing.getMinSize(),
-                    existing.getMaxSize(),
-                    existing.getDesiredCapacity(),
-                    existing.getDefaultCooldown(),
-                    existing.getAvailabilityZones() != null ? List.copyOf(existing.getAvailabilityZones()) : List.of(),
-                    existing.getSubnetIds() != null ? List.copyOf(existing.getSubnetIds()) : List.of(),
-                    existing.getHealthCheckType(),
-                    existing.getHealthCheckGracePeriod(),
-                    existing.getTerminationPolicies() != null ? List.copyOf(existing.getTerminationPolicies()) : List.of(),
-                    existing.getDesiredCapacityType(),
-                    existing.getCapacityRebalance(),
-                    existing.getMaxInstanceLifetime(),
-                    existing.getDefaultInstanceWarmup(),
-                    existing.getServiceLinkedRoleArn(),
-                    existing.getInstanceMaintenancePolicy(),
-                    existing.getAvailabilityZoneDistribution(),
-                    existing.getCapacityReservationSpecification(),
-                    left.test("MetricsCollection") ? null : existing.getEnabledMetrics() != null
-                            ? List.copyOf(existing.getEnabledMetrics()) : List.of(),
-                    left.test("TargetGroupARNs") ? null : List.copyOf(existing.getTargetGroupARNs()),
-                    left.test("LoadBalancerNames") ? null : List.copyOf(existing.getLoadBalancerNames()),
-                    leavesTags ? null : new LinkedHashMap<>(existing.getTags()),
-                    leavesTags ? null : new LinkedHashMap<>(existing.getTagPropagateAtLaunch()),
-                    left.test("TrafficSources") ? null
-                            : new LinkedHashMap<>(existing.getTrafficSourceTypeByIdentifier()),
-                    hookSnapshots(region, name, touchedHooks),
-                    touchedHooks,
-                    existing.getPlacementGroup(),
-                    existing.getNewInstancesProtectedFromScaleIn(),
-                    existing.getDeletionProtection(),
-                    existing.getContext(),
-                    existing.getAvailabilityZoneIds() != null ? List.copyOf(existing.getAvailabilityZoneIds()) : null,
-                    existing.getAvailabilityZoneImpairmentPolicy(),
-                    existing.getInstanceLifecyclePolicy(),
-                    notificationSnapshots(region, name, touchedTopics),
-                    touchedTopics
-            );
+            AsgSnapshot snapshot = snapshotOf(existing, region, left, leavesFields, leavesTags, touchedHooks,
+                    touchedTopics);
             if (ctx.writes(GROUP, props)) {
                 requireLaunches(props, ctx, subnetIds, availabilityZones);
             }
@@ -1000,6 +982,58 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return names;
+    }
+
+    /** What {@code existing} is, without what {@code left} says that the update leaves. */
+    private AsgSnapshot snapshotOf(AutoScalingGroup existing, String region, Predicate<String> left,
+                                   boolean leavesFields, boolean leavesTags, List<String> touchedHooks,
+                                   List<String> touchedTopics) {
+        String name = existing.getAutoScalingGroupName();
+        return new AsgSnapshot(
+                region,
+                name,
+                existing.getLaunchConfigurationName(),
+                existing.getLaunchTemplateId(),
+                existing.getLaunchTemplateName(),
+                existing.getLaunchTemplateVersion(),
+                existing.getMixedInstancesPolicy(),
+                leavesFields ? null : existing.getMinSize(),
+                existing.getMaxSize(),
+                existing.getDesiredCapacity(),
+                existing.getDefaultCooldown(),
+                existing.getAvailabilityZones() != null ? List.copyOf(existing.getAvailabilityZones()) : List.of(),
+                existing.getSubnetIds() != null ? List.copyOf(existing.getSubnetIds()) : List.of(),
+                existing.getHealthCheckType(),
+                existing.getHealthCheckGracePeriod(),
+                existing.getTerminationPolicies() != null ? List.copyOf(existing.getTerminationPolicies()) : List.of(),
+                existing.getDesiredCapacityType(),
+                existing.getCapacityRebalance(),
+                existing.getMaxInstanceLifetime(),
+                existing.getDefaultInstanceWarmup(),
+                existing.getServiceLinkedRoleArn(),
+                existing.getInstanceMaintenancePolicy(),
+                existing.getAvailabilityZoneDistribution(),
+                existing.getCapacityReservationSpecification(),
+                left.test("MetricsCollection") ? null : existing.getEnabledMetrics() != null
+                        ? List.copyOf(existing.getEnabledMetrics()) : List.of(),
+                left.test("TargetGroupARNs") ? null : List.copyOf(existing.getTargetGroupARNs()),
+                left.test("LoadBalancerNames") ? null : List.copyOf(existing.getLoadBalancerNames()),
+                leavesTags ? null : new LinkedHashMap<>(existing.getTags()),
+                leavesTags ? null : new LinkedHashMap<>(existing.getTagPropagateAtLaunch()),
+                left.test("TrafficSources") ? null
+                        : new LinkedHashMap<>(existing.getTrafficSourceTypeByIdentifier()),
+                hookSnapshots(region, name, touchedHooks),
+                touchedHooks,
+                existing.getPlacementGroup(),
+                existing.getNewInstancesProtectedFromScaleIn(),
+                existing.getDeletionProtection(),
+                existing.getContext(),
+                existing.getAvailabilityZoneIds() != null ? List.copyOf(existing.getAvailabilityZoneIds()) : null,
+                existing.getAvailabilityZoneImpairmentPolicy(),
+                existing.getInstanceLifecyclePolicy(),
+                notificationSnapshots(region, name, touchedTopics),
+                touchedTopics
+        );
     }
 
     /** The stored form of the hooks this update can change. An empty name list would describe every hook, so it asks for none. */

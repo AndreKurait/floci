@@ -135,6 +135,13 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> before.set("previous", MAPPER.valueToTree(
+                service.find(CfnRollback.snapshotText(before, "name"), CfnRollback.snapshotText(before, "region"))
+                        .orElse(null))));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         String owner = resource.getAttributes().get(OWNER);
         if (ReplacementCleanup.rollback(resource,

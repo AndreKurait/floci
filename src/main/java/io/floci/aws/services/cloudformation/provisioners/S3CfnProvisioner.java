@@ -969,6 +969,13 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return BUCKET.equals(resource.getResourceType())
+                ? ChangedMembers.now(resource, CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR, before -> MAPPER.readTree(
+                        s3Service.snapshotBucketConfiguration(resource.getPhysicalId()))) : Map.of();
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress, Collection<StackResource> peers) {
         return BUCKET_POLICY.equals(resource.getResourceType()) ? takeMovedPolicyBack(resource, peers)
                 : rollbackUpdate(resource, progress);

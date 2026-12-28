@@ -199,6 +199,7 @@ SecurityHubHub	ba	securityhub-state.controlFindingGenerator	open: no AWS page sa
 SecurityHubStandard	ab	securityhub-state	the settings of the account, made by the first use of the service
 Service	ba	ecs-services.enableExecuteCommand	an update that does not name it keeps the stored value, as measured on AWS
 Service	ba	ecs-services.healthCheckGracePeriodSeconds	an update that does not name it keeps the stored value, as measured on AWS
+Service	ba	ecs-services.propagateTags	an update that does not name it keeps the stored value, as measured on AWS
 Service	ba	ecs-services.loadBalancers	AWS removes load balancers only through an empty list
 Service	ba	ecs-services.unparsed	open: no AWS page says what dropping Monitoring, GatewayConnectors or VpcLatticeConfigurations does, and AWS removes volume configurations only through an empty list
 ServiceDiscoveryPublicDnsNamespace	ba	cloudmap-namespaces.soaTtl	open: no AWS page says what dropping it does

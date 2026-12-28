@@ -290,6 +290,16 @@ public interface CfnResourceProvisioner {
     }
 
     /**
+     * What the records from which {@link #rollbackUpdate} undoes an update in place would say if they were taken now,
+     * each under its attribute. By them a rollback leaves what the update did not change as it is by then, for which
+     * nobody asked whether the caller may ({@link ChangedMembers}). Empty, the default, for a type that has no such
+     * record now, or whose undo puts nothing else back.
+     */
+    default Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return Map.of();
+    }
+
+    /**
      * Whether undoing the update of {@code resource} takes a value that its record may not hold, as a password, so
      * that it has to come from the previous template.
      */

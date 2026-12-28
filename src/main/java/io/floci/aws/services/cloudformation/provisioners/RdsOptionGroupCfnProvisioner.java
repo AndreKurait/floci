@@ -11,6 +11,7 @@ import io.floci.aws.services.rds.model.OptionGroupOption;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -97,11 +98,16 @@ public class RdsOptionGroupCfnProvisioner extends RdsCfnLifecycle implements Cfn
                 .filter(option -> !declared.contains(option)).distinct().toList();
 
         updateInPlace(r, ctx, name, group.getOptionGroupArn(), new HashMap<>(group.getTags()), tags,
-                snapshot -> snapshot.set("options", MAPPER.valueToTree(group.getOptions())), () -> {
+                () -> {
                     if (!include.isEmpty() || !remove.isEmpty()) {
                         rds.modifyOptionGroup(name, include, remove, ctx.region());
                     }
                 });
+    }
+
+    @Override
+    void recordSettings(String name, String region, ObjectNode snapshot) {
+        snapshot.set("options", MAPPER.valueToTree(rds.getOptionGroup(name, region).getOptions()));
     }
 
     @Override

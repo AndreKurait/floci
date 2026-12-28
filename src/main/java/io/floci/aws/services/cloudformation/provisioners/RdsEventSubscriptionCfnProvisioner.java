@@ -8,6 +8,7 @@ import io.floci.aws.services.rds.model.EventSubscription;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -64,12 +65,7 @@ public class RdsEventSubscriptionCfnProvisioner extends RdsCfnLifecycle implemen
             List<String> priorIds = prior == null || !prior.has("SourceIds") ? List.of()
                     : ctx.priorEngine().resolveStringList(prior.get("SourceIds"));
             updateInPlace(r, ctx, name, before.getEventSubscriptionArn(), new HashMap<>(before.getTags()), tags,
-                    snapshot -> {
-                        snapshot.put("sourceType", before.getSourceType());
-                        snapshot.set("sourceIds", MAPPER.valueToTree(before.getSourceIdsList()));
-                        snapshot.set("categories", MAPPER.valueToTree(before.getEventCategoriesList()));
-                        snapshot.put("enabled", before.isEnabled());
-                    }, () -> {
+                    () -> {
                         if (!ctx.leavesAllBut(TYPE, props, "SourceIds", "Tags")) {
                             rds.modifyEventSubscription(region, name, topic, sourceType, categories, enabled);
                         }
@@ -105,6 +101,14 @@ public class RdsEventSubscriptionCfnProvisioner extends RdsCfnLifecycle implemen
 
     private EventSubscription subscription(String region, String name) {
         return rds.describeEventSubscriptions(region, name, null, null).subscriptions().getFirst();
+    }
+
+    @Override
+    void recordSettings(String name, String region, ObjectNode snapshot) {
+        EventSubscription held = subscription(region, name);
+        snapshot.put("sourceType", held.getSourceType()).put("enabled", held.isEnabled());
+        snapshot.set("sourceIds", MAPPER.valueToTree(held.getSourceIdsList()));
+        snapshot.set("categories", MAPPER.valueToTree(held.getEventCategoriesList()));
     }
 
     @Override

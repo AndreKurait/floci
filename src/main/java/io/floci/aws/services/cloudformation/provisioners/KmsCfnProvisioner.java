@@ -304,15 +304,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         // Removing a managed policy restores the account default; omission in both models leaves live drift alone.
         String policy = declaredPolicy == null && dropped.contains("KeyPolicy")
                 ? kmsService.buildDefaultKeyPolicy() : declaredPolicy;
-        ObjectNode snapshot = MAPPER.createObjectNode();
-        snapshot.put("keyId", keyId);
-        snapshot.put("region", region);
-        snapshot.put("description", key.getDescription());
-        snapshot.put("policy", key.getPolicy());
-        snapshot.put("enabled", key.isEnabled());
-        snapshot.put("rotation", key.isKeyRotationEnabled());
+        ObjectNode snapshot = put(MAPPER.createObjectNode().put("keyId", keyId).put("region", region), key);
         snapshot.put("pendingWindow", r.getAttributes().get(PENDING_WINDOW_ATTR));
-        snapshot.put("rotationPeriod", rotationPeriodOf(key));
         Ec2Tags.snapshotOwned(snapshot, priorTagKeys, desiredTags, key.getTags(), r.getAttributes().get(TAG_KEYS_ATTR));
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
         r.setPhysicalId(keyId);
@@ -425,6 +418,19 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private static Integer snapshotPeriod(JsonNode snapshot) {
         JsonNode period = snapshot.path("rotationPeriod");
         return period.isNumber() ? period.intValue() : null;
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return KEY.equals(resource.getResourceType()) ? ChangedMembers.now(resource, SNAPSHOT_ATTR, before ->
+                before.has("policy") ? put(before, kmsService.describeKey(CfnRollback.snapshotText(before, "keyId"),
+                        CfnRollback.snapshotText(before, "region"))) : before) : Map.of();
+    }
+
+    private static ObjectNode put(ObjectNode snapshot, KmsKey key) {
+        return snapshot.put("description", key.getDescription()).put("policy", key.getPolicy())
+                .put("enabled", key.isEnabled()).put("rotation", key.isKeyRotationEnabled())
+                .put("rotationPeriod", rotationPeriodOf(key));
     }
 
     @Override

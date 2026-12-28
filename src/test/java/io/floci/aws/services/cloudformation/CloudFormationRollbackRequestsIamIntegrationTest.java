@@ -1264,6 +1264,34 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         CfnStackWaits.awaitStatus(stack, expectedStatus, root.get("Authorization"));
     }
 
+    /**
+     * The rollback of an update leaves the settings the update left, which may have been changed outside the stack since
+     * and which its caller may have no right to change.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::KMS::Key | "Enabled": true | "EnableKeyRotation": true | kms:DisableKeyRotation | kms:UpdateKeyDescription | kms TrentService.UpdateKeyDescription {"KeyId": "PHYSICAL", "Description": "outside"} | kms TrentService.DescribeKey {"KeyId": "PHYSICAL"}
+            AWS::KMS::Key | "Enabled": true | "EnableKeyRotation": true | kms:DisableKeyRotation | kms:PutKeyPolicy | kms TrentService.PutKeyPolicy {"KeyId": "PHYSICAL", "PolicyName": "default", "Policy": "{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{\\"Sid\\":\\"outside\\",\\"Effect\\":\\"Allow\\",\\"Principal\\":{\\"AWS\\":\\"arn:aws:iam::ACCOUNT:root\\"},\\"Action\\":\\"kms:*\\",\\"Resource\\":\\"*\\"}]}"} | kms TrentService.GetKeyPolicy {"KeyId": "PHYSICAL", "PolicyName": "default"}
+            AWS::Events::Rule | "Name": "NAME", "ScheduleExpression": "rate(1 day)" | "Targets": [{"Id": "a", "Arn": "arn:aws:sqs:us-east-1:ACCOUNT:NAME"}] | events:RemoveTargets | events:PutRule | events AWSEvents.PutRule {"Name": "NAME", "ScheduleExpression": "rate(1 day)", "Description": "outside"} | events AWSEvents.DescribeRule {"Name": "NAME"}
+            AWS::ECR::Repository | "RepositoryName": "NAME" | "LifecyclePolicy": {"LifecyclePolicyText": "{\\"rules\\":[{\\"rulePriority\\":1,\\"selection\\":{\\"tagStatus\\":\\"any\\",\\"countType\\":\\"imageCountMoreThan\\",\\"countNumber\\":5},\\"action\\":{\\"type\\":\\"expire\\"}}]}"} | ecr:DeleteLifecyclePolicy | ecr:DeleteRepositoryPolicy | ecr AmazonEC2ContainerRegistry_V20150921.SetRepositoryPolicy {"repositoryName": "NAME", "policyText": "{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[{\\"Sid\\":\\"outside\\",\\"Effect\\":\\"Allow\\",\\"Principal\\":{\\"AWS\\":\\"ACCOUNT\\"},\\"Action\\":\\"ecr:BatchGetImage\\"}]}"} | ecr AmazonEC2ContainerRegistry_V20150921.GetRepositoryPolicy {"repositoryName": "NAME"}
+            AWS::DynamoDB::Table | "TableName": "NAME", "BillingMode": "PAY_PER_REQUEST", "AttributeDefinitions": [{"AttributeName": "k", "AttributeType": "S"}], "KeySchema": [{"AttributeName": "k", "KeyType": "HASH"}] | "ResourcePolicy": {"PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "dynamodb:GetItem", "Resource": "arn:aws:dynamodb:us-east-1:ACCOUNT:table/NAME"}]}} | dynamodb:DeleteResourcePolicy | dynamodb:UpdateTimeToLive | dynamodb DynamoDB_20120810.UpdateTimeToLive {"TableName": "NAME", "TimeToLiveSpecification": {"AttributeName": "outside", "Enabled": true}} | dynamodb DynamoDB_20120810.DescribeTimeToLive {"TableName": "NAME"}
+            """)
+    void theContinuedRollbackLeavesTheSettingsThatTheUpdateLeft(String type, String properties, String given,
+                                                                String undo, String left, String setting, String read) {
+        String before = named(properties);
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", undo, "*")),
+                resource(type, before + ", " + named(given)), undo);
+        String physicalId = CfnRequests.physicalId(stack, "Resource", root.get("Authorization"));
+        read(named(setting).replace("PHYSICAL", physicalId));
+        String request = named(read).replace("PHYSICAL", physicalId);
+        assertThat(read(request), containsString("outside"));
+
+        continueRollback(caller(ALL, statement("Deny", left, "*")), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(request), containsString("outside"));
+    }
+
     /** AWS's handler takes every tag of a log group that the template does not have, once an update changes them. */
     @Test
     void aTagGivenALogGroupOutsideTheStackIsTakenOnlyByWhoMay() {

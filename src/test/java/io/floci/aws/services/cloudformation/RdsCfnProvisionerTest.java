@@ -79,6 +79,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -1732,7 +1733,7 @@ class RdsCfnProvisionerTest {
         assertEquals("app-proxy", resource.getPhysicalId());
         assertEquals("updated.proxy.local", resource.getAttributes().get("Endpoint"));
         assertEquals(proxyArn, resource.getAttributes().get("DBProxyArn"));
-        verify(rdsService).getDbProxy("app-proxy", "us-west-2");
+        verify(rdsService, atLeastOnce()).getDbProxy("app-proxy", "us-west-2");
         verify(rdsService).modifyDbProxy(eq("app-proxy"), eq("NONE"), anyList(), eq(true),
                 eq(90), eq(true), eq("arn:aws:iam::000000000000:role/proxy"),
                 eq(List.of("sg-updated")), isNull(), eq("us-west-2"));
@@ -1775,6 +1776,8 @@ class RdsCfnProvisionerTest {
         when(existing.getTargetGroupName()).thenReturn("default");
         when(rdsService.getDbProxyTargetGroupByArn(targetGroupArn, "us-west-2"))
                 .thenReturn(existing);
+        when(rdsService.describeDbProxyTargetGroups("app-proxy", "default", "us-west-2"))
+                .thenReturn(List.of(existing));
 
         DbProxy proxy = mock(DbProxy.class);
         when(proxy.getEngineFamily()).thenReturn("MYSQL");

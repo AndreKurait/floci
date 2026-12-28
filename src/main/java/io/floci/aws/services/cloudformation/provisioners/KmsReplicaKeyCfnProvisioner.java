@@ -154,8 +154,7 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
         Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)
                 .put("pendingWindow", r.getAttributes().get(PENDING_WINDOW_ATTR));
-        snapshot.putObject("before").put("policy", held.getPolicy()).put("enabled", held.isEnabled())
-                .put("description", Objects.requireNonNullElse(held.getDescription(), ""));
+        snapshot.set("before", settings(held));
         CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags), held.getTags());
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
@@ -233,6 +232,17 @@ public class KmsReplicaKeyCfnProvisioner implements CfnResourceProvisioner {
     private void schedule(String id, int days, String region) {
         CfnDeletes.safeDelete("KMS replica key", id, () -> kms.scheduleKeyDeletion(id, days, region),
                 "NotFoundException", "KMSInvalidStateException");
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> before.set("before", settings(
+                kms.describeKey(resource.getPhysicalId(), CfnRollback.snapshotText(before, "region")))));
+    }
+
+    private static ObjectNode settings(KmsKey held) {
+        return MAPPER.createObjectNode().put("policy", held.getPolicy()).put("enabled", held.isEnabled())
+                .put("description", Objects.requireNonNullElse(held.getDescription(), ""));
     }
 
     @Override

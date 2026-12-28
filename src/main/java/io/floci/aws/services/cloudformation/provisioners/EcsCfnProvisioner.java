@@ -32,6 +32,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -166,6 +167,33 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 previous.getAttributes().put(attribute, snapshot);
             }
         }
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        Map<String, JsonNode> records = new HashMap<>(ChangedMembers.now(resource,
+                CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, before -> CLUSTER.equals(resource.getResourceType())
+                        ? before.set("cluster", MAPPER.valueToTree(cluster(resource, before)))
+                        : before.set("service", serviceNow(before.path("service")))));
+        records.putAll(ChangedMembers.now(resource, CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, before ->
+                before.set("settings", MAPPER.valueToTree(cluster(resource, before).getSettings()))));
+        return records;
+    }
+
+    private EcsCluster cluster(StackResource resource, JsonNode snapshot) {
+        return ecsService.describeClusters(List.of(resource.getPhysicalId()),
+                CfnRollback.snapshotText(snapshot, "region")).getFirst();
+    }
+
+    private static ObjectNode withUpdate(ObjectNode service, UpdateServiceRequest update, EcsServiceModel held) {
+        service.set("update", MAPPER.valueToTree(update));
+        return service.set("deploymentConfiguration", MAPPER.valueToTree(held.getDeploymentConfiguration()));
+    }
+
+    private JsonNode serviceNow(JsonNode before) {
+        EcsServiceModel held = ecsService.serviceByArn(CfnRollback.snapshotText(before, "arn"));
+        return withUpdate((ObjectNode) before,
+                restoreRequest(MAPPER.convertValue(before.path("update"), UpdateServiceRequest.class), held), held);
     }
 
     /**

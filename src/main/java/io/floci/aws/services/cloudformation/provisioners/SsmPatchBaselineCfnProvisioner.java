@@ -265,6 +265,13 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, UPDATE_SNAPSHOT, before -> before.set("configuration",
+                baselines.get(address(CfnRollback.snapshotText(before, "BaselineId")),
+                        CfnRollback.snapshotText(before, "region"))));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
     }

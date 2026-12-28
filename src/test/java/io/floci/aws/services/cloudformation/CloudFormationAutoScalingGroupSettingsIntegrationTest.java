@@ -1,9 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -95,6 +98,67 @@ class CloudFormationAutoScalingGroupSettingsIntegrationTest {
         .then()
             .statusCode(200)
             .body(not(containsString(asgName)));
+    }
+
+    /**
+     * The size that a group got outside the stack stays when an update of its limits is undone, unless it does not keep
+     * the limits that are back: then it moves to the one that it does not keep, as with UpdateAutoScalingGroup.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "0, 2, 0, 10, 3, 2",
+            "2, 4, 0, 4, 0, 2",
+            "0, 4, 0, 5, 1, 1",
+    })
+    void theRollbackKeepsTheSizeWithinTheLimitsItPutsBack(int min, int max, int updatedMin, int updatedMax, int size,
+                                                          int expected) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String asgName = "cfn-size-asg-" + suffix;
+        String stackName = "cfn-size-stack-" + suffix;
+        createStack(stackName, sized(asgName, min, max, ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        try {
+            CfnRequests.cfn("UpdateStack", stackName).formParam("DisableRollback", "true")
+                    .formParam("TemplateBody", sized(asgName, updatedMin, updatedMax,
+                            CfnStackWaits.failingResourceAfter("Asg")))
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            describeGroup(asgName)
+                    .body(containsString("<MinSize>" + updatedMin + "</MinSize>"))
+                    .body(containsString("<MaxSize>" + updatedMax + "</MaxSize>"));
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .header("Authorization", ASG_AUTH)
+                .formParam("Action", "SetDesiredCapacity")
+                .formParam("AutoScalingGroupName", asgName)
+                .formParam("DesiredCapacity", size)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+
+            CfnRequests.cfn("RollbackStack", stackName).when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+
+            describeGroup(asgName)
+                    .body(containsString("<MinSize>" + min + "</MinSize>"))
+                    .body(containsString("<MaxSize>" + max + "</MaxSize>"))
+                    .body(containsString("<DesiredCapacity>" + expected + "</DesiredCapacity>"));
+        } finally {
+            CfnStackWaits.deleteStack(stackName, CFN_AUTH);
+        }
+    }
+
+    private static String sized(String asgName, int min, int max, String further) {
+        return """
+                {"Resources": {
+                  "LaunchConfig": {"Type": "AWS::AutoScaling::LaunchConfiguration",
+                    "Properties": {"ImageId": "ami-12345678", "InstanceType": "t3.micro"}},
+                  "Asg": {"Type": "AWS::AutoScaling::AutoScalingGroup", "Properties": {
+                    "AutoScalingGroupName": "%s", "LaunchConfigurationName": {"Ref": "LaunchConfig"},
+                    "MinSize": "%d", "MaxSize": "%d", "AvailabilityZones": ["us-east-1a"]}}%s
+                }}
+                """.formatted(asgName, min, max, further);
     }
 
     private static void createStack(String stackName, String template) {

@@ -76,7 +76,7 @@ public final class CfnHandlerWork {
     /** The resource as the update found it, a JSON object, where that left what undoes an earlier one. */
     static final String EARLIER_ATTR = "__FlociHandlerEarlier";
     private static final List<String> NEEDED_ATTRS = List.of(WORK_ATTR, WRITTEN_ATTR, GRANTS_ATTR, VALUES_ATTR,
-            CALLS_ATTR, MovedTags.SNAPSHOT_ATTR, RECORDS_ATTR, EARLIER_ATTR);
+            CALLS_ATTR, MovedTags.SNAPSHOT_ATTR, ChangedMembers.CHANGED_ATTR, RECORDS_ATTR, EARLIER_ATTR);
     /** The update left the resource as it was. */
     static final String NONE = "NONE";
     /** The create failed after it made the resource, which a stack kept with {@code DisableRollback} still holds. */
@@ -929,6 +929,7 @@ public final class CfnHandlerWork {
         if (!restores && handlers.enforces()) {
             requireNeeded(resource, region);
         }
+        ChangedMembers.leaveTheRest(resource, owner);
         undo.run();
         replaceNeeded(resource, current);
     }
@@ -989,7 +990,8 @@ public final class CfnHandlerWork {
     /** The update is done, so nothing of it is undone any more. */
     static void done(StackResource resource) {
         resource.getAttributes().keySet().removeAll(
-                List.of(VALUES_ATTR, MovedTags.SNAPSHOT_ATTR, OWED_BEFORE_ATTR, RECORDS_ATTR, EARLIER_ATTR));
+                List.of(VALUES_ATTR, MovedTags.SNAPSHOT_ATTR, ChangedMembers.CHANGED_ATTR, OWED_BEFORE_ATTR,
+                        RECORDS_ATTR, EARLIER_ATTR));
     }
 
     private static ArrayNode calls(StackResource resource) {

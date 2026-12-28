@@ -218,6 +218,12 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> MAPPER.valueToTree(stored(resource.getResourceType(),
+                resource.getPhysicalId(), CfnRollback.snapshotText(before, "region"))));
+    }
+
     /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
