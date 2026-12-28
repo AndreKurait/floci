@@ -4,10 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.batch.BatchService;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -47,7 +49,8 @@ class BatchCfnProvisionerTest {
             "arn:aws:batch:us-east-1:000000000000:job-definition/my-stack-Definition-ab12cd:1";
 
     private final BatchService batch = mock(BatchService.class);
-    private final BatchCfnProvisioner provisioner = new BatchCfnProvisioner(batch);
+    private final BatchCfnProvisioner provisioner = new BatchCfnProvisioner(batch,
+            CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
@@ -59,6 +62,7 @@ class BatchCfnProvisionerTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
     }
 
@@ -159,6 +163,7 @@ class BatchCfnProvisionerTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId, event -> { },
                 priorProperties);
     }
@@ -943,6 +948,123 @@ class BatchCfnProvisionerTest {
         assertTrue(refused.getMessage().contains("custom-named resource requires replacing"), refused.getMessage());
         verify(batch, never()).createComputeEnvironment(any(), anyString());
         verify(batch, never()).updateComputeEnvironment(any());
+    }
+
+    /** A template's {@code ComputeResources} reach the service under the API's names and in the schema's types. */
+    @Test
+    void theComputeResourcesAreSentAsTheApiNamesThem() {
+        when(batch.createComputeEnvironment(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("computeEnvironmentArn", CE_ARN));
+
+        provisioner.provision(resource("AWS::Batch::ComputeEnvironment", "Compute"), environment(null, null, """
+                {"Type": "EC2", "MinvCpus": "0", "MaxvCpus": "4", "Subnets": ["subnet-a"], "InstanceTypes": ["m5"],
+                 "InstanceRole": "batch", "UpdateToLatestImageVersion": "true", "Ec2KeyPair": "key",
+                 "LaunchTemplate": {"LaunchTemplateId": "lt-1", "Overrides": [{"TargetInstanceTypes": ["m5.large"]}]},
+                 "Ec2Configuration": [{"ImageType": "ECS_AL2023"}], "ScalingPolicy": {"MinScaleDownDelayMinutes": 20},
+                 "Tags": {"Team": "Red"}, "CapacityTags": {"Cost": "Blue"}}"""), ctx());
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(batch).createComputeEnvironment(request.capture(), anyString());
+        assertEquals(mapper.readTree("""
+                {"type": "EC2", "minvCpus": 0, "maxvCpus": 4, "subnets": ["subnet-a"], "instanceTypes": ["m5"],
+                 "instanceRole": "batch", "updateToLatestImageVersion": true, "ec2KeyPair": "key",
+                 "launchTemplate": {"launchTemplateId": "lt-1", "overrides": [{"targetInstanceTypes": ["m5.large"]}]},
+                 "ec2Configuration": [{"imageType": "ECS_AL2023"}], "scalingPolicy": {"minScaleDownDelayMinutes": 20},
+                 "tags": {"Team": "Red"}, "capacityTags": {"Cost": "Blue"}}"""),
+                request.getValue().path("computeResources"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            "AllocationStrategy": "BEST_FIT_PROGRESSIVE"               | "AllocationStrategy": "SPOT_CAPACITY_OPTIMIZED"
+            "BidPercentage": 50                                        | "BidPercentage": 60
+            "Ec2Configuration": [{"ImageType": "ECS_AL2"}]             | "Ec2Configuration": [{"ImageType": "EKS_AL2"}]
+            "Ec2KeyPair": "a"                                          | "Ec2KeyPair": "b"
+            "ImageId": "ami-1"                                         | "ImageId": "ami-2"
+            "InstanceRole": "a"                                        | "InstanceRole": "b"
+            "InstanceTypes": ["m5"]                                    | "InstanceTypes": ["m5", "c5"]
+            "LaunchTemplate": {"LaunchTemplateId": "lt-1"}             | "LaunchTemplate": {"LaunchTemplateId": "lt-2"}
+            "PlacementGroup": "a"                                      | "MaxvCpus": 4
+            "SecurityGroupIds": ["sg-1"]                               | "SecurityGroupIds": ["sg-2"]
+            "Subnets": ["subnet-1"]                                    | "Subnets": ["subnet-2"]
+            "MaxvCpus": 4                                              | "Tags": {"team": "a"}
+            "Type": "EC2"                                              | "Type": "SPOT"
+            "UpdateToLatestImageVersion": false                        | "UpdateToLatestImageVersion": true
+            """)
+    void aChangeThatReplacesTheInstancesReplacesTheEnvironmentUnlessTheTemplateSaysNo(String before, String after) {
+        String former = before.contains("\"Type\"") ? "{" + before + "}" : "{\"Type\": \"EC2\", " + before + "}";
+        String next = after.contains("\"Type\"") ? "{" + after + "}" : "{\"Type\": \"EC2\", " + after + "}";
+
+        assertTrue(replaces(former, next, null));
+        assertTrue(replaces(former, next, "true"));
+        assertFalse(replaces(former, next, "false"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"Type": "EC2", "MaxvCpus": 4}                      | {"Type": "EC2", "MaxvCpus": 8}
+            {"Type": "EC2", "MaxvCpus": 4}                      | {"Type": "EC2", "MaxvCpus": "4"}
+            {"Type": "EC2", "MinvCpus": 0}                      | {"Type": "EC2", "MinvCpus": 2}
+            {"Type": "EC2", "DesiredvCpus": 0}                  | {"Type": "EC2", "DesiredvCpus": 2}
+            {"Type": "EC2"}                                     | {"Type": "EC2", "CapacityTags": {"team": "a"}}
+            {"Type": "EC2"}                                     | {"Type": "EC2", "UpdateToLatestImageVersion": false}
+            {"Type": "FARGATE", "Subnets": ["subnet-1"]}        | {"Type": "FARGATE", "Subnets": ["subnet-2"]}
+            {"Type": "FARGATE", "SecurityGroupIds": ["sg-1"]}   | {"Type": "FARGATE_SPOT", "SecurityGroupIds": ["sg-2"]}
+            """)
+    void aChangeThatReplacesNoInstancesIsMadeInPlace(String before, String after) {
+        assertFalse(replaces(before, after, null));
+    }
+
+    /** "If you switch between EC2 and FARGATE, CloudFormation will create a new compute environment". */
+    @ParameterizedTest
+    @CsvSource({"EC2, FARGATE", "FARGATE_SPOT, SPOT"})
+    void aSwitchBetweenInstancesAndFargateAlwaysReplacesTheEnvironment(String before, String after) {
+        assertTrue(replaces("{\"Type\": \"" + before + "\"}", "{\"Type\": \"" + after + "\"}", "false"));
+    }
+
+    @Test
+    void aReplacementIsRefusedForAnEnvironmentThatKeepsItsOwnName() {
+        StackResource r = resource("AWS::Batch::ComputeEnvironment", "Compute");
+        r.getAttributes().put("ComputeEnvironmentName", "envy");
+        ProvisionContext ctx = updateCtx(CE_ARN, environment("envy", null, "{\"Type\": \"EC2\", \"ImageId\": \"a\"}"));
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                environment("envy", null, "{\"Type\": \"EC2\", \"ImageId\": \"b\"}"), ctx));
+
+        assertTrue(refused.getMessage().contains("custom-named resource requires replacing"), refused.getMessage());
+        verify(batch, never()).createComputeEnvironment(any(), anyString());
+        verify(batch, never()).updateComputeEnvironment(any());
+    }
+
+    /** Whether the update makes another environment, as nothing else than that or a change in place may happen. */
+    private boolean replaces(String before, String after, String replace) {
+        Mockito.reset(batch);
+        when(batch.createComputeEnvironment(any(), anyString()))
+                .thenReturn(mapper.createObjectNode().put("computeEnvironmentArn", CE_ARN + "-new"));
+        StackResource r = resource("AWS::Batch::ComputeEnvironment", "Compute");
+        r.getAttributes().put("ComputeEnvironmentName", "envy");
+        ObjectNode prior = environment(null, null, before);
+        ObjectNode props = environment(null, replace, after);
+
+        provisioner.provision(r, props, updateCtx(CE_ARN, prior));
+
+        boolean replaced = provisioner.hasReplacementUpdate(r);
+        verify(batch, Mockito.times(replaced ? 1 : 0)).createComputeEnvironment(any(), anyString());
+        verify(batch, Mockito.times(replaced ? 0 : 1)).updateComputeEnvironment(any());
+        assertEquals(replaced ? CE_ARN + "-new" : CE_ARN, r.getPhysicalId());
+        return replaced;
+    }
+
+    private ObjectNode environment(String name, String replace, String computeResources) {
+        ObjectNode props = mapper.createObjectNode().put("Type", "MANAGED");
+        if (name != null) {
+            props.put("ComputeEnvironmentName", name);
+        }
+        if (replace != null) {
+            props.put("ReplaceComputeEnvironment", replace);
+        }
+        props.set("ComputeResources", mapper.readTree(computeResources));
+        return props;
     }
 
     private ObjectNode taggedEnvironment(String name, String team) {

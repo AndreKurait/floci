@@ -14,11 +14,11 @@ import java.util.Set;
  * API uses, for the nested structures a provisioner passes on whole.
  *
  * <p>The members named in {@link #VERBATIM_MAPS} hold names the template author chose (log driver
- * options, Kubernetes labels, resource limits), so the keys under them are left exactly as written.
+ * options, Kubernetes labels, resource limits, tags), so the keys under them are left exactly as written.
  */
 final class BatchCfnKeys {
     private static final Set<String> VERBATIM_MAPS = Set.of(
-            "Options", "Parameters", "Tags", "Limits", "Requests", "Labels", "Annotations");
+            "Options", "Parameters", "Tags", "CapacityTags", "Limits", "Requests", "Labels", "Annotations");
 
     // Members whose API name is not the template name with its first letter lowered.
     private static final Map<String, String> IRREGULAR = Map.of(

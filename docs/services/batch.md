@@ -223,7 +223,14 @@ When the rule fires, Floci submits an equivalent Batch job to the target queue. 
 
 Floci provisions these resource types:
 
-- `AWS::Batch::ComputeEnvironment`
+- `AWS::Batch::ComputeEnvironment`. A change that has Batch replace the instances of an EC2 or Spot environment, as other
+  `Subnets` or another `ImageId` does, makes another environment and deletes the old one once the update is done, unless
+  [`ReplaceComputeEnvironment`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-batch-computeenvironment.html#cfn-batch-computeenvironment-replacecomputeenvironment)
+  is `false`. Such an update fails where the template keeps the `ComputeEnvironmentName`, as the new environment needs
+  another one. `MaxvCpus` and `MinvCpus`, every change of a Fargate environment and all that is changed with
+  `ReplaceComputeEnvironment: false` are updated in place.
+  A switch between Fargate and instances always makes another environment. With IAM enforcement on, giving the instances
+  other `CapacityTags` needs `batch:SetCapacityTags`, as a direct request does.
 - `AWS::Batch::JobQueue`. Another `JobQueueType` or name makes another queue, and the old one is deleted once the
   update is done.
 - `AWS::Batch::JobDefinition`. An update registers a new revision and deregisters the one before, unless
