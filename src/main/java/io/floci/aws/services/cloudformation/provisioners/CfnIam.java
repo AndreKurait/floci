@@ -109,6 +109,13 @@ public class CfnIam {
                 resetMaxSigninSessionDuration, expectedRoleId);
     }
 
+    /** Puts back the description that an update of a role replaced, or takes the update's away where it had none. */
+    IamRole restoreRoleDescription(String roleName, String description, String expectedRoleId) {
+        access.requireIam("iam:UpdateRole", form("RoleName", roleName,
+                "Description", Objects.requireNonNullElse(description, "")));
+        return iam.restoreRoleDescription(roleName, description, expectedRoleId);
+    }
+
     private static boolean sameSigninLimit(IamRole role, Integer limit, boolean reset) {
         if (reset) {
             return role.getMaxSigninSessionDuration() == null;

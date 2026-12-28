@@ -260,7 +260,7 @@ Differences from AWS:
 property clears the description, which `GetRole` then returns as an empty string. A description set
 outside the stack stays when the template never declared one. When the update fails, the rollback puts
 the previous description back, unless it was changed again after the update: then the later value stays
-and the stack ends in `UPDATE_ROLLBACK_FAILED`. A role that had no description ends with an empty one.
+and the stack ends in `UPDATE_ROLLBACK_FAILED`. A role that had no description ends without one.
 
 ## IAM managed policy updates
 

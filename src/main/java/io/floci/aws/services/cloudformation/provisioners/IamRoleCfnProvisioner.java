@@ -225,10 +225,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 ? null : CfnRollback.valuesOf(priorRoleTags, Ec2Tags.touched(ownedTags, tags));
         boolean boundaryChangedByThisAttempt = false;
         boolean limitsChangedByThisAttempt = false;
-        String descriptionToRestore = null;
+        Runnable undoDescription = null;
         try {
             if (!createdRole && updatedDescription != null) {
-                descriptionToRestore = updateDescription(r, resolvedRoleName, updatedDescription, roleIdToRestore);
+                undoDescription = updateDescription(r, resolvedRoleName, updatedDescription, roleIdToRestore);
             }
             // The sign-in limit has no default to fall back to: a template that does not declare one
             // takes it off the role, also one set outside the stack.
@@ -439,17 +439,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                     cleanupSucceeded = false;
                 }
             }
-            if (descriptionToRestore != null) {
-                String priorDescription = descriptionToRestore;
-                if (!CfnRollback.attemptIamCleanup(failure,
-                        "restore prior description on role " + resolvedRoleName,
-                        () -> restoreDescription(resolvedRoleName, priorDescription, updatedDescription,
-                                roleIdToRestore))) {
-                    cleanupSucceeded = false;
-                } else {
-                    // A snapshot a skipped rollback left can hold an older description than this one.
-                    recordDescription(r, priorDescription, priorDescription);
-                }
+            if (undoDescription != null && !CfnRollback.attemptIamCleanup(failure,
+                    "restore prior description on role " + resolvedRoleName, undoDescription)) {
+                cleanupSucceeded = false;
             }
             if (createdRole) {
                 if (!CfnRollback.attemptIamCleanup(failure, "delete role " + resolvedRoleName,
@@ -528,18 +520,21 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Sets the description of the verified role and records in the update's snapshot what it replaced
-     * and wrote. Returns the prior description, or null when the role already had this one. IAM can only
-     * clear a description to the empty string, so a role without one counts as having an empty one.
+     * and wrote. Returns what undoes that, or null when the role already had this one.
      */
-    private String updateDescription(StackResource resource, String roleName, String description, String roleId) {
+    private Runnable updateDescription(StackResource resource, String roleName, String description, String roleId) {
         return iam.withVerifiedRole(roleName, roleId, role -> {
-            if (description.equals(role.getDescription())) {
+            String prior = role.getDescription();
+            if (description.equals(prior)) {
                 return null;
             }
-            String prior = Objects.requireNonNullElse(role.getDescription(), "");
             iam.updateRole(roleName, description, 0, roleId);
             recordDescription(resource, prior, description);
-            return prior;
+            return () -> {
+                restoreDescription(roleName, prior, description, roleId);
+                // A snapshot a skipped rollback left can hold an older description than this one.
+                recordDescription(resource, prior, prior);
+            };
         });
     }
 
@@ -555,9 +550,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
     private void restoreDescription(String roleName, String prior, String written, String roleId) {
         iam.withVerifiedRole(roleName, roleId, role -> {
-            if (IamUpdateUndo.needsRestore("role", roleName, "description", prior, written,
-                    Objects.requireNonNullElse(role.getDescription(), ""))) {
-                iam.updateRole(roleName, prior, 0, roleId);
+            if (IamUpdateUndo.needsRestore("role", roleName, "description", prior, written, role.getDescription())) {
+                iam.restoreRoleDescription(roleName, prior, roleId);
             }
             return role;
         });
@@ -709,7 +703,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         });
     }
 
-    /** The description the update replaced comes back; a snapshot without one leaves the role's own. */
+    /** The description the update replaced comes back, and one it added goes; an older snapshot may not name it. */
     private void restoreDescription(JsonNode snapshot, IamRole role) {
         if (!snapshot.has("description")) {
             return;
@@ -717,7 +711,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         JsonNode changes = snapshot.path("changes");
         // A snapshot stored before what the update wrote was recorded cannot tell a later description from it.
         String written = changes.has("description") ? CfnRollback.snapshotText(changes, "description")
-                : Objects.requireNonNullElse(role.getDescription(), "");
+                : role.getDescription();
         restoreDescription(role.getRoleName(), CfnRollback.snapshotText(snapshot, "description"), written,
                 role.getRoleId());
     }

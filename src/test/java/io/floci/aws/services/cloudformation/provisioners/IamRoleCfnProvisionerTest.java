@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -988,9 +989,8 @@ class IamRoleCfnProvisionerTest {
         assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
     }
 
-    /** IAM has no call that removes a description, so undoing an added one leaves it empty. */
     @Test
-    void retriedRollbackAcceptsTheEmptyDescriptionTheFirstOneLeft() {
+    void retriedRollbackAcceptsThatTheFirstOneTookTheAddedDescriptionAway() {
         IamService realIam = spy(IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST));
         IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         String added = realIam.createPolicy("added", "/", null, MANAGED_POLICY, Map.of()).getArn();
@@ -1001,27 +1001,29 @@ class IamRoleCfnProvisionerTest {
                 .doCallRealMethod().when(realIam).detachRolePolicy("app-role", added);
 
         assertThrows(AwsException.class, () -> owner.rollbackUpdate(r));
-        assertEquals("", realIam.getRole("app-role").getDescription());
+        assertNull(realIam.getRole("app-role").getDescription());
 
         assertTrue(owner.rollbackUpdate(r));
-        assertEquals("", realIam.getRole("app-role").getDescription());
+        assertNull(realIam.getRole("app-role").getDescription());
         assertEquals(List.of(), realIam.getRole("app-role").getAttachedPolicyArns());
     }
 
-    @Test
-    void failedUpdateOfTheRoleItselfRestoresTheDescription() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "before"})
+    void failedUpdateOfTheRoleItselfRestoresTheDescription(String before) {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
         IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
-        owner.provision(r, described("before", 7200), ctx());
+        owner.provision(r, described(before, 7200), ctx());
 
         assertThrows(AwsException.class, () -> owner.provision(r, described("after", 14400,
                 "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing"), ctx()));
 
-        assertEquals("before", realIam.getRole("app-role").getDescription());
+        assertEquals(before, realIam.getRole("app-role").getDescription());
         assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
         assertTrue(owner.rollbackUpdate(r));
-        assertEquals("before", realIam.getRole("app-role").getDescription());
+        assertEquals(before, realIam.getRole("app-role").getDescription());
     }
 
     /** The failed update could not put the description back, so the stack rollback does. */
@@ -1033,7 +1035,7 @@ class IamRoleCfnProvisionerTest {
         owner.provision(r, described("before", 7200), ctx());
         String roleId = realIam.getRole("app-role").getRoleId();
         doThrow(new AwsException("ServiceFailure", "restore failed", 500))
-                .doCallRealMethod().when(realIam).updateRole("app-role", "before", 0, null, false, roleId);
+                .doCallRealMethod().when(realIam).restoreRoleDescription("app-role", "before", roleId);
 
         assertThrows(AwsException.class, () -> owner.provision(r, described("after", 7200,
                 "arn:aws:iam::" + ACCOUNT_ID + ":policy/missing"), ctx()));

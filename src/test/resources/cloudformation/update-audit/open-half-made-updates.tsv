@@ -8,7 +8,6 @@ AWS::DynamoDB::Table	dynamodb-tables.onDemandMax	rollback, continued rollback, n
 AWS::EMR::Studio	emr-studios.description	rollback, continued rollback, next operation	the undo writes an empty text where there was no description
 AWS::EMRServerless::Application	emr-serverless-applications.autoStopConfiguration	rollback, continued rollback, next operation	the setting of the update stays where the default was
 AWS::EMRServerless::Application	emr-serverless-applications.maximumCapacity	rollback, continued rollback, next operation	the value of the update stays where the template had none
-AWS::IAM::Role	iam-roles.description	rollback, continued rollback, next operation	the undo writes an empty text where there was no description
 AWS::Lambda::NetworkConnector	lambda-network-connectors.stateReason	rollback, continued rollback, next operation	the reason of the state names an update where there was none
 AWS::Lightsail::Instance	lightsail-resources.path	rollback, continued rollback, next operation	a detached disk keeps the path of the update
 AWS::SNS::Subscription	sns-subscriptions.Attributes.DeliveryPolicy =	rollback, continued rollback, next operation	the undo writes an empty text where there was no policy
