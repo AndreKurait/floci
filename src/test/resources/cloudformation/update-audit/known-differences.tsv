@@ -64,7 +64,6 @@ ECSCapacityProvider	both	ecs-capacity-providers.updateStatus	the status names th
 EMRServerlessApplication	ba	emr-serverless-applications.autoStopConfiguration	open: no AWS page says what dropping it does
 EMRServerlessApplication	ba	emr-serverless-applications.maximumCapacity	open: no AWS page says what dropping it does
 Ec2CapacityReservation	both	ec2-capacity-reservations.creationParameters	the create request, which a repeated ClientToken is compared with
-Ec2CapacityReservation	both	ec2-capacity-reservations.requestParameters	the create request, which a repeated ClientToken is compared with
 EksClusterAuto	ba	eks-access-entries	open: no AWS page says what turning Auto Mode off does to the node role's entry
 EksClusterOneWay	ab	eks-clusters.k3sVersion	an update changes the version a cluster reports, not the one its node runs
 ElastiCacheCacheCluster	both	elasticache-redis-clusters	gap: a cache cluster is not changed in place, which the documentation says
@@ -218,7 +217,8 @@ TransferServer	ba	transfer-servers.settings	open: no AWS page says what dropping
 UsagePlan	ba	apigateway-usageplans.description	a dropped description is empty instead of absent
 VerifiedPermissionsPolicyStore	ba	verifiedpermissions-policy-stores.description	taken away by an empty one
 Volume	both	ec2-volume-modifications	EC2 keeps the last modification of a volume
-Volume	both	ec2-volumes.requestParameters[]	what the volume was created with
+Volume	both	ec2-volumes.creationParameters[]	the create request, which a repeated ClientToken is compared with
+Volume	both	ec2-volumes.creationTags	the tags of the create request, which a repeated ClientToken is compared with
 VpcOrigin	ab	ec2-security-group	CloudFront's own group stays in the VPC the first of its VPC origins made it in
 VpcOrigin	ab	iam-roles	the service-linked role the account's first VPC origin made stays
 VpcPeeringConnection	both	ec2-vpc-peering-connections.tags[]	what the connection was created with; its tags are in the tag store
