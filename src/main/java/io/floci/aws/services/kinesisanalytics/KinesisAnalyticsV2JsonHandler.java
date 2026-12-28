@@ -279,6 +279,7 @@ public class KinesisAnalyticsV2JsonHandler {
     }
 
     private Response handleUpdateApplication(JsonNode request, String region) {
+        REQUIRED.check("UpdateApplication", request::hasNonNull);
         KinesisAnalyticsRequestShapes.check("UpdateApplication", request);
         String applicationName = JsonNodes.asText(request.path("ApplicationName"), null);
         // CurrentApplicationVersionId or ConditionalToken gates the update (optimistic concurrency); the service
