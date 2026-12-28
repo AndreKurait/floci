@@ -3820,7 +3820,14 @@ public class IamConditionContextResolver {
             }
         }
         List<String> invokedIn = conditions.remove(INVOKED_IN);
-        putRegionCalled(conditions, invokedIn == null ? region : invokedIn.getFirst());
+        String calledIn = invokedIn == null ? region : invokedIn.getFirst();
+        putRegionCalled(conditions, calledIn);
+        if (action != null && action.indexOf(':') > 0) {
+            // A service's own key for it too, ec2:Region.
+            RequestResourceMembers.table().regionCalledKeys()
+                    .getOrDefault(action.substring(0, action.indexOf(':')), Set.of())
+                    .forEach(key -> putIfPresent(conditions, key, calledIn));
+        }
         putDirectCallValues(conditions);
         // This key exists for signed AWS credentials, not anonymous resource-policy callers.
         if ("anonymous".equals(accountId)) {
@@ -4945,8 +4952,7 @@ public class IamConditionContextResolver {
     // ── EC2 ─────────────────────────────────────────────────────────────────────
 
     private Map<String, List<String>> ec2ConditionContext(String action, ContainerRequestContext ctx) {
-        if ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action)
-                || "ec2:DescribePlacementGroups".equals(action)) {
+        if ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action)) {
             return placementGroupConditionContext(action, ctx);
         }
         if ("ec2:RunInstances".equals(action)) {
@@ -4979,10 +4985,6 @@ public class IamConditionContextResolver {
         Map<String, String> form = formParameters(ctx);
         String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
         Map<String, List<String>> conditions = new LinkedHashMap<>();
-        conditions.put("ec2:Region", List.of(region));
-        if ("ec2:DescribePlacementGroups".equals(action)) {
-            return conditions;
-        }
         String name = form.get("GroupName");
         if (name != null) {
             conditions.put("ec2:PlacementGroupName", List.of(name));

@@ -5409,6 +5409,21 @@ class IamConditionContextResolverTest {
         assertFalse(conditions.containsKey("s3:ResourceAccount"));
     }
 
+    /** A key of EC2's own beside {@code aws:RequestedRegion}, which its user guide says each of its actions has. */
+    @Test
+    void anEc2RequestHasTheRegionCalledUnderItsOwnKeyToo() {
+        String group = "arn:aws:ec2:eu-west-2:000000000000:security-group/sg-1";
+        for (String action : List.of("ec2:DescribeInstances", "ec2:DeleteSecurityGroup")) {
+            assertEquals(List.of("eu-west-2"), IamConditionContextResolver.withGlobalContext(null, group, "eu-west-2",
+                    "000000000000", "000000000000", action).get("ec2:Region"), action);
+        }
+        assertEquals(List.of("eu-north-1"), IamConditionContextResolver.withGlobalContext(
+                IamConditionContextResolver.invokedIn(null, "eu-north-1"), group, "eu-west-2", "000000000000",
+                "000000000000", "ec2:CreateTags").get("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, group, "eu-west-2", "000000000000",
+                "000000000000", "tag:TagResources").containsKey("ec2:Region"));
+    }
+
     @Test
     void resourceAccountComesFromTheResourceArnWhenItCarriesOne() {
         Map<String, List<String>> conditions = IamConditionContextResolver.withGlobalContext(
