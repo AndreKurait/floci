@@ -3,6 +3,7 @@ package io.floci.aws.services.autoscaling;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.testing.ThreadStates;
 import io.restassured.path.xml.XmlPath;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
@@ -24,7 +25,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
 
 class AutoScalingSuspensionReasonTest {
     private static final Instant OLD = Instant.parse("2024-02-09T01:26:39Z");
@@ -88,7 +88,7 @@ class AutoScalingSuspensionReasonTest {
     }
 
     @Test
-    void describeKeepsOneIntervalSnapshotWhileSameGroupAndUnrelatedGroupProgress() throws Exception {
+    void describeKeepsOneIntervalSnapshotWithoutBlockingAnUnrelatedGroup() throws Exception {
         CountDownLatch captured = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicReference<Thread> reader = new AtomicReference<>();
@@ -118,14 +118,20 @@ class AutoScalingSuspensionReasonTest {
                 return describe(service, "snapshot");
             });
             assertTrue(captured.await(5, TimeUnit.SECONDS));
+            Future<?> unrelated = workers.submit(() ->
+                    service.suspendProcesses("us-east-1", "unrelated", List.of("Launch")));
+            unrelated.get(2, TimeUnit.SECONDS);
+            AtomicReference<Thread> writer = new AtomicReference<>();
             Future<?> mutations = workers.submit(() -> {
+                writer.set(Thread.currentThread());
                 service.resumeProcesses("us-east-1", "snapshot", List.of());
                 service.suspendProcesses("us-east-1", "snapshot", List.of("Terminate"));
-                service.suspendProcesses("us-east-1", "unrelated", List.of("Launch"));
             });
-            mutations.get(2, TimeUnit.SECONDS);
+            ThreadStates.awaitBlockedOrDone(writer, mutations);
+            assertFalse(mutations.isDone(), "a write to the same group waits for its description snapshot");
             release.countDown();
             XmlPath old = description.get(5, TimeUnit.SECONDS);
+            mutations.get(2, TimeUnit.SECONDS);
             assertEquals(List.of("Launch"), old.getList(PATH + ".ProcessName", String.class));
             assertEquals(List.of("User suspended at " + OLD), old.getList(PATH + ".SuspensionReason", String.class));
             reader.set(null);
@@ -164,7 +170,7 @@ class AutoScalingSuspensionReasonTest {
     private static XmlPath describe(AutoScalingService service, String name) {
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupNames.member.1", name);
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle("DescribeAutoScalingGroups", params, "us-east-1");
+        Response response = new AutoScalingQueryHandler(service).handle("DescribeAutoScalingGroups", params, "us-east-1");
         assertEquals(200, response.getStatus());
         return new XmlPath((String) response.getEntity());
     }

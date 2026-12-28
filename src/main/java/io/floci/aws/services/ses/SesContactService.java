@@ -1,6 +1,7 @@
 package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.LinkSigner;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -20,9 +21,11 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -62,6 +65,7 @@ public class SesContactService implements SesTaggable {
     private static final int MAX_TOPICS_PER_LIST = 20;
     private static final int MAX_DISPLAY_NAME_LENGTH = 128;
     private static final int MAX_LIST_DESCRIPTION_LENGTH = 500;
+    private static final int LINK_KEY_BYTES = 32;
 
     private final StorageBackend<String, ContactList> contactListStore;
     private final StorageBackend<String, Contact> contactStore;
@@ -105,8 +109,9 @@ public class SesContactService implements SesTaggable {
         list.setDescription(description);
         list.setTopics(topics);
         list.setTags(tags);
+        list.setUnsubscribeLinkKey(newUnsubscribeLinkKey());
         list.setAttributesSchema(attributesSchema);
-        Instant now = Instant.now();
+        Instant now = Instant.now(clock);
         list.setCreatedTimestamp(now);
         list.setLastUpdatedTimestamp(now);
         // AWS allows at most one contact list per account per region (verified against real AWS).
@@ -154,8 +159,9 @@ public class SesContactService implements SesTaggable {
         String key = contactListKey(region, name);
         synchronized (contactMutationLock) {
             ContactList list = contactListStore.get(key).orElseThrow(() -> tagTargetNotFound(name));
-            list.setTags(SesTags.merge(list.getTags(), newTags));
-            contactListStore.put(key, list);
+            List<Tag> previous = list.getTags();
+            list.setTags(SesTags.merge(previous, newTags));
+            SesTags.commit(() -> contactListStore.put(key, list), previous, list::setTags);
         }
         LOG.infov("Tagged SES contact list: {0} in region {1} (+{2} tags)", name, region, newTags.size());
     }
@@ -167,10 +173,11 @@ public class SesContactService implements SesTaggable {
             ContactList list = contactListStore.get(key).orElseThrow(() -> tagTargetNotFound(name));
             Set<String> toRemove = new HashSet<>(tagKeys);
             // Copy-on-write: the stored list may be immutable, and unlocked readers iterate it.
-            List<Tag> remaining = new ArrayList<>(list.getTags());
+            List<Tag> previous = list.getTags();
+            List<Tag> remaining = new ArrayList<>(previous);
             remaining.removeIf(t -> toRemove.contains(t.key()));
             list.setTags(remaining);
-            contactListStore.put(key, list);
+            SesTags.commit(() -> contactListStore.put(key, list), previous, list::setTags);
         }
         LOG.infov("Untagged SES contact list: {0} in region {1} (-{2} keys)", name, region, tagKeys.size());
     }
@@ -218,8 +225,9 @@ public class SesContactService implements SesTaggable {
             SesContactAttributes.validateSchema(attributesSchema);
             updated.setAttributesSchema(attributesSchema == null ? existing.getAttributesSchema() : attributesSchema);
             updated.setTags(existing.getTags());
+            updated.setUnsubscribeLinkKey(existing.getUnsubscribeLinkKey());
             updated.setCreatedTimestamp(existing.getCreatedTimestamp());
-            updated.setLastUpdatedTimestamp(Instant.now());
+            updated.setLastUpdatedTimestamp(Instant.now(clock));
             contactListStore.put(key, updated);
         }
         LOG.infov("Updated SES contact list: {0} in region {1}", name, region);
@@ -981,6 +989,57 @@ public class SesContactService implements SesTaggable {
         }
         LOG.infov("List-management unsubscribe: {0} from list {1} topic {2} (region {3})",
                 emailAddress, listName, effectiveTopic == null ? "<all>" : effectiveTopic, region);
+    }
+
+    /**
+     * The signature an unsubscribe link of the list carries over what it names, made with the key stored with the
+     * list, which also stands for the account the list is in. A list stored without a key gets one. Null when there
+     * is no such list, so a send that names one fails on that and has no link.
+     */
+    public String signUnsubscribeLink(String listName, String topicName, String emailAddress, String region) {
+        String key = contactListKey(region, listName);
+        synchronized (contactMutationLock) {
+            ContactList list = contactListStore.get(key).orElse(null);
+            if (list == null) {
+                return null;
+            }
+            if (list.getUnsubscribeLinkKey() == null) {
+                list.setUnsubscribeLinkKey(newUnsubscribeLinkKey());
+                try {
+                    contactListStore.put(key, list);
+                } catch (RuntimeException failure) {
+                    list.setUnsubscribeLinkKey(null);
+                    throw failure;
+                }
+            }
+            return linkSigner(list).sign(linkFields(listName, topicName, emailAddress, region));
+        }
+    }
+
+    /** Whether {@code signature} is the one {@link #signUnsubscribeLink} gives; false when there is no such list. */
+    public boolean verifiesUnsubscribeLink(String signature, String listName, String topicName, String emailAddress,
+                                           String region) {
+        return contactListStore.get(contactListKey(region, listName))
+                .filter(list -> list.getUnsubscribeLinkKey() != null)
+                .map(list -> linkSigner(list).verifies(signature,
+                        linkFields(listName, topicName, emailAddress, region)))
+                .orElse(false);
+    }
+
+    /** The address is last, as the only field a line break could be in: no two links sign the same text. */
+    private static String[] linkFields(String listName, String topicName, String emailAddress, String region) {
+        return new String[] {region, listName, topicName == null || topicName.isBlank() ? "" : topicName,
+                emailAddress};
+    }
+
+    private static LinkSigner linkSigner(ContactList list) {
+        return new LinkSigner(Base64.getDecoder().decode(list.getUnsubscribeLinkKey()));
+    }
+
+    private static String newUnsubscribeLinkKey() {
+        byte[] key = new byte[LINK_KEY_BYTES];
+        new SecureRandom().nextBytes(key);
+        return Base64.getEncoder().encodeToString(key);
     }
 
     private static void setTopicPreference(Contact contact, String topicName, String status) {

@@ -46,11 +46,14 @@ public class TextractJsonHandler {
             case "DetectDocumentText"         -> textractService.detectDocumentText(
                     extractS3Key(request, "Document"));
             case "AnalyzeDocument"            -> textractService.analyzeDocument(
-                    extractS3Key(request, "Document"));
+                    extractS3Key(requireFeatureTypes(request), "Document"));
             case "StartDocumentTextDetection" -> textractService.startDocumentTextDetection();
             case "GetDocumentTextDetection"   -> textractService.getDocumentTextDetection(
                     getStringField(request, "JobId"));
-            case "StartDocumentAnalysis"      -> textractService.startDocumentAnalysis();
+            case "StartDocumentAnalysis"      -> {
+                requireFeatureTypes(request);
+                yield textractService.startDocumentAnalysis();
+            }
             case "GetDocumentAnalysis"        -> textractService.getDocumentAnalysis(
                     getStringField(request, "JobId"));
             case "CreateAdapter"              -> createAdapter(request, region);
@@ -67,6 +70,14 @@ public class TextractJsonHandler {
                     .build();
         };
     }
+    private static JsonNode requireFeatureTypes(JsonNode request) {
+        JsonNode types = request == null ? null : request.get("FeatureTypes");
+        if (types == null || types.isEmpty() || types.valueStream().anyMatch(JsonNode::isNull)) {
+            throw TextractRequestShapes.invalidParameters();
+        }
+        return request;
+    }
+
     private Response createAdapter(JsonNode request, String region) {
         TextractRequestShapes.check("CreateAdapter", request);
         Adapter.Creation creation = new Adapter.Creation(getStringField(request, "AdapterName"),

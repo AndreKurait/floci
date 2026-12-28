@@ -6,12 +6,14 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.time.Clock;
 import java.time.YearMonth;
-import java.time.ZoneOffset;
 import java.util.List;
 
 import static io.floci.aws.testing.CostExplorerRequests.costExplorer;
@@ -33,18 +35,26 @@ class CostCategoriesIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private final String account = TestAccounts.randomId();
-    private final YearMonth month = YearMonth.now(ZoneOffset.UTC);
+    @Inject
+    Clock clock;
+    private YearMonth month;
 
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    @BeforeEach
+    void readTheMonth() {
+        month = YearMonth.now(clock);
+    }
+
     @Test
     void aCategoryCategorizesTheCostsOfItsMonths() {
         bucket("data");
         String arn = create("Team",
-                "'EffectiveStart':'" + month.minusMonths(1) + "-01T00:00:00Z','DefaultValue':'none'", "data", "'ResourceTags':[{'Key':'owner','Value':'finance'}]");
+                "'EffectiveStart':'" + month.minusMonths(1) + "-01T00:00:00Z','DefaultValue':'none'", "data",
+                "'ResourceTags':[{'Key':'owner','Value':'finance'}]");
 
         ce("DescribeCostCategoryDefinition", "{'CostCategoryArn':'" + arn + "'}").statusCode(200)
                 .body("CostCategory.Name", equalTo("Team"))
@@ -63,9 +73,10 @@ class CostCategoriesIntegrationTest {
                 + "'Metrics':['UsageQuantity'],'GroupBy':[{'Type':'COST_CATEGORY','Key':'Team'}]," + S3 + "}")
                 .statusCode(200)
                 .body("ResultsByTime.Groups.collect { it.Keys.flatten() }",
-                        equalTo(List.of(List.of(""), List.of("none", "data-team"), List.of("none", "data-team"))));
+                        equalTo(List.of(List.of("Team$"), List.of("Team$none", "Team$data-team"),
+                                List.of("Team$none", "Team$data-team"))));
         assertThat(Double.parseDouble(costs.extract().path(
-                "ResultsByTime[2].Groups.find { it.Keys == ['data-team'] }.Metrics.UsageQuantity.Amount")),
+                "ResultsByTime[2].Groups.find { it.Keys == ['Team$data-team'] }.Metrics.UsageQuantity.Amount")),
                 greaterThan(0.0));
         ce("GetCostCategories", "{'TimePeriod':" + period(2) + "}").statusCode(200)
                 .body("CostCategoryNames", equalTo(List.of("Team")))

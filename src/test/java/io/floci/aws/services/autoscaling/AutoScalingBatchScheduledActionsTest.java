@@ -19,6 +19,7 @@ import java.util.stream.IntStream;
 import static io.floci.aws.services.autoscaling.AutoScalingGroupFixtures.GROUP;
 import static io.floci.aws.services.autoscaling.AutoScalingGroupFixtures.REGION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
@@ -105,6 +106,27 @@ class AutoScalingBatchScheduledActionsTest {
         assertEquals("AlreadyExists", refused.getErrorCode());
         assertEquals("Scheduled action with this scheduled start time already exists", refused.getMessage());
         assertEquals(List.of("noon"), names());
+    }
+
+    /** An update that swapped two start times rolls back one action at a time. */
+    @Test
+    void aRollbackGivesAnActionTheStartTimeAnotherStillHas() {
+        ScheduledAction earlier = new ScheduledAction();
+        earlier.setRegion(REGION);
+        earlier.setAutoScalingGroupName(GROUP);
+        earlier.setScheduledActionName("noon");
+        earlier.setStartTime(NOON);
+        earlier.setMinSize(3);
+        put("noon", NOON.plusSeconds(60), null, "0 7 * * *", null);
+        put("other", NOON, null, null, null);
+
+        service.restoreScheduledAction(earlier);
+
+        ScheduledAction restored = service.describeScheduledActions(REGION, GROUP, List.of("noon")).getFirst();
+        assertEquals(NOON, restored.getStartTime());
+        assertEquals(3, restored.getMinSize());
+        assertNull(restored.getRecurrence());
+        assertEquals(List.of("noon", "other"), names());
     }
 
     @Test

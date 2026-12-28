@@ -197,6 +197,19 @@ class AutoScalingPlacementTest {
     }
 
     @Test
+    void aLaunchThatFailsIsToldOnceToTheLaunchErrorTopicsAndARepeatOfItIsNot() {
+        Fixture fixture = new Fixture(Map.of("subnet-a", REGION + "a", "subnet-b", REGION + "b"),
+                List.of("subnet-a", "subnet-b"));
+        fixture.failAfter = 1;
+        fixture.grow(2);
+        fixture.grow(2);
+
+        String activityId = fixture.activities().getFirst().getActivityId();
+        verify(fixture.groups, times(1)).scalingFailed(fixture.group, AutoScalingLifecycleNotifier.LAUNCH_ERROR,
+                activityId, List.of());
+    }
+
+    @Test
     void deletedGroupAfterPartialFailureTerminatesOnlyItsSuccessfulAllocations() {
         Fixture fixture = new Fixture(Map.of("subnet-a", REGION + "a", "subnet-b", REGION + "b"),
                 List.of("subnet-a", "subnet-b"));
@@ -305,7 +318,7 @@ class AutoScalingPlacementTest {
                 new AwsException("InsufficientInstanceCapacity", "fixture allocation failure", 400);
 
         Fixture(Map<String, String> zones, List<String> declaredSubnets) {
-            reconciler = AutoScalingReconcilers.create(groups, ec2, mock(ElbV2Service.class));
+            reconciler = new AutoScalingReconciler(groups, ec2, mock(ElbV2Service.class));
             doAnswer(call -> {
                 call.<Runnable>getArgument(1).run();
                 return null;
@@ -358,7 +371,7 @@ class AutoScalingPlacementTest {
             });
             when(ec2.runInstances(any(), any(), any(), anyInt(), anyInt(), any(), any(), any(), any(),
                     any(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                    anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull())).thenAnswer(call -> {
+                    anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenAnswer(call -> {
                         if (allocations >= failAfter) {
                             if (deleteOnFailure) {
                                 groupPresent = false;
@@ -366,7 +379,7 @@ class AutoScalingPlacementTest {
                             throw launchFailure;
                         }
                         String subnet = call.getArgument(7);
-                        String zone = null;
+                        String zone = call.getArgument(15);
                         if (subnet != null) {
                             if (!ipv6Only.contains(subnet) && availableIps.getOrDefault(subnet, 251) == 0) {
                                 throw new AwsException("InsufficientFreeAddressesInSubnet",

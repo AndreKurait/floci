@@ -43,7 +43,7 @@ import java.util.function.Function;
 @ApplicationScoped
 public class RekognitionCollectionService implements Resettable {
 
-    private static final String COLLECTION_PREFIX = "collection/";
+    private static final String COLLECTION_PREFIX = RekognitionResourceType.COLLECTION.prefix();
     static final String MODEL_VERSION = "7.0";
     private static final String INVALID_PARAMETERS = "Request has invalid parameters";
     private static final int MAX_LISTED = 1000;
@@ -82,7 +82,7 @@ public class RekognitionCollectionService implements Resettable {
         }
         Instant now = Instant.now();
         FaceCollection collection = new FaceCollection(id,
-                regionResolver.buildArn("rekognition", region, "collection/" + id), MODEL_VERSION,
+                regionResolver.buildArn("rekognition", region, RekognitionResourceType.COLLECTION.resource(id)), MODEL_VERSION,
                 now.getEpochSecond() + now.getNano() / 1_000_000_000.0, tags);
         collections.put(key, collection);
         return mapper.createObjectNode().put("StatusCode", 200).put("CollectionArn", collection.arn())
@@ -160,6 +160,13 @@ public class RekognitionCollectionService implements Resettable {
                 .put("CreationTimestamp", collection.creationTimestamp())
                 .put("FaceCount", faces(region, collection).size()).put("UserCount", users(region, collection).size())
                 .put("FaceModelVersion", collection.modelVersion());
+    }
+
+    /** Gives the collection {@code tags} and no others, as a stack does. */
+    public synchronized void replaceTags(String id, Map<String, String> tags, String region) {
+        FaceCollection collection = requireCollection(mapper.createObjectNode().put("CollectionId", id), region);
+        collections.put(key(region, id), new FaceCollection(id, collection.arn(), collection.modelVersion(),
+                collection.creationTimestamp(), Map.copyOf(tags)));
     }
 
     public synchronized ObjectNode deleteCollection(JsonNode request, String region) {

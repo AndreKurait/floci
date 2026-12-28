@@ -46,7 +46,7 @@ class AutoScalingSetInstanceHealthTest {
     private final AutoScalingService service =
             AutoScalingGroupFixtures.service(targets, mock(ElbClassicService.class));
     private final Ec2Service ec2 = service.ec2Service;
-    private final AutoScalingReconciler reconciler = AutoScalingReconcilers.create(service, ec2, targets);
+    private final AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, targets);
     private final AutoScalingGroup group = ordinaryGroup(service);
 
     @BeforeEach
@@ -74,7 +74,8 @@ class AutoScalingSetInstanceHealthTest {
         assertEquals("Terminating EC2 instance: " + IN_SERVICE, activities.getFirst().getDescription());
         assertEquals("Successful", activities.getFirst().getStatusCode());
         assertTrue(activities.getFirst().getCause().matches(CAUSE_TIME
-                + "an instance was taken out of service in response to a user health-check\\."), activities.getFirst().getCause());
+                + "an instance was taken out of service in response to a user health-check\\."),
+                activities.getFirst().getCause());
     }
 
     @ParameterizedTest
@@ -130,7 +131,8 @@ class AutoScalingSetInstanceHealthTest {
 
         reconciler.reconcile(group);
         assertEquals(List.of(IN_SERVICE, STANDBY), memberIds());
-        assertEquals(List.of(), service.describeScalingActivities(REGION, GROUP));
+        assertEquals(List.of("Failed"), service.describeScalingActivities(REGION, GROUP).stream()
+                .map(ScalingActivity::getStatusCode).toList());
 
         reconciler.reconcile(group);
         assertEquals(List.of(STANDBY), memberIds());
@@ -157,6 +159,8 @@ class AutoScalingSetInstanceHealthTest {
     @Test
     void anAttachedMemberHasAGracePeriodThatACallCanIgnore() {
         group.setHealthCheckGracePeriod(GRACE_PERIOD);
+        group.setMaxSize(2);
+        group.setAvailabilityZones(List.of(REGION + "a"));
         service.attachInstances(REGION, GROUP, List.of("i-attached"));
 
         service.setInstanceHealth(REGION, "i-attached", "Unhealthy", true);

@@ -186,7 +186,8 @@ class AthenaPreparedStatementIntegrationTest {
     void aWorkgroupTakesItsStatementsWithIt() {
         create("by_year", "SELECT 1");
 
-        client.deleteWorkGroup(request -> request.workGroup("team"));
+        // Without the option a workgroup that holds one is not deleted, see AthenaPreparedStatementScopeIntegrationTest.
+        client.deleteWorkGroup(request -> request.workGroup("team").recursiveDeleteOption(true));
         client.createWorkGroup(request -> request.name("team"));
 
         assertTrue(client.listPreparedStatements(request -> request.workGroup("team")).preparedStatements().isEmpty());

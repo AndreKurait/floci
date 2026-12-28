@@ -11,6 +11,7 @@ import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
+import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -50,16 +51,28 @@ public class MemoryDbHandler {
 
     private final MemoryDbService service;
     private final ObjectMapper objectMapper;
+    private final MemoryDbParameterGroupHandler parameterGroups;
 
     @Inject
-    public MemoryDbHandler(MemoryDbService service, ObjectMapper objectMapper) {
+    public MemoryDbHandler(MemoryDbService service, ObjectMapper objectMapper,
+                           MemoryDbParameterGroupHandler parameterGroups) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.parameterGroups = parameterGroups;
+    }
+
+    public MemoryDbHandler(MemoryDbService service, ObjectMapper objectMapper) {
+        this(service, objectMapper, null);
     }
 
     public Response handle(String action, JsonNode request, String region) {
         LOG.debugv("MemoryDB action: {0}", action);
         try {
+            if (parameterGroups != null && MemoryDbParameterGroupTarget.claims("memorydb:" + action, request)) {
+                // Checked against the same shapes as every other operation served here.
+                SHAPES.checkKnown(action, request);
+                return parameterGroups.handle(action, request, region);
+            }
             Supplier<Response> served = switch (action) {
                 case "CreateCluster" -> () -> handleCreateCluster(request, region);
                 case "DescribeClusters" -> () -> handleDescribeClusters(request, region);
@@ -67,10 +80,16 @@ public class MemoryDbHandler {
                 case "DeleteCluster" -> () -> handleDeleteCluster(request, region);
                 case "CreateUser" -> () -> handleCreateUser(request, region);
                 case "DescribeUsers" -> () -> handleDescribeUsers(request, region);
+                case "UpdateUser" -> () -> handleUpdateUser(request, region);
                 case "DeleteUser" -> () -> handleDeleteUser(request, region);
                 case "CreateACL" -> () -> handleCreateAcl(request, region);
                 case "DescribeACLs" -> () -> handleDescribeAcls(request, region);
+                case "UpdateACL" -> () -> handleUpdateAcl(request, region);
                 case "DeleteACL" -> () -> handleDeleteAcl(request, region);
+                case "CreateSubnetGroup" -> () -> handleCreateSubnetGroup(request, region);
+                case "DescribeSubnetGroups" -> () -> handleDescribeSubnetGroups(request, region);
+                case "UpdateSubnetGroup" -> () -> handleUpdateSubnetGroup(request, region);
+                case "DeleteSubnetGroup" -> () -> handleDeleteSubnetGroup(request, region);
                 case "ListTags" -> () -> handleListTags(request);
                 case "TagResource" -> () -> handleTagResource(request);
                 case "UntagResource" -> () -> handleUntagResource(request);
@@ -98,16 +117,13 @@ public class MemoryDbHandler {
     }
 
     private Response handleCreateCluster(JsonNode request, String region) {
-        Cluster spec = new Cluster();
+        Cluster spec = clusterSettings(request);
         spec.setName(text(request, "ClusterName"));
-        spec.setDescription(text(request, "Description"));
-        spec.setNodeType(text(request, "NodeType"));
-        if (request.hasNonNull("NumShards")) {
-            spec.setNumberOfShards(JsonNodes.asInt(request.get("NumShards"), 0));
-        }
-        spec.setEngine(text(request, "Engine"));
-        spec.setEngineVersion(text(request, "EngineVersion"));
-        spec.setAclName(text(request, "ACLName"));
+        spec.setNumberOfShards(JsonNodes.asInt(request.path("NumShards"), 0));
+        spec.setNumberOfReplicasPerShard(number(request, "NumReplicasPerShard"));
+        spec.setAutoMinorVersionUpgrade(request.hasNonNull("AutoMinorVersionUpgrade")
+                ? JsonBooleanCoercion.checked(request.path("AutoMinorVersionUpgrade")) : null);
+        spec.setSubnetGroupName(text(request, "SubnetGroupName"));
         // MemoryDB encrypts in transit unless the request turns it off: "Encryption in-transit [...] This is enabled
         // by default" (developer guide), as memorydb:TLSEnabled "defaults to true value if parameter is not present".
         spec.setTlsEnabled(!request.hasNonNull("TLSEnabled")
@@ -117,6 +133,29 @@ public class MemoryDbHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Cluster", clusterNode(created));
         return Response.ok(response).build();
+    }
+
+    /** The settings that CreateCluster and UpdateCluster take under the same names. */
+    private Cluster clusterSettings(JsonNode request) {
+        Cluster settings = new Cluster();
+        settings.setDescription(text(request, "Description"));
+        settings.setNodeType(text(request, "NodeType"));
+        settings.setEngine(text(request, "Engine"));
+        settings.setEngineVersion(text(request, "EngineVersion"));
+        settings.setAclName(text(request, "ACLName"));
+        settings.setParameterGroupName(text(request, "ParameterGroupName"));
+        settings.setSecurityGroupIds(request.hasNonNull("SecurityGroupIds")
+                ? parseStringList(request.path("SecurityGroupIds")) : null);
+        settings.setMaintenanceWindow(text(request, "MaintenanceWindow"));
+        settings.setSnapshotWindow(text(request, "SnapshotWindow"));
+        settings.setSnapshotRetentionLimit(number(request, "SnapshotRetentionLimit"));
+        settings.setSnsTopicArn(text(request, "SnsTopicArn"));
+        settings.setSnsTopicStatus(text(request, "SnsTopicStatus"));
+        return settings;
+    }
+
+    private static Integer number(JsonNode request, String field) {
+        return request.hasNonNull(field) ? JsonNodes.asInt(request.get(field), 0) : null;
     }
 
     private record Paging(int limit, String nextToken) { }
@@ -158,7 +197,10 @@ public class MemoryDbHandler {
     }
 
     private Response handleUpdateCluster(JsonNode request, String region) {
-        Cluster updated = service.updateCluster(text(request, "ClusterName"), text(request, "Description"), region);
+        Cluster changes = clusterSettings(request);
+        changes.setNumberOfShards(JsonNodes.asInt(request.path("ShardConfiguration").path("ShardCount"), 0));
+        changes.setNumberOfReplicasPerShard(number(request.path("ReplicaConfiguration"), "ReplicaCount"));
+        Cluster updated = service.updateCluster(text(request, "ClusterName"), changes, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Cluster", clusterNode(updated));
         return Response.ok(response).build();
@@ -199,10 +241,26 @@ public class MemoryDbHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleDeleteUser(JsonNode request, String region) {
-        User deleted = service.deleteUser(text(request, "UserName"), region);
+    private Response handleUpdateUser(JsonNode request, String region) {
+        JsonNode authNode = request.path("AuthenticationMode");
+        AuthMode authMode = parseAuthMode(authNode);
+        if (authMode == null && authNode.hasNonNull("Passwords")) {
+            authMode = AuthMode.PASSWORD;
+        }
+        User updated = service.updateUser(text(request, "UserName"), authMode,
+                parsePasswords(authNode.path("Passwords")), text(request, "AccessString"), region);
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("User", userNode(deleted));
+        response.set("User", userNode(updated));
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteUser(JsonNode request, String region) {
+        String name = text(request, "UserName");
+        // AWS's own example of the answer still names the ACLs the user was in.
+        List<String> aclNames = service.aclNamesForUser(name, region);
+        User deleted = service.deleteUser(name, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("User", userNode(deleted, aclNames));
         return Response.ok(response).build();
     }
 
@@ -231,10 +289,53 @@ public class MemoryDbHandler {
         return Response.ok(response).build();
     }
 
+    private Response handleUpdateAcl(JsonNode request, String region) {
+        Acl updated = service.updateAcl(text(request, "ACLName"), parseStringList(request.path("UserNamesToAdd")),
+                parseStringList(request.path("UserNamesToRemove")), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("ACL", aclNode(updated));
+        return Response.ok(response).build();
+    }
+
     private Response handleDeleteAcl(JsonNode request, String region) {
         Acl deleted = service.deleteAcl(text(request, "ACLName"), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ACL", aclNode(deleted));
+        return Response.ok(response).build();
+    }
+
+    private Response handleCreateSubnetGroup(JsonNode request, String region) {
+        return subnetGroupResponse(service.createSubnetGroup(text(request, "SubnetGroupName"),
+                text(request, "Description"), parseStringList(request.path("SubnetIds")),
+                parseTags(request.path("Tags")), region));
+    }
+
+    private Response handleDescribeSubnetGroups(JsonNode request, String region) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode arr = response.putArray("SubnetGroups");
+        Paging paging = paging(request);
+        String name = text(request, "SubnetGroupName");
+        PaginatedResult<SubnetGroup> page = page("DescribeSubnetGroups", region, name, paging,
+                service.describeSubnetGroups(name, region), SubnetGroup::getName);
+        for (SubnetGroup group : page.items()) {
+            arr.add(subnetGroupNode(group));
+        }
+        putNextToken(response, page);
+        return Response.ok(response).build();
+    }
+
+    private Response handleUpdateSubnetGroup(JsonNode request, String region) {
+        return subnetGroupResponse(service.updateSubnetGroup(text(request, "SubnetGroupName"),
+                text(request, "Description"), parseStringList(request.path("SubnetIds")), region));
+    }
+
+    private Response handleDeleteSubnetGroup(JsonNode request, String region) {
+        return subnetGroupResponse(service.deleteSubnetGroup(text(request, "SubnetGroupName"), region));
+    }
+
+    private Response subnetGroupResponse(SubnetGroup group) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("SubnetGroup", subnetGroupNode(group));
         return Response.ok(response).build();
     }
 
@@ -270,7 +371,26 @@ public class MemoryDbHandler {
         node.put("Engine", cluster.getEngine());
         node.put("EngineVersion", cluster.getEngineVersion());
         node.put("ACLName", cluster.getAclName());
+        if (cluster.getSubnetGroupName() != null) {
+            node.put("SubnetGroupName", cluster.getSubnetGroupName());
+        }
         node.put("TLSEnabled", cluster.isTlsEnabled());
+        putText(node, "ParameterGroupName", cluster.getParameterGroupName());
+        putText(node, "MaintenanceWindow", cluster.getMaintenanceWindow());
+        putText(node, "SnapshotWindow", cluster.getSnapshotWindow());
+        putText(node, "SnsTopicArn", cluster.getSnsTopicArn());
+        putText(node, "SnsTopicStatus", cluster.getSnsTopicStatus());
+        if (cluster.getSnapshotRetentionLimit() != null) {
+            node.put("SnapshotRetentionLimit", cluster.getSnapshotRetentionLimit());
+        }
+        if (cluster.getAutoMinorVersionUpgrade() != null) {
+            node.put("AutoMinorVersionUpgrade", cluster.getAutoMinorVersionUpgrade());
+        }
+        if (cluster.getSecurityGroupIds() != null) {
+            ArrayNode groups = node.putArray("SecurityGroups");
+            cluster.getSecurityGroupIds().forEach(id ->
+                    groups.addObject().put("SecurityGroupId", id).put("Status", "active"));
+        }
         node.put("ARN", cluster.getArn());
         if (cluster.getClusterEndpoint() != null) {
             ObjectNode endpoint = node.putObject("ClusterEndpoint");
@@ -280,7 +400,17 @@ public class MemoryDbHandler {
         return node;
     }
 
+    private static void putText(ObjectNode node, String name, String value) {
+        if (value != null) {
+            node.put(name, value);
+        }
+    }
+
     private ObjectNode userNode(User user) {
+        return userNode(user, service.aclNamesForUser(user.getName(), user.getRegion()));
+    }
+
+    private ObjectNode userNode(User user, List<String> aclNamesOfUser) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("Name", user.getName());
         node.put("Status", user.getStatus());
@@ -296,7 +426,7 @@ public class MemoryDbHandler {
             authentication.put("PasswordCount", user.getPasswords() != null ? user.getPasswords().size() : 0);
         }
         ArrayNode aclNames = node.putArray("ACLNames");
-        service.aclNamesForUser(user.getName(), user.getRegion()).forEach(aclNames::add);
+        aclNamesOfUser.forEach(aclNames::add);
         if (user.getArn() != null) {
             node.put("ARN", user.getArn());
         }
@@ -317,6 +447,23 @@ public class MemoryDbHandler {
         if (acl.getArn() != null) {
             node.put("ARN", acl.getArn());
         }
+        return node;
+    }
+
+    private ObjectNode subnetGroupNode(SubnetGroup group) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("Name", group.getName());
+        if (group.getDescription() != null) {
+            node.put("Description", group.getDescription());
+        }
+        node.put("VpcId", group.getVpcId());
+        ArrayNode subnets = node.putArray("Subnets");
+        group.getSubnetAvailabilityZones().forEach((id, zone) -> {
+            ObjectNode subnet = subnets.addObject();
+            subnet.put("Identifier", id);
+            subnet.putObject("AvailabilityZone").put("Name", zone);
+        });
+        node.put("ARN", group.getArn());
         return node;
     }
 

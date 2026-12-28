@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.TaggingApiMembers;
 import io.floci.aws.services.resourcegroupstagging.model.ComplianceSummary;
 import io.floci.aws.services.resourcegroupstagging.model.RequiredTag;
@@ -19,7 +20,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -28,16 +28,17 @@ import java.util.function.Predicate;
 public class ResourceGroupsTaggingJsonHandler {
 
     private final ResourceGroupsTaggingService service;
-    private final TagPolicyService tagPolicies;
     private final ResourceGroupsTaggingAuthorizer authorizer;
+    private final TagPolicyService tagPolicies;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public ResourceGroupsTaggingJsonHandler(ResourceGroupsTaggingService service, TagPolicyService tagPolicies,
-                                            ResourceGroupsTaggingAuthorizer authorizer, ObjectMapper objectMapper) {
+    public ResourceGroupsTaggingJsonHandler(ResourceGroupsTaggingService service,
+                                            ResourceGroupsTaggingAuthorizer authorizer, TagPolicyService tagPolicies,
+                                            ObjectMapper objectMapper) {
         this.service = service;
-        this.tagPolicies = tagPolicies;
         this.authorizer = authorizer;
+        this.tagPolicies = tagPolicies;
         this.objectMapper = objectMapper;
     }
 
@@ -67,7 +68,7 @@ public class ResourceGroupsTaggingJsonHandler {
 
     private Response handleGetResources(JsonNode request, String region) {
         List<String> arnList = toStringList(request.path("ResourceARNList"));
-        if (request.has("ResourceARNList") && (arnList.isEmpty() || arnList.size() > 100)) {
+        if (request.hasNonNull("ResourceARNList") && (arnList.isEmpty() || arnList.size() > 100)) {
             throw new AwsException("InvalidParameterException",
                     "ResourceARNList must contain between 1 and 100 ARNs.", 400);
         }
@@ -117,6 +118,7 @@ public class ResourceGroupsTaggingJsonHandler {
     private Response handleTagResources(JsonNode request, String region, String authorization) {
         List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
         Map<String, String> tags = toTagsOrNull(request.path("Tags"));
+        ReservedTagKeys.requireNone("tag:TagResources", tags == null ? List.of() : tags.keySet(), List.of(), false);
 
         Map<String, AwsException> failures = service.applyTags(arns, tags, region,
                 authorizer.forTagging(authorization, tags));
@@ -131,6 +133,7 @@ public class ResourceGroupsTaggingJsonHandler {
     private Response handleUntagResources(JsonNode request, String region, String authorization) {
         List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
         List<String> tagKeys = toStringListOrNull(request.path("TagKeys"));
+        ReservedTagKeys.requireNone("tag:UntagResources", List.of(), tagKeys == null ? List.of() : tagKeys, false);
 
         Map<String, AwsException> failures = service.removeTags(arns, tagKeys, region,
                 authorizer.forUntagging(authorization, tagKeys));

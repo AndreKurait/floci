@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -63,7 +64,7 @@ import java.util.concurrent.ScheduledExecutorService;
  * </ul>
  */
 @ApplicationScoped
-public class ScheduleDispatcher implements Resettable {
+public class ScheduleDispatcher implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(ScheduleDispatcher.class);
 
@@ -80,6 +81,7 @@ public class ScheduleDispatcher implements Resettable {
     private final RegionResolver regionResolver;
     private final long tickIntervalSeconds;
     private final SweepWorker worker;
+    private final Clock clock;
     private final ConcurrentHashMap<Occurrence, Delivery> pendingRetries = new ConcurrentHashMap<>();
 
     @Inject
@@ -103,6 +105,7 @@ public class ScheduleDispatcher implements Resettable {
         this.sqsService = sqsService;
         this.baseUrl = config.baseUrl();
         this.regionResolver = regionResolver;
+        this.clock = clock;
         EmulatorConfig.SchedulerServiceConfig scheduler = config.services().scheduler();
         boolean enabled = scheduler.enabled() && scheduler.invocationEnabled();
         this.tickIntervalSeconds = scheduler.tickIntervalSeconds();
@@ -112,6 +115,16 @@ public class ScheduleDispatcher implements Resettable {
             this.worker = new SweepWorker("scheduler-dispatcher", tickIntervalSeconds, false, this::dispatchDueSchedules,
                     enabled ? executor : null, clock);
         }
+    }
+
+    ScheduleDispatcher(SchedulerService schedulerService, ScheduleInvoker invoker, SqsService sqsService,
+                       EmulatorConfig config, ScheduledExecutorService executor, Clock clock) {
+        this(schedulerService, invoker, sqsService, config, new RegionResolver(config.defaultRegion(), config.defaultAccountId()), executor, clock);
+    }
+
+    public ScheduleDispatcher(SchedulerService schedulerService, ScheduleInvoker invoker, SqsService sqsService,
+                              EmulatorConfig config) {
+        this(schedulerService, invoker, sqsService, config, new RegionResolver(config.defaultRegion(), config.defaultAccountId()));
     }
 
     void onStart(@Observes StartupEvent ignored) {
@@ -137,9 +150,24 @@ public class ScheduleDispatcher implements Resettable {
         pendingRetries.clear();
     }
 
+    /** Drops the retries of the account's schedules. A tick under way may add one, which finds its schedule gone. */
+    @Override
+    public void purgeAccount(String accountId) {
+        pendingRetries.keySet().removeIf(
+                occurrence -> accountId.equals(AwsArnUtils.accountOrDefault(occurrence.scheduleArn(), null)));
+    }
+
     @Override
     public void afterReset() {
         worker.resume();
+    }
+
+    void tickSafely() {
+        try {
+            tick(clock.instant());
+        } catch (Throwable t) {
+            LOG.warnv("Scheduler dispatcher tick failed: {0}", t.getMessage());
+        }
     }
 
     void tick(Instant now) {
@@ -350,7 +378,7 @@ public class ScheduleDispatcher implements Resettable {
             String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
             String queueRegion = AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule));
             // Sent as the execution role, as AWS sends it: a role that may not send to the queue leaves nothing there.
-            Optional<String> refused = invoker.deadLetterRefusal(schedule, queueUrl, body, queueRegion);
+            Optional<String> refused = invoker.deadLetterRefusal(schedule, queueArn, queueUrl, body, queueRegion);
             if (refused.isPresent()) {
                 LOG.warnv("Schedule {0} sent nothing to its dead-letter queue {1}: {2}", schedule.getArn(), queueArn,
                         refused.get());

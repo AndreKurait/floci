@@ -19,6 +19,7 @@ public class ResourceRecordSet {
     private String failover;
     private String healthCheckId;
     private Boolean multiValueAnswer;
+    private GeoLocation geoLocation;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private CidrRoutingConfig cidrRoutingConfig;
 
@@ -36,6 +37,7 @@ public class ResourceRecordSet {
         failover = source.failover;
         healthCheckId = source.healthCheckId;
         multiValueAnswer = source.multiValueAnswer;
+        geoLocation = source.geoLocation;
         cidrRoutingConfig = source.cidrRoutingConfig;
     }
 
@@ -71,6 +73,9 @@ public class ResourceRecordSet {
 
     public Boolean getMultiValueAnswer() { return multiValueAnswer; }
     public void setMultiValueAnswer(Boolean multiValueAnswer) { this.multiValueAnswer = multiValueAnswer; }
+
+    public GeoLocation getGeoLocation() { return geoLocation; }
+    public void setGeoLocation(GeoLocation geoLocation) { this.geoLocation = geoLocation; }
 
     public CidrRoutingConfig getCidrRoutingConfig() { return cidrRoutingConfig; }
     public void setCidrRoutingConfig(CidrRoutingConfig cidrRoutingConfig) {

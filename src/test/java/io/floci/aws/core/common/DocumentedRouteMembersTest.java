@@ -36,6 +36,9 @@ class DocumentedRouteMembersTest {
     private static final String GLUE_CATALOG = "arn:aws:glue:us-east-1:111111111111:catalog";
     private static final String DATABASE = "arn:aws:glue:us-east-1:111111111111:database/analytics";
     private static final String GLUE_TABLE = "arn:aws:glue:us-east-1:111111111111:table/analytics/events";
+    private static final String GLUE_TABLES = "arn:aws:glue:us-east-1:111111111111:table/analytics/*";
+    private static final String GLUE_FUNCTIONS =
+            "arn:aws:glue:us-east-1:111111111111:userDefinedFunction/analytics/*";
     private static final String NAMESPACES = "/iceberg/v1/catalogs/:/namespaces";
     private static final String EVENTS = NAMESPACES + "/analytics/tables/events";
 
@@ -49,9 +52,9 @@ class DocumentedRouteMembersTest {
         Instance<RequestConditionSpelling> spellings = mock(Instance.class);
         when(spellings.isUnsatisfied()).thenReturn(true);
         resolver = new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), mock(Instance.class), spellings, mock(Instance.class), mock(Instance.class),
-                new RequestContext(), new RegionResolver("us-east-1", "111111111111"), mock(EmulatorConfig.class),
-                null, mock(ResolvedServiceCatalog.class));
+                mock(Instance.class), mock(Instance.class), spellings, mock(Instance.class), new RequestContext(),
+                new RegionResolver("us-east-1", "111111111111"), mock(EmulatorConfig.class), null,
+                mock(ResolvedServiceCatalog.class));
     }
 
     @Test
@@ -122,7 +125,8 @@ class DocumentedRouteMembersTest {
     /**
      * Glue's Iceberg routes name a namespace's database and a table of it in the labels of their path, which Apache
      * Iceberg's Glue catalog gives the Glue request each route is checked as, so a request is checked on them as well
-     * as on the account's Data Catalog; listing the namespaces names none.
+     * as on the account's Data Catalog; dropping a namespace is checked on its tables and functions too, as
+     * DeleteDatabase is, and listing the namespaces names none.
      */
     @Test
     void aGlueIcebergRouteIsCheckedOnTheDatabaseAndTheTableItsPathNames() {
@@ -130,7 +134,8 @@ class DocumentedRouteMembersTest {
             assertEquals(Set.of(GLUE_CATALOG, DATABASE, GLUE_TABLE), glueResources(method, EVENTS, "{}"), method);
         }
         assertEquals(Set.of(GLUE_CATALOG, DATABASE), glueResources("GET", NAMESPACES + "/analytics", null));
-        assertEquals(Set.of(GLUE_CATALOG, DATABASE), glueResources("DELETE", NAMESPACES + "/analytics", null));
+        assertEquals(Set.of(GLUE_CATALOG, DATABASE, GLUE_TABLES, GLUE_FUNCTIONS),
+                glueResources("DELETE", NAMESPACES + "/analytics", null));
         assertEquals(Set.of(GLUE_CATALOG, DATABASE), glueResources("POST", NAMESPACES + "/analytics/properties",
                 "{}"));
         assertEquals(Set.of(GLUE_CATALOG, DATABASE), glueResources("GET", NAMESPACES + "/analytics/tables", null));
@@ -139,8 +144,9 @@ class DocumentedRouteMembersTest {
 
     /**
      * A create names what it creates in its body, a namespace as {@code namespace} and a table as {@code name}, which
-     * Glue's Iceberg routes read there, a name of another JSON type as text and a JSON null as {@code null}, as the
-     * handler reads it and creates it; a Glue member a caller adds to the Iceberg body names nothing.
+     * Glue's Iceberg routes read there, a name of another JSON type as text, as the handler reads it and creates it; a
+     * JSON null, which the handler refuses, names no namespace and any table, and a Glue member a caller adds to the
+     * Iceberg body names nothing.
      */
     @Test
     void aGlueIcebergCreateIsCheckedOnWhatItsBodyNames() {
@@ -150,9 +156,8 @@ class DocumentedRouteMembersTest {
                 "{\"name\": \"events\", \"Name\": \"decoy\", \"schema\": {\"type\": \"struct\", \"fields\": []}}"));
         assertEquals(Set.of(GLUE_CATALOG, DATABASE, GLUE_TABLE.replace("events", "2024")),
                 glueResources("POST", NAMESPACES + "/analytics/tables", "{\"name\": 2024}"));
-        assertEquals(Set.of(GLUE_CATALOG, DATABASE.replace("analytics", "null")),
-                glueResources("POST", NAMESPACES, "{\"namespace\": [null]}"));
-        assertEquals(Set.of(GLUE_CATALOG, DATABASE, GLUE_TABLE.replace("events", "null")),
+        assertEquals(Set.of(GLUE_CATALOG), glueResources("POST", NAMESPACES, "{\"namespace\": [null]}"));
+        assertEquals(Set.of(GLUE_CATALOG, DATABASE, GLUE_TABLES),
                 glueResources("POST", NAMESPACES + "/analytics/tables", "{\"name\": null}"));
     }
 

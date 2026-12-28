@@ -23,6 +23,7 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -39,7 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyList;
@@ -65,6 +68,7 @@ class AutoScalingReconcilerTest {
             adjustment.run();
             return null;
         }).when(service).reconcileIfPresent(any(), any());
+        when(service.saveAutoScalingGroupIfPresent(any())).thenReturn(true);
         stubActivityRecording(service);
         return service;
     }
@@ -75,7 +79,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = cleanupGroup(phase, ec2Service);
         doThrow(failure).doNothing().when(elbV2Service)
                 .deregisterTargets(eq("us-east-1"), eq("owned-target-group"), anyList());
@@ -83,7 +87,7 @@ class AutoScalingReconcilerTest {
         assertEquals(failure, assertThrows(RuntimeException.class, () -> reconciler.reconcile(asg)));
 
         assertEquals(List.of("i-cleanup"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
-        verify(asgService, never()).saveAutoScalingGroupIfPresent(asg);
+        verify(asgService, times("scale-in".equals(phase) ? 1 : 0)).saveAutoScalingGroupIfPresent(asg);
         reconciler.reconcile(asg);
         assertEquals(List.of(), asg.getInstances());
         verify(elbV2Service, times(2)).deregisterTargets(eq("us-east-1"), eq("owned-target-group"),
@@ -102,7 +106,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = cleanupGroup(phase, ec2Service);
         asg.setTargetGroupARNs(List.of("deleted-target-group", "owned-target-group"));
         doThrow(new AwsException("TargetGroupNotFound", "deleted", 400)).when(elbV2Service)
@@ -122,7 +126,7 @@ class AutoScalingReconcilerTest {
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
         ElbClassicService classic = mock(ElbClassicService.class);
         AutoScalingReconciler reconciler = new AutoScalingReconciler(
-                asgService, ec2Service, elbV2Service, classic, null, mock(AutoScalingNotifications.class));
+                asgService, ec2Service, elbV2Service, classic, null);
         AutoScalingGroup asg = cleanupGroup(phase, ec2Service);
         asg.setLoadBalancerNames(List.of("first", "second"));
         when(classic.deregisterInstances("us-east-1", "second", List.of("i-cleanup")))
@@ -131,7 +135,7 @@ class AutoScalingReconcilerTest {
         assertEquals(failure, assertThrows(RuntimeException.class, () -> reconciler.reconcile(asg)));
 
         assertEquals(List.of("i-cleanup"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
-        verify(asgService, never()).saveAutoScalingGroupIfPresent(asg);
+        verify(asgService, times("scale-in".equals(phase) ? 1 : 0)).saveAutoScalingGroupIfPresent(asg);
         reconciler.reconcile(asg);
         assertEquals(List.of(), asg.getInstances());
         verify(classic, times(2)).deregisterInstances("us-east-1", "first", List.of("i-cleanup"));
@@ -146,7 +150,7 @@ class AutoScalingReconcilerTest {
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
         ElbClassicService classic = mock(ElbClassicService.class);
         AutoScalingReconciler reconciler = new AutoScalingReconciler(
-                asgService, ec2Service, elbV2Service, classic, null, mock(AutoScalingNotifications.class));
+                asgService, ec2Service, elbV2Service, classic, null);
         AutoScalingGroup asg = cleanupGroup(phase, ec2Service);
         asg.setLoadBalancerNames(List.of("deleted", "remaining"));
         when(classic.deregisterInstances("us-east-1", "deleted", List.of("i-cleanup")))
@@ -156,6 +160,148 @@ class AutoScalingReconcilerTest {
 
         assertEquals(List.of(), asg.getInstances());
         verify(classic).deregisterInstances("us-east-1", "remaining", List.of("i-cleanup"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"scale-in", "refresh"})
+    void classicDrainCompletesBeforeEc2Termination(String phase) {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbClassicService classic = mock(ElbClassicService.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+                asgService, ec2Service, mock(ElbV2Service.class), classic, null);
+        AutoScalingGroup asg = cleanupGroup(phase, ec2Service);
+        asg.setLoadBalancerNames(List.of("first", "second"));
+        when(classic.deregisteringInstances("us-east-1", "second"))
+                .thenReturn(Set.of("i-cleanup"), Set.of());
+
+        reconciler.reconcile(asg);
+
+        verify(ec2Service, never()).terminateInstances(anyString(), anyList());
+        assertEquals(List.of("i-cleanup"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        reconciler.reconcile(asg);
+        verify(ec2Service).terminateInstances("us-east-1", List.of("i-cleanup"));
+        assertTrue(asg.getInstances().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"scale-in", "refresh"})
+    void classicDrainLookupFailurePreventsTerminationAndCanRetry(String phase) {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbClassicService classic = mock(ElbClassicService.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+                asgService, ec2Service, mock(ElbV2Service.class), classic, null);
+        AutoScalingGroup asg = cleanupGroup(phase, ec2Service);
+        asg.setLoadBalancerNames(List.of("first"));
+        AwsException failure = new AwsException("AccessDenied", "denied", 403);
+        when(classic.deregisteringInstances("us-east-1", "first"))
+                .thenThrow(failure).thenReturn(Set.of());
+
+        assertSame(failure, assertThrows(AwsException.class, () -> reconciler.reconcile(asg)));
+        verify(ec2Service, never()).terminateInstances(anyString(), anyList());
+        assertEquals(1, asg.getInstances().size());
+        reconciler.reconcile(asg);
+        verify(ec2Service).terminateInstances("us-east-1", List.of("i-cleanup"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"scale-in", "refresh"})
+    void deletedClassicDrainLookupDoesNotBlockTermination(String phase) {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbClassicService classic = mock(ElbClassicService.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+                asgService, ec2Service, mock(ElbV2Service.class), classic, null);
+        AutoScalingGroup asg = cleanupGroup(phase, ec2Service);
+        asg.setLoadBalancerNames(List.of("deleted"));
+        when(classic.deregisteringInstances("us-east-1", "deleted"))
+                .thenThrow(new AwsException("LoadBalancerNotFound", "deleted", 400));
+
+        reconciler.reconcile(asg);
+
+        verify(ec2Service).terminateInstances("us-east-1", List.of("i-cleanup"));
+        assertTrue(asg.getInstances().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"scale-in", "refresh"})
+    void terminationWaitsForEveryClassicBalancerWithoutLosingSelection(String phase) {
+        AutoScalingService service = scalingService();
+        Ec2Service ec2 = mock(Ec2Service.class);
+        ElbClassicService classic = mock(ElbClassicService.class);
+        AutoScalingReconciler worker = new AutoScalingReconciler(
+                service, ec2, mock(ElbV2Service.class), classic, null);
+        AutoScalingGroup group = cleanupGroup(phase, ec2);
+        group.setLoadBalancerNames(List.of("finished", "draining"));
+        when(classic.deregisterInstances(eq("us-east-1"), anyString(), anyList())).thenAnswer(invocation -> {
+            // The reconciler filters its mutable batch after calling the balancer.
+            assertEquals(List.of("i-cleanup"), invocation.getArgument(2));
+            return List.of();
+        });
+        when(classic.deregisteringInstances("us-east-1", "draining")).thenReturn(Set.of("i-cleanup"));
+
+        worker.reconcile(group);
+        worker.reconcile(group);
+
+        assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
+        assertEquals("scale-in".equals(phase), group.getInstances().getFirst().isScaleInTermination());
+        assertEquals(0, AutoScalingReconciler.activeCapacity(group));
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        verify(service, never()).recordActivity(anyString(), anyString(), anyString(), anyString(), eq("Successful"));
+
+        when(classic.deregisteringInstances("us-east-1", "draining")).thenReturn(Set.of());
+        worker.reconcile(group);
+
+        assertTrue(group.getInstances().isEmpty());
+        verify(ec2).terminateInstances("us-east-1", List.of("i-cleanup"));
+        verify(classic, times(3)).deregisterInstances(eq("us-east-1"), eq("finished"), anyList());
+        verify(classic, times(3)).deregisterInstances(eq("us-east-1"), eq("draining"), anyList());
+    }
+
+    @Test
+    void failedDrainObservationKeepsSelectedInstanceAliveUntilRetry() {
+        AutoScalingService service = scalingService();
+        Ec2Service ec2 = mock(Ec2Service.class);
+        ElbClassicService classic = mock(ElbClassicService.class);
+        AutoScalingReconciler worker = new AutoScalingReconciler(
+                service, ec2, mock(ElbV2Service.class), classic, null);
+        AutoScalingGroup group = cleanupGroup("scale-in", ec2);
+        group.setLoadBalancerNames(List.of("classic"));
+        AwsException failure = new AwsException("Throttling", "drain status unavailable", 503);
+        when(classic.deregisteringInstances("us-east-1", "classic")).thenThrow(failure).thenReturn(Set.of());
+
+        assertEquals(failure, assertThrows(AwsException.class, () -> worker.reconcile(group)));
+        assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
+        assertTrue(group.getInstances().getFirst().isScaleInTermination());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        worker.reconcile(group);
+
+        assertTrue(group.getInstances().isEmpty());
+        verify(ec2).terminateInstances("us-east-1", List.of("i-cleanup"));
+    }
+
+    @Test
+    void aDrainingMemberDoesNotDelayTerminationOfAnAlreadyDrainedMember() {
+        AutoScalingService service = scalingService();
+        Ec2Service ec2 = mock(Ec2Service.class);
+        ElbClassicService classic = mock(ElbClassicService.class);
+        AutoScalingReconciler worker = new AutoScalingReconciler(
+                service, ec2, mock(ElbV2Service.class), classic, null);
+        AutoScalingGroup group = cleanupGroup("scale-in", ec2);
+        group.getInstances().add(instance("i-draining", "InService"));
+        group.setLoadBalancerNames(List.of("classic"));
+        when(ec2.instanceContainerLiveness("i-draining")).thenReturn(ContainerLiveness.RUNNING);
+        when(ec2.describeInstances("us-east-1", List.of("i-draining"), null))
+                .thenReturn(List.of(reservation(runningEc2Instance("i-draining"))));
+        when(classic.deregisteringInstances("us-east-1", "classic")).thenReturn(Set.of("i-draining"));
+
+        worker.reconcile(group);
+
+        assertEquals(List.of("i-draining"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
+        verify(ec2).terminateInstances("us-east-1", List.of("i-cleanup"));
+        verify(ec2, never()).terminateInstances("us-east-1", List.of("i-cleanup", "i-draining"));
     }
 
     private static AutoScalingGroup cleanupGroup(String phase, Ec2Service ec2Service) {
@@ -186,33 +332,6 @@ class AutoScalingReconcilerTest {
     }
 
     @Test
-    void unknownEc2ContainerHealthPreservesMembershipAndTargetsUntilRetry() {
-        AutoScalingService asgService = scalingService();
-        Ec2Service ec2Service = mock(Ec2Service.class);
-        ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
-        AutoScalingGroup asg = new AutoScalingGroup();
-        asg.setRegion("us-east-1");
-        asg.setAutoScalingGroupName("app-asg");
-        asg.setDesiredCapacity(1);
-        asg.setTargetGroupARNs(List.of("owned-target-group"));
-        asg.getInstances().add(instance("i-probe", "InService"));
-        when(ec2Service.describeInstances("us-east-1", List.of("i-probe"), null))
-                .thenReturn(List.of(reservation(runningEc2Instance("i-probe"))));
-        when(ec2Service.instanceContainerLiveness("i-probe"))
-                .thenReturn(ContainerLiveness.UNKNOWN, ContainerLiveness.RUNNING);
-
-        reconciler.reconcile(asg);
-        assertEquals(List.of("i-probe"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
-        assertEquals(1, asg.getDesiredCapacity());
-
-        reconciler.reconcile(asg);
-        assertEquals(List.of("i-probe"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
-        verify(ec2Service, never()).terminateInstances(anyString(), anyList());
-        verify(elbV2Service, never()).deregisterTargets(anyString(), anyString(), anyList());
-    }
-
-    @Test
     void pendingInstancesCountAsActiveCapacity() {
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.getInstances().add(instance("Pending"));
@@ -225,11 +344,11 @@ class AutoScalingReconcilerTest {
     }
 
     @Test
-    void stopTerminatesReconcilerThread() throws Exception {
+    void shutdownEventTerminatesReconcilerThreadBeforeBeanDestruction() throws Exception {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         Set<Thread> preexisting = Thread.getAllStackTraces().keySet();
 
         reconciler.start();
@@ -237,7 +356,7 @@ class AutoScalingReconcilerTest {
                 .filter(t -> "asg-reconciler".equals(t.getName()) && !preexisting.contains(t))
                 .findFirst().orElseThrow();
 
-        reconciler.stop();
+        reconciler.onStop(null);
         reconcilerThread.join(5_000);
 
         assertFalse(reconcilerThread.isAlive());
@@ -248,7 +367,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -277,14 +396,14 @@ class AutoScalingReconcilerTest {
         when(service.describeLaunchConfigurations("us-east-1", List.of("saved-bad-data")))
                 .thenReturn(List.of(configuration));
         when(service.saveAutoScalingGroupIfPresent(group)).thenReturn(true);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
         assertDoesNotThrow(() -> reconciler.reconcile(group));
         assertEquals(0, group.getInstances().size());
         verify(service).saveAutoScalingGroupIfPresent(group);
         verify(service).completeInstanceRefreshIfSettled("us-east-1", "bad-data");
         verify(ec2, never()).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
     }
 
     static Stream<Arguments> templateUserData() {
@@ -304,7 +423,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -352,7 +471,7 @@ class AutoScalingReconcilerTest {
                 anyList(), eq(expectedText),
                 eq("arn:aws:iam::000000000000:instance-profile/app-profile"), eq(null),
                 isNull(), eq(0), isNull(), eq(metadata), isNull(), eq(expectedEncoding),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -366,7 +485,7 @@ class AutoScalingReconcilerTest {
                 tags.capture(), eq(expectedText),
                 eq("arn:aws:iam::000000000000:instance-profile/app-profile"), eq(null),
                 isNull(), eq(0), isNull(), eq(metadata), isNull(), eq(expectedEncoding),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
         assertEquals(storedText, version.getData().getUserData());
         assertEquals(storedEncoding, version.getData().getEncodedUserData());
         assertEquals(propagatedTags.size(), tags.getValue().size());
@@ -383,8 +502,7 @@ class AutoScalingReconcilerTest {
     void scaleOutTagsTheActualGroupNameOverConflictingTemplateAndGroupTags(boolean propagateGroupNameTag) {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
-        AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = launchTemplateAsg();
         asg.getTags().put("aws:autoscaling:groupName", "spoofed-group");
         asg.getTagPropagateAtLaunch().put("aws:autoscaling:groupName", propagateGroupNameTag);
@@ -401,7 +519,7 @@ class AutoScalingReconcilerTest {
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any()))
                 .thenReturn(reservation(ec2Instance("i-tagged", InstanceState.pending())));
 
         reconciler.reconcile(asg);
@@ -409,7 +527,7 @@ class AutoScalingReconcilerTest {
         ArgumentCaptor<List<Tag>> tags = ArgumentCaptor.captor();
         verify(ec2Service).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), tags.capture(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(),
-                any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any());
         assertEquals(Map.of("aws:autoscaling:groupName", "app-asg", "shared", "group-value", "template-only", "kept"),
                 tags.getValue().stream().collect(Collectors.toMap(Tag::getKey, Tag::getValue)));
         assertEquals("spoofed-group", asg.getTags().get("aws:autoscaling:groupName"));
@@ -419,8 +537,7 @@ class AutoScalingReconcilerTest {
     void capacityFallbackRetryStillTagsTheGroupName() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
-        AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = launchTemplateAsg();
         CapacityReservationSpecification capacity = new CapacityReservationSpecification();
         capacity.setCapacityReservationPreference("capacity-reservations-first");
@@ -429,7 +546,7 @@ class AutoScalingReconcilerTest {
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), any()))
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), any(), any(), any(), any()))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "no reserved capacity", 400))
                 .thenReturn(reservation(ec2Instance("i-fallback", InstanceState.pending())));
 
@@ -438,7 +555,7 @@ class AutoScalingReconcilerTest {
         ArgumentCaptor<List<Tag>> tags = ArgumentCaptor.captor();
         verify(ec2Service, times(2)).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), tags.capture(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(),
-                any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), any());
+                any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), any(), any(), any(), any());
         for (List<Tag> launchTags : tags.getAllValues()) {
             assertEquals(Map.of("aws:autoscaling:groupName", "app-asg"),
                     launchTags.stream().collect(Collectors.toMap(Tag::getKey, Tag::getValue)));
@@ -451,7 +568,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = launchTemplateAsg();
         stubLaunchTemplate(ec2Service, "ami-version-1", "t3.micro");
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(false);
@@ -464,7 +581,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null), onlyGroupNameTag("app-asg"),
                 eq(null), eq(null), eq(null),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -476,8 +593,7 @@ class AutoScalingReconcilerTest {
     void scaleOutPassesTheLaunchTemplateBlockDeviceMappings() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
-        AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = launchTemplateAsg();
         stubLaunchTemplate(ec2Service, "ami-version-1", "t3.micro");
         LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
@@ -494,14 +610,15 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
         ArgumentCaptor<List<LaunchTemplateData.BlockDeviceMapping>> mappings = ArgumentCaptor.captor();
         verify(ec2Service).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), mappings.capture(), eq(false), isNull(), isNull());
+                anyBoolean(), any(), any(), mappings.capture(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         assertEquals(List.of(root), mappings.getValue());
     }
 
@@ -510,8 +627,7 @@ class AutoScalingReconcilerTest {
     void scaleOutPassesTheLaunchTemplateCapacityReservationSpecification(String preference) {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
-        AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = launchTemplateAsg();
         stubLaunchTemplate(ec2Service, "ami-version-1", "t3.micro");
         LaunchTemplateData.CapacityReservationSpecification capacity =
@@ -532,14 +648,15 @@ class AutoScalingReconcilerTest {
         reservation.setInstances(List.of(ec2Instance));
         when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), eq(capacity))).thenReturn(reservation);
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), eq(capacity), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
         ArgumentCaptor<LaunchTemplateData.CapacityReservationSpecification> specification = ArgumentCaptor.captor();
         verify(ec2Service).runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), specification.capture());
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), specification.capture(),
+                any(), any(), any());
         assertEquals(capacity, specification.getValue());
     }
 
@@ -548,7 +665,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = launchTemplateAsg();
         stubLaunchTemplate(ec2Service, "ami-version-1", "t3.micro");
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
@@ -561,12 +678,34 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null), onlyGroupNameTag("app-asg"),
                 eq(null), eq(null), eq(null),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
         verify(asgService, times(2)).saveAutoScalingGroupIfPresent(asg);
         verify(ec2Service, never()).terminateInstances("us-east-1", List.of("i-owned"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true", "false,false", "null,false"})
+    void scaleOutProtectsNewInstancesFromScaleInOnlyWhenTheGroupAsksFor(String setting, boolean expected) {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbV2Service elbV2Service = mock(ElbV2Service.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
+        AutoScalingGroup asg = launchTemplateAsg();
+        asg.setNewInstancesProtectedFromScaleIn("null".equals(setting) ? null : Boolean.valueOf(setting));
+        stubLaunchTemplate(ec2Service, "ami-version-1", "t3.micro");
+        when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
+        when(ec2Service.runInstances(any(), any(), any(), any(Integer.class), any(Integer.class), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(Integer.class), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any()))
+                .thenReturn(reservation(ec2Instance("i-new", InstanceState.pending())));
+
+        reconciler.reconcile(asg);
+
+        assertEquals(1, asg.getInstances().size());
+        assertEquals(expected, asg.getInstances().getFirst().isProtectedFromScaleIn());
     }
 
     @Test
@@ -583,7 +722,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
 
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
@@ -607,14 +746,15 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), anyList(), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(associatePublicIp),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
         verify(ec2Service).runInstances(eq("us-east-1"), eq("ami-lc"), eq("t3.micro"),
                 eq(1), eq(1), eq(null), anyList(), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(associatePublicIp),
-                isNull(), eq(0), isNull(), isNull(), isNull(), any(), anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                isNull(), eq(0), isNull(), isNull(), isNull(), any(), anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
     }
 
     @Test
@@ -622,7 +762,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -649,7 +789,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(null),
                 isNull(), eq(0), isNull(), isNull(), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -657,12 +797,103 @@ class AutoScalingReconcilerTest {
         assertEquals("7", asg.getInstances().getFirst().getLaunchTemplateVersion());
     }
 
+    @ParameterizedTest
+    @MethodSource("launchTemplateVersionSelections")
+    void scaleOutDefaultsOmittedLaunchTemplateVersionAndPreservesExplicitVersions(
+            boolean mixed, String requestedVersion, String expectedSelector, String expectedVersion,
+            String expectedImage) {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        AutoScalingReconciler reconciler =
+                new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(1);
+        when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
+        if (mixed) {
+            MixedInstancesPolicy.LaunchTemplateSpecification specification =
+                    new MixedInstancesPolicy.LaunchTemplateSpecification();
+            specification.setLaunchTemplateId("lt-123");
+            specification.setVersion(requestedVersion);
+            MixedInstancesPolicy.LaunchTemplate policyTemplate = new MixedInstancesPolicy.LaunchTemplate();
+            policyTemplate.setLaunchTemplateSpecification(specification);
+            MixedInstancesPolicy policy = new MixedInstancesPolicy();
+            policy.setLaunchTemplate(policyTemplate);
+            asg.setMixedInstancesPolicy(policy);
+        } else {
+            asg.setLaunchTemplateId("lt-123");
+            asg.setLaunchTemplateVersion(requestedVersion);
+        }
+
+        LaunchTemplate template = new LaunchTemplate();
+        template.setLaunchTemplateId("lt-123");
+        template.setDefaultVersionNumber("1");
+        template.setLatestVersionNumber("2");
+        LaunchTemplate defaultVersion = new LaunchTemplate();
+        defaultVersion.setLatestVersionNumber("1");
+        defaultVersion.getData().setImageId("ami-default");
+        defaultVersion.getData().setInstanceType("t3.micro");
+        LaunchTemplate latestVersion = new LaunchTemplate();
+        latestVersion.setLatestVersionNumber("2");
+        latestVersion.getData().setImageId("ami-latest");
+        latestVersion.getData().setInstanceType("t3.small");
+        when(ec2Service.describeLaunchTemplates("us-east-1", List.of("lt-123"), List.of(), Map.of()))
+                .thenReturn(List.of(template));
+        when(ec2Service.describeLaunchTemplateVersions(eq("us-east-1"), eq("lt-123"), isNull(), anyList()))
+                .thenAnswer(invocation -> {
+                    List<String> selectors = invocation.getArgument(3);
+                    String selector = selectors.isEmpty() ? "$Latest" : selectors.getFirst();
+                    return switch (selector) {
+                        case "$Default", "1" -> List.of(defaultVersion);
+                        case "$Latest", "2" -> List.of(latestVersion);
+                        default -> throw new AssertionError("Unexpected version selector: " + selectors);
+                    };
+                });
+        Instance ec2Instance = new Instance();
+        ec2Instance.setInstanceId("i-launched");
+        Reservation reservation = new Reservation();
+        reservation.setInstances(List.of(ec2Instance));
+        when(ec2Service.runInstances(eq("us-east-1"), anyString(), anyString(),
+                eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
+                onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(null),
+                isNull(), eq(0), isNull(), isNull(), isNull(), any(),
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
+
+        reconciler.reconcile(asg);
+
+        assertEquals(1, asg.getInstances().size());
+        assertEquals(expectedVersion, asg.getInstances().getFirst().getLaunchTemplateVersion());
+        assertEquals(requestedVersion, mixed
+                ? asg.getMixedInstancesPolicy().getLaunchTemplate().getLaunchTemplateSpecification().getVersion()
+                : asg.getLaunchTemplateVersion());
+        verify(ec2Service).describeLaunchTemplateVersions(
+                "us-east-1", "lt-123", null, List.of(expectedSelector));
+        verify(ec2Service).runInstances(eq("us-east-1"), eq(expectedImage), anyString(),
+                eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
+                onlyGroupNameTag("app-asg"), eq(null), eq(null), eq(null),
+                isNull(), eq(0), isNull(), isNull(), isNull(), any(),
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any());
+    }
+
+    static Stream<Arguments> launchTemplateVersionSelections() {
+        return Stream.of(
+                Arguments.of(false, null, "$Default", "1", "ami-default"),
+                Arguments.of(true, null, "$Default", "1", "ami-default"),
+                Arguments.of(false, "$Default", "$Default", "1", "ami-default"),
+                Arguments.of(true, "$Default", "$Default", "1", "ami-default"),
+                Arguments.of(false, "$Latest", "$Latest", "2", "ami-latest"),
+                Arguments.of(true, "$Latest", "$Latest", "2", "ami-latest"),
+                Arguments.of(false, "2", "2", "2", "ami-latest"),
+                Arguments.of(true, "2", "2", "2", "ami-latest"));
+    }
+
     @Test
     void scaleOutUsesMixedInstancesLaunchTemplateSpecification() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -707,7 +938,7 @@ class AutoScalingReconcilerTest {
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq("#!/bin/bash\necho hi\n"), eq(null), eq(null),
                 isNull(), eq(0), isNull(), eq(metadata), isNull(), any(),
-                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull())).thenReturn(reservation);
+                anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(), any(), any(), any())).thenReturn(reservation);
 
         reconciler.reconcile(asg);
 
@@ -719,7 +950,8 @@ class AutoScalingReconcilerTest {
         verify(ec2Service).runInstances(eq("us-east-1"), eq("ami-version-3"), eq("t3.small"),
                 eq(1), eq(1), eq(null), eq(List.of()), eq(null), eq(null),
                 onlyGroupNameTag("app-asg"), eq("#!/bin/bash\necho hi\n"), eq(null), eq(null),
-                isNull(), eq(0), isNull(), eq(metadata), isNull(), any(), anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull());
+                isNull(), eq(0), isNull(), eq(metadata), isNull(), any(), anyBoolean(), isNull(), isNull(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         assertNull(version.getData().getUserData());
     }
 
@@ -728,7 +960,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         String targetGroup = "arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/shared/123";
         when(elbV2Service.describeTargetHealth("us-east-1", targetGroup, List.of()))
                 .thenReturn(List.of(targetHealth("i-blue"), targetHealth("i-green"), targetHealth("i-manual")));
@@ -753,7 +985,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -791,7 +1023,7 @@ class AutoScalingReconcilerTest {
                 ArgumentMatchers.anyBoolean(),
                 ArgumentMatchers.isNull(),
                 ArgumentMatchers.isNull(),
-                ArgumentMatchers.any(), eq(false), isNull(), isNull());
+                ArgumentMatchers.any(), eq(false), isNull(), isNull(), any(), any(), any());
     }
 
     @Test
@@ -799,7 +1031,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -829,6 +1061,8 @@ class AutoScalingReconcilerTest {
                         + "The instance stopped before it came into service."),
                 eq("An instance was started in response to a desired capacity change."),
                 eq("Failed"));
+        verify(asgService).scalingFailed(asg, AutoScalingLifecycleNotifier.LAUNCH_ERROR, "activity-1",
+                List.of("i-dead"));
     }
 
     @Test
@@ -838,7 +1072,7 @@ class AutoScalingReconcilerTest {
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
         SsmCommandService ssmCommandService = mock(SsmCommandService.class);
         AutoScalingReconciler reconciler = new AutoScalingReconciler(
-                asgService, ec2Service, elbV2Service, null, ssmCommandService, mock(AutoScalingNotifications.class));
+                asgService, ec2Service, elbV2Service, null, ssmCommandService);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -862,13 +1096,96 @@ class AutoScalingReconcilerTest {
     }
 
     @Test
+    void exitedContainerIsTerminatedBeforeItsAsgReferenceIsRemoved() {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbV2Service elbV2Service = mock(ElbV2Service.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(1);
+        asg.setSuspendedProcesses(List.of("Launch"));
+        asg.getInstances().add(instance("i-exited", "InService"));
+        when(ec2Service.instanceContainerLiveness("i-exited")).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(ec2Service.describeInstances("us-east-1", List.of("i-exited"), null))
+                .thenReturn(List.of(reservation(runningEc2Instance("i-exited"))));
+        when(ec2Service.terminateInstances("us-east-1", List.of("i-exited")))
+                .thenThrow(new AwsException("InternalError", "cleanup failed", 500))
+                .thenAnswer(invocation -> {
+                    assertEquals("i-exited", asg.getInstances().getFirst().getInstanceId());
+                    return List.of();
+                });
+
+        reconciler.reconcile(asg);
+
+        assertEquals(1, asg.getInstances().size(), "Failed cleanup must remain retryable");
+        verify(elbV2Service, never()).deregisterTargets(anyString(), anyString(), anyList());
+
+        reconciler.reconcile(asg);
+
+        verify(ec2Service, times(2)).terminateInstances("us-east-1", List.of("i-exited"));
+        assertEquals(0, asg.getInstances().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Terminate", "HealthCheck", "ReplaceUnhealthy"})
+    void suspendedHealthReplacementKeepsExitedInstance(String suspendedProcess) {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(
+                asgService, ec2Service, mock(ElbV2Service.class));
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(1);
+        asg.setSuspendedProcesses(List.of("Launch", suspendedProcess));
+        asg.getInstances().add(instance("i-exited", "InService"));
+        when(ec2Service.instanceContainerLiveness("i-exited")).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(ec2Service.describeInstances("us-east-1", List.of("i-exited"), null))
+                .thenReturn(List.of(reservation(runningEc2Instance("i-exited"))));
+
+        reconciler.reconcile(asg);
+
+        assertEquals(1, asg.getInstances().size());
+        verify(ec2Service, never()).terminateInstances(anyString(), anyList());
+    }
+
+    @Test
+    void unknownEc2ContainerHealthPreservesMembershipAndTargetsUntilRetry() {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        ElbV2Service elbV2Service = mock(ElbV2Service.class);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(1);
+        asg.setTargetGroupARNs(List.of("owned-target-group"));
+        asg.getInstances().add(instance("i-probe", "InService"));
+        when(ec2Service.describeInstances("us-east-1", List.of("i-probe"), null))
+                .thenReturn(List.of(reservation(runningEc2Instance("i-probe"))));
+        when(ec2Service.instanceContainerLiveness("i-probe"))
+                .thenReturn(ContainerLiveness.UNKNOWN, ContainerLiveness.RUNNING);
+
+        reconciler.reconcile(asg);
+        assertEquals(List.of("i-probe"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(1, asg.getDesiredCapacity());
+
+        reconciler.reconcile(asg);
+        assertEquals(List.of("i-probe"), asg.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        verify(ec2Service, never()).terminateInstances(anyString(), anyList());
+        verify(elbV2Service, never()).deregisterTargets(anyString(), anyString(), anyList());
+    }
+
+    @Test
     void reconcileDeregistersStaleInstanceFromClassicLoadBalancerBeforePruning() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
         ElbClassicService elbClassicService = mock(ElbClassicService.class);
         AutoScalingReconciler reconciler = new AutoScalingReconciler(
-                asgService, ec2Service, elbV2Service, elbClassicService, null, mock(AutoScalingNotifications.class));
+                asgService, ec2Service, elbV2Service, elbClassicService, null);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -889,7 +1206,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("eks-workers-1a2b3c4d");
@@ -918,7 +1235,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -955,7 +1272,7 @@ class AutoScalingReconcilerTest {
                 new AwsException("InvalidLaunchTemplateName.NotFoundException",
                         "The launch template 'app-lt' does not exist.", 400));
         AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+                new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         when(asgService.saveAutoScalingGroupIfPresent(asg)).thenReturn(true);
 
         reconciler.reconcile(asg);
@@ -971,7 +1288,7 @@ class AutoScalingReconcilerTest {
         AutoScalingGroup asg = asgWhoseLaunchTemplateLookupFails(ec2Service,
                 new AwsException("RequestLimitExceeded", "Request limit exceeded.", 503));
         AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+                new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
 
         AwsException thrown = assertThrows(AwsException.class, () -> reconciler.reconcile(asg));
 
@@ -983,14 +1300,15 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        stubActivityRecording(asgService);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.setTargetGroupARNs(List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/app/123"));
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
+        stubRunningEc2Instance(ec2Service, "i-keep");
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
 
@@ -1005,8 +1323,55 @@ class AutoScalingReconcilerTest {
                 eq("An instance was terminated in response to a desired capacity change."),
                 eq("Failed"));
         verify(asgService).completeActivity("activity-1", "Failed", "termination refused");
-        verify(elbV2Service, never()).deregisterTargets(
+        verify(elbV2Service).deregisterTargets(
                 eq("us-east-1"), eq(asg.getTargetGroupARNs().getFirst()), anyList());
+    }
+
+    @Test
+    void scaleInTerminationFailureIsToldToTheTerminateErrorTopicsOfEachInstance() {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        stubActivityRecording(asgService);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service,
+                mock(ElbV2Service.class));
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(0);
+        asg.getInstances().add(instance("i-keep", "InService"));
+        stubRunningEc2Instance(ec2Service, "i-keep");
+        when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
+
+        reconciler.reconcile(asg);
+
+        verify(asgService).scalingFailed(asg, AutoScalingLifecycleNotifier.TERMINATE_ERROR, "activity-1",
+                List.of("i-keep"));
+    }
+
+    @Test
+    void aTrackedTerminationThatFailsIsToldWithItsOwnActivity() {
+        AutoScalingService asgService = scalingService();
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        stubActivityRecording(asgService);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service,
+                mock(ElbV2Service.class));
+        AutoScalingGroup asg = new AutoScalingGroup();
+        asg.setRegion("us-east-1");
+        asg.setAutoScalingGroupName("app-asg");
+        asg.setDesiredCapacity(0);
+        AsgInstance tracked = instance("i-term", "Terminating");
+        tracked.setTerminationActivityId("tracked-1");
+        asg.getInstances().add(tracked);
+        when(ec2Service.terminateInstances("us-east-1", List.of("i-term")))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
+        when(ec2Service.describeInstances("us-east-1", List.of("i-term"), null))
+                .thenReturn(List.of(reservation(runningEc2Instance("i-term"))));
+
+        reconciler.reconcile(asg);
+
+        verify(asgService).scalingFailed(asg, AutoScalingLifecycleNotifier.TERMINATE_ERROR, "tracked-1",
+                List.of("i-term"));
     }
 
     @Test
@@ -1014,15 +1379,16 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
+        stubActivityRecording(asgService);
         when(asgService.describeScalingActivities("us-east-1", "app-asg"))
                 .thenReturn(List.of(failedActivity("Terminating EC2 instance(s): [i-keep]", "termination refused")));
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
+        stubRunningEc2Instance(ec2Service, "i-keep");
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
 
@@ -1041,14 +1407,14 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.setTargetGroupARNs(List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/app/123"));
         asg.getInstances().add(instance("i-gone", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-gone")).thenReturn(ContainerLiveness.RUNNING);
+        stubRunningEc2Instance(ec2Service, "i-gone");
 
         reconciler.reconcile(asg);
 
@@ -1069,7 +1435,8 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        stubActivityRecording(asgService);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -1102,10 +1469,11 @@ class AutoScalingReconcilerTest {
     @ParameterizedTest
     @ValueSource(strings = {"Pending", "Terminating"})
     void memberEc2HasNoRecordOfIsPrunedAsStale(String lifecycleState) {
+        boolean launching = "Pending".equals(lifecycleState);
         AutoScalingService asgService = scalingService();
+        stubActivityRecording(asgService);
         Ec2Service ec2Service = mock(Ec2Service.class);
-        AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -1120,7 +1488,6 @@ class AutoScalingReconcilerTest {
         reconciler.reconcile(asg);
 
         assertEquals(0, asg.getInstances().size());
-        boolean launching = "Pending".equals(lifecycleState);
         verify(asgService).recordActivity(
                 eq("us-east-1"),
                 eq("app-asg"),
@@ -1130,6 +1497,7 @@ class AutoScalingReconcilerTest {
                 eq(launching ? "An instance was started in response to a desired capacity change."
                         : "Persisted Auto Scaling state referenced instance containers that are no longer running."),
                 eq(launching ? "Failed" : "Successful"));
+        verify(asgService, times(launching ? 0 : 1)).endedOutside(asg, "activity-1", List.of("i-gone"));
         verify(asgService, never()).recordActivity(anyString(), anyString(),
                 ArgumentMatchers.startsWith("Terminating EC2 instance(s) for refresh"), anyString(), eq("Failed"));
     }
@@ -1137,9 +1505,9 @@ class AutoScalingReconcilerTest {
     @Test
     void aTerminatingBatchWithAMemberEc2HasNoRecordOfStillTerminatesTheRest() {
         AutoScalingService asgService = scalingService();
+        stubActivityRecording(asgService);
         Ec2Service ec2Service = mock(Ec2Service.class);
-        AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -1178,7 +1546,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -1216,7 +1584,8 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        stubActivityRecording(asgService);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -1250,7 +1619,7 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
@@ -1269,6 +1638,8 @@ class AutoScalingReconcilerTest {
                         + "The instance stopped before it came into service."),
                 eq("An instance was started in response to a desired capacity change."),
                 eq("Failed"));
+        verify(asgService).scalingFailed(asg, AutoScalingLifecycleNotifier.LAUNCH_ERROR, "activity-1",
+                List.of("i-pending"));
     }
 
     @Test
@@ -1276,17 +1647,18 @@ class AutoScalingReconcilerTest {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
         ElbV2Service elbV2Service = mock(ElbV2Service.class);
+        stubActivityRecording(asgService);
         when(asgService.describeScalingActivities("us-east-1", "app-asg"))
                 .thenReturn(List.of(
                         failedActivity("Terminating EC2 instance(s) for refresh: [i-other]", "termination refused"),
                         failedActivity("Terminating EC2 instance(s): [i-keep]", "termination refused")));
-        AutoScalingReconciler reconciler = AutoScalingReconcilers.create(asgService, ec2Service, elbV2Service);
+        AutoScalingReconciler reconciler = new AutoScalingReconciler(asgService, ec2Service, elbV2Service);
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
+        stubRunningEc2Instance(ec2Service, "i-keep");
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "termination refused", 500));
 
@@ -1304,16 +1676,17 @@ class AutoScalingReconcilerTest {
     void terminationFailureWithADifferentErrorIsRecordedAgain() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
+        stubActivityRecording(asgService);
         when(asgService.describeScalingActivities("us-east-1", "app-asg"))
                 .thenReturn(List.of(failedActivity("Terminating EC2 instance(s): [i-keep]", "termination refused")));
         AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+                new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
+        stubRunningEc2Instance(ec2Service, "i-keep");
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new AwsException("RequestLimitExceeded", "Request limit exceeded.", 503));
 
@@ -1332,14 +1705,15 @@ class AutoScalingReconcilerTest {
     void failedActivityStatusMessageIsCappedAt255Characters() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
+        stubActivityRecording(asgService);
         AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+                new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
+        stubRunningEc2Instance(ec2Service, "i-keep");
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new IllegalStateException("x".repeat(300)));
 
@@ -1352,14 +1726,15 @@ class AutoScalingReconcilerTest {
     void failedActivityWithoutAnErrorMessageNamesTheException() {
         AutoScalingService asgService = scalingService();
         Ec2Service ec2Service = mock(Ec2Service.class);
+        stubActivityRecording(asgService);
         AutoScalingReconciler reconciler =
-                AutoScalingReconcilers.create(asgService, ec2Service, mock(ElbV2Service.class));
+                new AutoScalingReconciler(asgService, ec2Service, mock(ElbV2Service.class));
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setRegion("us-east-1");
         asg.setAutoScalingGroupName("app-asg");
         asg.setDesiredCapacity(0);
         asg.getInstances().add(instance("i-keep", "InService"));
-        when(ec2Service.instanceContainerLiveness("i-keep")).thenReturn(ContainerLiveness.RUNNING);
+        stubRunningEc2Instance(ec2Service, "i-keep");
         when(ec2Service.terminateInstances("us-east-1", List.of("i-keep")))
                 .thenThrow(new IllegalStateException());
 
@@ -1382,6 +1757,12 @@ class AutoScalingReconcilerTest {
         activity.setStatusCode("Failed");
         activity.setStatusMessage(statusMessage);
         return activity;
+    }
+
+    private static void stubRunningEc2Instance(Ec2Service ec2, String instanceId) {
+        when(ec2.instanceContainerLiveness(instanceId)).thenReturn(ContainerLiveness.RUNNING);
+        when(ec2.describeInstances("us-east-1", List.of(instanceId), null))
+                .thenReturn(List.of(reservation(runningEc2Instance(instanceId))));
     }
 
     private static Instance runningEc2Instance(String instanceId) {
@@ -1430,7 +1811,7 @@ class AutoScalingReconcilerTest {
                 && groupName.equals(tags.getFirst().getValue()));
     }
 
-    private static void stubLaunchTemplate(Ec2Service ec2Service, String imageId, String instanceType) {
+    private static LaunchTemplate stubLaunchTemplate(Ec2Service ec2Service, String imageId, String instanceType) {
         LaunchTemplate launchTemplate = new LaunchTemplate();
         launchTemplate.setLaunchTemplateId("lt-123");
         LaunchTemplate version = new LaunchTemplate();
@@ -1441,6 +1822,7 @@ class AutoScalingReconcilerTest {
                 .thenReturn(List.of(launchTemplate));
         when(ec2Service.describeLaunchTemplateVersions("us-east-1", "lt-123", null, List.of("1")))
                 .thenReturn(List.of(version));
+        return version;
     }
 
     private static AsgInstance instance(String lifecycleState) {

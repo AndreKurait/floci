@@ -11,16 +11,20 @@ import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
+import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
+import io.floci.aws.services.elb.ElbClassicService;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetHealth;
 import io.floci.core.config.CoreStorageConfig;
+import io.floci.core.storage.StorageBackedMap;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,7 +40,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -57,6 +63,35 @@ class AutoScalingRefreshStorageTest {
     private AutoScalingReconciler reconciler;
     private AutoScalingGroup group;
 
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid"})
+    void pendingClassicDrainPreservesScaleInIntentAcrossStorageRestart(String mode) throws IOException {
+        setUp(mode);
+        ElbClassicService classic = mock(ElbClassicService.class);
+        group.setLoadBalancerNames(List.of("classic"));
+        group.setDesiredCapacity(0);
+        service.saveAutoScalingGroupIfPresent(group);
+        when(classic.deregisteringInstances(REGION, "classic")).thenReturn(Set.of("i-original"));
+        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class), classic, null);
+        reconciler.reconcile(group);
+        assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
+        assertTrue(group.getInstances().getFirst().isScaleInTermination());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+
+        restart(mode);
+        assertEquals("Terminating", group.getInstances().getFirst().getLifecycleState());
+        assertTrue(group.getInstances().getFirst().isScaleInTermination());
+        when(classic.deregisteringInstances(REGION, "classic")).thenReturn(Set.of());
+        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class), classic, null);
+        reconciler.reconcile(group);
+
+        assertTrue(group.getInstances().isEmpty());
+        verify(ec2).terminateInstances(REGION, List.of("i-original"));
+        assertTrue(service.describeScalingActivities(REGION, group.getAutoScalingGroupName()).stream()
+                .anyMatch(activity -> "Successful".equals(activity.getStatusCode())
+                        && "Terminating EC2 instance(s): [i-original]".equals(activity.getDescription())));
+    }
+
     private void setUp(String mode) {
         service = storedService(mode);
         service.createAutoScalingGroup(REGION, "suspended-group", null, "lt-original", null, "1", null,
@@ -73,7 +108,7 @@ class AutoScalingRefreshStorageTest {
         service.saveAutoScalingGroupIfPresent(group);
         ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
-        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
+        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
         when(ec2.instanceContainerLiveness(anyString())).thenReturn(ContainerLiveness.RUNNING);
         when(ec2.describeInstances(eq(REGION), anyList(), isNull()))
                 .thenReturn(List.of(reservation("i-original")));
@@ -86,7 +121,8 @@ class AutoScalingRefreshStorageTest {
         when(ec2.describeLaunchTemplateVersions(eq(REGION), eq("lt-original"), isNull(), anyList()))
                 .thenReturn(List.of(template));
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
-                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull())).thenReturn(reservation("i-replacement"));
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any())).thenReturn(reservation("i-replacement"));
     }
 
     private AutoScalingService storedService(String mode) {
@@ -121,7 +157,38 @@ class AutoScalingRefreshStorageTest {
         service.ec2Service = ec2;
         group = service.describeAutoScalingGroups(REGION, List.of("suspended-group")).getFirst();
         assertNotSame(previous, group, "Restart reused the in-memory group");
-        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
+        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void standbyTransitionsResumeAcrossStorageReload(String mode) throws IOException {
+        setUp(mode);
+        ScalingActivity entering = service.enterStandby(REGION, "suspended-group",
+                List.of("i-original"), true).getFirst();
+        restart(mode);
+        assertEquals("EnteringStandby", group.getInstances().getFirst().getLifecycleState());
+        assertEquals(entering.getActivityId(), group.getInstances().getFirst().getStandbyActivityId());
+        assertEquals(0, group.getDesiredCapacity());
+        reconciler.reconcile(group);
+        assertEquals("Standby", group.getInstances().getFirst().getLifecycleState());
+        assertEquals("Successful", service.describeScalingActivities(REGION, "suspended-group")
+                .getFirst().getStatusCode());
+        assertEquals("suspended-group", service.describeAutoScalingInstances(REGION, List.of("i-original"))
+                .getFirst().autoScalingGroupName());
+
+        ScalingActivity exiting = service.exitStandby(REGION, "suspended-group", List.of("i-original")).getFirst();
+        restart(mode);
+        assertEquals("Pending", group.getInstances().getFirst().getLifecycleState());
+        assertEquals(exiting.getActivityId(), group.getInstances().getFirst().getStandbyActivityId());
+        assertEquals(1, group.getDesiredCapacity());
+        reconciler.reconcile(group);
+        restart(mode);
+        assertEquals("InService", group.getInstances().getFirst().getLifecycleState());
+        assertNull(group.getInstances().getFirst().getStandbyActivityId());
+        assertEquals("Successful", service.describeScalingActivities(REGION, "suspended-group")
+                .getFirst().getStatusCode());
+        assertNotNull(service.describeScalingActivities(REGION, "suspended-group").getFirst().getEndTime());
     }
 
     @ParameterizedTest
@@ -134,7 +201,8 @@ class AutoScalingRefreshStorageTest {
         Reservation accepted = reservation("i-replacement");
         accepted.getInstances().getFirst().setPlacement(new Placement("us-east-1b"));
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
-                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull())).thenReturn(accepted);
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any())).thenReturn(accepted);
         InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
         reconciler.reconcile(group);
         assertEquals("i-replacement", group.getInstances().getFirst().getInstanceId());
@@ -205,7 +273,8 @@ class AutoScalingRefreshStorageTest {
         assertAll(
                 () -> verify(ec2, never()).terminateInstances(anyString(), anyList()),
                 () -> verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(),
-                        any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()),
+                        any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                        any(), any(), any()),
                 () -> assertEquals(List.of("i-original"), group.getInstances().stream()
                         .map(AsgInstance::getInstanceId).toList()),
                 () -> assertNotEquals("Successful", service.describeInstanceRefreshes(
@@ -217,7 +286,8 @@ class AutoScalingRefreshStorageTest {
     void failedReplacementLaunchRemainsPausedAfterRestart(String mode) throws IOException {
         setUp(mode);
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
-                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any()))
                 .thenThrow(new IllegalStateException("launch unavailable"))
                 .thenReturn(reservation("i-replacement"));
         service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
@@ -233,7 +303,8 @@ class AutoScalingRefreshStorageTest {
         reconciler.reconcile(group);
         assertAll(
                 () -> verify(ec2, times(1)).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(),
-                        anyList(), any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()),
+                        anyList(), any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                        any(), any(), any()),
                 () -> assertTrue(group.getInstances().isEmpty()));
     }
 
@@ -289,7 +360,8 @@ class AutoScalingRefreshStorageTest {
     void failedReplacementRecordsActivityAndRetainsRetryOwnership(String mode) throws IOException {
         setUp(mode);
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
-                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any()))
                 .thenThrow(new AwsException(
                         "InsufficientInstanceCapacity", "replacement capacity unavailable", 500))
                 .thenThrow(new AwsException("InsufficientInstanceCapacity", "replacement capacity unavailable", 500))
@@ -321,7 +393,8 @@ class AutoScalingRefreshStorageTest {
         reconciler.reconcile(group);
         reconciler.reconcile(group);
         verify(ec2, times(4)).runInstances(eq(REGION), any(), any(), eq(1), eq(1), any(), anyList(), any(),
-                eq(token), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                eq(token), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         assertEquals("Successful", service.describeInstanceRefreshes(REGION, "suspended-group", null, null, null)
                 .instanceRefreshes().getFirst().getStatus());
     }
@@ -342,7 +415,7 @@ class AutoScalingRefreshStorageTest {
         when(ec2.describeInstances(REGION, List.of(), null)).thenReturn(List.of(unrelated));
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
                 anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("first replacement launch unavailable"))
                 .thenReturn(reservation("i-sibling"))
                 .thenReturn(reservation("i-retry"));
@@ -374,7 +447,7 @@ class AutoScalingRefreshStorageTest {
         doReturn(false).when(intercepted).saveAutoScalingGroupIfPresent(group);
         IllegalStateException cleanupFailure = new IllegalStateException("cleanup refused");
         when(ec2.terminateInstances(REGION, List.of("i-replacement"))).thenThrow(cleanupFailure);
-        AutoScalingReconciler worker = AutoScalingReconcilers.create(intercepted, ec2, mock(ElbV2Service.class));
+        AutoScalingReconciler worker = new AutoScalingReconciler(intercepted, ec2, mock(ElbV2Service.class));
         assertSame(cleanupFailure, assertThrows(IllegalStateException.class, () -> worker.reconcile(group)));
         assertEquals(token, refresh.getReplacements().getFirst().getLaunchClientToken());
         assertEquals("InProgress", refresh.getStatus());
@@ -387,7 +460,8 @@ class AutoScalingRefreshStorageTest {
     void launchRetryResumesWithSavedToken(String mode) throws IOException {
         setUp(mode);
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
-                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any()))
                 .thenThrow(new IllegalStateException("launch unavailable"))
                 .thenReturn(reservation("i-replacement"));
         InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
@@ -397,7 +471,8 @@ class AutoScalingRefreshStorageTest {
         reconciler.reconcile(group);
         reconciler.reconcile(group);
         verify(ec2, times(2)).runInstances(eq(REGION), any(), any(), eq(1), eq(1), any(), anyList(), any(),
-                eq(token), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                eq(token), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         verify(ec2, times(1)).terminateInstances(REGION, List.of("i-original"));
         assertEquals("Successful", service.describeInstanceRefreshes(REGION, "suspended-group", null, null, null)
                 .instanceRefreshes().getFirst().getStatus());
@@ -417,7 +492,8 @@ class AutoScalingRefreshStorageTest {
         reconciler.reconcile(group);
         assertEquals(List.of("i-recovered"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
         verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         reconciler.reconcile(group);
         assertEquals(1, group.getInstances().size());
     }
@@ -447,7 +523,8 @@ class AutoScalingRefreshStorageTest {
         verify(ec2).terminateInstances(REGION, List.of("i-original"));
         assertTrue(group.getInstances().isEmpty());
         verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
     }
 
     @ParameterizedTest
@@ -462,7 +539,8 @@ class AutoScalingRefreshStorageTest {
         reconciler.reconcile(group);
         verify(ec2, never()).terminateInstances(anyString(), anyList());
         verify(ec2).runInstances(eq(REGION), any(), any(), eq(1), eq(1), any(), anyList(), any(), isNull(),
-                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         assertEquals(2, group.getInstances().size());
     }
 
@@ -477,7 +555,8 @@ class AutoScalingRefreshStorageTest {
         reconciler.reconcile(group);
         verify(ec2).terminateInstances(REGION, List.of("i-original"));
         verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         assertTrue(group.getInstances().isEmpty());
         assertEquals("Successful", service.describeInstanceRefreshes(REGION, "suspended-group", null, null, null)
                 .instanceRefreshes().getFirst().getStatus());
@@ -494,7 +573,8 @@ class AutoScalingRefreshStorageTest {
         reconciler.reconcile(group);
         assertTrue(group.getInstances().isEmpty());
         verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         service.resumeProcesses(REGION, "suspended-group", List.of("InstanceRefresh"));
         restart(mode);
         reconciler.reconcile(group);
@@ -524,7 +604,8 @@ class AutoScalingRefreshStorageTest {
         assertEquals("i-recovered", restored.getReplacements().getFirst().getReplacementInstanceId());
         assertEquals("Successful", restored.getStatus());
         verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
     }
 
     @ParameterizedTest
@@ -545,7 +626,7 @@ class AutoScalingRefreshStorageTest {
         health.setTarget(target);
         health.setState("healthy");
         when(elb.describeTargetHealth(REGION, "test-target-group", List.of())).thenReturn(List.of(health));
-        reconciler = AutoScalingReconcilers.create(service, ec2, elb);
+        reconciler = new AutoScalingReconciler(service, ec2, elb);
         reconciler.reconcile(group);
         verify(elb, never()).deregisterTargets(anyString(), anyString(), anyList());
         verify(ec2, never()).terminateInstances(anyString(), anyList());
@@ -596,7 +677,8 @@ class AutoScalingRefreshStorageTest {
         verify(ec2, never()).terminateInstances(anyString(), argThat(ids -> ids.contains(detachedId)));
         if (decrement) {
             verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                    any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                    any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                    any(), any(), any());
         }
         assertEquals("Successful", restored.getStatus());
     }
@@ -615,7 +697,8 @@ class AutoScalingRefreshStorageTest {
         List<Reservation> launched = new ArrayList<>();
         when(ec2.describeInstances(REGION, List.of(), null)).thenAnswer(invocation -> List.copyOf(launched));
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
-                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull())).thenAnswer(invocation -> {
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any())).thenAnswer(invocation -> {
                     Reservation accepted = reservation("i-accepted");
                     accepted.getInstances().getFirst().setClientToken(invocation.getArgument(8));
                     accepted.getInstances().getFirst().setInstanceType("t3.micro");
@@ -648,7 +731,8 @@ class AutoScalingRefreshStorageTest {
                 () -> assertEquals("t3.micro", recovered.getInstanceType()),
                 () -> assertEquals("us-east-1a", recovered.getAvailabilityZone()));
         verify(ec2, times(1)).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
     }
 
     @ParameterizedTest
@@ -675,7 +759,8 @@ class AutoScalingRefreshStorageTest {
                 () -> assertNull(recovered.getLaunchTemplateName()),
                 () -> assertNull(recovered.getLaunchTemplateVersion()));
         verify(ec2, never()).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
     }
 
     @ParameterizedTest
@@ -691,7 +776,8 @@ class AutoScalingRefreshStorageTest {
         service.saveAutoScalingGroupIfPresent(group);
         when(ec2.describeInstances(REGION, List.of(), null)).thenReturn(List.of());
         when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
-                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any()))
                 .thenReturn(reservation("i-first-replacement"))
                 .thenThrow(new IllegalStateException("Second launch unavailable"))
                 .thenReturn(reservation("i-second-replacement"));
@@ -710,7 +796,8 @@ class AutoScalingRefreshStorageTest {
         assertEquals(1, restored.getInstancesToUpdate());
         assertEquals("Complete", restored.getReplacements().getFirst().getPhase());
         verify(ec2, times(2)).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         service.resumeProcesses(REGION, "suspended-group", List.of("InstanceRefresh"));
         reconciler.reconcile(group);
         reconciler.reconcile(group);
@@ -719,7 +806,8 @@ class AutoScalingRefreshStorageTest {
         assertEquals(List.of("i-first-replacement", "i-second-replacement"), group.getInstances().stream()
                 .map(AsgInstance::getInstanceId).toList());
         verify(ec2, times(3)).runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(),
-                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull());
+                any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull(),
+                any(), any(), any());
         verify(ec2).terminateInstances(REGION, List.of("i-original", "i-second"));
     }
 
@@ -907,11 +995,12 @@ class AutoScalingRefreshStorageTest {
 
     @ParameterizedTest
     @CsvSource({"persistent,true", "persistent,false", "hybrid,true", "hybrid,false", "wal,true", "wal,false"})
-    void detachWaitsForReplacementIdentityPublication(String mode, boolean decrement) throws Exception {
+    void pendingDetachWaitsForReplacementIdentityPublicationAndPreservesOwnership(String mode, boolean decrement)
+            throws Exception {
         setUp(mode);
         InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
         service = spy(service);
-        reconciler = AutoScalingReconcilers.create(service, ec2, mock(ElbV2Service.class));
+        reconciler = new AutoScalingReconciler(service, ec2, mock(ElbV2Service.class));
         CountDownLatch launched = new CountDownLatch(1);
         CountDownLatch publish = new CountDownLatch(1);
         doAnswer(invocation -> {
@@ -943,18 +1032,84 @@ class AutoScalingRefreshStorageTest {
             try {
                 reconciling.get(5, TimeUnit.SECONDS);
                 if (detaching != null) {
-                    detaching.get(5, TimeUnit.SECONDS);
+                    Future<?> pendingDetach = detaching;
+                    ExecutionException failure = assertThrows(ExecutionException.class,
+                            () -> pendingDetach.get(5, TimeUnit.SECONDS));
+                    assertInstanceOf(AwsException.class, failure.getCause());
+                    assertEquals("ValidationError", ((AwsException) failure.getCause()).getErrorCode());
                 }
             } finally {
                 executor.shutdownNow();
                 assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
             }
         }
+        assertEquals(List.of("i-replacement"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals("i-replacement", refresh.getReplacements().getFirst().getReplacementInstanceId());
+        group.getInstances().getFirst().setLifecycleState("InService");
+        service.detachInstances(REGION, "suspended-group", List.of("i-replacement"), decrement);
         assertTrue(group.getInstances().isEmpty());
         assertTrue(refresh.getReplacements().isEmpty(), "Detached replacement retained refresh ownership");
         restart(mode);
-        assertTrue(service.activeInstanceRefresh(group).getReplacements().isEmpty());
+        InstanceRefresh restored = service.describeInstanceRefreshes(
+                REGION, "suspended-group", List.of(refresh.getInstanceRefreshId()), null, null)
+                .instanceRefreshes().getFirst();
+        assertTrue(restored.getReplacements().isEmpty());
         assertEquals(decrement ? 0 : 1, group.getDesiredCapacity());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void refreshSelectionDoesNotMakeATerminatedOriginalDetachable(String mode) {
+        setUp(mode);
+        InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        Reservation terminated = reservation("i-original");
+        terminated.getInstances().getFirst().setState(InstanceState.terminated());
+        when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenReturn(List.of(terminated));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.detachInstances(REGION, "suspended-group", List.of("i-original"), true));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals(List.of("i-original"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(1, group.getDesiredCapacity());
+        assertEquals("i-original", refresh.getReplacements().getFirst().getOriginalInstanceId());
+        verify(ec2, never()).deleteSystemTag(anyString(), anyList(), anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"persistent,true", "persistent,false", "hybrid,true", "hybrid,false", "wal,true", "wal,false"})
+    void failedMembershipTagCleanupRetainsRefreshOwnershipForRetry(String mode, boolean decrement)
+            throws IOException {
+        setUp(mode);
+        service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        AwsException failure = new AwsException("InternalError", "Membership tag persistence failed", 500);
+        doThrow(failure).when(ec2).deleteSystemTag(
+                REGION, List.of("i-original"), AutoScalingService.GROUP_NAME_TAG, "suspended-group");
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> service.detachInstances(REGION, "suspended-group", List.of("i-original"), decrement)));
+
+        assertEquals(List.of("i-original"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(1, group.getDesiredCapacity());
+        assertEquals(List.of("i-original"), service.activeInstanceRefresh(group).getReplacements().stream()
+                .map(replacement -> replacement.getOriginalInstanceId()).toList());
+        restart(mode);
+        assertEquals(List.of("i-original"), service.activeInstanceRefresh(group).getReplacements().stream()
+                .map(replacement -> replacement.getOriginalInstanceId()).toList());
+        assertEquals(1, group.getDesiredCapacity());
+        doNothing().when(ec2).deleteSystemTag(
+                REGION, List.of("i-original"), AutoScalingService.GROUP_NAME_TAG, "suspended-group");
+
+        service.detachInstances(REGION, "suspended-group", List.of("i-original"), decrement);
+
+        assertTrue(group.getInstances().isEmpty());
+        assertEquals(decrement ? 0 : 1, group.getDesiredCapacity());
+        assertTrue(service.activeInstanceRefresh(group).getReplacements().isEmpty());
+        restart(mode);
+        assertTrue(group.getInstances().isEmpty());
+        assertEquals(decrement ? 0 : 1, group.getDesiredCapacity());
+        assertTrue(service.activeInstanceRefresh(group).getReplacements().isEmpty());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
     }
 
     @ParameterizedTest
@@ -1042,6 +1197,163 @@ class AutoScalingRefreshStorageTest {
         assertEquals(List.of(replacement.getInstanceRefreshId()), service.describeInstanceRefreshes(
                 REGION, "suspended-group", null, null, null).instanceRefreshes().stream()
                 .map(InstanceRefresh::getInstanceRefreshId).toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"persistent,InvalidInstanceID.NotFound", "hybrid,InvalidInstanceID.NotFound",
+            "wal,InvalidInstanceID.NotFound", "persistent,InternalError", "hybrid,InternalError",
+            "wal,InternalError", "persistent,UnauthorizedOperation", "hybrid,UnauthorizedOperation",
+            "wal,UnauthorizedOperation"})
+    void selectedRefreshLookupFailurePreservesMembership(String mode, String code) throws IOException {
+        setUp(mode);
+        InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        AwsException lookupFailure = new AwsException(code, "EC2 lookup failed", 400);
+        when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenThrow(lookupFailure);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.detachInstances(REGION, "suspended-group", List.of("i-original"), true));
+
+        if ("InvalidInstanceID.NotFound".equals(code)) {
+            assertEquals("ValidationError", failure.getErrorCode());
+            assertTrue(failure.getMessage().contains("not in InService or Standby"));
+        } else {
+            assertSame(lookupFailure, failure);
+        }
+        assertEquals(List.of("i-original"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(1, group.getDesiredCapacity());
+        assertEquals("i-original", refresh.getReplacements().getFirst().getOriginalInstanceId());
+        verify(ec2, never()).deleteSystemTag(anyString(), anyList(), anyString(), anyString());
+        restart(mode);
+        assertEquals(List.of("i-original"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(1, group.getDesiredCapacity());
+        assertEquals("i-original", service.activeInstanceRefresh(group).getReplacements().getFirst()
+                .getOriginalInstanceId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"persistent,true", "persistent,false", "hybrid,true", "hybrid,false", "wal,true", "wal,false"})
+    void runningLegacyRefreshOriginalRemainsDetachableAfterRestart(String mode, boolean decrement)
+            throws IOException {
+        setUp(mode);
+        InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        refresh.setReplacements(null);
+        service.saveInstanceRefresh(refresh);
+        restart(mode);
+        assertNull(service.activeInstanceRefresh(group).getReplacements());
+
+        service.detachInstances(REGION, "suspended-group", List.of("i-original"), decrement);
+
+        assertTrue(group.getInstances().isEmpty());
+        assertEquals(decrement ? 0 : 1, group.getDesiredCapacity());
+        verify(ec2).deleteSystemTag(REGION, List.of("i-original"),
+                AutoScalingService.GROUP_NAME_TAG, "suspended-group");
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        restart(mode);
+        assertTrue(group.getInstances().isEmpty());
+        assertEquals(decrement ? 0 : 1, group.getDesiredCapacity());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"persistent,terminated", "hybrid,terminated", "wal,terminated",
+            "persistent,missing", "hybrid,missing", "wal,missing"})
+    void legacyRefreshOriginalMustStillBeRunningToDetach(String mode, String state) throws IOException {
+        setUp(mode);
+        InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        refresh.setReplacements(null);
+        service.saveInstanceRefresh(refresh);
+        restart(mode);
+        if ("missing".equals(state)) {
+            when(ec2.describeInstances(eq(REGION), anyList(), isNull()))
+                    .thenThrow(new AwsException("InvalidInstanceID.NotFound", "Instance absent", 400));
+        } else {
+            Reservation terminated = reservation("i-original");
+            terminated.getInstances().getFirst().setState(InstanceState.terminated());
+            when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenReturn(List.of(terminated));
+        }
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.detachInstances(REGION, "suspended-group", List.of("i-original"), true));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals(List.of("i-original"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(1, group.getDesiredCapacity());
+        verify(ec2, never()).deleteSystemTag(anyString(), anyList(), anyString(), anyString());
+        restart(mode);
+        assertEquals(List.of("i-original"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        assertEquals(1, group.getDesiredCapacity());
+        assertNull(service.activeInstanceRefresh(group).getReplacements());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void attachedTargetRegistrationRemainsRetryableAfterStorageReload(String mode) throws IOException {
+        setUp(mode);
+        group.getInstances().clear();
+        group.setDesiredCapacity(0);
+        group.setTargetGroupARNs(List.of("attached-targets"));
+        service.saveAutoScalingGroupIfPresent(group);
+        Reservation standalone = reservation("i-original");
+        standalone.getInstances().getFirst().setPlacement(new Placement(REGION + "a"));
+        when(ec2.describeInstances(eq(REGION), anyList(), isNull())).thenReturn(List.of(standalone));
+        service.attachInstances(REGION, "suspended-group", List.of("i-original"));
+        ElbV2Service targets = mock(ElbV2Service.class);
+        doThrow(new AwsException("InternalFailure", "retry registration", 500))
+                .when(targets).registerTargets(eq(REGION), eq("attached-targets"), anyList());
+        reconciler = new AutoScalingReconciler(service, ec2, targets);
+        reconciler.reconcile(group);
+
+        restart(mode);
+        assertEquals("Pending", group.getInstances().getFirst().getLifecycleState());
+        targets = mock(ElbV2Service.class);
+        reconciler = new AutoScalingReconciler(service, ec2, targets);
+        reconciler.reconcile(group);
+
+        assertEquals("InService", group.getInstances().getFirst().getLifecycleState());
+        verify(targets).registerTargets(eq(REGION), eq("attached-targets"), anyList());
+        assertEquals(List.of("Attaching an EC2 instance: i-original"),
+                service.describeScalingActivities(REGION, "suspended-group").stream()
+                        .map(ScalingActivity::getDescription).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    @SuppressWarnings("unchecked")
+    void failedPolicyDeletionKeepsTheGroupUntilCleanupCanResumeAfterRestart(String mode) throws Exception {
+        setUp(mode);
+        service.putScalingPolicy(REGION, "suspended-group", "owned-policy", "SimpleScaling",
+                "ChangeInCapacity", 1, 60, null, null);
+        service.putScheduledUpdateGroupAction(REGION, "suspended-group", "owned-schedule",
+                null, null, "0 0 * * *", null, 0, 3, 1);
+        Field policiesField = AutoScalingService.class.getDeclaredField("policies");
+        policiesField.setAccessible(true);
+        StorageBackedMap<ScalingPolicy> policies = (StorageBackedMap<ScalingPolicy>) policiesField.get(service);
+        Field storageField = StorageBackedMap.class.getDeclaredField("storage");
+        storageField.setAccessible(true);
+        StorageBackend<String, ScalingPolicy> original =
+                (StorageBackend<String, ScalingPolicy>) storageField.get(policies);
+        StorageBackend<String, ScalingPolicy> failing = spy(original);
+        IllegalStateException unavailable = new IllegalStateException("policy delete persistence unavailable");
+        doThrow(unavailable).when(failing).delete(anyString());
+        storageField.set(policies, failing);
+        try {
+            assertSame(unavailable, assertThrows(IllegalStateException.class,
+                    () -> service.deleteAutoScalingGroup(REGION, "suspended-group", true)));
+            assertEquals("Delete in progress", service.requireGroup(REGION, "suspended-group").getStatus());
+            assertEquals(1, service.describeScheduledActions(REGION, "suspended-group", null).size());
+        } finally {
+            storageField.set(policies, original);
+        }
+
+        restart(mode);
+        clearInvocations(ec2);
+        reconciler.reconcile(group);
+        verifyNoInteractions(ec2);
+        assertEquals("Delete in progress", group.getStatus());
+        service.deleteAutoScalingGroup(REGION, "suspended-group", true);
+
+        assertTrue(service.describeAutoScalingGroups(REGION, List.of("suspended-group")).isEmpty());
+        assertTrue(service.describePolicies(REGION, "suspended-group", null).isEmpty());
+        assertTrue(service.describeScheduledActions(REGION, "suspended-group", null).isEmpty());
     }
 
     private static Reservation reservation(String id) {
