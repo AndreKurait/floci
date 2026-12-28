@@ -58,6 +58,15 @@ public final class AvailabilityZoneIds {
         return zoneName.substring(0, zoneName.length() - 1);
     }
 
+    /**
+     * The zone group of the Availability Zones in a Region. AWS renamed this from the bare Region code to
+     * {@code <region>-zg-1} in October 2024, so the group name is now distinguishable from a Local Zone group such as
+     * {@code us-west-2-lax-1}.
+     */
+    public static String groupOf(String region) {
+        return region + "-zg-1";
+    }
+
     /** The id of the {@code index}-th zone of {@code region}, counting from 1. */
     public static String forIndex(String region, int index) {
         return prefix(region) + SEPARATOR + index;

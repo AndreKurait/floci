@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53;
 
+import io.floci.aws.services.route53.model.AzAffinity;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 
@@ -12,16 +13,28 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.LongUnaryOperator;
+import java.util.function.Supplier;
 
-/** Shared selection for supported simple, weighted and IP-based public records. */
+/** Shared selection for supported simple, weighted, IP-based and AZ-affinity public records. */
 final class Route53RecordSelection {
     private Route53RecordSelection() {}
 
-    /** @param clientLocation the location of the client in the CIDR collection with the given ID, if it is in one */
+    /**
+     * @param clientLocation the location of the client in the CIDR collection with the given ID, if it is in one
+     * @param clientAreas    the AWS locations the client is in, the most specific one first, or null where AZ-affinity
+     *                       records are not supported
+     */
     static List<ResourceRecordSet> select(List<ResourceRecordSet> records, String type,
                                           LongUnaryOperator weightedDraw,
-                                          Function<String, Optional<String>> clientLocation) {
+                                          Function<String, Optional<String>> clientLocation,
+                                          Supplier<List<AzAffinity>> clientAreas) {
         List<ResourceRecordSet> matching = records.stream().filter(record -> type.equals(record.getType())).toList();
+        if (matching.stream().anyMatch(Route53AzAffinityRouting::isRouted)) {
+            if (clientAreas == null) {
+                throw new IllegalArgumentException("AZ-affinity DNS records are not supported here");
+            }
+            return Route53AzAffinityRouting.nearest(matching, clientAreas.get());
+        }
         Optional<CidrRoutingConfig> routing = matching.stream().map(ResourceRecordSet::getCidrRoutingConfig)
                 .filter(Objects::nonNull).findFirst();
         if (routing.isPresent()) {

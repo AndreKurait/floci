@@ -22,6 +22,8 @@ public class ResourceRecordSet {
     private GeoLocation geoLocation;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private CidrRoutingConfig cidrRoutingConfig;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private AzAffinity azAffinity;
 
     public ResourceRecordSet() {}
 
@@ -39,6 +41,7 @@ public class ResourceRecordSet {
         multiValueAnswer = source.multiValueAnswer;
         geoLocation = source.geoLocation;
         cidrRoutingConfig = source.cidrRoutingConfig;
+        azAffinity = source.azAffinity;
     }
 
     public String getName() { return name; }
@@ -81,4 +84,7 @@ public class ResourceRecordSet {
     public void setCidrRoutingConfig(CidrRoutingConfig cidrRoutingConfig) {
         this.cidrRoutingConfig = cidrRoutingConfig;
     }
+
+    public AzAffinity getAzAffinity() { return azAffinity; }
+    public void setAzAffinity(AzAffinity azAffinity) { this.azAffinity = azAffinity; }
 }

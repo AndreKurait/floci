@@ -13,6 +13,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.route53.model.AliasTarget;
+import io.floci.aws.services.route53.model.AzAffinity;
 import io.floci.aws.services.route53.model.ChangeInfo;
 import io.floci.aws.services.route53.model.CidrCollection;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
@@ -831,7 +832,10 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         // Against what the whole batch leaves, so that it can take the records of a name to another collection.
         for (Map<String, Object> change : changes) {
             if (!"DELETE".equals(change.get("action"))) {
-                validateCidrRouting((ResourceRecordSet) change.get("rrs"), current, zone, restores);
+                ResourceRecordSet changed = (ResourceRecordSet) change.get("rrs");
+                validateCidrRouting(changed, current, zone, restores);
+                Route53AzAffinityRouting.requireValid(changed);
+                requireOneKindBesideAzAffinity(changed, current);
             }
         }
 
@@ -1535,7 +1539,8 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
 
     private static PublicAlias publicAliasTarget(ResourceRecordSet record) {
         if (record.getRegion() != null || record.getFailover() != null || record.getHealthCheckId() != null
-                || record.getGeoLocation() != null || record.getCidrRoutingConfig() != null) {
+                || record.getGeoLocation() != null || record.getCidrRoutingConfig() != null
+                || record.getAzAffinity() != null) {
             return UNRESOLVED_PUBLIC_ALIAS;
         }
         AliasTarget alias = record.getAliasTarget();
@@ -1948,6 +1953,21 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
         }
     }
 
+    /**
+     * "You can't create non-AZ-affinity records that have the same values for Record name and Record type as
+     * AZ-affinity records"
+     * (https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-values-azaffinity.html).
+     */
+    private static void requireOneKindBesideAzAffinity(ResourceRecordSet changed, List<ResourceRecordSet> current) {
+        String name = normalizeRecordName(changed.getName());
+        boolean routed = Route53AzAffinityRouting.isRouted(changed);
+        if (current.stream().anyMatch(other -> Route53AzAffinityRouting.isRouted(other) != routed
+                && other.getType().equals(changed.getType()) && normalizeRecordName(other.getName()).equals(name))) {
+            throw refusedRecordSet(name, changed, " cannot be created because " + (routed ? "a non AZ-affinity"
+                    : "an AZ-affinity") + " RRSet exists with the same name and type");
+        }
+    }
+
     private void applyChange(String action, ResourceRecordSet rrs, List<ResourceRecordSet> current) {
         switch (action) {
             case "CREATE" -> {
@@ -2008,11 +2028,16 @@ public class Route53Service implements Resettable, AccountPurgeable, RequestCond
                 && Objects.equals(a.getMultiValueAnswer(), b.getMultiValueAnswer())
                 && geoLocationsMatch(a.getGeoLocation(), b.getGeoLocation())
                 && Objects.equals(a.getCidrRoutingConfig(), b.getCidrRoutingConfig())
+                && azAffinitiesMatch(a.getAzAffinity(), b.getAzAffinity())
                 && aliasTargetsMatch(a.getAliasTarget(), b.getAliasTarget())
                 && recordValuesMatch(a.getRecords(), b.getRecords());
     }
 
     private static boolean geoLocationsMatch(GeoLocation a, GeoLocation b) {
+        return a == null || b == null ? a == b : a.sameAs(b);
+    }
+
+    private static boolean azAffinitiesMatch(AzAffinity a, AzAffinity b) {
         return a == null || b == null ? a == b : a.sameAs(b);
     }
 

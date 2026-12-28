@@ -168,10 +168,14 @@ final class Route53ChangeGuardrails {
 
     /**
      * Whether {@code remaining} still answers the clients of {@code gone}, of the same name and type: any record does,
-     * but of an IP-based set only "the remaining default record of the same CIDR collection". Geolocation sets are not
-     * told apart, as Floci's DNS answers no query from them and they are never in use.
+     * but of an IP-based set only "the remaining default record of the same CIDR collection", and of an AZ-affinity set
+     * only "a remaining record for a larger area". Geolocation sets are not told apart, as Floci's DNS answers no query
+     * from them and they are never in use.
      */
     private static boolean answersFor(ResourceRecordSet remaining, ResourceRecordSet gone) {
+        if (gone.getAzAffinity() != null && remaining.getAzAffinity() != null) {
+            return Route53AzAffinityRouting.covers(remaining, gone);
+        }
         CidrRoutingConfig routing = gone.getCidrRoutingConfig();
         CidrRoutingConfig left = remaining.getCidrRoutingConfig();
         return routing == null || left != null && CidrRoutingConfig.DEFAULT_LOCATION.equals(left.locationName())

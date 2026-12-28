@@ -12,6 +12,7 @@ import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.route53.Route53Service.CreateZoneResult;
 import io.floci.aws.services.route53.Route53ZoneFeatures.Guardrail;
 import io.floci.aws.services.route53.model.AliasTarget;
+import io.floci.aws.services.route53.model.AzAffinity;
 import io.floci.aws.services.route53.model.ChangeInfo;
 import io.floci.aws.services.route53.model.CidrCollection;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
@@ -80,6 +81,8 @@ public class Route53Controller {
     private static final Set<String> CIDR_ROUTING_TEXT = Set.of("CollectionId", "LocationName");
     /** Where ListTagsForResources names its resources, below the request's root. */
     private static final String RESOURCE_ID = "ResourceIds.ResourceId";
+    private static final String AZ_AFFINITY = RECORD_SET + "/AZAffinity";
+    private static final Set<String> AZ_AFFINITY_TEXT = Set.of("LocationType", "LocationId");
 
     @Inject
     Route53Service service;
@@ -1472,6 +1475,12 @@ public class Route53Controller {
                .elem("LocationName", rrs.getCidrRoutingConfig().locationName())
                .end("CidrRoutingConfig");
         }
+        if (rrs.getAzAffinity() != null) {
+            xml.start("AZAffinity")
+               .elem("LocationType", rrs.getAzAffinity().getLocationType())
+               .elem("LocationId", rrs.getAzAffinity().getLocationId())
+               .end("AZAffinity");
+        }
         xml.end("ResourceRecordSet");
         return xml.build();
     }
@@ -1667,11 +1676,13 @@ public class Route53Controller {
             List<ResourceRecord> currentRecords = null;
             AliasTarget currentAlias = null;
             GeoLocation currentGeo = null;
+            AzAffinity currentAzAffinity = null;
             Set<String> changeRead = new HashSet<>();
             Set<String> recordSetRead = new HashSet<>();
             Set<String> aliasRead = new HashSet<>();
             Set<String> geoRead = new HashSet<>();
             Map<String, String> cidrRouting = new HashMap<>();
+            Set<String> azAffinityRead = new HashSet<>();
 
             while (r.hasNext()) {
                 int event = r.next();
@@ -1727,6 +1738,10 @@ public class Route53Controller {
                             } else if ("CidrRoutingConfig".equals(name)) {
                                 readOnce(recordSetRead, name);
                                 cidrRouting.clear();
+                            } else if ("AZAffinity".equals(name)) {
+                                readOnce(recordSetRead, name);
+                                currentAzAffinity = new AzAffinity();
+                                azAffinityRead.clear();
                             }
                         }
                         case GEO_LOCATION -> {
@@ -1737,6 +1752,18 @@ public class Route53Controller {
                                     case "ContinentCode" -> currentGeo.setContinentCode(text);
                                     case "CountryCode" -> currentGeo.setCountryCode(text);
                                     default -> currentGeo.setSubdivisionCode(text);
+                                }
+                                continue;
+                            }
+                        }
+                        case AZ_AFFINITY -> {
+                            if (AZ_AFFINITY_TEXT.contains(name)) {
+                                readOnce(azAffinityRead, name);
+                                String text = r.getElementText();
+                                if ("LocationType".equals(name)) {
+                                    currentAzAffinity.setLocationType(text);
+                                } else {
+                                    currentAzAffinity.setLocationId(text);
                                 }
                                 continue;
                             }
@@ -1789,6 +1816,9 @@ public class Route53Controller {
                                 }
                                 currentRrs.setCidrRoutingConfig(new CidrRoutingConfig(
                                         cidrRouting.get("CollectionId"), cidrRouting.get("LocationName")));
+                            } else if ("AZAffinity".equals(name)) {
+                                currentRrs.setAzAffinity(currentAzAffinity);
+                                currentAzAffinity = null;
                             }
                         }
                         case CHANGE -> {

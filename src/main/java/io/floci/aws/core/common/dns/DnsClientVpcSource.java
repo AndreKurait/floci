@@ -32,6 +32,14 @@ public interface DnsClientVpcSource {
     Optional<ClientVpc> vpcForClient(String clientAddress);
 
     /**
+     * The name of the Availability Zone of the resource at {@code clientAddress}, such as {@code us-east-1a}, when this
+     * source launched it and knows the zone. AWS's resolver tells Route 53 the zone a query comes from.
+     */
+    default Optional<String> availabilityZoneForClient(String clientAddress) {
+        return Optional.empty();
+    }
+
+    /**
      * False when VPC routing programs no routes in the network namespace at {@code clientAddress}. A client can be in
      * a VPC without them: a bridge-mode ECS task resolves names as its container instance does, in that instance's
      * VPC, but its containers sit on Floci's Docker network. The addresses AWS services are answered at inside a VPC

@@ -28303,7 +28303,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             az.put("zoneId", AvailabilityZoneIds.forZoneName(region, zoneName));
             az.put("zoneType", "availability-zone");
             az.put("optInStatus", "opt-in-not-required");
-            az.put("groupName", zoneGroupName(region));
+            az.put("groupName", AvailabilityZoneIds.groupOf(region));
             az.put("groupLongName", zoneGroupLongName(region));
             allZones.add(az);
         }
@@ -28368,15 +28368,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "message", "parent-zone-id", "parent-zone-name" -> matchesValue("", values);
             default -> false;
         };
-    }
-
-    /**
-     * The zone group of the Availability Zones in a Region. AWS renamed this from the bare
-     * Region code to {@code <region>-zg-1} in October 2024, so the group name is now
-     * distinguishable from a Local Zone group such as {@code us-west-2-lax-1}.
-     */
-    private static String zoneGroupName(String region) {
-        return region + "-zg-1";
     }
 
     /**

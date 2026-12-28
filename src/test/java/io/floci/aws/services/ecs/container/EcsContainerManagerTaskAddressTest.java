@@ -141,12 +141,15 @@ class EcsContainerManagerTaskAddressTest {
         dnsAttachments("sidecar-id", "172.17.0.5", "2001:db8::5");
         EcsTask task = taskWithEni();
         task.setNetworkInterfaceId(null);
+        task.setAvailabilityZone(REGION + "b");
         ClientVpc origin = new ClientVpc("000000000000", REGION, "vpc-host");
         EcsTaskHandle handle = manager.startTask(task, taskDefinition(NetworkMode.valueOf(mode),
                 container("web", List.of())), List.of(), REGION, origin);
         assertEquals(Optional.of(origin), manager.vpcForClient("172.17.0.5"));
+        assertEquals(Optional.of(REGION + "b"), manager.availabilityZoneForClient("172.17.0.5"));
         manager.cleanupStoppedTask(handle);
         assertTrue(manager.vpcForClient("172.17.0.5").isEmpty());
+        assertTrue(manager.availabilityZoneForClient("172.17.0.5").isEmpty());
     }
 
     @Test

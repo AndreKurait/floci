@@ -128,6 +128,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -167,7 +168,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** The {@code FLUENT_HOST} the ECS agent gives an {@code awsvpc} task, whose containers share one namespace. */
     private static final String FLUENT_AWSVPC_HOST = "127.0.0.1";
 
-    private final Map<String, Map<DnsOwner, ClientVpc>> dnsOrigins = new ConcurrentHashMap<>();
+    private final Map<String, Map<DnsOwner, DnsOrigin>> dnsOrigins = new ConcurrentHashMap<>();
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -735,10 +736,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
             ClientVpc dnsVpc = taskDef.getNetworkMode() == NetworkMode.awsvpc
                     ? taskDnsVpc(task, region) : taskHostVpc(task, taskDef, region, hostVpc);
             if (namespace != null && instanceNetwork == null && dnsVpc != null) {
-                DnsOwner namespaceOwner = new DnsOwner(task.getTaskArn(), namespace.helperId());
-                registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportAddress());
-                registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportIpv6Address());
-                registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, namespace.helperId());
+                registerDnsAddress(task, namespace.helperId(), dnsVpc, namespace.transportAddress());
+                registerDnsAddress(task, namespace.helperId(), dnsVpc, namespace.transportIpv6Address());
+                registerContainerDnsAddresses(task, dnsVpc, namespace.helperId());
             }
             if (namespace != null && routesServiceConnect(task) && !task.getServiceConnectAliases().isEmpty()) {
                 // Listening before any container starts, as ECS's proxy is, so the task's first connection finds it.
@@ -1036,7 +1036,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         () -> {
                             registerInstanceMetadata(task, region, dockerId);
                             if (ownDnsVpc != null) {
-                                registerContainerDnsAddresses(task.getTaskArn(), ownDnsVpc, dockerId);
+                                registerContainerDnsAddresses(task, ownDnsVpc, dockerId);
                             }
                             if (proxy != null) {
                                 redirectBridgeContainer(task.getTaskArn(), def.getName(), dockerId, proxy, proxyAliases,
@@ -1073,10 +1073,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         sharedNamespace == null ? null : sharedNamespace.helperId(), region);
                 if (dnsVpc != null) {
                     if (sharedNamespace != null) {
-                        registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, sharedNamespace.helperId());
+                        registerContainerDnsAddresses(task, dnsVpc, sharedNamespace.helperId());
                     } else {
                         for (String dockerId : containerIds.values()) {
-                            registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
+                            registerContainerDnsAddresses(task, dnsVpc, dockerId);
                         }
                     }
                 }
@@ -1694,12 +1694,22 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (clientAddress == null) {
             return Optional.empty();
         }
-        Map<DnsOwner, ClientVpc> owners = dnsOrigins.get(clientAddress);
+        Map<DnsOwner, DnsOrigin> owners = dnsOrigins.get(clientAddress);
         if (owners == null) {
             return Optional.empty();
         }
-        Set<ClientVpc> vpcs = Set.copyOf(owners.values());
+        Set<ClientVpc> vpcs = owners.values().stream().map(DnsOrigin::vpc).collect(Collectors.toSet());
         return vpcs.size() == 1 ? Optional.of(vpcs.iterator().next()) : Optional.empty();
+    }
+
+    @Override
+    public Optional<String> availabilityZoneForClient(String clientAddress) {
+        if (clientAddress == null) {
+            return Optional.empty();
+        }
+        Set<String> zones = dnsOrigins.getOrDefault(clientAddress, Map.of()).values().stream()
+                .map(DnsOrigin::availabilityZone).filter(Objects::nonNull).collect(Collectors.toSet());
+        return zones.size() == 1 ? Optional.of(zones.iterator().next()) : Optional.empty();
     }
 
     public Optional<ClientVpc> vpcForInstance(String accountId, String region, String instanceId) {
@@ -1764,26 +1774,27 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 region, vpcId);
     }
 
-    private void registerContainerDnsAddresses(String taskArn, ClientVpc vpc, String dockerId) {
+    private void registerContainerDnsAddresses(EcsTask task, ClientVpc vpc, String dockerId) {
         try {
             InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(dockerId).exec();
             if (inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null) {
                 return;
             }
             for (ContainerNetwork network : inspect.getNetworkSettings().getNetworks().values()) {
-                registerDnsAddress(new DnsOwner(taskArn, dockerId), vpc, network.getIpAddress());
-                registerDnsAddress(new DnsOwner(taskArn, dockerId), vpc, network.getGlobalIPv6Address());
+                registerDnsAddress(task, dockerId, vpc, network.getIpAddress());
+                registerDnsAddress(task, dockerId, vpc, network.getGlobalIPv6Address());
             }
         } catch (RuntimeException e) {
             LOG.warnv("Could not register DNS addresses of ECS container {0}: {1}", dockerId, e.getMessage());
         }
     }
 
-    private void registerDnsAddress(DnsOwner owner, ClientVpc vpc, String address) {
+    private void registerDnsAddress(EcsTask task, String containerId, ClientVpc vpc, String address) {
         if (address != null && !address.isBlank()) {
             dnsOrigins.compute(address, (key, previous) -> {
-                Map<DnsOwner, ClientVpc> owners = new LinkedHashMap<>(previous == null ? Map.of() : previous);
-                owners.put(owner, vpc);
+                Map<DnsOwner, DnsOrigin> owners = new LinkedHashMap<>(previous == null ? Map.of() : previous);
+                owners.put(new DnsOwner(task.getTaskArn(), containerId),
+                        new DnsOrigin(vpc, task.getAvailabilityZone()));
                 return Map.copyOf(owners);
             });
         }
@@ -1791,10 +1802,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     private record DnsOwner(String taskArn, String containerId) {}
 
+    /** @param availabilityZone the zone the task runs in, null when it is not known */
+    private record DnsOrigin(ClientVpc vpc, String availabilityZone) {}
+
     private void unregisterContainerDns(String taskArn, String containerId) {
         for (String address : dnsOrigins.keySet()) {
             dnsOrigins.computeIfPresent(address, (key, previous) -> {
-                Map<DnsOwner, ClientVpc> owners = new LinkedHashMap<>(previous);
+                Map<DnsOwner, DnsOrigin> owners = new LinkedHashMap<>(previous);
                 owners.remove(new DnsOwner(taskArn, containerId));
                 return owners.isEmpty() ? null : Map.copyOf(owners);
             });
@@ -2353,7 +2367,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     firewallManager.removeSharedNamespaceStrict(taskId);
                 }
             }
-            for (Map<DnsOwner, ClientVpc> owners : dnsOrigins.values()) {
+            for (Map<DnsOwner, DnsOrigin> owners : dnsOrigins.values()) {
                 for (DnsOwner owner : owners.keySet()) {
                     if (owner.taskArn().equals(handle.getTaskArn())) {
                         unregisterContainerDns(owner.taskArn(), owner.containerId());

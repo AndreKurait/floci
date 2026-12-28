@@ -129,8 +129,8 @@ delegations are referrals and are not returned as answer data; DS records at a d
 answers.
 
 The operation validates IPv4/IPv6 resolver and EDNS client subnet options.
-Geolocation, latency, failover, health-evaluated, and other unsupported routing
-policies return `REFUSED`; resolver and subnet options do not alter simple or
+Geolocation, latency, failover, [AZ-affinity](#az-affinity-routing), health-evaluated, and other
+unsupported routing policies return `REFUSED`; resolver and subnet options do not alter simple or
 weighted selection. For IP-based records the client is the EDNS client subnet,
 24 bits of an IPv4 and 64 bits of an IPv6 address when no mask is given, or the
 resolver without one. A request with neither gets the default record. External
@@ -248,6 +248,26 @@ client, or else the record of the default location `*`. Without a default record
 `Fn::GetAtt` `Id` give its ID. An update of `Locations` changes the collection, a new `Name` makes another one. With IAM
 enforcement on, `Locations` need `route53:ChangeCidrCollection` beside `route53:CreateCidrCollection`, and the deletion
 of a collection that has blocks needs it beside `route53:DeleteCidrCollection`.
+
+## AZ-affinity routing
+
+Records with an `AZAffinity` answer each for one location: an Availability Zone by its ID (`use1-az1`), a Zone Group
+(`us-east-1-zg-1`), a Region, a partition or `global`
+([AZ-affinity routing](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy-azaffinity.html)). A
+query to the embedded DNS server gets the record of the nearest location that has one, in public and in private hosted
+zones. When none has, the answer is NOERROR without data.
+
+- A client in a VPC is in the zone of its instance, network interface or ECS task. Where Floci does not know the zone,
+  as for the node of an EKS cluster, it is somewhere in its Region: the search starts there. A client in no VPC gets the
+  `Global` record.
+- Every record counts as healthy, with a health check or `EvaluateTargetHealth` too, so a query does not fall back to a
+  larger location because of a target's health.
+- `ChangeResourceRecordSets` refuses with `InvalidInput` a location that is none, one without a `SetIdentifier`, and one
+  beside another routing policy in the same record. AZ-affinity records and others of the same name and type are refused
+  with `InvalidChangeBatch`.
+- `TestDNSAnswer` does not support these records, as on AWS, and answers `REFUSED`.
+
+`AWS::Route53::RecordSet` and the records of an `AWS::Route53::RecordSetGroup` take `AZAffinity` too.
 
 ## Default Nameservers
 
@@ -427,5 +447,5 @@ the record. DELETE still requires matching record values and routing properties.
 - Traffic policies and traffic policy instances
 - Delivery of DNS query logs
 - Signed DNS answers: DNSSEC signing has its state and its records, but no `RRSIG` or `DNSKEY` is served
-- Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted and IP-based selection above; delegation referrals
+- Public authoritative record types other than A, AAAA, TXT, NS, and SOA; routing policies other than the weighted, IP-based and AZ-affinity selection above; delegation referrals
 

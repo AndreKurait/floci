@@ -68,6 +68,25 @@ public class ClientVpcs {
         return new Claim(origin.agreed().orElse(null), !origin.conflicting() && !origin.failed());
     }
 
+    /** The name of the Availability Zone of the client at {@code clientAddress}, empty when no source knows it. */
+    public Optional<String> availabilityZoneOf(String clientAddress) {
+        if (clientAddress == null || clientAddress.isBlank()) {
+            return Optional.empty();
+        }
+        for (DnsClientVpcSource source : sources) {
+            try {
+                Optional<String> zone = source.availabilityZoneForClient(clientAddress.trim());
+                if (zone != null && zone.filter(ClientVpcs::isPresent).isPresent()) {
+                    return zone;
+                }
+            } catch (Exception e) {
+                LOG.debugv("Client VPC source {0} failed for the zone of {1}: {2}",
+                        source.getClass().getSimpleName(), clientAddress, e.getMessage());
+            }
+        }
+        return Optional.empty();
+    }
+
     /** The address the current API request came from ({@link RequestSourceAddress}), empty off a request. */
     public Optional<String> currentRequestAddress() {
         return Optional.ofNullable(RequestSourceAddress.ofCurrent(currentRequest));

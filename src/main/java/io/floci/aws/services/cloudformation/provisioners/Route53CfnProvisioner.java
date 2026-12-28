@@ -9,6 +9,7 @@ import io.floci.aws.services.route53.Route53ResourceType;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.Route53ZoneFeatures;
 import io.floci.aws.services.route53.model.AliasTarget;
+import io.floci.aws.services.route53.model.AzAffinity;
 import io.floci.aws.services.route53.model.ChangeInfo;
 import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.GeoLocation;
@@ -327,6 +328,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         rrs.setFailover(ctx.resolveOrDefault(props, "Failover", null));
         rrs.setHealthCheckId(ctx.resolveOrDefault(props, "HealthCheckId", null));
         rrs.setGeoLocation(parseGeoLocation(props, ctx));
+        rrs.setAzAffinity(parseAzAffinity(props, ctx));
         String weight = ctx.resolveOrDefault(props, "Weight", null);
         if (weight != null) {
             try {
@@ -897,6 +899,13 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
         location.setCountryCode(JsonNodes.asText(node.path("CountryCode"), null));
         location.setSubdivisionCode(JsonNodes.asText(node.path("SubdivisionCode"), null));
         return location;
+    }
+
+    private AzAffinity parseAzAffinity(JsonNode props, ProvisionContext ctx) {
+        JsonNode node = ctx.engine().resolveNode(props != null ? props.get("AZAffinity") : null);
+        return node == null || !node.isObject() ? null
+                : new AzAffinity(JsonNodes.asText(node.path("LocationType"), null),
+                        JsonNodes.asText(node.path("LocationId"), null));
     }
 
     /**

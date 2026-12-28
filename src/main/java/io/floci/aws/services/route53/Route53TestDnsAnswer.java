@@ -94,7 +94,7 @@ final class Route53TestDnsAnswer {
         List<ResourceRecordSet> selected;
         try {
             selected = Route53RecordSelection.select(matches, type,
-                    bound -> ThreadLocalRandom.current().nextLong(bound), clientLocation);
+                    bound -> ThreadLocalRandom.current().nextLong(bound), clientLocation, null);
         } catch (IllegalArgumentException e) {
             return new Answer("REFUSED", List.of());
         }
