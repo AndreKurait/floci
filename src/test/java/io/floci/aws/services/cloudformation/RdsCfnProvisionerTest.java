@@ -1974,9 +1974,46 @@ class RdsCfnProvisionerTest {
                     + "rds:ModifyDBClusterParameterGroup"})
     void anUpdateNeedsTheRightToSetTheParametersItSetsBack(String kind, String held, boolean tagsOnly, String actions,
                                                           boolean sets, String refusedFor) {
-        boolean cluster = kind.equals("DBClusterParameterGroup");
-        String type = "AWS::RDS::" + kind;
-        String arn = "arn:aws:rds:us-east-1:000000000000:" + (cluster ? "cluster-pg" : "pg") + ":my-pg";
+        StackResource r = updateOfTags(kind, held, tagsOnly, actions);
+
+        if (refusedFor == null) {
+            assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
+        } else {
+            assertRefusedFor(r, refusedFor);
+        }
+        verify(rdsService, times(refusedFor == null ? 1 : 0)).replaceTags(any(), eq(Map.of("env", "prod")), any());
+        verify(rdsService, times(sets ? 1 : 0)).modifyDbParameterGroup(any(), anyMap(), any(), any());
+        verify(rdsService, never()).modifyDbClusterParameterGroup(any(), anyMap(), any(), any());
+        verify(rdsService, never()).resetDbParameterGroup(any(), anyBoolean(), anyList(), any());
+        verify(rdsService, never()).resetDbClusterParameterGroup(any(), anyBoolean(), anyList(), any());
+    }
+
+    /** The rollback sets {@code work_mem} to the value from outside the stack again, or resets it where it had none. */
+    @ParameterizedTest
+    @CsvSource({"9, ModifyDBParameterGroup, ResetDBParameterGroup", ", ResetDBParameterGroup, ModifyDBParameterGroup"})
+    void theRollbackNeedsTheRightToPutBackWhatTheUpdateSet(String held, String action, String other) {
+        StackResource r = updateOfTags("DBParameterGroup", held, true, "AddTagsToResource ModifyDBParameterGroup");
+        clearInvocations(rdsService);
+
+        CfnResourceDispatcher refusing = dispatcherAllowing("rds:AddTagsToResource", "rds:" + other);
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> refusing.rollbackUpdate(r, "us-east-1", event -> { }));
+
+        assertEquals("AccessDenied", refusal.getErrorCode());
+        assertTrue(refusal.getMessage().contains("rds:" + action), refusal.getMessage());
+        verify(rdsService, never()).replaceTags(any(), anyMap(), anyList());
+        assertTrue(dispatcherAllowing("rds:AddTagsToResource", "rds:" + action)
+                .rollbackUpdate(r, "us-east-1", event -> { }));
+        verify(rdsService, times(held == null ? 0 : 1)).modifyDbParameterGroup("my-pg", Map.of("work_mem", "9"),
+                Map.of("work_mem", "immediate"), "us-east-1");
+        verify(rdsService, times(held == null ? 1 : 0)).resetDbParameterGroup("my-pg", false, List.of("work_mem"),
+                "us-east-1");
+    }
+
+    /** As in the test above: an update of the tags, and unless {@code tagsOnly} without {@code log_statement}. */
+    private StackResource updateOfTags(String kind, String held, boolean tagsOnly, String actions) {
+        String arn = "arn:aws:rds:us-east-1:000000000000:"
+                + (kind.equals("DBClusterParameterGroup") ? "cluster-pg" : "pg") + ":my-pg";
         Map<String, String> parameters = new HashMap<>(Map.of("log_statement", "all"));
         if (held != null) {
             parameters.put("work_mem", held);
@@ -1998,21 +2035,10 @@ class RdsCfnProvisionerTest {
         String logged = ", \"log_statement\": \"all\"";
         Set<String> allowed = Stream.of(actions.split(" ")).map(action -> "rds:" + action).collect(Collectors.toSet());
 
-        StackResource r = dispatcherAllowing(allowed, arn).provision("Pg", type,
+        return dispatcherAllowing(allowed, arn).provision("Pg", "AWS::RDS::" + kind,
                 props(template.formatted(kind, tagsOnly ? logged : "", "prod")), engine(), "us-east-1",
                 "000000000000", "my-stack", "my-pg", Map.of(kind + "Arn", arn), event -> { },
                 props(template.formatted(kind, logged, "dev")), null, null, engine());
-
-        if (refusedFor == null) {
-            assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
-        } else {
-            assertRefusedFor(r, refusedFor);
-        }
-        verify(rdsService, times(refusedFor == null ? 1 : 0)).replaceTags(arn, Map.of("env", "prod"), List.of());
-        verify(rdsService, times(sets ? 1 : 0)).modifyDbParameterGroup(any(), anyMap(), any(), any());
-        verify(rdsService, never()).modifyDbClusterParameterGroup(any(), anyMap(), any(), any());
-        verify(rdsService, never()).resetDbParameterGroup(any(), anyBoolean(), anyList(), any());
-        verify(rdsService, never()).resetDbClusterParameterGroup(any(), anyBoolean(), anyList(), any());
     }
 
     /** An update, expected to fail, from {@code work_mem=4096} to {@code max_connections=300}. */
