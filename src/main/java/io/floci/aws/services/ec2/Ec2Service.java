@@ -12194,9 +12194,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public void validateInstanceLaunchSettings(String region, Ec2InstanceLaunchSettings settings) {
         settings.validate();
         String group = settings.placementGroupName();
-        if (group != null && placementGroupServices != null && placementGroupServices.isResolvable()) {
-            placementGroupServices.get().describe(region, List.of(group), List.of(), List.of(), false);
+        if (group != null) {
+            placementGroups().ifPresent(groups ->
+                    groups.describe(region, List.of(group), List.of(), List.of(), false));
         }
+    }
+
+    /** The placement groups EC2 keeps; none on the hand-built instances of tests. */
+    private Optional<Ec2PlacementGroupService> placementGroups() {
+        return placementGroupServices == null || !placementGroupServices.isResolvable() ? Optional.empty()
+                : Optional.of(placementGroupServices.get());
     }
 
     /**
@@ -30374,7 +30381,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * gateway, a peering connection the caller is a party to, seen from the Region of either side, an image under
      * the id a request names it by, one a launch takes the catalog's default image for included, and the caller's
      * record of each other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
-     * EC2 answers for included and a volume as {@link #iamReadVolume} reads it. All of them come from one pass over
+     * EC2 answers for included and a volume as {@link #iamReadVolume} reads it, and a placement group by its name,
+     * which its ARN ends in. All of them come from one pass over
      * the stores, so a request naming many costs no more lookups than one naming a single resource. Empty for a type
      * it does not answer for. An id it holds nothing under is absent, and the request fails on it. Reads only: it
      * creates no default resources, moves no record kept before records were the account's, and an interface still
@@ -30408,6 +30416,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Map<String, Object> held = new HashMap<>();
             describeImages(region, List.copyOf(ids), List.of(), List.of(), true)
                     .forEach(image -> held.putIfAbsent(image.getImageId(), image));
+            return held;
+        }
+        if (Ec2ResourceType.PLACEMENT_GROUP.stem().equals(type)) {
+            Map<String, Object> held = new HashMap<>();
+            placementGroups().ifPresent(groups -> ids.forEach(name -> groups.held(region, name)
+                    .ifPresent(group -> held.put(name, group))));
             return held;
         }
         if (!Ec2ResourceType.NETWORK_INTERFACE.stem().equals(type)) {

@@ -5231,9 +5231,9 @@ public class IamConditionContextResolver {
                 .getOrDefault("ec2", Map.of()).getOrDefault(parts[0], List.of());
         if (callerResource && Ec2ResourceType.PLACEMENT_GROUP.stem().equals(parts[0])
                 && ("ec2:CreatePlacementGroup".equals(action) || "ec2:DeletePlacementGroup".equals(action))) {
-            // Native placement groups keep their name-scoped tags and strategy in their own store, which EC2's
-            // heldResources does not answer for: a delete's come from that store, and a create's, for a group no
-            // store holds yet, from its request (placementGroupConditionContext), so neither is cleared here.
+            // A delete's tags and strategy are those of the group the request was first checked on, and a create's, for
+            // a group no store holds yet, come from its request (placementGroupConditionContext), so neither is
+            // cleared here.
             return context;
         }
         // A resource another account shares with the caller has its keys too, read in its owner's account.

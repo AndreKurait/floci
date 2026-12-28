@@ -1932,6 +1932,53 @@ class IamRequestResourceEnforcementIntegrationTest {
         deleteKeyPair(user, Map.of("KeyPairId", byId)).statusCode(200);
     }
 
+    /**
+     * A launch names its placement group by its {@code Placement.GroupName}, which the group's ARN ends in, or by its
+     * {@code Placement.GroupId}, and is checked on that group either way, with the group's strategy and tags.
+     */
+    @Test
+    void aLaunchIsCheckedOnThePlacementGroupItsNameOrItsIdNames() {
+        String action = "ec2:RunInstances";
+        String arns = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":placement-group/";
+        String kept = "res-kept-" + suffix();
+        String keptId = placementGroup(kept, "ops", "cluster");
+        String open = "res-open-" + suffix();
+        String openId = placementGroup(open, "data", "spread");
+        User user = user("res-placement");
+
+        user.policy(allowOn(action, "*") + "," + denyOn(action, arns + kept));
+        refused(placedLaunch(user, Map.of("Placement.GroupName", kept)), action);
+        refused(placedLaunch(user, Map.of("Placement.GroupId", keptId)), action);
+        refused(placedLaunch(user, Map.of("Placement.GroupName", "", "Placement.GroupId", keptId)), action);
+        placedLaunch(user, Map.of("Placement.GroupName", open)).statusCode(412);
+        placedLaunch(user, Map.of("Placement.GroupId", openId)).statusCode(412);
+
+        for (String condition : List.of("\"aws:ResourceTag/team\":\"ops\"", "\"ec2:ResourceTag/team\":\"ops\"",
+                "\"ec2:PlacementGroupStrategy\":\"cluster\"")) {
+            user.policy(allowOn(action, "*") + ",{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\""
+                    + arns + "*\",\"Condition\":{\"StringEquals\":{" + condition + "}}}");
+            refused(placedLaunch(user, Map.of("Placement.GroupName", kept)), action);
+            refused(placedLaunch(user, Map.of("Placement.GroupId", keptId)), action);
+            placedLaunch(user, Map.of("Placement.GroupId", openId)).statusCode(412);
+        }
+    }
+
+    private static ValidatableResponse placedLaunch(User user, Map<String, String> placement) {
+        return runInstancesDryRun(user, "c5.large").formParams(placement).post("/").then();
+    }
+
+    /** A placement group tagged {@code team}, which an administrator makes, deleted after the test; its id. */
+    private String placementGroup(String name, String team, String strategy) {
+        RequestSpecification request = adminEc2("CreatePlacementGroup").formParam("GroupName", name)
+                .formParam("Strategy", strategy).formParam("TagSpecification.1.ResourceType", "placement-group")
+                .formParam("TagSpecification.1.Tag.1.Key", "team").formParam("TagSpecification.1.Tag.1.Value", team);
+        String id = ("spread".equals(strategy) ? request.formParam("SpreadLevel", "rack") : request).post("/").then()
+                .statusCode(200).extract().path("CreatePlacementGroupResponse.placementGroup.groupId");
+        cleanup.register(() -> adminEc2("DeletePlacementGroup").formParam("GroupName", name).post("/").then()
+                .statusCode(200));
+        return id;
+    }
+
     /** A key pair named {@code name}, tagged {@code team}, which an administrator makes, deleted after the test. */
     private String keyPair(String name, String team) {
         String id = adminEc2("CreateKeyPair").formParam("KeyName", name)

@@ -5657,6 +5657,10 @@ floci populates:
   id, as the handler deletes it. An id that names no key pair is checked on `key-pair/*`, and nothing is deleted. A
   condition on a key pair's tags (`aws:ResourceTag/<key>`, `ec2:ResourceTag/<key>`) reads the tags of the key pair the
   ARN names, on `RunInstances` too.
+- A placement group's name or its id: a placement group's ARN ends in its name (`placement-group/${PlacementGroupName}`),
+  and a launch names the group by its `Placement.GroupName` or its `Placement.GroupId`. It is checked on the group either
+  way, with the group's tags and `ec2:PlacementGroupStrategy`. An id that names nothing leaves the name open
+  (`placement-group/*`).
 - What an association links: `ReplaceIamInstanceProfileAssociation` and `DisassociateIamInstanceProfile` name the
   association by its `AssociationId`, not the `instance` the Service Reference requires, and botocore answers for each
   the `IamInstanceProfileAssociation` record that id names, which holds the instance's `InstanceId`.

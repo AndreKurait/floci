@@ -468,7 +468,9 @@ dimension, and namespace"), or else a name of it where no request of the namespa
 Serverless namespace by its `namespaceName`), and the reader asks the service for the ARN they find, or else checks
 the ARN with its id open, as for a create. A type whose ARN ends in a name a request may give, or give the id its
 service finds it by instead, both optional (EC2's DeleteKeyPair, a `KeyName` or a `KeyPairId`), is found by the id
-where the request gives one, and else filled by the name. An id of a nested record also finds the containing resource and the
+where the request gives one, and else filled by the name. A type a structure's field names by its name is found by
+the field of the same structure that gives its id too (RunInstances' `Placement.GroupId` beside
+`Placement.GroupName`). An id of a nested record also finds the containing resource and the
 resource ids held beside it: a NetworkInterface's Attachment holds AttachmentId beside InstanceId. Each selected
 reference type is found by that id, with the same typed caller fallback when no stored record exists. A member
 naming a resource the reference gives no type, whose botocore
@@ -3606,6 +3608,13 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             resources.append({"type": kind, "fill": dict(sorted(fill.items()))})
         if selecting:
             resources += selection_find(models, name, kind, formats, facts, path)
+    # A resource a structure's field names by the name its ARN ends in, found too by the id a field beside that gives.
+    for resource in list(resources):
+        if resource.keys() != {"type", "fill"} or creating and related(made, stem(resource["type"])):
+            continue
+        for variable, path in resource["fill"].items():
+            if "." in path and formats[resource["type"]].endswith("${" + variable + "}"):
+                resources += id_find(resource["type"], formats, facts, variable, path)
     # A type of two variables is named by the one member whose documentation spells it as its format does, which its
     # service finds as its handler resolves it, each element of a list: ECS's `taskDefinition`, "The family and revision
     # (family:revision) or full ARN of the task definition to run", Batch's DeregisterJobDefinition `jobDefinition`,
@@ -3912,6 +3921,21 @@ def exclusive_name_find(models: dict[str, dict], operation: str, kind: str, form
     if not names and selector in optional and re.match(r"(Describe|Get)[A-Z]", operation):
         names = [path for path, fact in facts.items() if path in optional and doc_whole(fact["lead"], kind) == "name"]
     return [{"type": kind, "fill": {}, "find": names, "when": {selector: [None]}}] if len(names) == 1 else []
+
+
+def id_find(kind: str, formats: dict[str, str], facts: dict[str, dict], variable: str, name: str) -> list[dict]:
+    """The type, found by its service by the id a field beside `name` gives, the one field of the same structure
+    documented as the type's id, where `name` gives the name its ARN ends in: a launch's `Placement.GroupId`, "The ID of
+    the placement group that the instance is in", beside `Placement.GroupName`. Looked up whatever the name holds, as a
+    request may give it empty. None where a list holds the structure; a top-level member's is `with_id_beside_name`'s."""
+    if kind_of(variable) != "name" or "[]" in name:
+        return []
+    structure, word = name.rpartition(".")[0], re.sub(r"[^a-z0-9]", "", kind.lower())
+    ids = [fact["path"] for path, fact in sorted(facts.items())
+           if path.rpartition(".")[0] == structure and kind_of(path) == "id" and "[]" not in fact["path"]
+           and doc_kind(fact["lead"]) == "id" and (doc_names(fact["lead"], kind, formats)
+                                                   or re.sub(r"[^a-z0-9]", "", doc_head(fact["lead"])[1] or "") == word)]
+    return [{"type": kind, "fill": {}, "find": ids}] if len(ids) == 1 else []
 
 
 def record_find(models: dict[str, dict], operation: str, kind: str, selector: str) -> list[dict]:

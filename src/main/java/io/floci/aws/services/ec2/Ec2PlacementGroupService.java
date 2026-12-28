@@ -15,6 +15,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -116,6 +117,22 @@ public class Ec2PlacementGroupService {
                     .sorted(Comparator.comparing(Ec2PlacementGroup::groupName)).toList();
             checkDryRun(dryRun);
             return result;
+        }
+    }
+
+    /** The caller's group of that name, read in place. */
+    public Optional<Ec2PlacementGroup> held(String region, String name) {
+        Scope scope = scope(region);
+        synchronized (registry) {
+            return Optional.ofNullable(find(scope, name));
+        }
+    }
+
+    /** The caller's group of that id, read in place. */
+    public Optional<Ec2PlacementGroup> heldById(String region, String id) {
+        Scope scope = scope(region);
+        synchronized (registry) {
+            return ownedGroups(scope).stream().filter(group -> group.groupId().equals(id)).findFirst();
         }
     }
 

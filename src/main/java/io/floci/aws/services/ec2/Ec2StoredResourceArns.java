@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.services.ec2.model.Ec2PlacementGroup;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Volume;
@@ -47,6 +48,9 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
     // Null on the hand-built ones, which read no pools.
     @Inject
     Instance<Ec2IpamService> ipams;
+    // Null on the hand-built ones, which hold no placement groups.
+    @Inject
+    Instance<Ec2PlacementGroupService> placementGroups;
 
     @Inject
     public Ec2StoredResourceArns(Ec2Service ec2, RegionResolver regionResolver) {
@@ -77,6 +81,14 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
             return ec2.keyPairId(account, region, parts[1]).map(id -> tags(ec2.resourceTags(account, region, id)))
                     .orElse(Map.of());
         }
+        Optional<Ec2PlacementGroup> group = Ec2ResourceType.PLACEMENT_GROUP.stem().equals(parts[0])
+                ? placementGroups().flatMap(groups -> groups.held(region, parts[1])) : Optional.empty();
+        if (group.isPresent()) {
+            // Its own, given when it was made, and those CreateTags gave its id.
+            Map<String, String> held = new LinkedHashMap<>(group.get().tags());
+            held.putAll(tags(ec2.resourceTags(account, region, group.get().groupId())));
+            return held;
+        }
         if (Ec2ResourceType.INSTANCE.stem().equals(parts[0]) || parts[1].startsWith("i-")) {
             AwsArnUtils.Arn resolved = AwsArnUtils.Arn.of("ec2", region, account, arn.resource());
             return arn.partition().equals(resolved.partition())
@@ -85,6 +97,11 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         // The ARN of an IPAM, of its scopes and of its pools names no Region.
         return tags(arn.region().isEmpty() && parts[0].startsWith("ipam")
                 ? ec2.tagsInAnyRegion(account, parts[1]) : ec2.resourceTags(account, region, parts[1]));
+    }
+
+    private Optional<Ec2PlacementGroupService> placementGroups() {
+        return placementGroups == null || !placementGroups.isResolvable() ? Optional.empty()
+                : Optional.of(placementGroups.get());
     }
 
     private static Map<String, String> tags(List<Tag> held) {
@@ -117,13 +134,20 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
                 named.resource()).toString()).filter(arn::equals).isPresent();
     }
 
-    /** By the prefix of the id; a key pair's ARN ends in its name, which the caller's key pair of that id gives. */
+    /**
+     * By the prefix of the id; the ARN of a key pair or a placement group ends in its name, which the caller's one of
+     * that id gives.
+     */
     @Override
     public Optional<Identified> identified(String id, String region) {
         Optional<String> type = Ec2IdTypes.of(id);
         if (type.filter(Ec2ResourceType.KEY_PAIR.typeName()::equals).isPresent()) {
             return ec2.keyPairArn(region, id).map(arn -> new Identified(type.get(),
                     AwsArnUtils.parse(arn).resourceAfterType()));
+        }
+        if (type.filter(Ec2ResourceType.PLACEMENT_GROUP.typeName()::equals).isPresent()) {
+            return placementGroups().flatMap(groups -> groups.heldById(region, id))
+                    .map(group -> new Identified(type.get(), group.groupName()));
         }
         return type.map(known -> new Identified(known, id));
     }
@@ -220,7 +244,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * and the subnet a network ACL association links, which ReplaceNetworkAclAssociation names so, or that of an IPv6
      * block, which DisassociateSubnetCidrBlock does, as EC2 holds each for the caller; none for an association it does
      * not hold, which the handler refuses. And the key pair a {@code KeyPairId} names, whose ARN ends in its name
-     * (DeleteKeyPair).
+     * (DeleteKeyPair), and the placement group a {@code GroupId} does, whose ARN does too (RunInstances'
+     * {@code Placement.GroupId}).
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
@@ -235,6 +260,10 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         if (List.of("KeyPairId").equals(members) && names.size() == 1
                 && Ec2ResourceType.KEY_PAIR.stem().equals(type)) {
             return ec2.keyPairArn(region, names.getFirst());
+        }
+        if (Ec2ResourceType.PLACEMENT_GROUP.stem().equals(type) && names.size() == 1) {
+            return placementGroups().flatMap(groups -> groups.heldById(region, names.getFirst()))
+                    .map(Ec2PlacementGroup::arn);
         }
         return findByMembers(type, names, region);
     }

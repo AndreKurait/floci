@@ -2842,6 +2842,36 @@ def test_the_vendored_table_checks_a_key_pair_delete_on_the_key_pair_its_name_or
         {"type": "key-pair", "fill": {}, "find": ["KeyPairId"], "apis": ["ec2/2016-11-15"]}]
 
 
+def test_a_resource_a_structures_field_names_is_found_by_the_id_the_field_beside_it_gives(isolated, tmp_path):
+    documents = [reference("svc", {"MoveThing": ["group"], "CreateGroup": ["group"], "MoveThings": ["group"]},
+                           {"group": "arn:${Partition}:svc:${Region}:${Account}:group/${GroupName}"})]
+    found = model({"MoveThing": {"Place": "Place"}, "CreateGroup": {"Place": "Place"},
+                   "MoveThings": {"Places": "Places"}})
+    shapes = found["shapes"]
+    shapes["Place"] = {"type": "structure", "members": {
+        "GroupName": {"shape": "String", "documentation": "<p>The name of the group the thing is in.</p>"},
+        "GroupId": {"shape": "String", "documentation": "<p>The ID of the group that the thing is in.</p>"},
+        "RowId": {"shape": "String", "documentation": "<p>The ID of the row the thing is in.</p>"}}}
+    shapes["Places"] = {"type": "list", "member": {"shape": "Place"}}
+    write_models(tmp_path, {"svc": found})
+    document = r.build(documents, "test", tmp_path, "botocore test")
+    assert r.validate(with_apis_named(document)) == [] and r.derive(document, tmp_path) == []
+    resources = {name: without_apis(entry["resources"]) for name, entry in document["operations"].items()}
+    # Whatever the name holds: a request giving an empty name is about the id's.
+    by_id = {"type": "group", "fill": {}, "find": ["Place.GroupId"]}
+    assert resources["svc:MoveThing"] == [{"type": "group", "fill": {"GroupName": "Place.GroupName"}}, by_id]
+    # Not what a create makes, nor in a list of structures.
+    assert by_id not in resources["svc:CreateGroup"]
+    assert all("find" not in row for row in resources["svc:MoveThings"])
+
+
+def test_the_vendored_table_finds_a_placement_group_by_the_id_a_launch_or_a_move_gives():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for operation, member in (("ec2:RunInstances", "Placement.GroupId"), ("ec2:ModifyInstancePlacement", "GroupId")):
+        assert [row["find"] for row in table[operation]["resources"]
+                if row.get("type") == "placement-group" and "find" in row] == [[member]], operation
+
+
 def test_a_member_naming_a_resource_of_no_type_names_what_its_record_says_it_runs_on_through_it(isolated, tmp_path):
     documents = [reference("svc", {"Run": ["cluster", "group"], "RunOnGroup": ["group"], "RunOnCluster": ["cluster"],
                                    "ListSessions": []},
@@ -5342,7 +5372,8 @@ def test_a_structures_field_documented_as_another_acted_on_types_names_only_that
     model_["shapes"]["In"]["members"]["Placement"] = {"shape": "Placement"}
     assert r.with_documented("ec2:RunInstances", ["group", "placement-group", "security-group"], LAUNCH_FORMATS,
                              {"ec2": model_}, []) == [
-        {"type": "placement-group", "fill": {"PlacementGroupName": "Placement.GroupName"}}]
+        {"type": "placement-group", "fill": {"PlacementGroupName": "Placement.GroupName"}},
+        {"type": "placement-group", "fill": {}, "find": ["Placement.GroupId"]}]
 
 
 def test_a_list_named_for_a_more_qualified_variable_is_reserved_and_takes_its_elements_kind():
