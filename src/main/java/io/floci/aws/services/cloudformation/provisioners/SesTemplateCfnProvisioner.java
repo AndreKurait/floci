@@ -65,7 +65,7 @@ public class SesTemplateCfnProvisioner implements CfnResourceProvisioner {
                 CfnRollback.snapshotText(parts, "TextPart"), CfnRollback.snapshotText(parts, "HtmlPart"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (update) {
-            update(r, template, tags, ctx);
+            update(r, template, ctx.leaves(TYPE, props, "Template"), tags, ctx);
         } else {
             ctx.requireCreate(r, props);
             template.setTags(tagList(tags));
@@ -77,7 +77,8 @@ public class SesTemplateCfnProvisioner implements CfnResourceProvisioner {
         SettledValues.record(r, digest);
     }
 
-    private void update(StackResource r, EmailTemplate template, Map<String, String> tags, ProvisionContext ctx) {
+    private void update(StackResource r, EmailTemplate template, boolean leavesTemplate, Map<String, String> tags,
+                        ProvisionContext ctx) {
         String region = ctx.region();
         String name = template.getTemplateName();
         String arn = AwsArnUtils.Arn.of("ses", region, ctx.accountId(), SesResourceType.TEMPLATE.resource(name))
@@ -90,7 +91,9 @@ public class SesTemplateCfnProvisioner implements CfnResourceProvisioner {
         owned.forEach(snapshot.putArray("ownedTagKeys")::add);
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undo(r), () -> {
-            templates.updateTemplate(template, region);
+            if (!leavesTemplate) {
+                templates.updateTemplate(template, region);
+            }
             if (!ctx.leavesTags(r)) {
                 retag(arn, region, owned, tags);
             }
