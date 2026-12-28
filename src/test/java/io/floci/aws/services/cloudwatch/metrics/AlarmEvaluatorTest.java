@@ -454,8 +454,23 @@ class AlarmEvaluatorTest {
     }
 
     @Test
-    void skipsAlarmsOnExtendedStatisticsOtherThanPercentiles() {
-        MetricAlarm alarm = percentileAlarm("tm99", 1.0);
+    void aTrimmedMeanAlarmLeavesOutTheValuesAboveItsPercentile() {
+        publishLatencies(1, 1, 1, 1, 1, 1, 1, 1, 1, 1000);
+        MetricAlarm quiet = percentileAlarm("tm90", 1.5);
+        MetricAlarm loud = percentileAlarm("tm99", 1.5);
+        // Only percentiles wait for enough samples.
+        loud.setEvaluateLowSampleCountPercentile("ignore");
+
+        evaluator.evaluate(quiet);
+        evaluator.evaluate(loud);
+
+        verify(metricsService).setAlarmState(eq("latency-tm90"), eq("OK"), anyString(), any(), eq(REGION));
+        verify(metricsService).setAlarmState(eq("latency-tm99"), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void skipsAlarmsOnOtherExtendedStatistics() {
+        MetricAlarm alarm = percentileAlarm("PR(:300)", 1.0);
 
         assertDoesNotThrow(() -> evaluator.evaluate(alarm));
 

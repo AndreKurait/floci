@@ -79,6 +79,14 @@ class CloudWatchPercentileAlarmTest {
     }
 
     @Test
+    void aTrimmedMeanIsTheMeanOfTheValuesUpToItsPercentile() {
+        service.putMetricData(NAMESPACE, List.of(repeated(0, 0), repeated(10, 90), repeated(20, 9), repeated(1000, 1)),
+                REGION);
+        Map<String, Double> values = statistics("tm0", "tm90", "tm99", "tm100").getFirst().extendedStatistics();
+        assertEquals(Map.of("tm0", 10.0, "tm90", 10.0, "tm99", 1080 / 99.0, "tm100", 20.8), values);
+    }
+
+    @Test
     void repeatedSamplesDoNotRequireExpandingTheirCountInMemory() {
         service.putMetricData(NAMESPACE, List.of(repeated(10, 1_000_000_000), repeated(1000, 1)), REGION);
         assertEquals(10.0, statistics("p99").getFirst().extendedStatistics().get("p99"), 0.0);

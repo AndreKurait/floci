@@ -417,7 +417,8 @@ public class AlarmEvaluator {
     private static boolean lowSampleCountHolds(MetricAlarm alarm, List<Double> realSampleCounts,
                                                int evaluationPeriods) {
         if (!MetricPercentiles.IGNORE.equals(alarm.getEvaluateLowSampleCountPercentile())
-                || alarm.getExtendedStatistic() == null || !alarm.getMetrics().isEmpty()) {
+                || alarm.getExtendedStatistic() == null || !alarm.getExtendedStatistic().startsWith("p")
+                || !alarm.getMetrics().isEmpty()) {
             return false;
         }
         BigDecimal floor = MetricPercentiles.minimumSamplesDecimal(alarm.getExtendedStatistic());
@@ -648,12 +649,10 @@ public class AlarmEvaluator {
         }
     }
 
-    /** The percentile an alarm's {@code pNN} ExtendedStatistic names, or null when it has none. */
-    private static BigDecimal percentileOf(MetricAlarm alarm) {
-        if (alarm.getStatistic() != null && !alarm.getStatistic().isBlank()) {
-            return null;
-        }
-        return CloudWatchMetricsService.percentileOf(alarm.getExtendedStatistic());
+    /** Whether the alarm is on a percentile or a trimmed mean, the extended statistics that Floci computes. */
+    private static boolean hasExtendedStatistic(MetricAlarm alarm) {
+        return (alarm.getStatistic() == null || alarm.getStatistic().isBlank())
+                && MetricPercentiles.isExtended(alarm.getExtendedStatistic());
     }
 
     private static boolean isEvaluable(MetricAlarm alarm) {
@@ -666,7 +665,7 @@ public class AlarmEvaluator {
                         && alarm.getMetricName() != null && !alarm.getMetricName().isBlank()
                         && alarm.getPeriod() != null && alarm.getPeriod() > 0
                         && ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank())
-                            || percentileOf(alarm) != null)));
+                            || hasExtendedStatistic(alarm))));
     }
 
     private static boolean breaches(double value, String comparisonOperator, double threshold) {
