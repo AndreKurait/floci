@@ -2192,11 +2192,13 @@ class RequestResourcesTest {
         String change = "{\"ChangeType\":\"UpdateInformation\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\","
                 + "\"Identifier\":\"%s\"},\"DetailsDocument\":{}}";
         String create = "{\"ChangeType\":\"CreateProduct\",\"Entity\":{\"Type\":\"SaaSProduct@1.0\"}}";
-        assertEquals(List.of(account + "AWSMarketplace/*/prod-1", account + "AWSMarketplace/*/prod-2",
-                account + "AWSMarketplace/*/*"), of("aws-marketplace:StartChangeSet",
+        String made = account + "AWSMarketplace/ChangeSet/*";
+        assertEquals(List.of(account + "AWSMarketplace/SaaSProduct/prod-1",
+                account + "AWSMarketplace/SaaSProduct/prod-2", account + "AWSMarketplace/SaaSProduct/*", made),
+                of("aws-marketplace:StartChangeSet",
                 json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + change.formatted("prod-1") + ","
                         + change.formatted("prod-2") + "," + create + "]}")));
-        assertEquals(List.of(account + "AWSMarketplace/*/*"), of("aws-marketplace:StartChangeSet",
+        assertEquals(List.of(account + "AWSMarketplace/SaaSProduct/*", made), of("aws-marketplace:StartChangeSet",
                 json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[" + create + "]}")));
         String instances = "arn:aws:ecs:us-east-1:000000000000:container-instance/web/";
         assertEquals(List.of(instances + "ci-1", instances + "*"), of("ecs:PutAttributes",
