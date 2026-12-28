@@ -124,7 +124,10 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
                 publishValidationRecords(r, arn, zoned, ctx);
             }
             MovedTags.move(r, props, ctx, arn, this::tagCalls);
-            reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            if (!ctx.leaves(r.getResourceType(), props, "CertificateTransparencyLoggingPreference")) {
+                reconcileTransparencyLogging(existing, transparencyLogging, ctx.region());
+            }
         } else {
             ctx.requireCreate(r, props, existing != null);
             Certificate requested = acmService.requestCertificate(domainName, sans, validationMethod, null,
