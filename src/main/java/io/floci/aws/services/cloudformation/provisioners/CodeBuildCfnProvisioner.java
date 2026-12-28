@@ -95,13 +95,20 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
             change(r, null, Map.of(), ctx, () -> {
                 JsonNode response = handle("UpdateProject", request, ctx.region(), ctx.accountId());
                 identify(r, name, response, ctx);
-                applyVisibilityAndWebhook(r, request, response, ctx);
+                // Both take requests of their own, whose rights an update that leaves these properties is not asked for.
+                if (!ctx.leaves(PROJECT, props, "Visibility", "ResourceAccessRole")) {
+                    applyVisibility(request, r.getAttributes().get("Arn"), ctx);
+                }
+                if (!ctx.leaves(PROJECT, props, "Triggers")) {
+                    applyWebhook(r, request, response, ctx);
+                }
             });
         } else {
             JsonNode response = handle("CreateProject", request, ctx.region(), ctx.accountId());
             identify(r, name, response, ctx);
             project(name, ctx.region()).ifPresent(project -> r.getAttributes().put(MADE_ATTR, identity(project)));
-            applyVisibilityAndWebhook(r, request, response, ctx);
+            applyVisibility(request, r.getAttributes().get("Arn"), ctx);
+            applyWebhook(r, request, response, ctx);
         }
     }
 
@@ -165,11 +172,6 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
         throw new UnsupportedOperationException("A project is changed with its tags");
     }
 
-    private void applyVisibilityAndWebhook(StackResource r, JsonNode request, JsonNode response, ProvisionContext ctx) {
-        applyVisibility(request, r.getAttributes().get("Arn"), ctx);
-        applyWebhook(request.path("triggers"), r.getPhysicalId(), response.path("project").path("webhook"), ctx);
-    }
-
     private void applyVisibility(JsonNode properties, String arn, ProvisionContext ctx) {
         if (!properties.hasNonNull("resourceAccessRole") && ctx.previouslyDeclared("ResourceAccessRole")) {
             codeBuild.removeResourceAccessRole(ctx.region(), arn);
@@ -187,11 +189,14 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
     }
 
     /** Gives the project the webhook its triggers ask for, and removes the one a template before this asked for. */
-    private void applyWebhook(JsonNode triggers, String name, JsonNode existing, ProvisionContext ctx) {
+    private void applyWebhook(StackResource r, JsonNode properties, JsonNode response, ProvisionContext ctx) {
+        String name = r.getPhysicalId();
+        JsonNode triggers = properties.path("triggers");
+        JsonNode existing = response.path("project").path("webhook");
         boolean exists = existing.isObject();
-        boolean wanted = Boolean.parseBoolean(JsonNodes.asText(triggers.path("webhook"), "false"));
-        if (!wanted) {
-            if (exists && ctx.previouslyDeclared("Triggers")) {
+        if (!wantsWebhook(triggers.path("webhook"))) {
+            if (exists && ctx.previouslyDeclared("Triggers") && (ctx.writesAll() || wantsWebhook(
+                    ctx.priorEngine().resolveNode(ctx.priorProperties().get("Triggers")).path("Webhook")))) {
                 handle("DeleteWebhook", mapper.createObjectNode().put("projectName", name), ctx.region(),
                         ctx.accountId());
             }
@@ -204,6 +209,10 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
         }
         request.put("projectName", name);
         handle(exists ? "UpdateWebhook" : "CreateWebhook", request, ctx.region(), ctx.accountId());
+    }
+
+    private static boolean wantsWebhook(JsonNode webhook) {
+        return Boolean.parseBoolean(JsonNodes.asText(webhook, "false"));
     }
 
     /** The settings in which the webhook is not yet what the triggers ask for. */

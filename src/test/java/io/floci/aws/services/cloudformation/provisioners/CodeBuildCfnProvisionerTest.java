@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -217,6 +218,38 @@ class CodeBuildCfnProvisionerTest {
                 "us-east-1", "000000000000");
     }
 
+    /** They are not what the template says any more: others changed them, and the update was not asked to. */
+    @Test
+    void anUpdateOfAnotherPropertyLeavesTheVisibilityAndTheWebhook() throws Exception {
+        existingWebhook("{\"payloadUrl\":\"http://localhost/hook\",\"branchFilter\":\"outside\"}");
+
+        updateInstaller(visible("one", "PUSH", true), visible("two", "PUSH", true));
+
+        verify(handler).handle(eq("UpdateProject"), any(), any(), any());
+        verifyNoMoreInteractions(handler);
+    }
+
+    /** A webhook goes with the one that the template before asked for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anUpdateTakesAwayTheWebhookOfItsStackAlone(boolean ofTheStack) throws Exception {
+        existingWebhook("{\"payloadUrl\":\"http://localhost/hook\"}");
+
+        updateInstaller(visible("one", "PUSH", ofTheStack), visible("one", "RELEASED", false));
+
+        verify(handler).handle(eq("UpdateProject"), any(), any(), any());
+        verify(handler, times(ofTheStack ? 1 : 0)).handle("DeleteWebhook",
+                mapper.createObjectNode().put("projectName", "installer"), "us-east-1", "000000000000");
+        verifyNoMoreInteractions(handler);
+    }
+
+    private ObjectNode visible(String description, String event, boolean webhook) {
+        ObjectNode props = properties("installer", description).put("Visibility", "PUBLIC_READ");
+        props.putObject("Triggers").put("Webhook", webhook).putArray("FilterGroups").addArray().addObject()
+                .put("Type", "EVENT").put("Pattern", event);
+        return props;
+    }
+
     private void existingWebhook(String webhook) throws Exception {
         ObjectNode answer = mapper.createObjectNode();
         answer.putObject("project").set("webhook", mapper.readTree(webhook));
@@ -224,8 +257,11 @@ class CodeBuildCfnProvisionerTest {
     }
 
     private void updateInstaller(ObjectNode props) {
-        ObjectNode before = properties("installer", "one");
-        stored.provision(resource(), before, ctx());
+        updateInstaller(properties("installer", "one"), props);
+    }
+
+    private void updateInstaller(ObjectNode before, ObjectNode props) {
+        stored.provision(resource(), properties("installer", "one"), ctx());
         StackResource installed = resource();
         installed.setPhysicalId("installer");
         provisioner.provision(installed, props, update("installer", before));

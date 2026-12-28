@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.codebuild.CodeBuildRequests;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
@@ -12,7 +13,9 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,9 +52,11 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A stack without a role creates, changes and deletes only what the caller of the operation may. */
@@ -615,6 +620,76 @@ class CloudFormationHandlerAccessIntegrationTest {
         if ("UPDATE_ROLLBACK_FAILED".equals(status)) {
             assertReason("UPDATE_FAILED", "codebuild:CreateWebhook");
         }
+    }
+
+    /** What the template leaves is not written again, so the update needs no right for it and others' changes stay. */
+    @Test
+    void aProjectKeepsAVisibilityAndAWebhookThatItsCallerMayNotWrite() {
+        String more = triggers(true, "GITHUB_ORGANIZATION") + """
+                , "Visibility": "PUBLIC_READ", "Description": "%s\"""";
+        CfnStackWaits.createStack(root, stack, project(more.formatted("one")), "CREATE_COMPLETE");
+        CodeBuildRequests codeBuild = CodeBuildRequests.of(ACCOUNT);
+        codeBuild.call("UpdateProjectVisibility", """
+                {"projectArn": "arn:aws:codebuild:us-east-1:%s:project/%s", "projectVisibility": "PRIVATE"}"""
+                .formatted(ACCOUNT, stack)).statusCode(200);
+        codeBuild.call("DeleteWebhook", "{\"projectName\": \"" + stack + "\"}").statusCode(200);
+        grant("codebuild:UpdateProject");
+
+        CfnStackWaits.updateStack(deployer, stack, project(more.formatted("two")), "UPDATE_COMPLETE");
+
+        JsonPath project = codeBuild.call("BatchGetProjects", "{\"names\": [\"" + stack + "\"]}").statusCode(200)
+                .extract().jsonPath();
+        assertEquals("two", project.getString("projects[0].description"));
+        assertEquals("PRIVATE", project.getString("projects[0].projectVisibility"));
+        assertNull(project.get("projects[0].webhook"));
+        CfnStackWaits.updateStack(deployer, stack, project(more.formatted("two").replace("_ORGANIZATION", "_GLOBAL")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "Webhook");
+    }
+
+    /** The settings of an environment and its variables are written by an action each. */
+    @Test
+    void anEnvironmentIsChangedWithTheRightOfWhatTheTemplateChangesAlone() {
+        String template = """
+                {"Resources": {"App": {"Type": "AWS::AmplifyGen3::App", "Properties": {"AppName": "%1$s",
+                  "ProductionEnvironment": {"EnvironmentRoleArn": "arn:aws:iam::000000000000:role/site"},
+                  "PreviewEnvironment": {"EnvironmentRoleArn": "arn:aws:iam::000000000000:role/site"}}},
+                 "Set": {"Type": "AWS::AmplifyGen3::Environment", "DependsOn": "App", "Properties": {
+                  "AppName": "%1$s", "EnvironmentName": "qa",
+                  "EnvironmentRoleArn": "arn:aws:iam::000000000000:role/site",
+                  "GradualRolloutConfig": {"PresetConfig": {"Preset": "%2$s"}},
+                  "EnvironmentVariables": [{"Key": "A", "Value": "%3$s", "Type": "PLAINTEXT"}]}}}}""";
+        CfnStackWaits.createStack(root, stack, template.formatted(stack, "ALL_AT_ONCE", "1"), "CREATE_COMPLETE");
+        String qa = "/apps/" + stack + "/environments/qa";
+        gen3().body("""
+                {"EnvironmentVariables": [{"Key": "A", "Value": "outside", "Type": "PLAINTEXT"},
+                  {"Key": "B", "Value": "outside", "Type": "PLAINTEXT"}]}""")
+                .put(qa + "/environment-variables").then().statusCode(200);
+
+        grant("amplifygen3:UpdateEnvironment");
+        CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "CANARY_10_PERCENT_5_MINUTES", "1"),
+                "UPDATE_COMPLETE");
+
+        gen3().get(qa + "/environment-variables").then().statusCode(200)
+                .body("EnvironmentVariables.Value", equalTo(List.of("outside", "outside")));
+        gen3().get(qa).then().body("GradualRolloutConfig.PresetConfig.Preset", equalTo("CANARY_10_PERCENT_5_MINUTES"));
+
+        gen3().body("{\"EnvironmentRolePermissionMode\": \"FULL\"}").patch(qa).then().statusCode(200);
+        grant("amplifygen3:PutEnvironmentVariables");
+        CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "CANARY_10_PERCENT_5_MINUTES", "2"),
+                "UPDATE_COMPLETE");
+
+        gen3().get(qa + "/environment-variables").then().statusCode(200)
+                .body("EnvironmentVariables.Value", equalTo(List.of("2", "outside")));
+        gen3().get(qa).then().body("EnvironmentRolePermissionMode", equalTo("FULL"));
+        CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "ALL_AT_ONCE", "2"),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:UpdateEnvironment");
+    }
+
+    private static RequestSpecification gen3() {
+        return given().config(RestAssured.config().encoderConfig(RestAssuredJsonUtils.awsEncoderConfig()))
+                .contentType(ContentType.JSON).header("Authorization", auth(ACCOUNT, "amplifygen3"));
     }
 
     private String project(String triggers) {
