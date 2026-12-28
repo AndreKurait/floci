@@ -352,7 +352,7 @@ class IamRoleCfnProvisionerTest {
     }
 
     @Test
-    void updateTakesOffASigninLimitTheStackNeverDeclared() {
+    void updateLeavesASigninLimitTheStackNeverDeclared() {
         IamService realIam = IamServiceTestHelper.iamServiceWithUserPolicy("test", "secret", "user", EMPTY_TRUST);
         IamRoleCfnProvisioner owner = new IamRoleCfnProvisioner(CfnResourceAccesses.uncheckedIam(realIam));
         StackResource r = resource();
@@ -362,7 +362,7 @@ class IamRoleCfnProvisionerTest {
 
         owner.provision(r, props(undeclared), update(undeclared));
 
-        assertNull(realIam.getRole("app-role").getMaxSigninSessionDuration());
+        assertEquals(5400, realIam.getRole("app-role").getMaxSigninSessionDuration());
     }
 
     private IamRoleCfnProvisioner provisionerRefusing(IamService realIam, String action) {
@@ -1947,6 +1947,23 @@ class IamRoleCfnProvisionerTest {
 
         verify(iam, never()).deleteRolePermissionsBoundary(anyString(), any());
         verify(iam, never()).putRolePermissionsBoundary(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aBoundaryTheTemplateLeavesStaysButForTheOneOfADelegatedStack() {
+        StackResource r = adoptExistingRole(BOUNDARY_OLD);
+        JsonNode props = props("{\"RoleName\": \"app-role\"}");
+        ProvisionContext ctx = ProvisionContexts.changing("AWS::IAM::Role", "app-role", props, props);
+
+        provisioner.provision(r, props, ctx);
+
+        verify(iam, never()).deleteRolePermissionsBoundary(anyString(), any());
+
+        provisioner.provision(r, props, new ProvisionContext(ctx.engine(), ctx.region(), ctx.accountId(),
+                ctx.stackName(), ctx.priorPhysicalId(), ctx.progress(), ctx.priorProperties(), ctx.changes(),
+                BOUNDARY_NEW));
+
+        verify(iam).putRolePermissionsBoundary("app-role", BOUNDARY_NEW, "AROAapp-role");
     }
 
     // {"Fn::If": [cond, arn, {"Ref": "AWS::NoValue"}]}, as in CDK bootstrap's CloudFormationExecutionRole.

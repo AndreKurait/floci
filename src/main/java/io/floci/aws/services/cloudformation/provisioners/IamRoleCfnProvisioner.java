@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -98,6 +99,9 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         if (path == null) {
             path = "/";
         }
+        // What the update leaves as the template had it stays as the role has it, also where it was changed outside
+        // the stack.
+        Predicate<String> left = property -> ctx.leaves("AWS::IAM::Role", props, property);
         String description = ctx.resolveOptional(props, "Description");
         // An update that drops the description clears it. One the stack never declared stays.
         String updatedDescription = description == null
@@ -120,6 +124,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         // same way it wins over one a CreateRole call names.
         String permissionsBoundary = ctx.delegatedRoleBoundaryArn() != null
                 ? ctx.delegatedRoleBoundaryArn() : templateBoundary;
+        boolean leavesBoundary = ctx.delegatedRoleBoundaryArn() == null && left.test("PermissionsBoundary");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         checkTemplateTags(resolvedRoleName, tags);
 
@@ -186,7 +191,8 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             String priorTrust = role.getAssumeRolePolicyDocument();
             String writtenTrust;
             try {
-                writtenTrust = iam.updateAssumeRolePolicy(resolvedRoleName, assumeDoc, existingRoleId);
+                writtenTrust = left.test("AssumeRolePolicyDocument") ? priorTrust
+                        : iam.updateAssumeRolePolicy(resolvedRoleName, assumeDoc, existingRoleId);
             } catch (AwsException refused) {
                 // The first write is refused before it changes the role, so what an earlier update left stays owed.
                 if (earlier != null) {
@@ -224,20 +230,22 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         Set<String> ownedTags = ownedTagKeys;
         boolean boundaryChangedByThisAttempt = false;
         try {
-            if (!createdRole && updatedDescription != null) {
+            if (!createdRole && updatedDescription != null && !left.test("Description")) {
                 updateDescription(snapshot, resolvedRoleName, updatedDescription, roleId);
             }
-            // The sign-in limit has no default to fall back to: a template that does not declare one
-            // takes it off the role, also one set outside the stack.
-            if (!createdRole && (maxSessionDuration != priorMaxSessionDuration
-                    || !Objects.equals(declaredSignin, priorMaxSigninSessionDuration))) {
-                iam.updateRole(resolvedRoleName, null, maxSessionDuration, declaredSignin,
-                        declaredSignin == null && priorMaxSigninSessionDuration != null, roleId);
+            // The sign-in limit has no default to fall back to: a template that does not declare it
+            // any more takes it off the role.
+            int duration = left.test("MaxSessionDuration") ? priorMaxSessionDuration : maxSessionDuration;
+            Integer signin = left.test("MaxSigninSessionDuration") ? priorMaxSigninSessionDuration : declaredSignin;
+            if (!createdRole && (duration != priorMaxSessionDuration
+                    || !Objects.equals(signin, priorMaxSigninSessionDuration))) {
+                iam.updateRole(resolvedRoleName, null, duration, signin,
+                        signin == null && priorMaxSigninSessionDuration != null, roleId);
             }
             // createRole() only applies PermissionsBoundary on first create. On adoption, set a
             // changed boundary, and remove one only if the role has one and the template dropped it.
             // ID-verified like the trust-policy write, here and in the rollback restore.
-            if (!createdRole && !Objects.equals(permissionsBoundary, priorPermissionsBoundary)) {
+            if (!createdRole && !leavesBoundary && !Objects.equals(permissionsBoundary, priorPermissionsBoundary)) {
                 applyPermissionsBoundary(resolvedRoleName, permissionsBoundary, roleId);
                 boundaryChangedByThisAttempt = true;
             }

@@ -143,7 +143,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             snapshot = iam.withVerifiedUser(resolvedUserName, existingUserId, current -> {
                 ObjectNode taken = snapshot(r, current);
-                if (!resolvedPath.equals(current.getPath())) {
+                if (!ctx.leaves("AWS::IAM::User", props, "Path") && !resolvedPath.equals(current.getPath())) {
                     taken.withObject("/prior").put("path", current.getPath());
                     iam.updateUser(resolvedUserName, resolvedPath, existingUserId);
                     taken.withObject("/changes").put("path", iam.getUser(resolvedUserName).getPath());
@@ -184,7 +184,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             // createUser() only applies PermissionsBoundary on first create. On adoption, set a
             // changed boundary, and remove one only if the user has one and the template dropped it.
             // ID-verified like the path write, here and in the rollback restore.
-            if (!createdUser) {
+            if (!createdUser && !ctx.leaves("AWS::IAM::User", props, "PermissionsBoundary")) {
                 changeBoundary(snapshot, resolvedUserName, permissionsBoundary, userId);
             }
 
