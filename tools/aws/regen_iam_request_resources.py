@@ -299,7 +299,9 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   `attributes[].targetId`, beside `targetType`, on the container instance it names);
 - a member whose documentation says its service uses its default for a request leaving it out ("If you do not
   specify a cluster, the default cluster is assumed") names that default then (`defaults`), when it fills the one
-  variable of that type's format, rather than naming nothing;
+  variable of that type's format, rather than naming nothing, and an optional structure naming a resource by its name or
+  its ARN whose documentation says so ("If this is not provided, the default registry will be used") names that default
+  for a request giving neither (`with_structure_defaults`);
 - a member the vendored API reference of its namespace (`MEMBER_SOURCES`) says a request may leave out, acting then on a
   default of the type it fills ("If you omit projectIdentifier or specify default, this includes permission on the
   default project for your account"), names for such a request the resource whose variable holds the value the page says
@@ -11860,6 +11862,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_subject_through(operation, resources, members, map_fields(models, name), optional, models)
     resources = with_documented_defaults(resources, formats, defaulted_members(models, name))
     resources = with_service_defaults(operation, resources)
+    resources = with_structure_defaults(resources, types, models, name)
     resources = with_optional_qualifier(resources, optional)
     resources = with_qualifier(resources, types, formats, members, models, name)
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
@@ -12941,6 +12944,37 @@ def defaulted_members(models: dict[str, dict], operation: str) -> dict[str, str]
             said = DOC_DEFAULT_RE.search(_lead_text(member.get("documentation")))
             if path.rsplit(".", 1)[-1] not in within.get("required", []) and strings is not None and said:
                 found.setdefault(path + strings, next(word for word in said.groups() if word).replace(" ", "-"))
+    return found
+
+
+# As DOC_DEFAULT_RE, of a structure that names the resource by its name or its ARN: Glue's `RegistryId`, "If this is
+# not provided, the default registry will be used".
+STRUCTURE_DEFAULT_RE = re.compile(r"\bif this is not provided, the default ([a-z][a-z -]*?) will be used\b")
+
+
+def with_structure_defaults(resources: list[dict], types: list[str], models: dict[str, dict],
+                            operation: str) -> list[dict]:
+    """The resources and, for an optional top-level structure whose documentation says its service uses its default of
+    a type for a request leaving it out (`STRUCTURE_DEFAULT_RE`), that default, which the reader asks the type's
+    service for, when the request gives none of the structure's fields the other resources are read from: a CreateSchema
+    whose `RegistryId` has neither a `RegistryName` nor a `RegistryArn` makes its schema in the default registry."""
+    found = list(resources)
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        shape = model["shapes"][spec["input"]["shape"]]
+        for name, member in shape.get("members", {}).items():
+            said = STRUCTURE_DEFAULT_RE.search(_lead_text(member.get("documentation")))
+            if said is None or name in shape.get("required", []) \
+                    or model["shapes"][member["shape"]]["type"] != "structure":
+                continue
+            kinds = [kind for kind in types if stem(kind) == stem(said.group(1).replace(" ", "-"))]
+            read = {path for resource in resources for path in [resource.get("arn"), *resource.get("fill", {}).values()]
+                    if path is not None and path.startswith(f"{name}.")}
+            row = {"type": kinds[0], "fill": {}, "when": {path: [None] for path in sorted(read)}, "default": True} \
+                if len(kinds) == 1 and read else None
+            found += [row] if row is not None and row not in found else []
     return found
 
 

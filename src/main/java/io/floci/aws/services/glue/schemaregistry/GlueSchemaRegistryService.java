@@ -1136,6 +1136,11 @@ public class GlueSchemaRegistryService {
         return name;
     }
 
+    /** The ARN of the registry {@link #createSchema} uses for a request that names none, made or not. */
+    public String defaultRegistryArn(String region) {
+        return buildRegistryArn(region, DEFAULT_REGISTRY_NAME);
+    }
+
     private String buildRegistryArn(String region, String name) {
         return regionResolver.buildArn("glue", region, GlueResourceType.REGISTRY.prefix() + name);
     }

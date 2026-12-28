@@ -169,6 +169,33 @@ def test_an_optional_arn_member_of_a_type_with_variables_names_its_services_defa
     assert r.with_account([default], FORMATS, ["registryId"]) == [default]
 
 
+def test_an_optional_structure_whose_service_uses_its_default_when_left_out_names_that_default():
+    # Glue's CreateSchema: "If this is not provided, the default registry will be used".
+    def schema_model(documentation, required=(), shape="ThingId"):
+        return {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "json"},
+                        "operations": {"CreatePool": {"input": {"shape": "In"}}},
+                        "shapes": {"String": {"type": "string"},
+                                   "In": {"type": "structure", "required": list(required), "members": {
+                                       "ThingId": {"shape": shape, "documentation": documentation}}},
+                                   "ThingId": {"type": "structure", "members": {
+                                       "ThingName": {"shape": "String"}, "ThingArn": {"shape": "String"}}}}}}
+
+    said = "<p>The identity fields. If this is not provided, the default thing will be used. More.</p>"
+    named = [{"types": ["pool", "thing"], "arn": "ThingId.ThingArn"}, {"type": "pool", "fill": {}},
+             {"type": "thing", "fill": {"ThingName": "ThingId.ThingName"}}]
+    default = {"type": "thing", "fill": {}, "when": {"ThingId.ThingArn": [None], "ThingId.ThingName": [None]},
+               "default": True}
+    kinds = ["pool", "thing"]
+    assert r.with_structure_defaults(named, kinds, schema_model(said), "CreatePool") == named + [default]
+    # A structure the request must give, one documented without a default or with that of a type the action does not
+    # act on, a member that is no structure, and one no resource is read from name none.
+    assert r.with_structure_defaults(named, kinds, schema_model(said, ("ThingId",)), "CreatePool") == named
+    assert r.with_structure_defaults(named, kinds, schema_model("<p>The identity fields.</p>"), "CreatePool") == named
+    assert r.with_structure_defaults(named, ["pool"], schema_model(said), "CreatePool") == named
+    assert r.with_structure_defaults(named, kinds, schema_model(said, shape="String"), "CreatePool") == named
+    assert r.with_structure_defaults(named[1:2], kinds, schema_model(said), "CreatePool") == named[1:2]
+
+
 VIEWS = {"view": "arn:${Partition}:svc:${Region}:${Account}:view/${ViewName}/${ViewUuid}",
          "managed-view": "arn:${Partition}:svc:${Region}:${Account}:managed-view/${ManagedViewName}/${ManagedViewUuid}",
          "index": "arn:${Partition}:svc:${Region}:${Account}:index/${IndexUuid}",

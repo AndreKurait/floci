@@ -3029,7 +3029,9 @@ DMS chooses the customer default `ReplicationSubnetGroup`". ECS's `SubmitTaskSta
 `cluster/default`: the Service Authorization Reference requires a cluster of each, and ECS's other requests
 use the default one when they name none (`ListTasks`: "If you do not specify a cluster, the default cluster is
 assumed"). An `UpdateEventBus` naming no bus is checked on `event-bus/default`, the bus Floci changes then; no
-AWS page says which it is. Athena's
+AWS page says which it is. A Glue `CreateSchema` naming no registry is checked on `registry/default-registry`
+beside the schema, as botocore documents its `RegistryId` ("If this is not provided, the default registry will be
+used"). Athena's
 `ListDatabases`, `ListTableMetadata` and `GetTableMetadata` are checked on the catalog their
 `CatalogName` names. Floci reads their metadata from the account's Glue Data Catalog alone, so they refuse with
 `MetadataException` a catalog whose metadata is elsewhere, one of another type than `GLUE` or registered
