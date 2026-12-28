@@ -295,12 +295,12 @@ class CloudFormationOutsideAccessChangeIntegrationTest extends CloudFormationEnf
                     .tags(tag -> tag.key("team").value("blue"), tag -> tag.key("owner").value("one")));
             assertEquals(Set.of("team", "owner"), tags.get());
 
-            deploy("UpdateStack", caller(STACKS_ONLY, statement("Deny", "cloudformation:UntagResource", "*")), template,
-                    "UPDATE_ROLLBACK_COMPLETE");
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("iam:PassRole"),
+                    statement("Deny", "cloudformation:UntagResource", "*")), template, "UPDATE_ROLLBACK_COMPLETE");
             assertThat(stackEvents(), containsString("perform: cloudformation:UntagResource"));
             assertEquals(Set.of("team", "owner"), tags.get());
 
-            deploy("UpdateStack", caller(STACKS_ONLY), template, "UPDATE_COMPLETE");
+            deploy("UpdateStack", caller(STACKS_ONLY, allow("iam:PassRole")), template, "UPDATE_COMPLETE");
             assertEquals(Set.of("team", "cost"), tags.get());
         }
     }
