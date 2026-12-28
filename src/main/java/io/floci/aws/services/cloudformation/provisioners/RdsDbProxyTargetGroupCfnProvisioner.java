@@ -8,6 +8,7 @@ import io.floci.aws.services.rds.model.DbProxyTargetGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -23,6 +24,8 @@ import java.util.Objects;
 public class RdsDbProxyTargetGroupCfnProvisioner extends RdsCfnLifecycle implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::RDS::DBProxyTargetGroup";
+    private static final String REGISTER = "rds:RegisterDBProxyTargets";
+    private static final String DEREGISTER = "rds:DeregisterDBProxyTargets";
     private static final String GROUP_NAME = "default";
     private static final int DEFAULT_BORROW_TIMEOUT = 120;
 
@@ -78,6 +81,14 @@ public class RdsDbProxyTargetGroupCfnProvisioner extends RdsCfnLifecycle impleme
         boolean leavesTargets = keeps && ctx.leaves(TYPE, props, "DBClusterIdentifiers", "DBInstanceIdentifiers");
         boolean leavesPool = keeps && ctx.leavesAllBut(TYPE, props, "DBClusterIdentifiers", "DBInstanceIdentifiers",
                 "Tags");
+        if (keeps && !leavesTargets) {
+            List<String> heldClusters = targets(before, "TRACKED_CLUSTER");
+            List<String> heldInstances = targets(before, "RDS_INSTANCE");
+            requireTargets(r, proxyName, without(clusters, heldClusters), without(instances, heldInstances),
+                    REGISTER, DEREGISTER, ctx);
+            requireTargets(r, proxyName, without(heldClusters, clusters), without(heldInstances, instances),
+                    DEREGISTER, REGISTER, ctx);
+        }
         Runnable reconcile = () -> {
             List<String> wantedClusters = leavesTargets ? targets(before, "TRACKED_CLUSTER") : clusters;
             List<String> wantedInstances = leavesTargets ? targets(before, "RDS_INSTANCE") : instances;
@@ -119,6 +130,26 @@ public class RdsDbProxyTargetGroupCfnProvisioner extends RdsCfnLifecycle impleme
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
+    }
+
+    /** Requires the request that registers these targets or deregisters them, where there are any. */
+    private static void requireTargets(StackResource r, String proxy, List<String> clusters, List<String> instances,
+                                       String operation, String undo, ProvisionContext ctx) {
+        if (clusters.isEmpty() && instances.isEmpty()) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("DBProxyName", proxy).put("TargetGroupName", GROUP_NAME);
+        if (!clusters.isEmpty()) {
+            request.set("DBClusterIdentifiers", MAPPER.valueToTree(clusters));
+        }
+        if (!instances.isEmpty()) {
+            request.set("DBInstanceIdentifiers", MAPPER.valueToTree(instances));
+        }
+        ctx.requireMove(r, operation, undo, request);
+    }
+
+    private static List<String> without(List<String> targets, List<String> others) {
+        return targets.stream().filter(target -> !others.contains(target)).toList();
     }
 
     private static List<String> targets(DbProxyTargetGroup group, String type) {
