@@ -1718,8 +1718,8 @@ The instances the group launches get them too, whatever `PropagateAtLaunch` the 
 have, so `DescribeAutoScalingGroups` reports them with `PropagateAtLaunch` `true`. A command, an SSM
 association or a filter can therefore select a stack's instances by
 `tag:aws:cloudformation:stack-name`. An update of the group writes the three again, so one that was
-removed comes back. An `AWS::SSM::Parameter` gets them as well (see [SSM parameters](#ssm-parameters)).
-Resources of other types do not get these three tags. The [tags of the stack itself](#tags-of-the-stack) are on all.
+removed comes back. Resources of most other types [get the three as well](#tags-of-the-stack), an
+`AWS::SSM::Parameter` [among them](#ssm-parameters).
 
 ## Notification configurations of Auto Scaling groups
 
