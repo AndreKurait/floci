@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ReservedTagKeys;
+import io.floci.aws.core.common.TaggingApiMembers;
 import io.floci.aws.services.resourcegroupstagging.model.ResourceTagMapping;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -14,7 +15,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -162,24 +162,18 @@ public class ResourceGroupsTaggingJsonHandler {
 
     /** A collection member the body did not carry stays null, so the write can answer it as a missing member. */
     private List<String> toStringListOrNull(JsonNode node) {
-        return node.isArray() ? toStringList(node) : null;
+        return TaggingApiMembers.stringsOrNull(node);
     }
 
+    /** The tags as the role path's checks read them too ({@link TaggingApiMembers}). */
     private Map<String, String> toTagsOrNull(JsonNode node) {
-        if (!node.isObject()) {
-            return null;
-        }
-        Map<String, String> tags = new LinkedHashMap<>();
-        node.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
-        return tags;
+        return TaggingApiMembers.tagsOrNull(node);
     }
 
+    /** As {@link #toStringListOrNull}, a member that is missing or no array naming nothing. */
     private List<String> toStringList(JsonNode node) {
-        List<String> result = new ArrayList<>();
-        if (node != null && node.isArray()) {
-            node.forEach(n -> result.add(JsonNodes.asText(n)));
-        }
-        return result;
+        List<String> strings = TaggingApiMembers.stringsOrNull(node);
+        return strings == null ? List.of() : strings;
     }
 
     private List<ResourceGroupsTaggingService.TagFilter> parseTagFilters(JsonNode node) {

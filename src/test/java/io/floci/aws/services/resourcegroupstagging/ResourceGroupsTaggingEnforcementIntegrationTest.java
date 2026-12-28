@@ -459,6 +459,45 @@ class ResourceGroupsTaggingEnforcementIntegrationTest {
     }
 
     /**
+     * "to tag a Amazon CloudWatch alarm resource, you need permission to call both TagResources and TagResource in the
+     * CloudWatch API", with the tags of the request as CloudWatch's own request has them.
+     */
+    @Test
+    void anAlarmIsTaggedByACallerAllowedCloudWatchsTagResource() {
+        String alarm = "arn:aws:cloudwatch:us-east-1:" + ACCOUNT + ":alarm:" + uniqueName();
+        String caller = user(ACCOUNT);
+        String tagger = user(ACCOUNT, """
+                {"Effect":"Allow","Action":"cloudwatch:TagResource","Resource":"%s",
+                 "Condition":{"StringEquals":{"aws:RequestTag/team":"a"}}}""".formatted(alarm));
+        String untagger = user(ACCOUNT, statement("cloudwatch:UntagResource", alarm));
+
+        assertAccessDenied(tag(caller, List.of(alarm), Map.of("team", "a")), alarm, "cloudwatch:TagResource");
+        assertAccessDenied(tag(tagger, List.of(alarm), Map.of("team", "b")), alarm, "cloudwatch:TagResource");
+        assertEquals(Map.of(), listedTags(alarm));
+        assertTrue(tag(tagger, List.of(alarm), Map.of("team", "a")).isEmpty());
+        assertEquals(Map.of("team", "a"), listedTags(alarm));
+        assertAccessDenied(untag(tagger, List.of(alarm), List.of("team")), alarm, "cloudwatch:UntagResource");
+        assertTrue(untag(untagger, List.of(alarm), List.of("team")).isEmpty());
+        assertEquals(Map.of(), listedTags(alarm));
+    }
+
+    /** "to untag AWS Glue Connection, you must also have the glue:GetConnection permission", which no tag needs. */
+    @Test
+    void aGlueConnectionIsUntaggedByACallerWhoMayReadItToo() {
+        String connection = "arn:aws:glue:us-east-1:" + ACCOUNT + ":connection/" + uniqueName();
+        String writer = user(ACCOUNT, statement("glue:TagResource", connection),
+                statement("glue:UntagResource", connection));
+        String reader = user(ACCOUNT, statement("glue:UntagResource", connection),
+                statement("glue:GetConnection", connection));
+
+        assertTrue(tag(writer, List.of(connection), Map.of("team", "a")).isEmpty());
+        assertAccessDenied(untag(writer, List.of(connection), List.of("team")), connection, "glue:GetConnection");
+        assertEquals(Map.of("team", "a"), listedTags(connection));
+        assertTrue(untag(reader, List.of(connection), List.of("team")).isEmpty());
+        assertEquals(Map.of(), listedTags(connection));
+    }
+
+    /**
      * Tagging an instance through the tagging API makes nothing, so {@code ec2:CreateAction} is not set and a grant of
      * {@code ec2:CreateTags} for launches alone does not reach it, as on AWS.
      */

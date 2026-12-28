@@ -36,9 +36,15 @@ public final class RequestChecks {
 
     /** The checks of a create's tagging actions any one of which will do ({@link TagOnCreate.Tagging#anyTagging}). */
     private static final String TAGGING_ON_CREATE = "tagging on create";
-    /** The Resource Groups Tagging API's writes, and the side of each resource's tagging each needs. */
-    private static final Map<String, TaggingApiActions.Side> TAGGING_API_WRITES = Map.of(
-            "tag:TagResources", TaggingApiActions.Side.TAG, "tag:UntagResources", TaggingApiActions.Side.UNTAG);
+    /** The Resource Groups Tagging API's writes: one the generated tables give no row is refused, never unchecked. */
+    private static final Set<String> TAGGING_API_WRITE_NAMES = Set.of("tag:TagResources", "tag:UntagResources");
+    /**
+     * The Resource Groups Tagging API's writes, with the sides of each resource's tagging each needs and the members of
+     * its request naming the resources and the tags, as the generated per-entry rows give them
+     * ({@link IamAuthorizedActions#taggingWrites}), the rows the writes' handler reads the sides from.
+     */
+    static final Map<String, List<IamAuthorizedActions.TaggingWrite>> TAGGING_API_WRITES =
+            IamAuthorizedActions.taggingWrites();
 
     /**
      * One action on one resource, with the condition keys the request gives it, and the part of the request it checks
@@ -213,7 +219,7 @@ public final class RequestChecks {
                                         StoredResourceArns stored, PassedRoleLookups roles,
                                         ContextReader conditionKeys, RequestConditionSpelling spelling) {
         if (!RequestResources.reads(operation)) {
-            return TAGGING_API_WRITES.containsKey(operation) ? taggingApiWrite(operation, body) : List.of();
+            return isTaggingApiWrite(operation) ? taggingApiWrite(operation, body) : List.of();
         }
         int colon = operation.indexOf(':');
         String action = IamAuthorizedActions.actionFor(operation.substring(0, colon), operation.substring(colon + 1));
@@ -336,7 +342,7 @@ public final class RequestChecks {
 
     /** Whether {@code operation} is a Resource Groups Tagging API write, whose own store may keep a resource's tags. */
     public static boolean isTaggingApiWrite(String operation) {
-        return TAGGING_API_WRITES.containsKey(operation);
+        return TAGGING_API_WRITE_NAMES.contains(operation) || TAGGING_API_WRITES.containsKey(operation);
     }
 
     /**
@@ -354,60 +360,69 @@ public final class RequestChecks {
     }
 
     /**
-     * The checks a Resource Groups Tagging API write needs on each resource its {@code ResourceARNList} names, beside
-     * its own action on {@code *}, as its handler makes them: the action the authorized-actions table gives the
-     * operation on each entry, chosen by the resource's type from the tagging API action table
+     * The checks a Resource Groups Tagging API write needs on each resource it names, beside its own action on
+     * {@code *}, as its handler makes them: the action the authorized-actions table gives the operation on each entry,
+     * chosen by the resource's type from the tagging API action table
      * ({@link IamAuthorizedActions.PerEntry#byResourceType}, {@link TaggingApiActions}). The type's candidates are one
      * {@code anyOf} group for each resource, each with the keys the request gives it, {@code aws:RequestTag/<key>} and
-     * {@code aws:TagKeys} for its {@code Tags} or {@code aws:TagKeys} for its {@code TagKeys}; each action the type
-     * also needs is a check of its own. A resource the tables give no action for, one the tagging API does not tag,
-     * and a write the authorized-actions table gives no such row are each an {@code unresolved} check. Where the
-     * handler answers a refused resource in its entry of {@code FailedResourcesMap} and writes the others, a call
+     * {@code aws:TagKeys} for the tags it writes or {@code aws:TagKeys} for the keys it removes; each action the type
+     * also needs is a check of its own. The authorized-actions table names the members of the request holding each
+     * ({@link IamAuthorizedActions.TaggingWrite}). A resource the tables give no action for, one the tagging API does
+     * not tag, and a write the authorized-actions table gives no such row are each an {@code unresolved} check. Where
+     * the handler answers a refused resource in its entry of {@code FailedResourcesMap} and writes the others, a call
      * checked so is refused whole: no service calls the tagging API as a role yet, and the refusal never lets through
      * what the direct request would refuse.
      */
     private static List<Check> taggingApiChecks(String operation, JsonNode body) {
-        if (!TAGGING_API_WRITES.containsKey(operation)) {
+        if (!isTaggingApiWrite(operation)) {
             return List.of();
         }
-        List<TaggingApiActions.Side> sides = IamAuthorizedActions.taggingSides(operation);
-        if (sides.isEmpty()) {
+        List<IamAuthorizedActions.TaggingWrite> writes = TAGGING_API_WRITES.getOrDefault(operation, List.of());
+        if (writes.isEmpty()) {
             return List.of(Check.unresolved(operation, "*", "the generated IAM tables give " + operation
                     + " no tagging action of the service owning each resource"));
         }
-        Map<String, String> tags = new LinkedHashMap<>();
-        List<String> tagKeys = new ArrayList<>();
-        List<String> arns = new ArrayList<>();
-        if (body != null) {
-            body.path("Tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-            body.path("TagKeys").forEach(key -> tagKeys.add(JsonNodes.asText(key)));
-            body.path("ResourceARNList").forEach(arn -> arns.add(JsonNodes.asText(arn)));
-        }
         List<Check> checks = new ArrayList<>();
-        for (String arn : arns) {
-            for (TaggingApiActions.Side side : sides) {
-                TaggingApiActions.Needed needed = TaggingApiActions.needed(arn, side);
-                if (needed.refusal() == TaggingApiActions.Refusal.NOT_TAGGABLE) {
-                    checks.add(Check.unresolved(operation, arn, "the Resource Groups Tagging API does not tag the "
-                            + "resource type of " + arn));
-                    continue;
-                }
-                if (needed.refusal() != null) {
-                    checks.add(Check.unresolved(operation, arn, "the generated IAM tables give no " + side.key()
-                            + "ging action for " + arn));
-                    continue;
-                }
-                String group = side.key() + " " + arn;
-                for (String candidate : needed.candidates()) {
-                    checks.add(new Check(candidate, needed.checkedOn(),
-                            Map.copyOf(needed.conditions(candidate, tags, tagKeys)), null, group, null));
-                }
-                for (String also : needed.also()) {
-                    checks.add(new Check(also, needed.alsoOn(), Map.copyOf(needed.conditions(also, tags, tagKeys))));
-                }
+        for (IamAuthorizedActions.TaggingWrite write : writes) {
+            // Read as the handler reads them (TaggingApiMembers); a member it would answer as missing names nothing.
+            Map<String, String> tags = TaggingApiMembers.tagsOrNull(member(body, write.tags()));
+            List<String> tagKeys = TaggingApiMembers.stringsOrNull(member(body, write.tagKeys()));
+            List<String> arns = TaggingApiMembers.stringsOrNull(member(body, write.resources()));
+            for (String arn : arns == null ? List.<String>of() : arns) {
+                checks.addAll(taggingApiChecks(operation, arn, write.side(), tags == null ? Map.of() : tags,
+                        tagKeys == null ? List.of() : tagKeys));
             }
         }
         return checks;
+    }
+
+    /** The checks {@code operation} needs on {@code side} of the one resource {@code arn}. */
+    private static List<Check> taggingApiChecks(String operation, String arn, TaggingApiActions.Side side,
+                                                Map<String, String> tags, List<String> tagKeys) {
+        TaggingApiActions.Needed needed = TaggingApiActions.needed(arn, side);
+        if (needed.refusal() == TaggingApiActions.Refusal.NOT_TAGGABLE) {
+            return List.of(Check.unresolved(operation, arn, "the Resource Groups Tagging API does not tag the "
+                    + "resource type of " + arn));
+        }
+        if (needed.refusal() != null) {
+            return List.of(Check.unresolved(operation, arn, "the generated IAM tables give no " + side.key()
+                    + "ging action for " + arn));
+        }
+        List<Check> checks = new ArrayList<>();
+        String group = side.key() + " " + arn;
+        for (String candidate : needed.candidates()) {
+            checks.add(new Check(candidate, needed.checkedOn(),
+                    Map.copyOf(needed.conditions(candidate, tags, tagKeys)), null, group, null));
+        }
+        for (String also : needed.also()) {
+            checks.add(new Check(also, needed.alsoOn(), Map.copyOf(needed.conditions(also, tags, tagKeys))));
+        }
+        return checks;
+    }
+
+    /** The member of the request's body the table names, null where the table names none or the request has no body. */
+    private static JsonNode member(JsonNode body, String name) {
+        return name == null || body == null ? null : body.get(name);
     }
 
     /**
