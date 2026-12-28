@@ -517,6 +517,14 @@ passwordless pool generates a password. `TemporaryPasswordValidityDays` is not e
 | ForgotPassword | Starts the local forgot-password flow for a user. The message stays a code even when the pool's verification type is `CONFIRM_WITH_LINK`. |
 | ConfirmForgotPassword | Completes the forgot-password flow by setting a replacement password. |
 
+For an app client with a secret, `SignUp`, `ConfirmSignUp`, `ResendConfirmationCode`,
+`ForgotPassword` and `ConfirmForgotPassword` need `SecretHash`:
+`Base64(HMAC-SHA256(Username + ClientId, client secret))`, over the `Username` of the request
+([Computing secret hash values](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash)).
+Without it, or with one that no secret of the client makes, they fail with `NotAuthorizedException`
+before the user or a code is looked at. For a client without a secret, a request with a
+`SecretHash` fails with `InvalidParameterException`. The managed login pages need none.
+
 When `VerificationMessageTemplate.DefaultEmailOption` is `CONFIRM_WITH_LINK`, `SignUp` and
 `ResendConfirmationCode` email `EmailSubjectByLink` and `EmailMessageByLink` (or Cognito's default
 link message when those are unset). The `{##link text##}` placeholder becomes a link to
@@ -548,7 +556,7 @@ which a pre token generation trigger leaves when it suppresses every scope.
 | AdminInitiateAuth | Starts an admin authentication flow for a user pool user. |
 | RespondToAuthChallenge | Responds to supported Cognito auth challenges, including TOTP setup and software-token MFA. |
 | AdminRespondToAuthChallenge | Responds to a challenge from `AdminInitiateAuth`, with the same challenges `RespondToAuthChallenge` supports. |
-| GetTokensFromRefreshToken | Issues new access and ID tokens from a refresh token. A client's `RefreshTokenRotation` setting is stored but not applied, so no new refresh token is issued. |
+| GetTokensFromRefreshToken | Issues new access and ID tokens from a refresh token. A client with a secret has to present it in `ClientSecret`; otherwise the call fails with `NotAuthorizedException`. A client's `RefreshTokenRotation` setting is stored but not applied, so no new refresh token is issued. |
 | RevokeToken | Revokes a refresh token. The client must have token revocation enabled and, when it has a secret, present it. Only refresh tokens can be revoked. |
 | AssociateSoftwareToken | Creates a TOTP secret for a user identified by an MFA setup session or access token. |
 | VerifySoftwareToken | Verifies the TOTP code and registers the user's authenticator. |

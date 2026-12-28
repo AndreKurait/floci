@@ -1529,6 +1529,27 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .orElseThrow(() -> CognitoErrors.userPoolClientNotFound(clientId));
     }
 
+    /**
+     * Refuses an API request about {@code username} that does not carry the hash its app client's secret makes of it,
+     * and one with a hash for a client that has no secret. AWS decides this before it looks at the user or a code.
+     */
+    void requireSecretHash(String clientId, String username, String secretHash) {
+        UserPoolClient client = describeUserPoolClient(clientId);
+        if (secretHash != null && !ClientSecrets.has(client)) {
+            throw new AwsException("InvalidParameterException", "App client " + clientId
+                    + " is not configured for secret but secret hash was received", 400);
+        }
+        ClientSecrets.requireHash(client, secretHash, username);
+    }
+
+    /** Refuses an API request without a secret of its app client, unless the client has none. */
+    void requireClientSecret(String clientId, String clientSecret) {
+        UserPoolClient client = describeUserPoolClient(clientId);
+        if (ClientSecrets.has(client) && !ClientSecrets.matches(client, clientSecret)) {
+            throw new AwsException("NotAuthorizedException", "Invalid client or secret", 400);
+        }
+    }
+
     public List<UserPoolClient> listUserPoolClients(String userPoolId) {
         describeUserPool(userPoolId);
         return clientStore.scan(k -> clientStore.get(k).map(c -> c.getUserPoolId().equals(userPoolId)).orElse(false));
