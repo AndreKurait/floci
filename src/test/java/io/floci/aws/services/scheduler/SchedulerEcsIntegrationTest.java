@@ -97,7 +97,7 @@ class SchedulerEcsIntegrationTest {
 
     @Test
     void runsTheTaskWithTheTargetsTagsAndSettings() {
-        String cluster = EcsRequests.cluster(cleanup, DEFAULT_ECS);
+        String cluster = clusterWithCapacity(DEFAULT_ECS);
         String taskDefinitionArn = EcsRequests.taskDefinition(cleanup, DEFAULT_ECS, uniqueName("sched-ecs"));
         String scheduleName = uniqueName("ecs-tags");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);

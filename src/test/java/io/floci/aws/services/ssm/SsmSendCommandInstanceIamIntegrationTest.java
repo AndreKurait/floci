@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
@@ -67,6 +68,9 @@ class SsmSendCommandInstanceIamIntegrationTest {
 
     @Inject
     Ec2Service ec2Service;
+
+    @Inject
+    SsmCommandService commands;
 
     @InjectMock
     DockerClient docker;
@@ -258,11 +262,14 @@ class SsmSendCommandInstanceIamIntegrationTest {
         return new Fixture(admin, name, instance);
     }
 
-    /** Registers {@code instanceId} as a managed node, as its agent's UpdateInstanceInformation does. */
-    private void register(String instanceId) throws Exception {
-        agentCall("ssm", "us-east-1", "AmazonSSM.UpdateInstanceInformation", Map.of(
-                "InstanceId", instanceId, "AgentName", "amazon-ssm-agent",
-                "AgentVersion", "3.3.5700.0", "PlatformType", "Linux"));
+    /**
+     * Registers {@code instanceId} as a managed node, as its agent's UpdateInstanceInformation does, which under
+     * enforcement only the instance's own IMDS session may send.
+     */
+    private void register(String instanceId) {
+        RequestScopes.runAs("000000000000", "us-east-1", () -> commands.updateInstanceInformation(
+                MAPPER.createObjectNode().put("InstanceId", instanceId).put("AgentName", "amazon-ssm-agent")
+                        .put("AgentVersion", "3.3.5700.0").put("PlatformType", "Linux"), "us-east-1"));
     }
 
     private JsonPath agentCall(String service, String region, String target, Map<String, String> request)
