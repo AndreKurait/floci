@@ -152,6 +152,8 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         if (subnetGroup != null && !subnetGroup.isBlank()) {
             rds.getDbSubnetGroup(subnetGroup, currentRegion());
         }
+        requireNetworkType(settings, subnetGroup);
+        settings.requireCapacity(null);
 
         // Open the try immediately after reserving the port so config reads below can't leak it.
         int proxyPort = allocateProxyPort(settings.port(), resourceIdentity(currentAccount(), currentRegion(), id));
@@ -337,17 +339,64 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
     public NeptuneCluster modifyDbCluster(String id, String engineVersion, Boolean iamEnabled,
                                           NeptuneClusterSettings settings) {
+        return modifyDbCluster(id, engineVersion, iamEnabled, settings, null);
+    }
+
+    /**
+     * @param instanceParameterGroup the DB parameter group every instance of the cluster gets with a major upgrade: an
+     *                               engine version whose parameter groups are of another family. Without one it is not
+     *                               used, and null leaves the instances theirs
+     */
+    public NeptuneCluster modifyDbCluster(String id, String engineVersion, Boolean iamEnabled,
+                                          NeptuneClusterSettings settings, String instanceParameterGroup) {
         return whileNoReset(() -> {
+            NeptuneCluster cluster;
+            boolean upgraded;
             synchronized (clusterMutationLock(id)) {
-                return modifyClusterLocked(id, engineVersion, iamEnabled, settings);
+                String family = parameterGroupFamily(getDbCluster(id).getEngineVersion());
+                cluster = modifyClusterLocked(id, engineVersion, iamEnabled, settings);
+                upgraded = !family.equals(parameterGroupFamily(cluster.getEngineVersion()));
             }
+            if (upgraded && instanceParameterGroup != null && !instanceParameterGroup.isBlank()) {
+                for (String member : cluster.getDbClusterMembers()) {
+                    setInstanceParameterGroup(member, instanceParameterGroup);
+                }
+            }
+            return cluster;
         });
+    }
+
+    /** The DB parameter group of each instance of the cluster, null for one that has its engine's default. */
+    public Map<String, String> instanceParameterGroups(String clusterId) {
+        Map<String, String> groups = new LinkedHashMap<>();
+        for (String member : getDbCluster(clusterId).getDbClusterMembers()) {
+            getStoredInstance(member).ifPresent(instance -> groups.put(member, instance.getDbParameterGroupName()));
+        }
+        return groups;
+    }
+
+    /** Gives an instance, if it is still there, a DB parameter group; null is its engine's default. */
+    public void setInstanceParameterGroup(String id, String group) {
+        synchronized (instanceLock(resourceIdentity(currentAccount(), currentRegion(), id))) {
+            getStoredInstance(id).ifPresent(instance -> {
+                instance.setDbParameterGroupName(group);
+                putInstance(instance);
+            });
+        }
+    }
+
+    private void requireNetworkType(NeptuneClusterSettings settings, String subnetGroup) {
+        if ("DUAL".equals(settings.networkType())) {
+            rds.requireInstanceNetworkType(settings.networkType(), null, subnetGroup, currentRegion());
+        }
     }
 
     private NeptuneCluster modifyClusterLocked(String id, String engineVersion, Boolean iamEnabled,
                                                 NeptuneClusterSettings settings) {
         settings.validate();
         NeptuneCluster cluster = getDbCluster(id);
+        requireNetworkType(settings, cluster.getDbSubnetGroupName());
+        settings.requireCapacity(cluster);
         if (engineVersion != null && !engineVersion.isBlank()) {
             cluster.setEngineVersion(engineVersion);
         }
@@ -380,6 +429,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             cluster.setAssociatedRoleArns(earlier.getAssociatedRoleArns());
             cluster.setServerlessV2MinCapacity(earlier.getServerlessV2MinCapacity());
             cluster.setServerlessV2MaxCapacity(earlier.getServerlessV2MaxCapacity());
+            cluster.setNetworkType(earlier.getNetworkType());
             putCluster(cluster);
         }
     }
@@ -1122,7 +1172,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
             settingsCarrier.setPort(overrides.port());
         }
         NeptuneClusterSettings settings = snapshotSettings(settingsCarrier,
-                Boolean.TRUE.equals(overrides.deletionProtection()));
+                Boolean.TRUE.equals(overrides.deletionProtection())).withNetworkType(overrides.networkType());
         String identity = resourceIdentity(currentAccount(), currentRegion(), id);
         if (!provisioningClusterNames.add(identity)) {
             throw clusterAlreadyExists(id);

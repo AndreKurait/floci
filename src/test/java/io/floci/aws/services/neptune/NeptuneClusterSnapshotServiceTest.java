@@ -178,6 +178,19 @@ class NeptuneClusterSnapshotServiceTest {
         verify(containers).stopByClusterId("111111111111-us-east-1-target");
     }
 
+    /** A snapshot tells no network type, so a restore has the one its request names. */
+    @Test
+    void aRestoredClusterHasTheNetworkTypeOfItsRequest() {
+        service.rds = mock(RdsService.class);
+        NeptuneClusterSettings dual = NeptuneClusterSettings.defaults().withNetworkType("DUAL");
+        assertEquals("DUAL", service.createDbCluster("source", null, false, dual, Map.of()).getNetworkType());
+        service.createDbClusterSnapshot("snapshot", "source", Map.of());
+
+        assertEquals("IPV4", restore("plain", "snapshot").getNetworkType());
+        assertEquals("DUAL", service.restoreDbClusterFromSnapshot("dual", "snapshot", null, null, dual, Map.of())
+                .getNetworkType());
+    }
+
     @Test
     void aRestoreIntoADbSubnetGroupThatIsNotThereIsRefusedBeforeAnythingStarts() {
         RdsService rds = mock(RdsService.class);
