@@ -821,7 +821,7 @@ are all it may need, more than one request takes, so Floci asks for less:
 | Update that switches a property off or drops an entry of a list | the action that does, such as `kms:DisableKey` or `sns:Unsubscribe`, unless one that writes the property puts the list as a whole |
 | Property that says who may use the resource, such as `KeyPolicy` of a key, `RepositoryPolicyText` of a repository or `PublicAccessBlockConfiguration` of a bucket | on a create or an update, its own action besides, such as `ecr:SetRepositoryPolicy`; taking it away, that one or the one that deletes it, or for some, listed below, only the one that deletes it, and taking entries of a list away, such as rules of a security group, the one that takes one away |
 | Update of such a property that the update request of the service gives, such as `RepositoryPolicy` of an ECR repository creation template | the action of that request too: `ecr:UpdateRepositoryCreationTemplate` beside [`ecr:SetRepositoryPolicy`](https://docs.aws.amazon.com/AmazonECR/latest/userguide/repository-creation-templates-create.html) |
-| Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags |
+| Update that adds a tag or changes one | at least one of the tagging actions of the schema that give tags; where the update request itself has the tags, as `codebuild:UpdateProject` has, its action, also to take one away |
 | Update that takes a tag away | at least one of those that take tags away, such as `wafv2:UntagResource`, beside the one above where it gives a tag too; the tagging action where the service has none, as `route53:ChangeTagsForResource` |
 | Delete, also of a resource an update replaced or removed | the action that deletes the resource |
 

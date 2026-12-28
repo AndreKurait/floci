@@ -196,6 +196,21 @@ class CfnResourceDispatcherHandlerAccessTest {
         rollback(allowed(TAG, UNTAG), changed);
     }
 
+    @Test
+    void tagsThatTheUpdateItselfWritesNeedItsAction() {
+        type = "AWS::CodeBuild::Project";
+        String update = "codebuild:UpdateProject";
+        CfnResourceAccess others = allowed("codebuild:UpdateProjectVisibility", "codebuild:UpdateWebhook",
+                "codebuild:CreateWebhook", "codebuild:DeleteWebhook");
+
+        assertRefused(update(others, PRIOR, TAGGED), update);
+        assertRefused(update(others, TAGGED, PRIOR), update);
+        StackResource tagged = update(allowed(update), PRIOR, TAGGED);
+        assertAllowed(tagged);
+        assertThrows(AwsException.class, () -> rollback(others, tagged));
+        rollback(allowed(update), tagged);
+    }
+
     /** Any action an update may take would do for the rest of it, which says nothing of who may give access. */
     /** The tags of a capacity reservation are in the entries of a list, of which the change is one more. */
     @Test
@@ -834,7 +849,7 @@ class CfnResourceDispatcherHandlerAccessTest {
                 if (gone) {
                     ctx.requireCreate(resource, properties);
                 }
-                if (properties.has("Tags")) {
+                if (TYPE.equals(type) && properties.has("Tags")) {
                     ctx.requireCall(resource, "wafv2:TagResource", mapper.readTree("""
                             {"ResourceARN": "arn:aws:wafv2:us-east-1:000000000000:regional/rulegroup/one/a1",
                              "Tags": [{"Key": "team", "Value": "red"}]}"""));

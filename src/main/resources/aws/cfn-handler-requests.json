@@ -9101,6 +9101,7 @@
           "ServiceRole",
           "Source",
           "SourceVersion",
+          "Tags",
           "TimeoutInMinutes",
           "VpcConfig"
         ]

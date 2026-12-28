@@ -139,6 +139,9 @@ class CfnHandlerRequestsTest {
         assertEquals(List.of("kms:EnableKey"), writing("AWS::KMS::Key", "Enabled", Grant.GIVE));
         assertEquals(List.of("kms:EnableKey", "kms:DisableKey"), writing("AWS::KMS::Key", "Enabled", Grant.TAKE));
         assertEquals(List.of("kms:DisableKey"), writing("AWS::KMS::Key", "Enabled", Grant.DROP));
+        for (Grant grant : List.of(Grant.GIVE, Grant.TAKE)) {
+            assertEquals(List.of("codebuild:UpdateProject"), writing("AWS::CodeBuild::Project", "Tags", grant));
+        }
         String instances = "StackInstancesGroup";
         String stackSet = "AWS::CloudFormation::StackSet";
         assertEquals(List.of("cloudformation:CreateStackInstances", "cloudformation:UpdateStackInstances"),

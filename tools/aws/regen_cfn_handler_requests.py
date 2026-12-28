@@ -1842,7 +1842,8 @@ class Needs:
         told = {action: {each for each in self.properties[resource_type] if self.tells(resource_type, action, each)}
                 for action in actions}
         entry = self.permissions[resource_type]
-        aside = {*entry["identifier"], entry.get("tagging", {}).get("property", "").removeprefix("/properties/"),
+        tags = entry.get("tagging", {}).get("property", "") if "tag" in self.tagging(resource_type) else ""
+        aside = {*entry["identifier"], tags.removeprefix("/properties/"),
                  *(each for each, needs in granting.items() if {"give", "take"} & needs.keys())} \
             - {*self.beside(resource_type, granting)}
         known = {each: said[each] if each in said else self.writers(resource_type, each, told)
