@@ -271,6 +271,12 @@ public class EcrRegistryCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> before.set("request", held(
+                resource.getResourceType(), resource.getPhysicalId(), CfnRollback.snapshotText(before, "region"))));
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         SettledValues.forget(resource);
         if (ReplacementCleanup.rollback(resource, this::delete)) {

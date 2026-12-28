@@ -117,6 +117,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.BindException;
 import java.nio.charset.StandardCharsets;
@@ -1303,10 +1304,11 @@ class EksClusterManagerTest {
             return cluster;
         }
 
-        private Container survivorWithServiceLb(String id, String serviceLb) {
+        /** A node whose labels are those every current node has, plus {@code key} set to {@code value} unless null. */
+        private Container survivorWithLabel(String id, String key, String value) {
             return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{\"io.floci.service\":\"eks\","
                     + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
-                    + (serviceLb == null ? "" : ",\"io.floci.eks.service-lb\":\"" + serviceLb + "\"") + "}}");
+                    + (value == null ? "" : ",\"" + key + "\":\"" + value + "\"") + "}}");
         }
 
         /**
@@ -1316,8 +1318,8 @@ class EksClusterManagerTest {
          */
         @Test
         void replacesATunnellingSurvivorOfAClusterWithAutoModeCompute() {
-            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivorWithEgress("cid-old",
-                    null)));
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivorWithLabel("cid-old",
+                    EksClusterManager.EGRESS_SELECTOR_LABEL, null)));
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
@@ -1354,12 +1356,150 @@ class EksClusterManagerTest {
             verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
+        /**
+         * A node from before its API server asked the access-entries webhooks, of a cluster whose access entries
+         * decide who its callers are, is replaced on its volume, and the new node carries the label: on the old one,
+         * every IAM caller of the cluster's account is the legacy cluster-admin identity, whatever its entries say.
+         */
+        @Test
+        void replacesASurvivorThatDoesNotAskTheAccessEntriesWebhooks(@TempDir Path dataPath) {
+            accessEntries(true, true);
+            // The replacement writes the webhooks' kubeconfigs under the data path.
+            when(config.services().eks().dataPath()).thenReturn(dataPath.toString());
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(
+                    survivorWithLabel("cid-old", EksClusterManager.ACCESS_ENTRIES_WEBHOOK_LABEL, null)));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
+            stubFreshStart("cid-new", 6440);
+
+            // The cluster's record names no creator, as one from before Floci recorded it.
+            Cluster cluster = accessEntriesCluster("API_AND_CONFIG_MAP");
+            List<String> logged = LogCapture.formattedFromThisThread(EksClusterManager.class,
+                    () -> manager.restoreCluster(cluster));
+
+            assertEquals("cid-new", cluster.getContainerId());
+            verify(builder).withNamedVolume(anyString(), eq(EksClusterManager.K3S_DATA_DIR));
+            verify(lifecycleManager, never()).removeVolume(anyString());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+            verify(builder).withLabels(Map.of("io.floci.eks.access-entries-webhook", "true"));
+            List<String> whoGetsIn = logged.stream()
+                    .filter(line -> line.contains("no recorded IAM user or role")).toList();
+            assertEquals(1, whoGetsIn.size(), logged::toString);
+            for (String said : List.of("EKS cluster " + cluster.getName() + " ",
+                    "only the root user of its account and principals with an access entry get in",
+                    "CreateAccessEntry", "AssociateAccessPolicy")) {
+                assertTrue(whoGetsIn.getFirst().contains(said), whoGetsIn::toString);
+            }
+        }
+
+        /**
+         * A node without the label is judged by the arguments it was started with: one whose API server was given the
+         * authorization webhook asks the access-entries webhooks and is kept, with what lies outside its data volume.
+         * One given the token webhook alone, or whose arguments can't be read, is replaced.
+         */
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+            "--kube-apiserver-arg=authorization-webhook-config-file=/etc/authorization-webhook.yaml,       true",
+            "--kube-apiserver-arg=authentication-token-webhook-config-file=/etc/token-webhook.yaml,         false",
+            "unreadable,                                                                                  false"
+        })
+        void judgesASurvivorWithoutTheLabelByItsArguments(String argument, boolean kept, @TempDir Path dataPath) {
+            accessEntries(true, true);
+            when(config.services().eks().dataPath()).thenReturn(dataPath.toString());
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(
+                    survivorWithLabel("cid-old", EksClusterManager.ACCESS_ENTRIES_WEBHOOK_LABEL, null)));
+            when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
+            InspectContainerCmd inspect = Mockito.mock(InspectContainerCmd.class);
+            if ("unreadable".equals(argument)) {
+                when(inspect.exec()).thenThrow(new IllegalStateException("no such container"));
+            } else {
+                InspectContainerResponse response =
+                        Mockito.mock(InspectContainerResponse.class, Mockito.RETURNS_DEEP_STUBS);
+                when(response.getConfig().getCmd()).thenReturn(new String[] {"k3s", "server", argument});
+                when(inspect.exec()).thenReturn(response);
+            }
+            when(dockerClient.inspectContainerCmd("cid-old")).thenReturn(inspect);
+            stubFreshStart("cid-new", 6440);
+
+            Cluster cluster = accessEntriesCluster("API");
+            manager.restoreCluster(cluster);
+
+            assertEquals(kept ? "cid-old" : "cid-new", cluster.getContainerId());
+            verify(lifecycleManager, never()).removeVolume(anyString());
+        }
+
+        /**
+         * A node that asks the access-entries webhooks is kept, as is one of a cluster whose access entries don't
+         * decide who its callers are: without the token webhook, without IAM enforcement, or in CONFIG_MAP mode.
+         */
+        @ParameterizedTest(name = "webhook {0}, enforcement {1}, {2}, label {3}")
+        @CsvSource(value = {
+            "true,  true,  API,        true",
+            "false, true,  API,        NULL",
+            "true,  false, API,        NULL",
+            "true,  true,  CONFIG_MAP, NULL"
+        }, nullValues = "NULL")
+        void keepsASurvivorThatAsksThemOrWhoseAccessEntriesDoNotDecide(boolean webhook, boolean enforcement,
+                                                                       String mode, String label) {
+            accessEntries(webhook, enforcement);
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(
+                    survivorWithLabel("cid-1", EksClusterManager.ACCESS_ENTRIES_WEBHOOK_LABEL, label)));
+            when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+
+            Cluster cluster = accessEntriesCluster(mode);
+            manager.restoreCluster(cluster);
+
+            assertEquals("cid-1", cluster.getContainerId());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        /**
+         * A survivor that doesn't ask the access-entries webhooks is kept while their kubeconfigs can't be written: a
+         * replacement would come up without them, and be replaced again at every restore. The put-off is logged.
+         */
+        @Test
+        void keepsASurvivorThatDoesNotAskTheAccessEntriesWebhooksWhileTheyCannotBeWritten(@TempDir Path dir)
+                throws IOException {
+            accessEntries(true, true);
+            // A file where the data path's directory would be: nothing can be written under it.
+            Path notADirectory = Files.writeString(dir.resolve("data"), "");
+            when(config.services().eks().dataPath()).thenReturn(notADirectory.toString());
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(
+                    survivorWithLabel("cid-1", EksClusterManager.ACCESS_ENTRIES_WEBHOOK_LABEL, null)));
+            when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
+                    .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+
+            Cluster cluster = accessEntriesCluster("API");
+            List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(EksClusterManager.class,
+                    () -> manager.restoreCluster(cluster)));
+
+            assertEquals("cid-1", cluster.getContainerId());
+            verify(lifecycleManager, never()).create(any());
+            assertTrue(warnings.contains("EKS cluster " + cluster.getName() + ": replacing its node for the "
+                    + "access-entries webhooks is put off until their kubeconfigs can be written"), warnings.toString());
+        }
+
+        private void accessEntries(boolean webhook, boolean enforcement) {
+            when(config.services().eks().iamAuthWebhook()).thenReturn(webhook);
+            EmulatorConfig.IamServiceConfig iam = Mockito.mock(EmulatorConfig.IamServiceConfig.class);
+            when(config.services().iam()).thenReturn(iam);
+            when(iam.enforcementEnabled()).thenReturn(enforcement);
+        }
+
+        private Cluster accessEntriesCluster(String authenticationMode) {
+            Cluster cluster = cluster();
+            cluster.setAccessConfig(new AccessConfig(authenticationMode, true));
+            return cluster;
+        }
+
         /** A node that dials kubelets directly is kept, as is any node of a cluster without Auto Mode compute. */
         @ParameterizedTest
         @CsvSource(value = {"true,disabled", "false,NULL"}, nullValues = "NULL")
         void keepsASurvivorThatDialsKubeletsDirectlyOrHasNoAutoModeCompute(boolean compute, String egress) {
-            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivorWithEgress("cid-1",
-                    egress)));
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(survivorWithLabel("cid-1",
+                    EksClusterManager.EGRESS_SELECTOR_LABEL, egress)));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
             labelsAnswerAtOnce("cid-1");
@@ -1386,18 +1526,13 @@ class EksClusterManagerTest {
             return cluster;
         }
 
-        private Container survivorWithEgress(String id, String egress) {
-            return containerFromJson("{\"Id\":\"" + id + "\",\"Labels\":{\"io.floci.service\":\"eks\","
-                    + "\"io.floci.eks.node-capacity\":\"m5.large:unbounded\",\"io.floci.eks.shared-mounts\":\"true\""
-                    + (egress == null ? "" : ",\"io.floci.eks.egress-selector\":\"" + egress + "\"") + "}}");
-        }
-
         /** A node runs ServiceLB unless load balancing is on: one started otherwise is replaced on its volume. */
         @ParameterizedTest
         @CsvSource(value = {"true,NULL", "true,true", "false,false"}, nullValues = "NULL")
         void replacesASurvivorWhoseServiceLbDisagreesWithLoadBalancing(boolean loadBalancing, String serviceLb) {
             when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(survivorWithServiceLb("cid-old", serviceLb)));
+                    .thenReturn(Optional.of(survivorWithLabel("cid-old", EksClusterManager.SERVICE_LB_LABEL,
+                            serviceLb)));
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
@@ -1413,7 +1548,7 @@ class EksClusterManagerTest {
         @CsvSource(value = {"true,false", "false,true", "false,NULL"}, nullValues = "NULL")
         void keepsASurvivorWhoseServiceLbAgreesWithLoadBalancing(boolean loadBalancing, String serviceLb) {
             when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(survivorWithServiceLb("cid-1", serviceLb)));
+                    .thenReturn(Optional.of(survivorWithLabel("cid-1", EksClusterManager.SERVICE_LB_LABEL, serviceLb)));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
 
@@ -1428,7 +1563,7 @@ class EksClusterManagerTest {
         @CsvSource(value = {"false,true", "true,false", "NULL,false"}, nullValues = "NULL")
         void aNodeRunsWithoutServiceLbOnlyWhenItsLabelSaysSo(String serviceLb, boolean without) {
             when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(survivorWithServiceLb("cid-1", serviceLb)));
+                    .thenReturn(Optional.of(survivorWithLabel("cid-1", EksClusterManager.SERVICE_LB_LABEL, serviceLb)));
             Cluster cluster = cluster();
             cluster.setDockerName("floci-eks-demo");
 
@@ -2355,7 +2490,8 @@ class EksClusterManagerTest {
         void aNodeWhoseServiceLbDisagreesWithLoadBalancingIsReplacedKeepingItsEndpoint(boolean loadBalancing,
                                                                                       String serviceLb) {
             when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(survivorWithServiceLb("cid-old", serviceLb)));
+                    .thenReturn(Optional.of(survivorWithLabel("cid-old", EksClusterManager.SERVICE_LB_LABEL,
+                            serviceLb)));
             when(lifecycleManager.create(any())).thenReturn("cid-new");
             when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo("cid-new", Map.of()));
             Cluster cluster = loadBalancingCluster(loadBalancing);
@@ -2375,7 +2511,7 @@ class EksClusterManagerTest {
         @CsvSource({"true,false", "false,true"})
         void aNodeWhoseServiceLbAgreesWithLoadBalancingIsKept(boolean loadBalancing, String serviceLb) {
             when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(survivorWithServiceLb("cid-1", serviceLb)));
+                    .thenReturn(Optional.of(survivorWithLabel("cid-1", EksClusterManager.SERVICE_LB_LABEL, serviceLb)));
             Cluster cluster = loadBalancingCluster(loadBalancing);
             cluster.setDockerName("floci-eks-demo");
             cluster.setContainerId("cid-1");

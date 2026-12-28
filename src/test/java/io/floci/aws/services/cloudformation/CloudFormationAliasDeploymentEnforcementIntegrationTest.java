@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -121,6 +122,45 @@ class CloudFormationAliasDeploymentEnforcementIntegrationTest extends AnotherAcc
         continueRollback(caller(deploying("first")), "UPDATE_ROLLBACK_COMPLETE");
         assertEquals("1 of the stack", alias());
         assertEquals(1, deployments("first"));
+    }
+
+    /** The update left the alias at its version, so only the rollback can know that it takes a deployment. */
+    @Test
+    void anAliasMovedOutsideTheStackGoesBackOnlyWithThem() {
+        deploy("CreateStack", caller(EVERYTHING), template("first", "1", "of the stack"), "CREATE_COMPLETE");
+        cfn("UpdateStack", caller(EVERYTHING)).formParam("DisableRollback", "true")
+                .formParam("TemplateBody", failingAfter("Resource", template("first", "1", "of the update")))
+                .when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_FAILED", root.get("Authorization"));
+        assertEquals("1 of the update", alias());
+        moveOutsideTheStack("2");
+
+        cfn("RollbackStack", caller(EVERYTHING)).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_FAILED", root.get("Authorization"));
+        assertThat(stackEvents(), containsString("is not authorized to perform: codedeploy:CreateDeployment on "
+                + "resource: " + arns + "deploymentgroup:" + application + "/first"));
+        assertEquals("2 of the update", alias());
+        assertEquals(0, deployments("first"));
+
+        continueRollback(caller(deploying("first")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("1 of the stack", alias());
+        assertEquals(1, deployments("first"));
+    }
+
+    @Test
+    void anAliasMovedBackOutsideTheStackNeedsThemNoMore() {
+        deploy("CreateStack", caller(EVERYTHING), template("first", "1", "of the stack"), "CREATE_COMPLETE");
+        assertUndoRefused(caller(deploying("second")), template("second", "2", "of the update"),
+                "codedeploy:CreateDeployment on resource: " + arns + "deploymentgroup:" + application + "/first");
+        moveOutsideTheStack("1");
+
+        continueRollback(caller(EVERYTHING), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals("1 of the stack", alias());
+        assertEquals(0, deployments("first"));
+    }
+
+    private void moveOutsideTheStack(String version) {
+        own.updateAlias(request -> request.functionName(name).name("live").functionVersion(version));
     }
 
     private Map<String, String> caller(List<String> statements) {

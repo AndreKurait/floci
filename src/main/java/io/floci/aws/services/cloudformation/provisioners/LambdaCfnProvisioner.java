@@ -234,11 +234,11 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         String packageType = ctx.resolveOrDefault(props, "PackageType", "Zip");
         String previousNameMode = r.getAttributes().get(LAMBDA_NAME_MODE_ATTR);
         if (previousNameMode == null && r.getPhysicalId() != null) {
-            // Functions persisted before LAMBDA_NAME_MODE_ATTR existed have no recorded mode, but an
-            // auto-generated name always has the deterministic shape generatePhysicalName produces,
-            // so anything else must have been explicit (see #1965/#2152 for the LogGroup precedent
-            // this mirrors, and #2163 for this gap).
-            previousNameMode = isGeneratedName(r.getPhysicalId(), stackName, r.getLogicalId(), 64)
+            // Functions persisted before LAMBDA_NAME_MODE_ATTR existed have no recorded mode, nor has one
+            // whose create failed and that could not be removed. But an auto-generated name always has
+            // the deterministic shape generatePhysicalName produces, so anything else must have been
+            // explicit (see #1965/#2152 for the LogGroup precedent this mirrors, and #2163 for this gap).
+            previousNameMode = ctx.isGeneratedPhysicalName(r.getPhysicalId(), r.getLogicalId(), 64, false)
                     ? NAME_MODE_GENERATED
                     : NAME_MODE_EXPLICIT;
             if (NAME_MODE_GENERATED.equals(previousNameMode) && !hasExplicitName) {
@@ -1218,49 +1218,6 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                         + "Lambda function " + functionName, 400);
             }
         }
-    }
-
-    /**
-     * True when {@code physicalId} has the deterministic shape {@code generatePhysicalName} produces:
-     * the expected {stackName}-{logicalId} prefix (truncated the same way) followed by exactly 12
-     * lowercase hex characters. Used to infer a legacy function's name mode (explicit vs. generated)
-     * when it predates the attribute that would otherwise record it.
-     *
-     * <p>Assumes the {@code generatePhysicalName} call this mirrors used {@code lowercase=false} and a
-     * {@code maxLength} large enough that the truncated prefix is never empty ({@code maxLength > 13}),
-     * both true of the Lambda caller (64).
-     */
-    private boolean isGeneratedName(String physicalId, String stackName, String logicalId, int maxLength) {
-        if (physicalId == null || physicalId.length() < 13) {
-            return false;
-        }
-        String suffix = physicalId.substring(physicalId.length() - 12);
-        for (int i = 0; i < suffix.length(); i++) {
-            char c = suffix.charAt(i);
-            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-            if (!hex) {
-                return false;
-            }
-        }
-        if (physicalId.charAt(physicalId.length() - 13) != '-') {
-            return false;
-        }
-        String actualPrefix = physicalId.substring(0, physicalId.length() - 13);
-        return actualPrefix.equals(expectedGeneratedNamePrefix(stackName, logicalId, maxLength));
-    }
-
-    /** Mirrors {@code generatePhysicalName}'s base-and-truncation logic, without the random suffix. */
-    private String expectedGeneratedNamePrefix(String stackName, String logicalId, int maxLength) {
-        String base = stackName + "-" + logicalId;
-        if (maxLength <= 0 || base.length() + 1 + 12 <= maxLength) {
-            return base;
-        }
-        int keep = Math.max(0, maxLength - 12 - 1);
-        String prefix = base.length() > keep ? base.substring(0, keep) : base;
-        while (prefix.endsWith("-")) {
-            prefix = prefix.substring(0, prefix.length() - 1);
-        }
-        return prefix;
     }
 
     private static String sourceToZipBase64(String source, String handler, String runtime) {

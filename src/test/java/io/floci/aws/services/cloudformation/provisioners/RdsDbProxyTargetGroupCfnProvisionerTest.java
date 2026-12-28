@@ -50,6 +50,7 @@ class RdsDbProxyTargetGroupCfnProvisionerTest {
         group.setSessionPinningFilters(List.of("EXCLUDE_VARIABLE_SETS"));
         group.setTags(Map.of("env", "dev", "owner", "ops"));
         when(rds.getDbProxyTargetGroupByArn("arn:one", REGION)).thenReturn(group);
+        when(rds.describeDbProxyTargetGroups("one", "default", REGION)).thenReturn(List.of(group));
         for (String name : List.of("one", "two")) {
             DbProxy proxy = new DbProxy();
             proxy.setEngineFamily("one".equals(name) ? "POSTGRESQL" : "SQLSERVER");

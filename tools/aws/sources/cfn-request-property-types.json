@@ -6,6 +6,7 @@
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::ApiGateway::Deployment": "AWS::ApiGateway::Deployment",
     "AWS::ApiGateway::DomainName": "AWS::ApiGateway::DomainName",
     "AWS::ApiGateway::RestApi": "AWS::ApiGateway::RestApi",
     "AWS::ApiGateway::Stage": "AWS::ApiGateway::Stage",
@@ -74,6 +75,115 @@
     "AWS::VerifiedPermissions::IdentitySource": "AWS::VerifiedPermissions::IdentitySource"
   },
   "shapes": {
+    "AWS::ApiGateway::Deployment": {
+      "type": "structure",
+      "members": {
+        "DeploymentId": "String",
+        "Description": "String",
+        "StageDescription": "AWS::ApiGateway::Deployment/StageDescription",
+        "StageName": "String",
+        "RestApiId": "String",
+        "DeploymentCanarySettings": "AWS::ApiGateway::Deployment/DeploymentCanarySettings"
+      },
+      "required": [
+        "RestApiId"
+      ]
+    },
+    "AWS::ApiGateway::Deployment/AccessLogSetting": {
+      "type": "structure",
+      "members": {
+        "Format": "String",
+        "DestinationArn": "String"
+      }
+    },
+    "AWS::ApiGateway::Deployment/CanarySetting": {
+      "type": "structure",
+      "members": {
+        "StageVariableOverrides": "AWS::ApiGateway::Deployment/CanarySetting.StageVariableOverrides",
+        "PercentTraffic": "Double",
+        "UseStageCache": "Boolean"
+      }
+    },
+    "AWS::ApiGateway::Deployment/CanarySetting.StageVariableOverrides": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::ApiGateway::Deployment/DeploymentCanarySettings": {
+      "type": "structure",
+      "members": {
+        "StageVariableOverrides": "AWS::ApiGateway::Deployment/DeploymentCanarySettings.StageVariableOverrides",
+        "PercentTraffic": "Double",
+        "UseStageCache": "Boolean"
+      }
+    },
+    "AWS::ApiGateway::Deployment/DeploymentCanarySettings.StageVariableOverrides": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::ApiGateway::Deployment/MethodSetting": {
+      "type": "structure",
+      "members": {
+        "CacheTtlInSeconds": "Integer",
+        "LoggingLevel": "String",
+        "ResourcePath": "String",
+        "CacheDataEncrypted": "Boolean",
+        "DataTraceEnabled": "Boolean",
+        "ThrottlingBurstLimit": "Integer",
+        "CachingEnabled": "Boolean",
+        "MetricsEnabled": "Boolean",
+        "HttpMethod": "String",
+        "ThrottlingRateLimit": "Double"
+      }
+    },
+    "AWS::ApiGateway::Deployment/StageDescription": {
+      "type": "structure",
+      "members": {
+        "CacheTtlInSeconds": "Integer",
+        "Description": "String",
+        "LoggingLevel": "String",
+        "CanarySetting": "AWS::ApiGateway::Deployment/CanarySetting",
+        "ThrottlingRateLimit": "Double",
+        "ClientCertificateId": "String",
+        "Variables": "AWS::ApiGateway::Deployment/StageDescription.Variables",
+        "DocumentationVersion": "String",
+        "CacheDataEncrypted": "Boolean",
+        "DataTraceEnabled": "Boolean",
+        "ThrottlingBurstLimit": "Integer",
+        "CachingEnabled": "Boolean",
+        "TracingEnabled": "Boolean",
+        "MethodSettings": "AWS::ApiGateway::Deployment/StageDescription.MethodSettings",
+        "AccessLogSetting": "AWS::ApiGateway::Deployment/AccessLogSetting",
+        "CacheClusterSize": "String",
+        "MetricsEnabled": "Boolean",
+        "Tags": "AWS::ApiGateway::Deployment/StageDescription.Tags",
+        "CacheClusterEnabled": "Boolean"
+      }
+    },
+    "AWS::ApiGateway::Deployment/StageDescription.MethodSettings": {
+      "type": "list",
+      "member": "AWS::ApiGateway::Deployment/MethodSetting",
+      "uniqueItems": true
+    },
+    "AWS::ApiGateway::Deployment/StageDescription.Tags": {
+      "type": "list",
+      "member": "AWS::ApiGateway::Deployment/Tag",
+      "uniqueItems": false
+    },
+    "AWS::ApiGateway::Deployment/StageDescription.Variables": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::ApiGateway::Deployment/Tag": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Key": "String"
+      },
+      "required": [
+        "Value",
+        "Key"
+      ]
+    },
     "AWS::ApiGateway::DomainName": {
       "type": "structure",
       "members": {

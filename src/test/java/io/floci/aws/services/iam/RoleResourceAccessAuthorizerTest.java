@@ -180,6 +180,32 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(neededRefusal(policy, needed, body).orElse(""), containsString(instance));
     }
 
+    /** What a request known by its body asks for of an instance is read as a Query request's parameters are. */
+    @Test
+    void aNeededEc2ActionIsCheckedOnTheValuesItsBodyAsksFor() {
+        when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), anyMap(),
+                any())).thenAnswer(call -> {
+                    Map<String, String> asked = call.getArgument(4);
+                    return Map.of("ec2:MetadataHttpTokens", List.of(asked.get("HttpTokens")),
+                            "ec2:NewInstanceProfile", List.of(asked.get("IamInstanceProfile.Arn")));
+                });
+        String change = "ec2:ModifyInstanceMetadataOptions";
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"%s","Resource":"*",
+                   "Condition":{"StringEquals":{"ec2:MetadataHttpTokens":"required",
+                                                "ec2:NewInstanceProfile":"web"}}}]}""".formatted(change);
+        String body = """
+                {"InstanceId":"i-0123456789abcdef0","HttpTokens":"%s","HttpPutResponseHopLimit":2,"HttpEndpoint":null,
+                 "IamInstanceProfile":{"Arn":"web"},"Groups":["sg-1"]}""";
+
+        assertThat(neededRefusal(policy, request(change),
+                JacksonConfig.jsonMapper().readTree(body.formatted("required"))), equalTo(Optional.empty()));
+        assertThat(neededRefusal(policy, request(change),
+                JacksonConfig.jsonMapper().readTree(body.formatted("optional"))).orElse(""),
+                containsString("instance/i-0123456789abcdef0"));
+    }
+
     @Test
     void aNeededActionNoTableReadsIsOpenAndOneWithoutAResourceTypeIsNot() {
         String policy = """

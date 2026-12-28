@@ -762,7 +762,9 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
             String region, String name, List<String> instanceIds) {
         ClassicLoadBalancer lb = requireLoadBalancer(region, name);
         Set<String> draining = frontends == null ? Set.of() : frontends.drainingInstances(lb);
-        Set<String> registeredOrDraining = new LinkedHashSet<>(lb.getInstanceIds());
+        // Read once: an instance that leaves meanwhile keeps its line in the answer.
+        Set<String> registered = new LinkedHashSet<>(lb.getInstanceIds());
+        Set<String> registeredOrDraining = new LinkedHashSet<>(registered);
         registeredOrDraining.addAll(draining);
         List<String> wanted = instanceIds == null || instanceIds.isEmpty()
                 ? List.copyOf(registeredOrDraining)
@@ -774,7 +776,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider, Em
                         "Instance deregistration currently in progress"));
                 continue;
             }
-            if (lb.getInstanceIds().contains(id)) {
+            if (registered.contains(id)) {
                 result.put(id, healthChecker.getHealth(lb, id));
             } else {
                 if (ec2Service.getInstance(region, id).isEmpty()) {

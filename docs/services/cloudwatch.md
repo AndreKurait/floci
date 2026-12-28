@@ -859,14 +859,17 @@ aws logs put-retention-policy \
 ## Contributor Insights
 
 Floci evaluates JSON `CloudWatchLogRule` version 1 rules with `AggregateOn: Count`, one to four
-contribution keys, and up to four `StartsWith` filters. Filters use AND between fields and OR
-between prefixes. Field names and values are case sensitive. JSON dot paths and array indices
-are supported. Local log groups can be selected by exact name or a trailing wildcard.
+contribution keys, and up to four filters with the operators `In`, `NotIn`, `StartsWith`,
+`GreaterThan`, `LessThan`, `EqualTo`, `NotEqualTo` and `IsPresent`. All filters have to select an event.
+A field that an event does not have fits `IsPresent: false` only, and one that holds an object or an array
+fits no filter. Field names and values are case sensitive. JSON dot paths and array indices are supported.
+Local log groups can be selected by exact name or a trailing wildcard.
 Referenced numbers outside -1e9 to 1e9 do not contribute; contributor keys are limited to 1 KB.
 
 `PutInsightRule`, `DescribeInsightRules`, `EnableInsightRules`, `DisableInsightRules`,
 `DeleteInsightRules`, and `GetInsightRuleReport` use the same account- and Region-scoped records
-through both CloudWatch Query and JSON. A Region has up to 100 rules, and a definition is checked
+through both CloudWatch Query and JSON. A Region has up to 100 rules, or as many as
+`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_INSIGHT_RULES` says, and a definition is checked
 against the [rule syntax](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-RuleSyntax.html),
 which needs `Filters` even when the list is empty. An omitted state enables a new rule and preserves an
 existing rule's state. Only new ingestion contributes: enabling a rule does not scan old Logs,
@@ -889,7 +892,10 @@ is logged; Logs ingestion remains committed and those contributions are not retr
 Tags on `PutInsightRule` apply only on creation; use `TagResource` and `UntagResource` to change
 existing tags. `ListTagsForResource` returns the current tags.
 
-Rules with `Sum`, CLF, other filter operators, `LogGroupARNs`, other JSON paths or
+The metric math function `INSIGHT_RULE_METRIC` gives a metric of a rule to `GetMetricData` and to alarms: see
+[Metric math and alarms](#metric-math-and-alarms).
+
+Rules with `Sum`, CLF, `LogGroupARNs`, other JSON paths or
 `ApplyOnTransformedLogs: true` are stored and not evaluated: `GetInsightRuleReport` answers
 `UnsupportedOperation` for them. Managed rules are unsupported. Changing contributor key paths after
 counts have accumulated is also unsupported, so existing history cannot be relabeled.
@@ -914,7 +920,7 @@ An existing native rule with the same name is not adopted by a stack.
 
 ### Rules of DynamoDB tables {#contributor-insights-dynamodb}
 
-`GetInsightRuleReport` also answers which partition keys of a DynamoDB table or global secondary index are hot. These rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. `DescribeInsightRules` does not list them. A rule stored with `PutInsightRule` under the same name is reported in their place. The metric math function `INSIGHT_RULE_METRIC` is not supported for any rule. What follows holds for the rules of DynamoDB only.
+`GetInsightRuleReport` also answers which partition keys of a DynamoDB table or global secondary index are hot. These rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. `DescribeInsightRules` does not list them. A rule stored with `PutInsightRule` under the same name is reported in their place. The metric math function `INSIGHT_RULE_METRIC` has no data for them. What follows holds for the rules of DynamoDB only.
 
 ```bash
 aws cloudwatch get-insight-rule-report --endpoint-url $AWS_ENDPOINT_URL \
@@ -1486,10 +1492,11 @@ between `Statistic` and `ExtendedStatistic`; specifying both, or combining an ex
 with `Metrics`, is rejected before changing the alarm.
 
 `GetMetricStatistics` accepts either `Statistics` or `ExtendedStatistics`, with up to ten
-percentiles from `p0` through `p100`, and returns the latter in each datapoint's
-`ExtendedStatistics` map. The console's API, version 2013-01-16, accepts both lists in one request,
+percentiles from `p0` through `p100` or trimmed means from `tm0` through `tm100`, and returns the latter
+in each datapoint's `ExtendedStatistics` map. The console's API, version 2013-01-16, accepts both lists in one request,
 and `Sum`, `Average`, `Minimum`, `Maximum` and `SampleCount` in `ExtendedStatistics`, too, as on AWS.
-`GetMetricData` accepts the same percentiles in `MetricStat.Stat`.
+`GetMetricData` accepts the same in `MetricStat.Stat`. A trimmed mean, such as `tm99`, is the mean of
+the values that are not above the percentile of that number.
 `PutMetricData` accepts `Values` with optional nonnegative `Counts` through Query and JSON/CBOR,
 including metric data nested under `EntityMetricData`. Omitted counts mean one occurrence per value.
 Zero counts contribute no samples or sum but retain their values in the period's minimum and maximum,
@@ -1534,8 +1541,11 @@ below the floor. A period with no samples at all is missing data and is still go
 `TreatMissingData`. The setting has no effect on metric math (`Metrics`) alarms.
 A percentile SNS notification uses `StatisticType` `ExtendedStatistic` and names the percentile in
 `ExtendedStatistic`, omitting `Statistic`.
-Other extended statistics, such as `tm99` or `PR(:300)`, are stored and returned on alarms but
-are not evaluated.
+Alarms on a trimmed mean, such as `tm99`, are evaluated like those on a percentile, but
+`EvaluateLowSampleCountPercentile` does not apply to them.
+Other extended statistics, such as `TM(10%:90%)` or `PR(:300)`, are stored and returned on alarms but
+are not evaluated. So is a trimmed mean above `tm100`, for which
+[AWS's page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html) gives no meaning.
 
 The periods a metric alarm reads slide, as on AWS: the last one ends with the last whole minute, or with the last
 full hour when they span more than a day together, and moves on with it. A one-hour period is 13:07 to 14:07 and then
@@ -1822,12 +1832,20 @@ normal threshold, evaluation range and `TreatMissingData` policy to the calculat
 `PERIOD(metric)` returns the metric's period in seconds. `SERVICE_QUOTA(metric)` "Returns the
 service quota for the given usage metric". It reads the quota whose Service Quotas `UsageMetric`
 is the metric (the same namespace, name and dimensions) from Floci's Service Quotas service, in
-alarms and in `GetMetricData`. The catalog has two such quotas:
+alarms and in `GetMetricData`. The catalog has four such quotas:
 - CloudWatch's `L-8BC498D4` "Rate of PutMetricData requests" (500), for the `AWS/Usage` `CallCount`
   metric with `Service` `CloudWatch`, `Type` `API` and `Resource` `PutMetricData`. A `Class` `None`
   dimension may be present too;
 - Lambda's `L-B99A9384` "Concurrent executions", for account-wide `AWS/Lambda`
-  `ConcurrentExecutions`.
+  `ConcurrentExecutions`;
+- Fargate's `L-3032A538` "Fargate On-Demand vCPU resource count" (6), for the `AWS/Usage` `ResourceCount`
+  metric with `Service` `Fargate`, `Type` `Resource`, `Resource` `vCPU` and `Class` `Standard/OnDemand`;
+- SNS's `L-F8E2BA85` "Messages Published per Second", with the value of the Region, for the `AWS/Usage`
+  `ResourceCount` metric with `Service` `SNS`, `Type` `Resource` and `Resource`
+  `NumberOfMessagesPublishedPerAccount`.
+
+Floci publishes neither of the two `ResourceCount` metrics itself, so an alarm on them has no data unless
+something else puts it.
 
 A metric that no quota in the catalog tracks is refused with `InvalidParameterValue`. AWS
 documents no such error; it is Floci's signal that the catalog lacks the quota. The values are
@@ -1845,7 +1863,7 @@ short period can briefly read the filler; use an M out of N alarm (`DatapointsTo
 alarms. AWS leaves some details open, and Floci takes these readings: a gap
 before the first value in range stays empty for `REPEAT` and `LINEAR`, a gap after the last value
 stays empty for `LINEAR`, values before `StartTime` are not consulted, and a non-finite filler
-(such as `1/0`) fills nothing. The array forms (`FILL(METRICS(), ...)`) and a time-series filler
+(such as `1/0`) fills nothing. The array forms (`FILL([a, b], ...)`, `FILL(METRICS(), ...)`) and a time-series filler
 are refused.
 
 `[a, b]` is an array of time series, whose elements can be expressions and arrays too. `AVG`, `MAX`,
@@ -1857,6 +1875,30 @@ scalar or a time series applies to each series of an array: `SUM(100 / [m1, m2])
 array for other expressions, but one that returns data has to yield a single time series, also in
 `GetMetricData`, where AWS returns every series of an array.
 
+`METRICS()` is the array of all metrics of the request, without its expressions, and `METRICS("errors")` the
+array of those with `errors` in their ID: `SUM(METRICS())`. A string that no ID contains is refused.
+
+`==`, `!=`, `<=`, `>=`, `<` and `>` compare two time series, a time series and a scalar or two scalars, and
+return 1 or 0. `AND` (`&&`) and `OR` (`||`) join such results; a value other than 0 is true. For a time at which
+only one of two series has a value, the other counts as 0. Comparisons bind less tightly than arithmetic, `AND`
+less than comparisons and `OR` less than `AND`. Arrays are refused.
+
+`IF(condition, then, otherwise)` returns, for each data point of `condition`, the value of `then` if it is not 0
+and of `otherwise` if it is: `IF(errors >= 10, 100 * errors / total, 0)`. A chosen series without a value at that
+time gives 0. Without `otherwise` a false data point is dropped, and so is one for which `then` is a scalar and the
+series `otherwise` has no value. With a scalar as its condition `IF` returns the whole series it chooses; scalar
+values are refused there.
+
+`INSIGHT_RULE_METRIC("rule", "UniqueContributors")` returns one of the seven report metrics of a
+[Contributor Insights](#contributor-insights) rule. The query needs a `Period`, a multiple of 60 seconds. A period
+without contributors has 0 for `UniqueContributors` and `SampleCount` and no value for the other metrics. A rule
+that does not exist, that Floci stores without evaluating it, or that is a DynamoDB table's gives no data. With IAM
+enforcement on, a `GetMetricData` with this function also needs `cloudwatch:GetInsightRuleReport` on each rule it
+names, as [AWS's page](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-GraphReportData.html)
+says, even in a query that returns no data. The page also says that an alarm can use the function, and leaves open
+whether `PutMetricAlarm` needs that permission. Floci does not ask for it there, although the state of an alarm
+follows from values of the rule.
+
 An alarm based on an anomaly detection model names an `ANOMALY_DETECTION_BAND(m1, 2)` expression in
 `ThresholdMetricId`, with one of the three comparison operators AWS keeps for such alarms
 (`LessThanLowerOrGreaterThanUpperThreshold`, `LessThanLowerThreshold` and `GreaterThanUpperThreshold`), and is
@@ -1867,7 +1909,7 @@ can take up to 3 hours to appear. `GetMetricData` refuses the function, and so d
 
 The supported expressions require matching metric periods. Cyclic references, unsupported
 functions, scalar-only results, mixed periods and cross-account queries are refused.
-Invalid updates preserve the existing alarm. Other functions, `METRICS()`, search
+Invalid updates preserve the existing alarm. Other functions, search
 and other service-quota metric bindings remain unsupported. Expressions have bounded
 syntax size and depth. Each generated series (`FILL` or `SERVICE_QUOTA`) is limited to 100800
 points, and the series a request's expressions compute (arithmetic, functions of arrays, `FILL` and

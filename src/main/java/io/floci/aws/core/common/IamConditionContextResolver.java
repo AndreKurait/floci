@@ -5,7 +5,6 @@ import io.floci.aws.core.common.IamGlobalConditionKeys.EndpointValue;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.services.acmpca.AcmPcaResourceType;
 import io.floci.aws.services.acmpca.AcmPcaService;
-import io.floci.aws.services.amazonmq.AmazonMqConfigurationService;
 import io.floci.aws.services.apigateway.ApiGatewayDocumentationIamConditions;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
 import io.floci.aws.services.athena.AthenaBatchQueryService;
@@ -252,8 +251,6 @@ public class IamConditionContextResolver {
     public static final String OBJECT_LOCK_REMAINING_RETENTION_DAYS = "s3:object-lock-remaining-retention-days";
     public static final String OBJECT_LOCK_LEGAL_HOLD = "s3:object-lock-legal-hold";
 
-    private final Instance<AmazonMqConfigurationService> mqConfigurations;
-
     @Inject
     Instance<AcmPcaService> privateAuthorities;
 
@@ -320,7 +317,6 @@ public class IamConditionContextResolver {
             ResolvedServiceCatalog serviceCatalog,
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys,
-            Instance<AmazonMqConfigurationService> mqConfigurations,
             Instance<LambdaService> lambdaService,
             Instance<AthenaPreparedStatementService> athenaPreparedStatements,
             Instance<KinesisService> kinesisService,
@@ -335,7 +331,7 @@ public class IamConditionContextResolver {
             Instance<StoredResourceArns> storedResourceArns,
             RegionResolver regionResolver) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
-                config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys, mqConfigurations,
+                config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
                 memoryDbParameterGroups, batchSchedulingPolicies, requestConditionSpellings, storedResourceArns,
@@ -355,7 +351,7 @@ public class IamConditionContextResolver {
             CurrentVertxRequest currentVertxRequest,
             ResolvedServiceCatalog serviceCatalog) {
         this(dynamoDbFacade, ec2Service, s3Service, null, iamService, lambdaWebService, requestContext, config,
-                currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null, null, null,
+                currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null, null,
                 null, null, null, requestConditionSpellings, storedResourceArns, regionResolver,
                 Clock.systemUTC());
     }
@@ -374,7 +370,7 @@ public class IamConditionContextResolver {
             ResolvedServiceCatalog serviceCatalog,
             Clock clock) {
         this(dynamoDbFacade, ec2Service, s3Service, null, iamService, lambdaWebService, requestContext, config,
-                currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null, null, null,
+                currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null, null,
                 null, null, null, requestConditionSpellings, storedResourceArns, regionResolver, clock);
     }
 
@@ -390,7 +386,6 @@ public class IamConditionContextResolver {
             ResolvedServiceCatalog serviceCatalog,
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys,
-            Instance<AmazonMqConfigurationService> mqConfigurations,
             Instance<LambdaService> lambdaService,
             Instance<AthenaPreparedStatementService> athenaPreparedStatements,
             Instance<KinesisService> kinesisService,
@@ -402,7 +397,7 @@ public class IamConditionContextResolver {
             Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
-                config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys, mqConfigurations,
+                config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
                 memoryDbParameterGroups, batchSchedulingPolicies, null, null, null, Clock.systemUTC());
@@ -421,7 +416,7 @@ public class IamConditionContextResolver {
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
-                config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys, null, null, null,
+                config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys, null, null,
                 null, null, null, null, null, null, null, null, null, null, null, Clock.systemUTC());
     }
 
@@ -436,7 +431,7 @@ public class IamConditionContextResolver {
             CurrentVertxRequest currentVertxRequest,
             ResolvedServiceCatalog serviceCatalog) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
-                config, currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null, null,
+                config, currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, Clock.systemUTC());
     }
 
@@ -452,7 +447,7 @@ public class IamConditionContextResolver {
             ResolvedServiceCatalog serviceCatalog,
             Clock clock) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
-                config, currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null, null,
+                config, currentVertxRequest, serviceCatalog, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, clock);
     }
 
@@ -469,7 +464,6 @@ public class IamConditionContextResolver {
             Clock clock,
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys,
-            Instance<AmazonMqConfigurationService> mqConfigurations,
             Instance<LambdaService> lambdaService,
             Instance<AthenaPreparedStatementService> athenaPreparedStatements,
             Instance<KinesisService> kinesisService,
@@ -481,7 +475,7 @@ public class IamConditionContextResolver {
             Instance<MemoryDbParameterGroupService> memoryDbParameterGroups,
             Instance<BatchSchedulingPolicyService> batchSchedulingPolicies) {
         this(dynamoDbFacade, ec2Service, s3Service, logsService, iamService, lambdaWebService, requestContext,
-                config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys, mqConfigurations,
+                config, currentVertxRequest, serviceCatalog, ssmService, elbV2ConditionKeys,
                 lambdaService, athenaPreparedStatements, kinesisService, athenaBatchQueryService,
                 eksAccessEntryUpdates, runtimeManagement, ecrService, cloudFrontFunctionTesting,
                 memoryDbParameterGroups, batchSchedulingPolicies, null, null, null, clock);
@@ -499,7 +493,6 @@ public class IamConditionContextResolver {
             ResolvedServiceCatalog serviceCatalog,
             Instance<SsmService> ssmService,
             Instance<ElbV2ConditionKeys> elbV2ConditionKeys,
-            Instance<AmazonMqConfigurationService> mqConfigurations,
             Instance<LambdaService> lambdaService,
             Instance<AthenaPreparedStatementService> athenaPreparedStatements,
             Instance<KinesisService> kinesisService,
@@ -526,7 +519,6 @@ public class IamConditionContextResolver {
         this.serviceCatalog = serviceCatalog;
         this.ssmService = ssmService;
         this.elbV2ConditionKeys = elbV2ConditionKeys;
-        this.mqConfigurations = mqConfigurations;
         this.lambdaService = lambdaService;
         this.athenaPreparedStatements = athenaPreparedStatements;
         this.kinesisService = kinesisService;
@@ -1431,7 +1423,6 @@ public class IamConditionContextResolver {
             case "iam" -> iamConditionContext(action, ctx);
             case "acm-pca" -> privateCaConditionContext(action, ctx);
             case "logs" -> logsConditionContext(action, ctx);
-            case "mq" -> mqConfigurationConditions(action, ctx);
             case "lambda" -> lambdaConditionContext(action, ctx);
             case "ssm" -> ssmSyncConditionContext(action, ctx);
             case "athena" -> athenaPreparedStatementConditions(action, ctx);
@@ -1726,27 +1717,6 @@ public class IamConditionContextResolver {
             }
         }
         return conditions;
-    }
-
-    /** Group mutations and stream access use the handler's group and request scope. */
-    private Map<String, List<String>> mqConfigurationConditions(String action, ContainerRequestContext ctx) {
-        if ("mq:CreateConfiguration".equals(action)) {
-            JsonNode body = PassedRoles.jsonBody(ctx);
-            return body == null ? null : AmazonMqConfigurationService.requestTagConditions(
-                    AmazonMqConfigurationService.requestTags(body.get("tags")));
-        }
-        if (mqConfigurations == null || !mqConfigurations.isResolvable() || action == null || !switch (action) {
-            case "mq:DescribeConfiguration", "mq:UpdateConfiguration", "mq:DeleteConfiguration",
-                    "mq:DescribeConfigurationRevision", "mq:ListConfigurationRevisions" -> true;
-            default -> false;
-        }) {
-            return null;
-        }
-        String id = ctx.getUriInfo().getPathParameters().getFirst("configurationId");
-        Map<String, List<String>> conditions = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        mqConfigurations.get().tagsForAuthorization(id).forEach((key, value) ->
-                conditions.computeIfAbsent(RESOURCE_TAG_PREFIX + key, ignored -> new ArrayList<>()).add(value));
-        return conditions.isEmpty() ? null : conditions;
     }
 
     private Map<String, List<String>> ecrPreviewConditionContext(String action, ContainerRequestContext ctx) {
@@ -5341,7 +5311,8 @@ public class IamConditionContextResolver {
      * The generated record keys of one EC2 ARN (see {@link #putResourceKeys}), retaining their caller-scoped
      * lookup. Clear earlier generated tag keys before the shared {@link #resourceTags} path reads this ARN. The ARN of
      * the resource a create makes, which EC2 holds nothing under yet, takes the keys its request gives
-     * ({@link #withMadeResourceKeys}) from the request's {@code form}.
+     * ({@link #withMadeResourceKeys}) from the request's {@code form}, and that of a resource a request changes those
+     * it asks for ({@link RequestResourceMembers.ResourceKey#asked}).
      */
     public Map<String, List<String>> withEc2ResourceContext(String scope, String action, String resource,
                                                            String region, String accountId, Map<String, String> form,
@@ -5420,6 +5391,13 @@ public class IamConditionContextResolver {
                 putResourceKeys(result, resourceRegion, action, parts[0], ec2Service.get()
                         .heldResources(resourceRegion, parts[0], List.of(parts[1])).get(parts[1]));
                 return result;
+            });
+            // What the request asks for goes before what EC2 holds: a policy on it is not met by the value it replaces.
+            keys.forEach((key, spec) -> {
+                String asked = spec.asked().containsKey(action) ? form.get(spec.asked().get(action)) : null;
+                if (asked != null && !asked.isBlank()) {
+                    result.put(key, List.of(asked));
+                }
             });
         }
         return result;
@@ -5627,8 +5605,9 @@ public class IamConditionContextResolver {
      * and account the structure gives included (a peering connection's {@code AccepterVpcInfo}, the accepter VPC in
      * its own Region and account). A key with an {@code alias} holds that member's value where the resource has one,
      * the member's otherwise ({@code ec2:Owner}, an image's owner alias, else its owner's account). A member with no
-     * value, or no resource held, leaves the key absent, and so does a key the Service Reference does not list on
-     * the type for {@code action} ({@code unlistedResourceKeys}).
+     * value gives the key its {@code unset} value ({@code ec2:InstanceMarketType}, {@code on-demand} on an instance
+     * with no {@code InstanceLifecycle}), or leaves one without it absent, as no resource held does, and so does a key
+     * the Service Reference does not list on the type for {@code action} ({@code unlistedResourceKeys}).
      */
     private void putResourceKeys(Map<String, List<String>> conditions, String region, String action, String type,
                                  Object held) {
@@ -5646,8 +5625,9 @@ public class IamConditionContextResolver {
             if (unlisted.contains(key)) {
                 return;
             }
-            String value = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
+            String given = spec.fill().isEmpty() ? aliasOrMemberValue(resource, spec)
                     : structureArn(RecordMembers.member(resource, spec.member()), spec, region, account);
+            String value = given == null || given.isBlank() ? spec.unset() : given;
             if (value != null && !value.isBlank()) {
                 conditions.put(key, List.of(spec.arn() == null || !spec.fill().isEmpty() ? value
                         : RequestResources.idArn("ec2", spec.arn(), value, partition, region,

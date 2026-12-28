@@ -73,6 +73,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
     private static final String TRAIL_RESOURCE = CloudTrailResourceType.TRAIL.prefix();
     /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
     private static final String SOURCE_IDENTITY_KEY = IamGlobalConditionKeys.key(ValueSource.SOURCE_IDENTITY);
+    private static final String LOG_GROUP_AND_ROLE = "You must specify a log group and a role ARN.";
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 
@@ -81,6 +82,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
     private final IamService iamService;
     private final ObjectMapper mapper;
     private final TrailBucketAccess bucketAccess;
+    private final TrailLogGroupAccess logGroupAccess;
 
     /** Per-trail pending record buffers: ephemeral, never persisted. */
     private final ConcurrentHashMap<PendingTrailKey, PendingRecordBuffer> pendingRecordsByTrail =
@@ -99,13 +101,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
 
     @Inject
     public CloudTrailService(StorageFactory storageFactory, RegionResolver regionResolver,
-                             IamService iamService, ObjectMapper mapper, TrailBucketAccess bucketAccess) {
+                             IamService iamService, ObjectMapper mapper, TrailBucketAccess bucketAccess,
+                             TrailLogGroupAccess logGroupAccess) {
         this.store = storageFactory.create("cloudtrail", "cloudtrail-trails.json",
                 new TypeReference<Map<String, CloudTrailEntry>>() {});
         this.regionResolver = regionResolver;
         this.iamService = iamService;
         this.mapper = mapper;
         this.bucketAccess = bucketAccess;
+        this.logGroupAccess = logGroupAccess;
     }
 
     // --- Control plane ---
@@ -136,7 +140,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
     /**
      * @param kmsKeyId                  the key the trail's log files are encrypted with, by its id, its
      *                                  ARN or an alias; the trail returned has its ARN
-     * @param cloudWatchLogsLogGroupArn the log group events are also delivered to, recorded only
+     * @param cloudWatchLogsLogGroupArn the log group events are also delivered to
      * @param cloudWatchLogsRoleArn     the role CloudTrail assumes for that delivery
      */
     public Trail createTrail(String region, String name, String s3BucketName, String s3KeyPrefix,
@@ -167,6 +171,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                 includeGlobalServiceEvents, isMultiRegionTrail, region,
                 enableLogFileValidation, false, false, isOrganizationTrail,
                 blankToNull(kmsKeyId), blankToNull(cloudWatchLogsLogGroupArn), blankToNull(cloudWatchLogsRoleArn)));
+        requireLogGroupDeliverable(trail);
         store.put(key, new CloudTrailEntry(trail, List.of(), List.of(), false, null, null, initialTags));
         return trail;
     }
@@ -178,17 +183,23 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
         return trail;
     }
 
+    private void requireLogGroupDeliverable(Trail trail) {
+        if (trail.cloudWatchLogsLogGroupArn() != null) {
+            logGroupAccess.requireDeliverable(trail);
+        }
+    }
+
     /** CloudTrail needs both halves of CloudWatch Logs delivery, or neither. */
     private static void validateCloudWatchLogs(String logGroupArn, String roleArn) {
         boolean group = logGroupArn != null && !logGroupArn.isBlank();
         boolean role = roleArn != null && !roleArn.isBlank();
         if (group && !role) {
             throw new AwsException("InvalidCloudWatchLogsRoleArnException",
-                    "You must specify a role ARN when you specify a CloudWatch Logs log group.", 400);
+                    LOG_GROUP_AND_ROLE, 400);
         }
         if (role && !group) {
             throw new AwsException("InvalidCloudWatchLogsLogGroupArnException",
-                    "You must specify a log group ARN when you specify a CloudWatch Logs role.", 400);
+                    LOG_GROUP_AND_ROLE, 400);
         }
     }
 
@@ -227,6 +238,9 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                     includeGlobalServiceEvents, isMultiRegionTrail, enableLogFileValidation, isOrganizationTrail,
                     kmsKeyId, cloudWatchLogsLogGroupArn, cloudWatchLogsRoleArn);
             validateCloudWatchLogs(updated.cloudWatchLogsLogGroupArn(), updated.cloudWatchLogsRoleArn());
+            if (cloudWatchLogsLogGroupArn != null || cloudWatchLogsRoleArn != null) {
+                requireLogGroupDeliverable(updated);
+            }
             return s3BucketName != null || s3KeyPrefix != null || kmsKeyId != null
                     ? deliverable(updated) : updated;
         });
@@ -465,8 +479,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
         Trail trail = findTrailOrThrow(region, trailNameOrArn);
         return store.get(regionKey(trail.homeRegion(), trail.name()))
                 .map(e -> new TrailStatus(e.logging(), e.startLoggingTime(), e.stopLoggingTime(),
-                        e.latestDeliveryTime(), e.latestDeliveryError()))
-                .orElse(new TrailStatus(false, null, null, null, null));
+                        e.latestDeliveryTime(), e.latestDeliveryError(), e.logGroupDelivery()))
+                .orElse(new TrailStatus(false, null, null, null, null, null));
     }
 
     // --- Tagging ---
@@ -735,7 +749,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
                 return Optional.empty();
             }
             for (MatchedTrail trail : matched) {
-                append(new TrailKey(trail.region(), trail.trail().name(), region), record.deepCopy());
+                queue(trail, region, record.deepCopy());
             }
             return Optional.of(record);
         } catch (RuntimeException e) {
@@ -792,7 +806,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
             for (MatchedTrail mt : matched) {
                 ObjectNode copy = record.deepCopy();
                 copy.put("recipientAccountId", regionResolver.getAccountId());
-                boolean accepted = append(new TrailKey(mt.region(), mt.trail().name(), region), copy);
+                boolean accepted = queue(mt, region, copy);
                 if (accepted) {
                     LOG.tracev("Emitted CloudTrail event {0} for trail {1}", in.eventName(), mt.trail().name());
                 } else {
@@ -857,7 +871,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
         List<TrailKey> result = new ArrayList<>();
         for (Map.Entry<PendingTrailKey, PendingRecordBuffer> e : pendingRecordsByTrail.entrySet()) {
             for (String eventRegion : e.getValue().eventRegions()) {
-                result.add(new TrailKey(e.getKey().region(), e.getKey().trailName(), eventRegion, e.getKey().accountId()));
+                result.add(new TrailKey(e.getKey().region(), e.getKey().trailName(), eventRegion,
+                        e.getKey().accountId(), e.getKey().destination()));
             }
         }
         return result;
@@ -875,16 +890,32 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
     }
 
     public void recordDeliveryFailure(TrailKey key, String error) {
-        updateDeliveryStatus(key, entry -> entry.withDeliveryFailure(error));
+        updateDeliveryStatus(key, entry -> key.destination() == Destination.LOG_GROUP
+                ? entry.withLogGroupDeliveryFailure(error) : entry.withDeliveryFailure(error));
     }
 
     public void recordDeliverySuccess(TrailKey key, long time) {
-        updateDeliveryStatus(key, entry -> entry.withDeliverySuccess(time));
+        updateDeliveryStatus(key, entry -> key.destination() == Destination.LOG_GROUP
+                ? entry.withLogGroupDeliverySuccess(time) : entry.withDeliverySuccess(time));
     }
 
     private void updateDeliveryStatus(TrailKey key, Function<CloudTrailEntry, CloudTrailEntry> update) {
         String storeKey = regionKey(key.region(), key.trailName());
         withTrailLock(storeKey, () -> store.get(storeKey).ifPresent(entry -> store.put(storeKey, update.apply(entry))));
+    }
+
+    /**
+     * Queues {@code record} for each destination of the trail, so that one that takes no events holds back none for the
+     * other, and says whether the bucket's queue took it.
+     */
+    private boolean queue(MatchedTrail matched, String eventRegion, ObjectNode record) {
+        TrailKey bucket = new TrailKey(matched.region(), matched.trail().name(), eventRegion);
+        boolean accepted = append(bucket, record);
+        if (matched.trail().cloudWatchLogsLogGroupArn() != null && !append(bucket.to(Destination.LOG_GROUP), record)) {
+            LOG.tracev("Dropped a CloudTrail event for the log group of trail {0}: retry buffer is full",
+                    matched.trail().name());
+        }
+        return accepted;
     }
 
     private boolean append(TrailKey key, ObjectNode record) {
@@ -912,14 +943,29 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
      * {@code eventRegion} is the region where the event occurred (used for the S3 delivery path).
      * For single-region trails these are the same; for multi-region trails they differ.
      * {@code accountId} preserves the owning account for background delivery.
+     * {@code destination} is where the queue's records go: each destination of a trail has its own.
      */
-    public record TrailKey(String region, String trailName, String eventRegion, String accountId) {
+    public record TrailKey(String region, String trailName, String eventRegion, String accountId,
+                           Destination destination) {
         public TrailKey(String region, String trailName, String eventRegion) {
             this(region, trailName, eventRegion, null);
         }
+
+        public TrailKey(String region, String trailName, String eventRegion, String accountId) {
+            this(region, trailName, eventRegion, accountId, Destination.BUCKET);
+        }
+
+        TrailKey to(Destination other) {
+            return new TrailKey(region, trailName, eventRegion, accountId, other);
+        }
     }
 
-    private record PendingTrailKey(String region, String trailName, String accountId) {}
+    /** Where a trail's events go. */
+    public enum Destination {
+        BUCKET, LOG_GROUP
+    }
+
+    private record PendingTrailKey(String region, String trailName, String accountId, Destination destination) {}
 
     private record PendingRecord(ObjectNode record, long byteCount) {}
 
@@ -1048,7 +1094,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
 
     private PendingTrailKey pendingTrailKey(TrailKey key) {
         return new PendingTrailKey(key.region(), key.trailName(),
-                key.accountId() != null ? key.accountId() : regionResolver.getAccountId());
+                key.accountId() != null ? key.accountId() : regionResolver.getAccountId(), key.destination());
     }
 
     // --- Helpers ---
@@ -1656,9 +1702,10 @@ public class CloudTrailService implements StoredResourceArns, Resettable, Accoun
     }
 
     public record TrailStatus(boolean logging, Long startLoggingTime, Long stopLoggingTime,
-                              Long latestDeliveryTime, String latestDeliveryError) {
+                              Long latestDeliveryTime, String latestDeliveryError,
+                              CloudTrailEntry.LogGroupDelivery logGroupDelivery) {
         public TrailStatus(boolean logging, Long startLoggingTime, Long stopLoggingTime) {
-            this(logging, startLoggingTime, stopLoggingTime, null, null);
+            this(logging, startLoggingTime, stopLoggingTime, null, null, null);
         }
     }
 

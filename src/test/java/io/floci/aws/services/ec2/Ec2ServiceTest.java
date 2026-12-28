@@ -112,6 +112,7 @@ import org.mockito.InOrder;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
@@ -5305,10 +5306,10 @@ class Ec2ServiceTest {
         assertFalse(vpcs.containsKey("vpc-0123456789abcdef0"));
         assertEquals(vpcId, ((SecurityGroup) service.heldResources("us-east-1", "security-group", List.of(groupId))
                 .get(groupId)).getVpcId());
-        Instance held = (Instance) service.heldResources("us-east-1", "instance", List.of(instance.getInstanceId()))
+        JsonNode held = (JsonNode) service.heldResources("us-east-1", "instance", List.of(instance.getInstanceId()))
                 .get(instance.getInstanceId());
-        assertEquals("t3.small", held.getInstanceType());
-        assertEquals("us-east-1b", held.getPlacement().getAvailabilityZone());
+        assertEquals("t3.small", held.path("instanceType").asString());
+        assertEquals("us-east-1b", held.path("placement").path("availabilityZone").asString());
         assertTrue(service.heldResources("eu-west-1", "vpc", List.of(vpcId)).isEmpty());
 
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 12, true, 0, null, null, List.of());
@@ -5357,14 +5358,55 @@ class Ec2ServiceTest {
             }
         });
 
-        Instance held = (Instance) service.heldResources("eu-west-1", "instance", List.of(nodeId)).get(nodeId);
-        assertEquals("subnet-0new", held.getSubnetId());
-        assertEquals("vpc-0new", held.getVpcId());
-        assertEquals("m5.large", held.getInstanceType());
-        assertEquals(List.of("sg-0kept"), held.getNetworkInterfaces().getFirst().getGroups().stream()
-                .map(GroupIdentifier::getGroupId).toList());
+        JsonNode held = (JsonNode) service.heldResources("eu-west-1", "instance", List.of(nodeId)).get(nodeId);
+        assertEquals("subnet-0new", held.path("subnetId").asString());
+        assertEquals("vpc-0new", held.path("vpcId").asString());
+        assertEquals("m5.large", held.path("instanceType").asString());
+        JsonNode groups = held.path("networkInterfaces").path(0).path("groups");
+        assertEquals(1, groups.size());
+        assertEquals("sg-0kept", groups.path(0).path("groupId").asString());
         assertTrue(node.getNetworkInterfaces().getFirst().getGroups().isEmpty());
         assertTrue(tags.keys().contains(nodeId));
+    }
+
+    /**
+     * An instance is read as DescribeInstances reports it: of the metadata options it answers for, also where it was
+     * stored before it held any, a Spot Instance by its lifecycle, which an On-Demand Instance has none of, and with
+     * the ARN of its instance profile. Read as it stands: the stored one keeps what it held.
+     */
+    @Test
+    void aHeldInstanceIsReadWithItsMarketItsProfileAndItsMetadataOptions() {
+        InMemoryStorage<String, Instance> stored = new InMemoryStorage<>();
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(Map.of("ec2-instances.json",
+                        new AccountAwareStorageBackend<>(stored, null, "000000000000"))));
+        String profile = "arn:aws:iam::000000000000:instance-profile/web";
+        Instance legacy = nodeOn("i-0000000000000000a", "subnet-0one", "vpc-0one", "m5.large");
+        legacy.setMetadataOptions(null);
+        Instance spot = nodeOn("i-0000000000000000b", "subnet-0one", "vpc-0one", "m5.large");
+        spot.setSpot(true);
+        spot.setIamInstanceProfileArn(profile);
+        LaunchTemplateData.MetadataOptions options = new LaunchTemplateData.MetadataOptions();
+        options.setHttpTokens("required");
+        spot.setMetadataOptions(options);
+        for (Instance instance : List.of(legacy, spot)) {
+            stored.put("000000000000/eu-west-1::" + instance.getInstanceId(), instance);
+        }
+
+        Map<String, Object> held = service.heldResources("eu-west-1", "instance",
+                List.of(legacy.getInstanceId(), spot.getInstanceId()));
+
+        JsonNode first = (JsonNode) held.get(legacy.getInstanceId());
+        assertTrue(first.path("instanceLifecycle").isMissingNode());
+        assertTrue(first.path("iamInstanceProfile").isMissingNode());
+        assertEquals(legacy.effectiveMetadataOptions().getHttpTokens(),
+                first.path("metadataOptions").path("httpTokens").asString());
+        JsonNode second = (JsonNode) held.get(spot.getInstanceId());
+        assertEquals("spot", second.path("instanceLifecycle").asString());
+        assertEquals(profile, second.path("iamInstanceProfile").path("arn").asString());
+        assertEquals("required", second.path("metadataOptions").path("httpTokens").asString());
+        assertNull(legacy.getMetadataOptions());
     }
 
     /** A cluster node's record in the Region, its one interface in {@code subnet}, holding no group. */

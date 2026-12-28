@@ -79,6 +79,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -1356,7 +1357,8 @@ class RdsCfnProvisionerTest {
                 when(rdsService.createDbClusterParameterGroup(any(), any(), any(), anyMap(), any()))
                         .thenReturn(group);
                 yield """
-                        {"DBClusterParameterGroupName":"new-group","Family":"aurora-postgresql16"}""";
+                        {"DBClusterParameterGroupName":"new-group","Family":"aurora-postgresql16",
+                         "Parameters":{}}""";
             }
             default -> throw new IllegalArgumentException(type);
         };
@@ -1589,7 +1591,7 @@ class RdsCfnProvisionerTest {
                 """);
         provision("Cpg", "AWS::RDS::DBClusterParameterGroup", """
                 {"DBClusterParameterGroupName":"tagged-cpg","Family":"aurora-postgresql16","Description":"params",
-                 "Tags":[{"Key":"team","Value":"data"}]}
+                 "Parameters":{},"Tags":[{"Key":"team","Value":"data"}]}
                 """);
 
         verify(rdsService).createDbParameterGroup("tagged-pg", "postgres16", "params",
@@ -1731,7 +1733,7 @@ class RdsCfnProvisionerTest {
         assertEquals("app-proxy", resource.getPhysicalId());
         assertEquals("updated.proxy.local", resource.getAttributes().get("Endpoint"));
         assertEquals(proxyArn, resource.getAttributes().get("DBProxyArn"));
-        verify(rdsService).getDbProxy("app-proxy", "us-west-2");
+        verify(rdsService, atLeastOnce()).getDbProxy("app-proxy", "us-west-2");
         verify(rdsService).modifyDbProxy(eq("app-proxy"), eq("NONE"), anyList(), eq(true),
                 eq(90), eq(true), eq("arn:aws:iam::000000000000:role/proxy"),
                 eq(List.of("sg-updated")), isNull(), eq("us-west-2"));
@@ -1774,6 +1776,8 @@ class RdsCfnProvisionerTest {
         when(existing.getTargetGroupName()).thenReturn("default");
         when(rdsService.getDbProxyTargetGroupByArn(targetGroupArn, "us-west-2"))
                 .thenReturn(existing);
+        when(rdsService.describeDbProxyTargetGroups("app-proxy", "default", "us-west-2"))
+                .thenReturn(List.of(existing));
 
         DbProxy proxy = mock(DbProxy.class);
         when(proxy.getEngineFamily()).thenReturn("MYSQL");
@@ -1871,6 +1875,17 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).createDbSubnetGroup(any(), any(), anyList(), any(), anyMap());
         verify(rdsService, never()).deleteDbSubnetGroup(any(), any());
         assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void aDbClusterParameterGroupWithoutParametersIsRefused() {
+        StackResource r = provision("Cpg", "AWS::RDS::DBClusterParameterGroup", """
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [Parameters] not found)", r.getStatusReason());
+        verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), anyMap(), any());
     }
 
     @Test
@@ -2064,7 +2079,8 @@ class RdsCfnProvisionerTest {
         Map<String, String> parameters = Map.of(
                 "same", ", \"Parameters\": {\"work_mem\": \"1\", \"log_statement\": \"all\"}",
                 "less", ", \"Parameters\": {\"work_mem\": \"1\"}",
-                "none", "");
+                // A DB cluster parameter group has to have the property.
+                "none", kind.equals("DBClusterParameterGroup") ? ", \"Parameters\": {}" : "");
         Set<String> allowed = Stream.of(actions.split(" ")).map(action -> "rds:" + action).collect(Collectors.toSet());
 
         return dispatcherAllowing(allowed, arn).provision("Pg", "AWS::RDS::" + kind,
@@ -2147,7 +2163,8 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbClusterParameterGroup("my-cpg", "us-east-1")).thenReturn(existing);
 
         StackResource r = provisionUpdate("Cpg", "AWS::RDS::DBClusterParameterGroup", """
-                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params",
+                 "Parameters":{}}
                 """, "my-cpg");
 
         assertEquals("my-cpg", r.getPhysicalId());

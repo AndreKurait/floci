@@ -9,6 +9,7 @@ import io.floci.aws.services.rds.model.DbClusterEndpoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -53,12 +54,6 @@ public class RdsDbClusterEndpointCfnProvisioner extends RdsCfnLifecycle {
             String name = name(ctx.priorPhysicalId());
             DbClusterEndpoint before = rds.requireClusterEndpoint(region, name);
             updateInPlace(r, ctx, name, before.getDbClusterEndpointArn(), new HashMap<>(before.getTags()), tags,
-                    snapshot -> {
-                        snapshot.put("customType", before.getCustomEndpointType());
-                        snapshot.put("exclusionList", before.isExclusionList());
-                        snapshot.set("members", MAPPER.valueToTree(before.isExclusionList()
-                                ? before.getExcludedMembers() : before.getStaticMembers()));
-                    },
                     // ModifyDBClusterEndpoint keeps both lists when the template has neither.
                     () -> record(r, rds.modifyDbClusterEndpoint(region, name, customType, statics, excluded)));
         } else {
@@ -95,6 +90,14 @@ public class RdsDbClusterEndpointCfnProvisioner extends RdsCfnLifecycle {
     /** The endpoint's name in its ARN, which RDS looks up in the caller's account. */
     private static String name(String arn) {
         return AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).resourceId() : arn;
+    }
+
+    @Override
+    void recordSettings(String name, String region, ObjectNode snapshot) {
+        DbClusterEndpoint held = rds.requireClusterEndpoint(region, name);
+        snapshot.put("customType", held.getCustomEndpointType()).put("exclusionList", held.isExclusionList());
+        snapshot.set("members", MAPPER.valueToTree(
+                held.isExclusionList() ? held.getExcludedMembers() : held.getStaticMembers()));
     }
 
     @Override

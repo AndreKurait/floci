@@ -9,6 +9,7 @@ import io.floci.aws.services.rds.model.Integration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -69,11 +70,7 @@ public class RdsIntegrationCfnProvisioner extends RdsCfnLifecycle implements Cfn
             String newName = changed(before.getIntegrationName(), name);
             String newFilter = changed(before.getDataFilter(), dataFilter);
             String newDescription = changed(before.getDescription(), description);
-            updateInPlace(r, ctx, arn, arn, new HashMap<>(before.getTags()), tags, snapshot -> {
-                snapshot.put("integrationName", before.getIntegrationName());
-                snapshot.put("dataFilter", before.getDataFilter());
-                snapshot.put("description", before.getDescription());
-            }, () -> {
+            updateInPlace(r, ctx, arn, arn, new HashMap<>(before.getTags()), tags, () -> {
                 // Only an active integration can be modified, and one that loads a database can still be tagged.
                 if (newName != null || newFilter != null || newDescription != null) {
                     integrations.modifyIntegration(arn, newName, newFilter, newDescription, region);
@@ -82,7 +79,7 @@ public class RdsIntegrationCfnProvisioner extends RdsCfnLifecycle implements Cfn
         } else {
             create(r, ctx, stub, () -> {
                 Integration created = integrations.createIntegration(new CreateRequest(
-                        name != null ? name : ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false),
+                        name != null ? name : generated(r, ctx),
                         source, target, key, encryptionContext, tags, dataFilter, description), region);
                 r.setPhysicalId(created.getIntegrationArn());
                 r.getAttributes().put("IntegrationArn", created.getIntegrationArn());
@@ -91,6 +88,11 @@ public class RdsIntegrationCfnProvisioner extends RdsCfnLifecycle implements Cfn
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
         // replacement-policy.tsv gives this type to the engine, which records a replacement once this returns.
+    }
+
+    /** The name takes no two hyphens in a row, which a stack's name and a shortened one may have. */
+    private static String generated(StackResource r, ProvisionContext ctx) {
+        return ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX_LENGTH, false).replaceAll("-{2,}", "-");
     }
 
     private static String declared(ProvisionContext ctx, JsonNode props, String name) {
@@ -110,6 +112,13 @@ public class RdsIntegrationCfnProvisioner extends RdsCfnLifecycle implements Cfn
                     .forEach(entry -> encryptionContext.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return encryptionContext;
+    }
+
+    @Override
+    void recordSettings(String arn, String region, ObjectNode snapshot) {
+        Integration held = integrations.describeIntegrations(arn, Map.of(), region).getFirst();
+        snapshot.put("integrationName", held.getIntegrationName()).put("dataFilter", held.getDataFilter())
+                .put("description", held.getDescription());
     }
 
     @Override

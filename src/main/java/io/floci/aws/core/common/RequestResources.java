@@ -1519,6 +1519,18 @@ public final class RequestResources {
     }
 
     /**
+     * As {@link #otherPolicyArn} for {@code open}, an ARN whose name is not known ({@link #openArn}): with the suffix
+     * a policy may name each resource it stands for by.
+     */
+    public static Optional<String> otherOpenPolicyArn(String action, String open) {
+        return RequestResourceMembers.table().suffixedFormats().stream()
+                .filter(format -> format.actions().contains(action)
+                        && format.format().pattern().matcher(open).matches()
+                        && !format.format().variable(open).endsWith(format.suffix()))
+                .map(format -> open + format.suffix()).findFirst();
+    }
+
+    /**
      * The resource types the Service Reference lists each action of {@code namespace} as acting on, by the action's
      * name in lower case, action names not being case-sensitive ({@code policyActions}): what a resource policy of the
      * namespace may name as an action, and what each acts on. An action the namespace's policies alone name, as a

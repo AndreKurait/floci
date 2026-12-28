@@ -249,6 +249,27 @@ class OrganizationsCfnProvisionerTest {
         assertEquals("ou-ab12-abcd1234", r.getPhysicalId());
     }
 
+    @Test
+    void anUpdateWhosePathLookupFailsPutsTheUnitBack() throws Exception {
+        OrganizationalUnit unit = new OrganizationalUnit();
+        unit.setId("ou-ab12-abcd1234");
+        unit.setName("Workloads");
+        when(organizations.describeOrganizationalUnit(ACCOUNT, unit.getId())).thenReturn(unit);
+        when(organizations.organizationPath(ACCOUNT, unit.getId()))
+                .thenThrow(new AwsException("ServiceException", "unavailable", 500));
+        StackResource r = resource("AWS::Organizations::OrganizationalUnit", "Ou");
+        r.setPhysicalId(unit.getId());
+        ProvisionContext update = update(unit.getId(), "{\"Name\": \"Workloads\"}");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, ProvisionContexts.props("{\"Name\": \"Renamed\"}"), update));
+
+        InOrder names = inOrder(organizations);
+        names.verify(organizations).updateOrganizationalUnit(ACCOUNT, unit.getId(), "Renamed");
+        names.verify(organizations).updateOrganizationalUnit(ACCOUNT, unit.getId(), "Workloads");
+        assertNull(r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
+    }
+
     /** An update that puts the unit of the stack under another parent, which makes {@code replacement}. */
     private StackResource moveUnit(OrganizationalUnit replacement) {
         when(organizations.createOrganizationalUnit(ACCOUNT, "ou-ab12-parent22", "Workloads", null))
@@ -536,6 +557,20 @@ class OrganizationsCfnProvisionerTest {
         verify(organizations).moveAccount(ACCOUNT, ACCOUNT_ID, "ou-ab12-two22222", "ou-ab12-one11111");
         assertNull(r.getAttributes().get(CfnRollback.ORGANIZATIONS_ACCOUNT_UPDATE_SNAPSHOT_ATTR));
         assertNull(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void anUpdateWhosePathLookupFailsPutsTheAccountBack() throws Exception {
+        when(organizations.describeAccount(ACCOUNT, ACCOUNT_ID)).thenReturn(
+                account("ou-ab12-one11111"), account("ou-ab12-two22222"));
+        when(organizations.organizationPath(ACCOUNT, ACCOUNT_ID))
+                .thenThrow(new AwsException("ServiceException", "unavailable", 500));
+
+        assertThrows(AwsException.class, () -> updateAccount(BASE + ",'ParentIds':['ou-ab12-one11111']",
+                BASE + ",'ParentIds':['ou-ab12-two22222']"));
+
+        verify(organizations).moveAccount(ACCOUNT, ACCOUNT_ID, "ou-ab12-one11111", "ou-ab12-two22222");
+        verify(organizations).moveAccount(ACCOUNT, ACCOUNT_ID, "ou-ab12-two22222", "ou-ab12-one11111");
     }
 
     @Test

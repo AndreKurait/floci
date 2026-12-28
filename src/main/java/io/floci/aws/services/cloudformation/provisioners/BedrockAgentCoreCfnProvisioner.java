@@ -189,19 +189,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             String arn = runtimeService.arn(prior, region);
             if (configurationChanged) {
                 ObjectNode snapshot = inPlacePrior(prior.getAgentRuntimeId(), region);
-                ObjectNode configuration = snapshot.putObject("runtime");
-                configuration.put("roleArn", prior.getRoleArn());
-                configuration.put("description", prior.getDescription());
-                configuration.set("artifact", prior.getAgentRuntimeArtifact());
-                configuration.set("network", prior.getNetworkConfiguration());
-                configuration.set("authorizer", prior.getAuthorizerConfiguration());
-                configuration.set("protocol", prior.getProtocolConfiguration());
-                configuration.set("lifecycle", prior.getLifecycleConfiguration());
-                configuration.set("requestHeaders", prior.getRequestHeaderConfiguration());
-                configuration.set("filesystems", prior.getFilesystemConfigurations());
-                configuration.put("platformVersion", prior.getPlatformVersion());
-                configuration.set("capacityProvider", prior.getCapacityProviderConfiguration());
-                configuration.set("environment", MAPPER.valueToTree(prior.getEnvironmentVariables()));
+                snapshot.set("runtime", settings(prior));
                 writeInPlacePrior(r, snapshot);
             }
             JsonNode finalNetwork = network;
@@ -283,10 +271,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             String arn = runtimeService.endpointArn(runtimeId, existing, region);
             if (configurationChanged) {
                 ObjectNode snapshot = inPlacePrior(runtimeId, region);
-                ObjectNode endpointPrior = snapshot.putObject("endpoint");
-                endpointPrior.put("name", name);
-                endpointPrior.put("targetVersion", existing.getTargetVersion());
-                endpointPrior.put("description", existing.getDescription());
+                snapshot.set("endpoint", settings(name, existing));
                 writeInPlacePrior(r, snapshot);
             }
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
@@ -362,13 +347,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             String arn = memoryService.arn(prior, region);
             if (configurationChanged) {
                 ObjectNode snapshot = inPlacePrior(prior.getMemoryId(), region);
-                ObjectNode configuration = snapshot.putObject("memory");
-                configuration.put("description", prior.getDescription());
-                configuration.put("eventExpiryDuration", prior.getEventExpiryDuration());
-                configuration.put("memoryExecutionRoleArn", prior.getMemoryExecutionRoleArn());
-                configuration.set("indexedKeys", prior.getIndexedKeys());
-                configuration.set("namespaceKeys", prior.getNamespaceKeys());
-                configuration.set("streamDeliveryResources", prior.getStreamDeliveryResources());
+                snapshot.set("memory", settings(prior));
                 writeInPlacePrior(r, snapshot);
             }
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
@@ -498,6 +477,23 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, IN_PLACE_PRIOR_ATTR);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, IN_PLACE_PRIOR_ATTR, before -> {
+            String region = CfnRollback.snapshotText(before, "region");
+            String id = CfnRollback.snapshotText(before, "entityId");
+            return switch (resource.getResourceType()) {
+                case RUNTIME -> before.set("runtime", settings(runtimeService.getAgentRuntime(id, region)));
+                case RUNTIME_ENDPOINT -> {
+                    String name = CfnRollback.snapshotText(before.path("endpoint"), "name");
+                    yield before.set("endpoint", settings(name, runtimeService.getAgentRuntime(id, region).getEndpoints()
+                            .stream().filter(endpoint -> name.equals(endpoint.getName())).findFirst().orElseThrow()));
+                }
+                default -> before.set("memory", settings(memoryService.get(id, region)));
+            };
+        });
+    }
+
     /**
      * A replacement is undone through the cleanup record: the displaced entity was never touched.
      * A reused entity the update changed in place is put back from the snapshot taken before the
@@ -575,6 +571,39 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         node.put("region", region);
         node.put("entityId", entityId);
         return node;
+    }
+
+    private static ObjectNode settings(AgentRuntime runtime) {
+        ObjectNode settings = MAPPER.createObjectNode();
+        settings.put("roleArn", runtime.getRoleArn());
+        settings.put("description", runtime.getDescription());
+        settings.set("artifact", runtime.getAgentRuntimeArtifact());
+        settings.set("network", runtime.getNetworkConfiguration());
+        settings.set("authorizer", runtime.getAuthorizerConfiguration());
+        settings.set("protocol", runtime.getProtocolConfiguration());
+        settings.set("lifecycle", runtime.getLifecycleConfiguration());
+        settings.set("requestHeaders", runtime.getRequestHeaderConfiguration());
+        settings.set("filesystems", runtime.getFilesystemConfigurations());
+        settings.put("platformVersion", runtime.getPlatformVersion());
+        settings.set("capacityProvider", runtime.getCapacityProviderConfiguration());
+        settings.set("environment", MAPPER.valueToTree(runtime.getEnvironmentVariables()));
+        return settings;
+    }
+
+    private static ObjectNode settings(String name, AgentRuntimeEndpoint endpoint) {
+        return MAPPER.createObjectNode().put("name", name).put("targetVersion", endpoint.getTargetVersion())
+                .put("description", endpoint.getDescription());
+    }
+
+    private static ObjectNode settings(Memory memory) {
+        ObjectNode settings = MAPPER.createObjectNode();
+        settings.put("description", memory.getDescription());
+        settings.put("eventExpiryDuration", memory.getEventExpiryDuration());
+        settings.put("memoryExecutionRoleArn", memory.getMemoryExecutionRoleArn());
+        settings.set("indexedKeys", memory.getIndexedKeys());
+        settings.set("namespaceKeys", memory.getNamespaceKeys());
+        settings.set("streamDeliveryResources", memory.getStreamDeliveryResources());
+        return settings;
     }
 
     private static void writeInPlacePrior(StackResource r, ObjectNode node) {

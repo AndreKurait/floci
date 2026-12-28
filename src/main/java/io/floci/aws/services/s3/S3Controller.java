@@ -595,8 +595,9 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "publicAccessBlock")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutPublicAccessBlock"),
                         authorization);
-                String configuration = new String(body, StandardCharsets.UTF_8);
-                if (!S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
+                String configuration = requiredDocument(body, "PublicAccessBlockConfiguration");
+                if (!S3BlockPublicAccessSettings.holdsOnlyFlags(configuration)
+                        || !S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
                     throw malformedXml();
                 }
                 s3Service.putPublicAccessBlock(bucket, configuration);
@@ -2147,7 +2148,8 @@ public class S3Controller {
     private Response handleDeleteObjects(String bucket, byte[] body, HttpHeaders httpHeaders, UriInfo uriInfo) {
         String xml = new String(body, StandardCharsets.UTF_8);
         List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
-        if (entries.isEmpty()) {
+        // The extraction keeps the entries read before a parse error, so a cut-off body is refused here.
+        if (entries.isEmpty() || XmlParser.parseDocumentElementTree(xml) == null) {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed.", 400);
         }
@@ -2547,11 +2549,15 @@ public class S3Controller {
     private record CompletedPart(int partNumber, String eTag, S3Checksum checksum) {}
 
     private List<CompletedPart> parseCompleteMultipartBody(String xml) {
+        if (xml == null || xml.isEmpty()) {
+            throw emptyCompleteMultipartXml();
+        }
+        // The extraction keeps the parts read before a parse error, so a cut-off body is refused here.
+        if (XmlParser.parseDocumentElementTree(xml) == null) {
+            throw malformedCompleteMultipartXml();
+        }
         List<Map<String, String>> parts = XmlParser.extractGroups(xml, "Part");
         if (parts.isEmpty()) {
-            if (xml == null || xml.isEmpty()) {
-                throw emptyCompleteMultipartXml();
-            }
             if (!"CompleteMultipartUpload".equals(XmlParser.rootElementName(xml))) {
                 throw malformedCompleteMultipartXml();
             }
@@ -2604,11 +2610,10 @@ public class S3Controller {
     // --- Versioning Operations ---
 
     private Response handlePutBucketVersioning(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = requiredDocument(body, "VersioningConfiguration");
         String status = XmlParser.extractFirst(xml, "Status", null);
         if (status == null) {
-            throw new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed.", 400);
+            throw malformedXml();
         }
         s3Service.putBucketVersioning(bucket, status);
         return Response.ok().build();
@@ -3624,20 +3629,13 @@ public class S3Controller {
     // --- Object Lock Configuration ---
 
     private Response handlePutObjectLockConfiguration(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
-        String mode = XmlParser.extractFirst(xml, "Mode", null);
-        String daysStr = XmlParser.extractFirst(xml, "Days", null);
-        String yearsStr = XmlParser.extractFirst(xml, "Years", null);
-        String unit = null;
-        int value = 0;
-        if (daysStr != null) {
-            unit = "Days";
-            value = Integer.parseInt(daysStr);
-        } else if (yearsStr != null) {
-            unit = "Years";
-            value = Integer.parseInt(yearsStr);
+        ObjectLockRetention retention =
+                S3ObjectLockSettings.defaultRetention(wholeDocument(body, "ObjectLockConfiguration"));
+        if (retention == null) {
+            s3Service.putObjectLockConfiguration(bucket, null, null, 0);
+        } else {
+            s3Service.putObjectLockConfiguration(bucket, retention.mode(), retention.unit(), retention.value());
         }
-        s3Service.putObjectLockConfiguration(bucket, mode, unit, value);
         return Response.ok().build();
     }
 
@@ -3699,13 +3697,8 @@ public class S3Controller {
     // --- Legal Hold ---
 
     private Response handlePutObjectLegalHold(String bucket, String key, String versionId, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
-        String status = XmlParser.extractFirst(xml, "Status", null);
-        if (status == null) {
-            return xmlErrorResponse(new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed.", 400));
-        }
-        s3Service.putObjectLegalHold(bucket, key, versionId, status);
+        s3Service.putObjectLegalHold(bucket, key, versionId,
+                S3ObjectLockSettings.legalHold(wholeDocument(body, "LegalHold")));
         return Response.ok().build();
     }
 
@@ -5407,9 +5400,9 @@ public class S3Controller {
     /**
      * Reads the Object Lock headers of a PutObject, CopyObject or CreateMultipartUpload, refusing
      * them as S3 was recorded refusing them, with InvalidArgument naming the header: a mode and a
-     * retain-until date come together or not at all, checked first, and the mode is GOVERNANCE or
-     * COMPLIANCE. A date that is not an ISO 8601 timestamp is refused the same way; S3 was not
-     * recorded on that one, so its message is floci's.
+     * retain-until date come together or not at all, checked first, the mode is GOVERNANCE or
+     * COMPLIANCE, and a legal hold is ON or OFF. A date that is not an ISO 8601 timestamp is refused
+     * the same way; its message is floci's.
      */
     private static ObjectLockHeaders objectLockHeaders(HttpHeaders httpHeaders) {
         String mode = httpHeaders.getHeaderString("x-amz-object-lock-mode");
@@ -5424,6 +5417,8 @@ public class S3Controller {
             throw new AwsException("InvalidArgument", "Unknown wormMode directive.", 400,
                     Map.of("ArgumentName", "x-amz-object-lock-mode", "ArgumentValue", mode));
         }
+        String legalHold = httpHeaders.getHeaderString("x-amz-object-lock-legal-hold");
+        S3ObjectLockSettings.requireLegalHoldHeader(legalHold);
         Instant retainUntilDate = null;
         if (retainUntil != null) {
             try {
@@ -5434,8 +5429,7 @@ public class S3Controller {
                         Map.of("ArgumentName", "x-amz-object-lock-retain-until-date", "ArgumentValue", retainUntil));
             }
         }
-        return new ObjectLockHeaders(mode, retainUntilDate,
-                httpHeaders.getHeaderString("x-amz-object-lock-legal-hold"));
+        return new ObjectLockHeaders(mode, retainUntilDate, legalHold);
     }
 
     /**
@@ -6543,7 +6537,30 @@ public class S3Controller {
         return configuration;
     }
 
-    private static AwsException malformedXml() {
+    /**
+     * The body of a settings request whose document S3's model requires: a request without a body is
+     * {@code MissingRequestBodyError}, any other is read as {@link #wholeDocument} reads it.
+     */
+    private static String requiredDocument(byte[] body, String root) {
+        if (body == null || body.length == 0) {
+            throw new AwsException("MissingRequestBodyError", "Request Body is empty", 400);
+        }
+        return wholeDocument(body, root);
+    }
+
+    /**
+     * The body of a settings request, one whole XML document with the root element {@code root}. A body that is cut
+     * off is {@code MalformedXML}, as the settings after the cut would otherwise be stored as not given.
+     */
+    private static String wholeDocument(byte[] body, String root) {
+        String xml = new String(body, StandardCharsets.UTF_8);
+        if (!root.equals(XmlParser.rootElementName(xml))) {
+            throw malformedXml();
+        }
+        return xml;
+    }
+
+    static AwsException malformedXml() {
         return new AwsException("MalformedXML",
                 "The XML you provided was not well-formed or did not validate against our published schema", 400);
     }

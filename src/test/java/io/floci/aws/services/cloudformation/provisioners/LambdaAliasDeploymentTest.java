@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
@@ -27,14 +29,21 @@ import static org.mockito.Mockito.*;
 
 class LambdaAliasDeploymentTest {
     private static final String REGION = "us-west-2";
+    private static final String NOTHING = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String STOP = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Action\":\"codedeploy:StopDeployment\",\"Resource\":\"*\"}]}";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeDeployService service = mock(CodeDeployService.class);
     private final TestTime time = TestTime.create();
     private final List<Duration> waits = new ArrayList<>();
-    private final LambdaAliasDeployment runner = new LambdaAliasDeployment(service, time::nanoTime, delay -> {
-        waits.add(delay);
-        time.sleepAdvancing(delay);
-    });
+    private final LambdaAliasDeployment runner = runner(CfnResourceAccesses.unchecked());
+
+    private LambdaAliasDeployment runner(CfnResourceAccess access) {
+        return new LambdaAliasDeployment(service, access, time::nanoTime, delay -> {
+            waits.add(delay);
+            time.sleepAdvancing(delay);
+        });
+    }
 
     private JsonNode policy() throws Exception {
         return mapper.readTree("""
@@ -121,6 +130,74 @@ class LambdaAliasDeploymentTest {
     }
 
     @Test
+    void noDeploymentIsStartedWithoutThePermission() throws Exception {
+        JsonNode policy = policy();
+        LambdaAliasDeployment enforced = runner(CfnResourceAccesses.enforcing(NOTHING));
+
+        assertRefused("codedeploy:CreateDeployment", assertThrows(AwsException.class,
+                () -> enforced.requireShift(resource(), REGION, alias(), "2", policy)));
+        assertRefused("codedeploy:CreateDeployment", assertThrows(AwsException.class,
+                () -> enforced.shift(resource(), REGION, alias(), "2", policy, event -> {})));
+        verifyNoInteractions(service);
+
+        enforced.requireShift(resource(), REGION, alias(), "1", policy);
+        enforced.requireShift(resource(), REGION, alias(), "2", null);
+    }
+
+    @Test
+    void aRestoreStopsTheDeploymentOnlyWithThePermission() {
+        StackResource resource = resource();
+        resource.getAttributes().put(LambdaAliasDeployment.DEPLOYMENT_ATTR, "deployment");
+        when(service.getDeployment(REGION, "deployment"))
+                .thenReturn(state("InProgress"), state("InProgress"), state("Stopped"));
+
+        assertRefused("codedeploy:StopDeployment", assertThrows(AwsException.class,
+                () -> runner(CfnResourceAccesses.enforcing(NOTHING)).stopBeforeRestore(resource, REGION, event -> {})));
+        verify(service, never()).stopDeployment(any(), any());
+
+        LambdaAliasDeployment allowed = runner(CfnResourceAccesses.enforcing(STOP));
+        allowed.stopBeforeRestore(resource, REGION, event -> {});
+        verify(service).stopDeployment(REGION, "deployment");
+
+        when(service.getDeployment(REGION, "deployment")).thenReturn(state("Succeeded"));
+        runner(CfnResourceAccesses.enforcing(NOTHING)).stopBeforeRestore(resource, REGION, event -> {});
+        verify(service).stopDeployment(REGION, "deployment");
+    }
+
+    /** What the update may not stop goes on, and the failure is still the one that ended the wait. */
+    @Test
+    void aWaitThatExpiresOrIsInterruptedLeavesADeploymentThatMayNotBeStopped() throws Exception {
+        start();
+        JsonNode policy = policy();
+        String mayStart = STOP.replace("StopDeployment", "*").replace("}]", "},{\"Effect\":\"Deny\","
+                + "\"Action\":\"codedeploy:StopDeployment\",\"Resource\":\"*\"}]");
+        CfnResourceAccess access = CfnResourceAccesses.enforcing(mayStart);
+        deploymentIsNextSeenAfter(Duration.ofHours(24), "InProgress");
+        AwsException late = assertThrows(AwsException.class,
+                () -> runner(access).shift(resource(), REGION, alias(), "2", policy, event -> {}));
+        assertTrue(late.getMessage().contains("did not finish within 86400 seconds."), late.getMessage());
+        assertRefused("codedeploy:StopDeployment", late.getSuppressed()[0]);
+
+        LambdaAliasDeployment interrupted = new LambdaAliasDeployment(service, access, time::nanoTime, delay -> {
+            throw new InterruptedException("cancelled");
+        });
+        try {
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> interrupted.shift(resource(), REGION, alias(), "2", policy, event -> {}));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertRefused("codedeploy:StopDeployment", failure.getSuppressed()[0]);
+        } finally {
+            Thread.interrupted();
+        }
+        verify(service, never()).stopDeployment(any(), any());
+    }
+
+    private static void assertRefused(String action, Throwable failure) {
+        assertEquals("AccessDenied", assertInstanceOf(AwsException.class, failure).getErrorCode());
+        assertTrue(failure.getMessage().contains("is not authorized to perform: " + action), failure.getMessage());
+    }
+
+    @Test
     void aDeploymentStillRunningAfterTwentyFourHoursIsStoppedAndRetainedForCleanup() throws Exception {
         start();
         deploymentIsNextSeenAfter(Duration.ofHours(24).minusNanos(1), "InProgress");
@@ -176,7 +253,7 @@ class LambdaAliasDeploymentTest {
         start();
         when(service.getDeployment(REGION, "deployment")).thenReturn(state("InProgress"));
         LambdaAliasDeployment interrupted = new LambdaAliasDeployment(
-                service, time::nanoTime, delay -> {
+                service, CfnResourceAccesses.unchecked(), time::nanoTime, delay -> {
                     throw new InterruptedException("cancelled");
                 });
         JsonNode policy = policy();

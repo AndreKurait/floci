@@ -183,7 +183,9 @@ name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection
 volume's `SnapshotId`), the type's own id excepted. A key its namespace's `ALIAS_KEY_SOURCES` row gives as one of a
 few aliases or an account's ID (`ec2:Owner`, "(amazon, aws-marketplace, or an AWS account ID)") also names, as its
 `alias`, the member documented as holding one of those aliases (an image's `ImageOwnerAlias`), read before the member
-holding the account's ID. A namespace `RECORD_KEY_SOURCES`
+holding the account's ID. A key of a `NAMED_MEMBER_SOURCES` namespace whose name gives no member is read from the one
+its source names (`ec2:MetadataHttpTokens`, an instance's `MetadataOptions.HttpTokens`), with the value of a resource
+holding none as its `unset` (`ec2:InstanceMarketType`, `on-demand`). A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
 `username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
 the record's value as it stands, each of a list, with the `partitions` its source limits the key to
@@ -1292,6 +1294,18 @@ INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 # other namespace's keys are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
 ALIAS_KEY_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# NAMED_MEMBER_SOURCES: namespaces whose vendored source also gives keys read from a member none of their names gives,
+# beside those `resource_keys` infers (`members`): the resource type each is on, the member and, where the resource
+# holding none of it has a value all the same, that value (`unset`). Granted for EC2 alone, whose Service Authorization
+# Reference row and botocore's sentence on the member the source holds for each (tools/aws/fetch_ec2_conditions.py:
+# `ec2:MetadataHttpTokens`, an instance's `MetadataOptions.HttpTokens`; `ec2:InstanceMarketType`, its
+# `InstanceLifecycle`, else `on-demand`), with the EC2 user guide's sentence on the keys a parameter of a call is
+# checked by, of an instance a ModifyInstanceMetadataOptions changes too (`asked`). A key the Service Reference does not list on the type fails the run, and so
+# does one whose name gives a member.
+# ---------------------------------------------------------------------------------------------------------------------
+NAMED_MEMBER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
 # A request member's documentation saying the request takes the parameters of the thing it names where it gives none.
 INHERITS_RE = re.compile(r"\boverwrite the corresponding parameters included in the (?P<thing>[a-z]+(?: [a-z]+)*)\.")
@@ -1920,6 +1934,7 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
             listed = record_type_keys(document, resource) if recorded else resource.get("ConditionKeys", [])
             keys = recorded_keys(namespace, resource["Name"], listed, shapes, outputs, operations) if recorded \
                 else inferred_keys(namespace, resource, shapes, key_types, by_shape_name, formats, aliased, accounts)
+            keys.update(named_member_keys(document, resource, keys, shapes, operations))
             if namespace in ASSOCIATION_KEY_SOURCES:
                 associated = associated_keys(namespace, resource["Name"], listed, shapes, operations)
                 for key, spec in associated.items():
@@ -2009,6 +2024,41 @@ def alias_keys(namespace: str) -> dict[str, list[str]]:
         return {}
     rows = json.loads(ALIAS_KEY_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]
     return {row["key"]: row["aliases"] for row in rows if "aliases" in row}
+
+
+def named_member_keys(document: dict, resource: dict, inferred: dict[str, dict], shapes: dict,
+                      operations: dict) -> dict[str, dict]:
+    """The keys of a resource type of a `NAMED_MEMBER_SOURCES` namespace that its source reads from a member none of
+    their names gives, by key; empty for another namespace. The type is one of the reference's that lists the key, on
+    itself or on an action (`ec2:AssociatePublicIpAddress`, on the network interface of a RunInstances alone). A key
+    the source says a parameter of an action's call is checked by (`asked`) has as `"asked"`, by action, the wire name
+    of the request's own member named as the last step of the resource's: `HttpTokens` for
+    `ec2:ModifyInstanceMetadataOptions`, on the instance's `MetadataOptions.HttpTokens`. An action whose request has no
+    such member makes the resource, which holds what it asks for (RunInstances)."""
+    namespace, kind = document["Name"], resource["Name"]
+    if namespace not in NAMED_MEMBER_SOURCES:
+        return {}
+    source = json.loads(NAMED_MEMBER_SOURCES[namespace].read_text(encoding="utf-8"))
+    listed = {*resource.get("ConditionKeys", []),
+              *(key for action in document.get("Actions", []) for named in action.get("Resources") or ()
+                if named["Name"] == kind for key in named.get("ConditionKeys") or ())}
+    found = {}
+    for row in source["members"]:
+        if row["type"] != kind:
+            continue
+        if row["key"] not in listed or row["key"] in inferred:
+            raise ValueError(f"{NAMED_MEMBER_SOURCES[namespace].name} reads {row['key']} from {namespace}'s {kind}, "
+                             + ("whose member it names itself" if row["key"] in listed else "which does not list it"))
+        found[row["key"]] = {name: row[name] for name in ("member", "unset") if name in row}
+        last, asked = row["member"].rsplit(".", 1)[-1], {}
+        for action in sorted({action for said in source["asked"] if row["key"] in said["keys"]
+                              for action in said["actions"]}):
+            member = shapes[operations[action]["input"]["shape"]]["members"].get(last)
+            if member is not None:
+                asked[f"{namespace}:{action}"] = _ec2_wire_name(last, member)
+        if asked:
+            found[row["key"]]["asked"] = asked
+    return found
 
 
 def _alias_member(shape: dict, shapes: dict, aliases: list[str], member: str) -> str | None:
@@ -2487,6 +2537,14 @@ def unlisted_basis_problems(document: dict) -> list[str]:
         return ["unlistedResourceKeys were derived from other resourceKeys or operations than the file holds: run "
                 "make iam-request-resources-sync"]
     return []
+
+
+def _valid_asked(asked: object, namespace: str, kind: str, operations: dict) -> bool:
+    """Whether a resource key's `"asked"` gives, by action on a resource of its type, the one parameter of each."""
+    return asked == {"": ""} or isinstance(asked, dict) and bool(asked) and all(
+        action.startswith(namespace + ":") and isinstance(parameter, str) and re.fullmatch(r"[A-Za-z0-9]+", parameter)
+        and any(entry["type"] == kind for entry in operations.get(action, {}).get("resources", ()))
+        for action, parameter in asked.items())
 
 
 def _valid_unlisted_keys(unlisted: object, operations: dict, resource_keys_document: dict) -> bool:
@@ -15342,7 +15400,8 @@ def validate(document: dict) -> list[str]:
                 or list(keys) != sorted(keys) or any(
                     not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
                     or set(spec) - {"member", "alias", "arn", "fill", "identityPoliciesOnly", "partitions", "unset",
-                                    "requestFirst"}
+                                    "requestFirst", "asked"}
+                    or not _valid_asked(spec.get("asked", {"": ""}), namespace, kind, document.get("operations", {}))
                     or not isinstance(spec.get("unset", "0"), str) or not spec.get("unset", "0")
                     or spec.get("requestFirst", True) is not True
                     or not _valid_partitions(spec.get("partitions", ["aws"]))

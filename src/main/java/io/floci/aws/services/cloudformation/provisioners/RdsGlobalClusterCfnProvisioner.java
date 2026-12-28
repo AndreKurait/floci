@@ -9,6 +9,7 @@ import io.floci.aws.services.rds.model.GlobalCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Locale;
@@ -66,7 +67,6 @@ public class RdsGlobalClusterCfnProvisioner extends RdsCfnLifecycle implements C
                     ? null : engineVersion;
             GlobalCluster before = rds.describeGlobalCluster(id);
             updateInPlace(r, ctx, id, before.getGlobalClusterArn(), new HashMap<>(before.getTags()), tags,
-                    snapshot -> snapshot.put("deletionProtection", before.isDeletionProtection()),
                     () -> rds.modifyGlobalCluster(id, null, deletionProtection, upgrade, true));
         } else {
             create(r, ctx, stub, () -> rds.createGlobalCluster(id,
@@ -83,6 +83,11 @@ public class RdsGlobalClusterCfnProvisioner extends RdsCfnLifecycle implements C
     private static String text(JsonNode props, String name, CloudFormationTemplateEngine engine) {
         String value = props == null || !props.hasNonNull(name) ? null : engine.resolve(props.get(name));
         return value == null || value.isBlank() ? null : value;
+    }
+
+    @Override
+    void recordSettings(String name, String region, ObjectNode snapshot) {
+        snapshot.put("deletionProtection", rds.describeGlobalCluster(name).isDeletionProtection());
     }
 
     @Override

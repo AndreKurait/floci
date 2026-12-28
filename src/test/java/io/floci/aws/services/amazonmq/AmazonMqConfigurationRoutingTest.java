@@ -1,6 +1,5 @@
 package io.floci.aws.services.amazonmq;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceDescriptor;
 import io.floci.aws.core.common.ServiceProtocol;
@@ -31,7 +30,6 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -60,18 +58,18 @@ class AmazonMqConfigurationRoutingTest {
         Path route = method.getAnnotation(Path.class);
         String requestPath = AmazonMqConfigurationController.class.getAnnotation(Path.class).value()
                 + (route == null ? "" : route.value());
-        requestPath = requestPath.replace("{configurationId}", ID).replace("{configurationRevision}", "999");
+        requestPath = requestPath.replace("{configuration-id}", ID).replace("{configuration-revision}", "999");
         ContainerRequestContext context = context(requestPath, "mq");
         String verb = Arrays.stream(method.getAnnotations())
                 .map(annotation -> annotation.annotationType().getAnnotation(HttpMethod.class))
                 .filter(Objects::nonNull).findFirst().orElseThrow().value();
         when(context.getMethod()).thenReturn(verb);
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        if (route != null && route.value().contains("{configurationId}")) {
-            parameters.putSingle("configurationId", ID);
+        if (route != null && route.value().contains("{configuration-id}")) {
+            parameters.putSingle("configuration-id", ID);
         }
-        if (route != null && route.value().contains("{configurationRevision}")) {
-            parameters.putSingle("configurationRevision", "999");
+        if (route != null && route.value().contains("{configuration-revision}")) {
+            parameters.putSingle("configuration-revision", "999");
         }
         when(context.getUriInfo().getPathParameters()).thenReturn(parameters);
         String expected = operation.equals("CreateConfiguration") || operation.equals("ListConfigurations") ? "*"
@@ -82,21 +80,22 @@ class AmazonMqConfigurationRoutingTest {
 
     @Test
     void malformedDecodedIdCannotFallBackToWildcardAuthorization() {
-        ContainerRequestContext context = context("/_amazonmq-config/v1/configurations/x%2Fy", "mq");
+        ContainerRequestContext context = context("/_amazonmq/v1/configurations/x%2Fy", "mq");
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
-        parameters.putSingle("configurationId", "x/y");
+        parameters.putSingle("configuration-id", "x/y");
         when(context.getUriInfo().getPathParameters()).thenReturn(parameters);
-        assertEquals(400, assertThrows(AwsException.class, () -> new ResourceArnBuilder().buildResources("mq",
-                "mq:DescribeConfiguration", context, "us-east-1", "000000000000", "aws")).getHttpStatus());
+        assertEquals(List.of("arn:aws:mq:us-east-1:000000000000:configuration:x/y"),
+                new ResourceArnBuilder().buildResources("mq", "mq:DescribeConfiguration", context, "us-east-1",
+                        "000000000000", "aws"));
     }
 
     @Test
     void publicRoutesSelectMqButLeaveKafkaBrokerAndUnrelatedPathsAlone() {
         ResolvedServiceCatalog catalog = catalog();
-        AmazonMqConfigurationRouteFilter filter = new AmazonMqConfigurationRouteFilter(catalog);
+        AmazonMqRouteFilter filter = new AmazonMqRouteFilter(catalog);
         ContainerRequestContext mq = context("/v1/configurations/" + ID + "/revisions", "mq");
         filter.filter(mq);
-        verify(mq).setRequestUri(URI.create("http://localhost/_amazonmq-config/v1/configurations/" + ID + "/revisions"));
+        verify(mq).setRequestUri(URI.create("http://localhost/_amazonmq/v1/configurations/" + ID + "/revisions"));
         ContainerRequestContext kafka = context("/v1/configurations", "kafka");
         filter.filter(kafka);
         verify(kafka, never()).setRequestUri(any());
@@ -110,16 +109,16 @@ class AmazonMqConfigurationRoutingTest {
 
     @Test
     void blankHeaderUsesMqPresignedScopeAndInternalRouteRejectsOtherScopes() {
-        AmazonMqConfigurationRouteFilter filter = new AmazonMqConfigurationRouteFilter(catalog());
+        AmazonMqRouteFilter filter = new AmazonMqRouteFilter(catalog());
         ContainerRequestContext query = context("/v1/configurations", "mq");
         when(query.getHeaderString("Authorization")).thenReturn("");
         MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
         parameters.putSingle("X-Amz-Credential", "test/20261113/us-east-1/mq/aws4_request");
         when(query.getUriInfo().getQueryParameters()).thenReturn(parameters);
         filter.filter(query);
-        verify(query).setRequestUri(URI.create("http://localhost/_amazonmq-config/v1/configurations"));
+        verify(query).setRequestUri(URI.create("http://localhost/_amazonmq/v1/configurations"));
         for (String signingScope : List.of("kafka", "s3", "unknown")) {
-            ContainerRequestContext internal = context("/_amazonmq-config/v1/configurations", signingScope);
+            ContainerRequestContext internal = context("/_amazonmq/v1/configurations", signingScope);
             filter.filter(internal);
             ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
             verify(internal).abortWith(refusal.capture());
@@ -143,9 +142,9 @@ class AmazonMqConfigurationRoutingTest {
         when(context.getMethod()).thenReturn("GET");
         when(context.getHeaders()).thenReturn(new MultivaluedHashMap<>());
         when(uri.getBaseUri()).thenReturn(URI.create("http://localhost/"));
-        if (path.startsWith(AmazonMqConfigurationRouteFilter.INTERNAL_PREFIX)) {
+        if (path.startsWith(AmazonMqRouteFilter.INTERNAL_PREFIX)) {
             when(context.getProperty(SignedServiceRoute.INTERNAL_PREFIX_PROPERTY))
-                    .thenReturn(AmazonMqConfigurationRouteFilter.INTERNAL_PREFIX);
+                    .thenReturn(AmazonMqRouteFilter.INTERNAL_PREFIX);
         }
         when(uri.getPath()).thenReturn(path);
         when(uri.getRequestUri()).thenReturn(URI.create("http://localhost" + path));

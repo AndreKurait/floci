@@ -19,6 +19,7 @@ import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RecordMembers;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
@@ -157,6 +158,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -9028,15 +9030,45 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The network interface a launch placed on no existing one makes where it is placed ({@code placement}), as EC2
-     * will hold it, without the id it is given when made: in the subnet, VPC and zone of the placement.
+     * The network interface a launch placed on no existing one makes where it is placed ({@code placement}), as IAM
+     * reads it, without the id it is given when made: in the subnet, VPC and zone of the placement, and with what the
+     * launch says of its public address ({@code associatePublicIpAddress}, null for nothing), which EC2 holds nowhere
+     * on an interface: {@code ec2:AssociatePublicIpAddress} is "whether the user wants to associate a public IP address
+     * with the instance" (Service Authorization Reference), so a launch leaving it to its subnet holds none.
      */
-    static NetworkInterface launchInterface(LaunchPlacement placement) {
+    static ObjectNode launchInterface(LaunchPlacement placement, Boolean associatePublicIpAddress) {
         NetworkInterface made = new NetworkInterface();
         made.setSubnetId(placement.subnetId());
         made.setVpcId(placement.vpcId());
         made.setAvailabilityZone(placement.availabilityZone());
-        return made;
+        ObjectNode read = RecordMembers.tree(made).asObject();
+        if (associatePublicIpAddress != null) {
+            read.put("associatePublicIpAddress", associatePublicIpAddress.booleanValue());
+        }
+        return read;
+    }
+
+    /**
+     * {@code instance} as IAM reads its resource keys, never stored: its fields, with the metadata options it answers
+     * for ({@link Instance#effectiveMetadataOptions}), and what DescribeInstances reports of it from elsewhere, its
+     * {@code InstanceLifecycle} ({@code lifecycle}, null for an On-Demand Instance, which has none) and the ARN of its
+     * instance profile ({@code profileArn}, null for none).
+     */
+    static ObjectNode iamReadInstance(Instance instance, String lifecycle, String profileArn) {
+        ObjectNode read = RecordMembers.tree(instance).asObject();
+        read.set("metadataOptions", RecordMembers.tree(instance.effectiveMetadataOptions()));
+        if (lifecycle != null) {
+            read.put("instanceLifecycle", lifecycle);
+        }
+        if (profileArn != null) {
+            read.putObject("iamInstanceProfile").put("arn", profileArn);
+        }
+        return read;
+    }
+
+    /** An instance EC2 or a cluster holds, as IAM reads it ({@link #iamReadInstance(Instance, String, String)}). */
+    private static ObjectNode iamReadInstance(Instance held, Set<String> legacySpot) {
+        return iamReadInstance(held, isSpot(held, legacySpot) ? "spot" : null, held.getIamInstanceProfileArn());
     }
 
     /**
@@ -31141,13 +31173,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * gateway, a peering connection the caller is a party to, seen from the Region of either side, an image under
      * the id a request names it by, one a launch takes the catalog's default image for included, and the caller's
      * record of each other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
-     * EC2 answers for included and a volume as {@link #iamReadVolume} reads it, and a placement group by its name,
-     * which its ARN ends in. All of them come from one pass over
-     * the stores, so a request naming many costs no more lookups than one naming a single resource. Empty for a type
-     * it does not answer for. An id it holds nothing under is absent, and the request fails on it. Reads only: it
-     * creates no default resources, moves no record kept before records were the account's, and an interface still
-     * recorded on an instance that has ended is answered released, as Describe answers it, without the release being
-     * written.
+     * EC2 answers for included, read as {@link #iamReadInstance(Instance, String, String)} reads it, and a volume as
+     * {@link #iamReadVolume} does, and a placement group by its name, which its ARN ends in. All of them come from one
+     * pass over the stores, so a request naming many costs no more lookups than one naming a single resource. Empty
+     * for a type it does not answer for. An id it holds nothing under is absent, and the request fails on it. Reads
+     * only: it creates no default resources, moves no record kept before records were the account's, and an interface
+     * still recorded on an instance that has ended is answered released, as Describe answers it, without the release
+     * being written.
      */
     public Map<String, Object> heldResources(String region, String type, Collection<String> ids) {
         if (ids.isEmpty()) {
@@ -31156,12 +31188,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         StorageBackend<String, ?> store = heldStore(type);
         if (store != null) {
             String account = callerAccountId();
+            boolean instance = Ec2ResourceType.INSTANCE.stem().equals(type);
+            Set<String> legacySpot = instance ? spotInstanceIds(region) : Set.of();
             Map<String, Object> held = new HashMap<>();
             for (String id : ids) {
                 AccountAwareStorageBackend.readInAccount(store, account, key(region, id))
-                        .<Object>map(found -> found instanceof Instance inst ? heldInstance(account, region, inst)
+                        .<Object>map(found -> found instanceof Instance inst
+                                ? iamReadInstance(heldInstance(account, region, inst), legacySpot)
                                 : found instanceof Volume volume ? iamReadVolume(volume) : found)
-                        .or(() -> "instance".equals(type) ? clusterInstance(account, region, id) : Optional.empty())
+                        .or(() -> instance ? clusterInstance(account, region, id)
+                                .map(node -> iamReadInstance(node, legacySpot)) : Optional.empty())
                         .ifPresent(found -> held.put(id, found));
             }
             return held;

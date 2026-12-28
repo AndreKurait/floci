@@ -394,6 +394,16 @@ public class EventsV2CfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, UPDATED_PRIOR_ATTR, before -> {
+            String arn = resource.getPhysicalId();
+            String region = AwsArnUtils.parse(arn).region();
+            return SNAPSHOT_MAPPER.valueToTree(EVENT_BUS.equals(resource.getResourceType())
+                    ? service.findEventBus(arn, region).orElseThrow() : service.requireSubscriber(arn, region));
+        });
+    }
+
     /**
      * Rolls back a replacement through its cleanup record and an in-place update from the snapshot taken before it.
      * A same-name replacement deleted the prior subscriber before creating its own, so once the cleanup record has

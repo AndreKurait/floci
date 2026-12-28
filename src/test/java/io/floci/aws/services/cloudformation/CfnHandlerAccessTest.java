@@ -90,6 +90,35 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(on("Allow", "s3tables:CreateNamespace", BUCKET + "other"), NAMESPACE, namespace));
     }
 
+    /**
+     * The name CloudFormation gives a resource has no colon, so an Allow on another type in any Region and account is
+     * none for a resource its template gives no name.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            ElastiCache::ReplicationGroup | elasticache:CreateReplicationGroup | {"CacheSubnetGroupName": "s"} \
+            | arn:aws:elasticache:*:*:subnetgroup:* | arn:aws:elasticache:*:*:replicationgroup:
+            ElastiCache::ReplicationGroup | elasticache:CreateReplicationGroup | {} \
+            | arn:aws:elasticache:*:*:subnetgroup:* | arn:aws:elasticache:*:*:replicationgroup:
+            RDS::DBInstance | rds:CreateDBInstance | {"DBSubnetGroupName": "s"} \
+            | arn:aws:rds:*:*:subgrp:* | arn:aws:rds:*:*:db:
+            SageMaker::Endpoint | sagemaker:CreateEndpoint | {"EndpointConfigName": "c"} \
+            | arn:aws:sagemaker:*:*:endpoint-config/* | arn:aws:sagemaker:*:*:endpoint/
+            """)
+    void anAllowOnAnotherTypeMakesNoResourceWithoutAName(String type, String action, String properties, String other,
+                                                         String made) {
+        String resource = "AWS::" + type;
+        String onOther = on("Allow", action, other);
+
+        AwsException refused = assertRefused(() -> create(onOther, resource, properties));
+        assertTrue(refused.getMessage().contains("is not authorized to perform: " + action), refused.getMessage());
+        assertDoesNotThrow(() -> create(onOther + "," + on("Allow", action, made + "team-*"), resource, properties));
+        assertRefused(() -> create(statement("Allow", action) + "," + on("Deny", action, made + "*"), resource,
+                properties));
+        assertDoesNotThrow(() -> create(statement("Allow", action) + "," + on("Deny", action, made + "team-*"),
+                resource, properties));
+    }
+
     /** What a create names inside a structure of its request is what the template gives in the structure of a property. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
@@ -1754,6 +1783,8 @@ class CfnHandlerAccessTest {
             ApiGateway::Stage | apigateway:PATCH \
                 | "MethodSettings": [{"HttpMethod": "*", "LoggingLevel": "INFO"}] | "MethodSettings": []
             ApiGateway::Stage | apigateway:PATCH | "ClientCertificateId": "c1" | "Description": "a"
+            ApiGateway::Deployment | apigateway:PATCH \
+                | "StageDescription": {"ClientCertificateId": "c1"} | "StageDescription": {"Description": "a"}
             EC2::Volume | ec2:ModifyVolumeAttribute | "AutoEnableIO": true | "AutoEnableIO": false
             EC2::NetworkInterfaceAttachment | ec2:ModifyNetworkInterfaceAttribute \
                 | "DeleteOnTermination": true | "DeleteOnTermination": false
@@ -1863,14 +1894,17 @@ class CfnHandlerAccessTest {
 
     /** What CreateStage has no member for is set by an UpdateStage, a request on the stage and not on the API's. */
     @ParameterizedTest
-    @ValueSource(strings = {"\"AccessLogSetting\": {\"Format\": \"$context.requestId\"}",
-            "\"ClientCertificateId\": \"c1\"",
-            "\"MethodSettings\": [{\"HttpMethod\": \"*\", \"LoggingLevel\": \"INFO\"}]"})
-    void theSettingsOfANewStageAreNeededOnTheStage(String setting) {
-        String type = "AWS::ApiGateway::Stage";
+    @CsvSource(delimiter = '|', textBlock = """
+            Stage | stages | "AccessLogSetting": {"Format": "$context.requestId"}
+            Stage | stages | "ClientCertificateId": "c1"
+            Stage | stages | "MethodSettings": [{"HttpMethod": "*", "LoggingLevel": "INFO"}]
+            Deployment | deployments | "StageDescription": {"ClientCertificateId": "c1"}
+            """)
+    void theSettingsOfANewStageAreNeededOnTheStage(String made, String collection, String setting) {
+        String type = "AWS::ApiGateway::" + made;
         String patch = "apigateway:PATCH";
         String apis = "arn:aws:apigateway:us-east-1::/restapis/";
-        String create = on("Allow", "apigateway:POST", apis + "a1/stages");
+        String create = on("Allow", "apigateway:POST", apis + "a1/" + collection);
         String unnamed = "{\"RestApiId\": \"a1\", " + setting + "}";
         String named = "{\"RestApiId\": \"a1\", \"StageName\": \"test\", " + setting + "}";
 

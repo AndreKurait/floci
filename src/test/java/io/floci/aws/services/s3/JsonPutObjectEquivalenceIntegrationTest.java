@@ -209,6 +209,7 @@ class JsonPutObjectEquivalenceIntegrationTest {
     @CsvSource(delimiter = '|', value = {
             "x-amz-object-lock-mode|GOVERNANCE|ObjectLockMode",
             "x-amz-object-lock-retain-until-date|2099-01-01T00:00:00Z|ObjectLockRetainUntilDate",
+            "x-amz-object-lock-legal-hold|on|ObjectLockLegalHoldStatus",
             "If-None-Match|\"0123456789abcdef0123456789abcdef\"|IfNoneMatch",
             "If-Match|*|IfMatch",
             "x-amz-sdk-checksum-algorithm|SHA512|ChecksumAlgorithm",

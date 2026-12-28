@@ -272,6 +272,7 @@ class CloudTrailSelectorMatchingTest {
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenReturn(AccountAwareStorageBackend.inMemory(ACCOUNT));
         return new CloudTrailService(storageFactory, new RegionResolver(defaultRegion, ACCOUNT),
-                mock(IamService.class), JacksonConfig.jsonMapper(), mock(TrailBucketAccess.class));
+                mock(IamService.class), JacksonConfig.jsonMapper(), mock(TrailBucketAccess.class),
+                mock(TrailLogGroupAccess.class));
     }
 }

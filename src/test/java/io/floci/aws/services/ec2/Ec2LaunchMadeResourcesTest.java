@@ -1,19 +1,19 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RecordMembers;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
-import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Snapshot;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -50,20 +50,20 @@ class Ec2LaunchMadeResourcesTest {
     @Test
     void aLaunchMakesItsInterfaceInTheSubnetItIsPlacedIn() {
         // A region not given its defaults yet: the first zone's default subnet, which the launch gives it first.
-        NetworkInterface seeding = onlyInterface(Map.of("ImageId", IMAGE));
+        JsonNode seeding = onlyInterface(Map.of("ImageId", IMAGE));
         assertEquals(List.of(Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT), Ec2Service.defaultVpcId(REGION, ACCOUNT),
-                REGION + "a"), placement(seeding));
+                REGION + "a"), interfacePlacement(seeding));
         assertTrue(rawVpcs.keys().isEmpty() && rawSubnets.keys().isEmpty());
 
         service.ensureDefaultResources(REGION);
         Vpc other = service.createVpc(REGION, "10.20.0.0/16", false);
         Subnet placed = service.createSubnet(REGION, other.getVpcId(), "10.20.1.0/24", REGION + "b");
         assertEquals(List.of(placed.getSubnetId(), other.getVpcId(), REGION + "b"),
-                placement(onlyInterface(Map.of("ImageId", IMAGE, "SubnetId", placed.getSubnetId()))));
-        NetworkInterface zoned = onlyInterface(Map.of("ImageId", IMAGE, "Placement.AvailabilityZone", REGION + "b"));
+                interfacePlacement(onlyInterface(Map.of("ImageId", IMAGE, "SubnetId", placed.getSubnetId()))));
+        JsonNode zoned = onlyInterface(Map.of("ImageId", IMAGE, "Placement.AvailabilityZone", REGION + "b"));
         assertEquals(List.of(Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT), Ec2Service.defaultVpcId(REGION, ACCOUNT),
-                REGION + "b"), placement(zoned));
-        assertNull(zoned.getNetworkInterfaceId());
+                REGION + "b"), interfacePlacement(zoned));
+        assertNull(text(zoned, "NetworkInterfaceId"));
 
         // Placed on an existing interface, a launch makes none, nor where the subnet it names holds none; nor does
         // another operation.
@@ -155,9 +155,9 @@ class Ec2LaunchMadeResourcesTest {
 
     @Test
     void aLaunchMakesInstancesOfTheTypeAndEbsOptimizationItGives() {
-        Instance plain = onlyInstance(Map.of("ImageId", IMAGE));
+        JsonNode plain = onlyInstance(Map.of("ImageId", IMAGE));
         assertEquals(List.of("t2.micro", false, "ebs"), keys(plain));
-        assertNull(plain.getInstanceId());
+        assertNull(text(plain, "InstanceId"));
         assertEquals(List.of("t3.large", true, "ebs"), keys(onlyInstance(Map.of("ImageId", IMAGE,
                 "InstanceType", "t3.large", "EbsOptimized", "true"))));
 
@@ -255,6 +255,126 @@ class Ec2LaunchMadeResourcesTest {
                 "MetadataOptions.InstanceMetadataTags", "disabled"))));
     }
 
+    /** The other metadata options too: the launch defaults, an IMDSv2 of its own or of its template over them. */
+    @Test
+    void aLaunchMakesItsInstancesOfTheTokensTheEndpointAndTheHopsItApplies() {
+        service.ensureDefaultResources(REGION);
+        LaunchTemplateData.MetadataOptions defaults = LaunchTemplateData.MetadataOptions.launchDefaults();
+        assertEquals(List.of(defaults.getHttpTokens(), defaults.getHttpEndpoint(),
+                String.valueOf(defaults.getHttpPutResponseHopLimit())),
+                metadata(onlyInstance(Map.of("ImageId", IMAGE))));
+        assertEquals(List.of("required", "enabled", "3"), metadata(onlyInstance(Map.of("ImageId", IMAGE,
+                "MetadataOptions.HttpTokens", "required", "MetadataOptions.HttpPutResponseHopLimit", "3"))));
+        LaunchTemplateData data = taggingMetadata();
+        data.getMetadataOptions().setHttpTokens("required");
+        String template = service.createLaunchTemplate(REGION, "made-tokens", data, List.of()).getLaunchTemplateId();
+        assertEquals("required", metadata(onlyInstance(Map.of("LaunchTemplate.LaunchTemplateId", template)))
+                .getFirst());
+        assertEquals(List.of("optional", "disabled"), metadata(onlyInstance(Map.of(
+                "LaunchTemplate.LaunchTemplateId", template, "MetadataOptions.HttpTokens", "optional",
+                "MetadataOptions.HttpEndpoint", "disabled"))).subList(0, 2));
+    }
+
+    private static List<String> metadata(JsonNode made) {
+        return texts(made, "MetadataOptions.HttpTokens", "MetadataOptions.HttpEndpoint",
+                "MetadataOptions.HttpPutResponseHopLimit");
+    }
+
+    /**
+     * Of the market the request names, an empty one naming none, else of its template's, as the launch applies it:
+     * an On-Demand Instance has no lifecycle.
+     */
+    @Test
+    void aLaunchMakesItsInstancesFromTheMarketItNames() {
+        service.ensureDefaultResources(REGION);
+        assertNull(lifecycle(Map.of("ImageId", IMAGE)));
+        assertEquals("spot", lifecycle(Map.of("ImageId", IMAGE, "InstanceMarketOptions.MarketType", "spot")));
+        LaunchTemplateData data = taggingMetadata();
+        LaunchTemplateData.InstanceMarketOptions market = new LaunchTemplateData.InstanceMarketOptions();
+        market.setMarketType("spot");
+        data.setInstanceMarketOptions(market);
+        String template = service.createLaunchTemplate(REGION, "made-spot", data, List.of()).getLaunchTemplateId();
+        assertEquals("spot", lifecycle(Map.of("LaunchTemplate.LaunchTemplateId", template)));
+        assertEquals("capacity-block", lifecycle(Map.of("LaunchTemplate.LaunchTemplateId", template,
+                "InstanceMarketOptions.MarketType", "capacity-block")));
+        assertEquals("", lifecycle(Map.of("LaunchTemplate.LaunchTemplateId", template,
+                "InstanceMarketOptions.MarketType", "")));
+    }
+
+    private String lifecycle(Map<String, String> request) {
+        return text(onlyInstance(request), "InstanceLifecycle");
+    }
+
+    /** With the profile the request names, else its template's; none where the launch refuses what it names. */
+    @Test
+    void aLaunchGivesItsInstancesTheProfileItNames() {
+        service.ensureDefaultResources(REGION);
+        String own = "arn:aws:iam::" + ACCOUNT + ":instance-profile/own";
+        String given = "arn:aws:iam::" + ACCOUNT + ":instance-profile/given";
+        assertNull(profile(Map.of("ImageId", IMAGE)));
+        assertEquals(own, profile(Map.of("ImageId", IMAGE, "IamInstanceProfile.Arn", own)));
+        LaunchTemplateData data = taggingMetadata();
+        data.setInstanceType("m5.large");
+        LaunchTemplateData.IamInstanceProfile profile = new LaunchTemplateData.IamInstanceProfile();
+        profile.setArn(given);
+        data.setIamInstanceProfile(profile);
+        String template = service.createLaunchTemplate(REGION, "made-profile", data, List.of()).getLaunchTemplateId();
+        assertEquals(given, profile(Map.of("LaunchTemplate.LaunchTemplateId", template)));
+        assertEquals(own, profile(Map.of("LaunchTemplate.LaunchTemplateId", template, "IamInstanceProfile.Arn",
+                own)));
+        assertNull(profile(Map.of("ImageId", IMAGE, "IamInstanceProfile.Arn", own, "IamInstanceProfile.Name",
+                "own")));
+        assertEquals(List.of(given), reader.made("ec2:CreateFleet", "instance", Map.of("Type", "instant",
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template,
+                "TargetCapacitySpecification.TotalTargetCapacity", "1"), REGION).stream()
+                .map(made -> text((JsonNode) made, "IamInstanceProfile.Arn")).toList());
+    }
+
+    private String profile(Map<String, String> request) {
+        return text(onlyInstance(request), "IamInstanceProfile.Arn");
+    }
+
+    /**
+     * With what the launch says of its public address, on the primary interface or in the parameter of its own, else
+     * its template; none where neither says, which leaves it to the subnet. Each further interface with its own.
+     */
+    @Test
+    void aLaunchMakesItsInterfaceWithThePublicAddressItAsksFor() {
+        service.ensureDefaultResources(REGION);
+        assertNull(publicAddress(Map.of("ImageId", IMAGE)));
+        assertEquals("true", publicAddress(Map.of("ImageId", IMAGE, "AssociatePublicIpAddress", "true")));
+        assertEquals("false", publicAddress(Map.of("ImageId", IMAGE, "AssociatePublicIpAddress", "true",
+                "NetworkInterface.1.AssociatePublicIpAddress", "false")));
+        // The primary one is that of device index 0, wherever the request sends it.
+        assertEquals(List.of("true", "false"), publicAddresses(Map.of("ImageId", IMAGE,
+                "NetworkInterface.1.DeviceIndex", "1", "NetworkInterface.1.AssociatePublicIpAddress", "false",
+                "NetworkInterface.2.DeviceIndex", "0", "NetworkInterface.2.AssociatePublicIpAddress", "true")));
+        LaunchTemplateData data = taggingMetadata();
+        data.setInstanceType("m5.large");
+        LaunchTemplateData.NetworkInterface primary = new LaunchTemplateData.NetworkInterface();
+        primary.setDeviceIndex(0);
+        primary.setAssociatePublicIpAddress(true);
+        data.setNetworkInterfaces(List.of(primary));
+        String template = service.createLaunchTemplate(REGION, "made-public", data, List.of()).getLaunchTemplateId();
+        assertEquals("true", publicAddress(Map.of("LaunchTemplate.LaunchTemplateId", template)));
+        assertEquals("false", publicAddress(Map.of("LaunchTemplate.LaunchTemplateId", template,
+                "AssociatePublicIpAddress", "false")));
+        assertEquals(List.of("true"), reader.launches("ec2:CreateFleet", "launch-template", Map.of("Type", "instant",
+                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template,
+                "TargetCapacitySpecification.TotalTargetCapacity", "1"), REGION).getFirst().made()
+                .get("network-interface").stream()
+                .map(made -> text((JsonNode) made, "AssociatePublicIpAddress")).toList());
+    }
+
+    private String publicAddress(Map<String, String> request) {
+        return text(onlyInterface(request), "AssociatePublicIpAddress");
+    }
+
+    private List<String> publicAddresses(Map<String, String> request) {
+        return reader.made("ec2:RunInstances", "network-interface", request, REGION).stream()
+                .map(made -> text((JsonNode) made, "AssociatePublicIpAddress")).toList();
+    }
+
     @Test
     void aFleetMakesItsInstancesWhereEachLaunchIsPlacedAndTheVolumesItsOverridesDefine() {
         service.ensureDefaultResources(REGION);
@@ -271,8 +391,8 @@ class Ec2LaunchMadeResourcesTest {
                 "TargetCapacitySpecification.TotalTargetCapacity", "2"));
         // Each launch's instance in its override subnet's zone, else its override's zone, of default tenancy, and of
         // its template's metadata options.
-        List<Instance> instances = reader.made("ec2:CreateFleet", "instance", fleet, REGION).stream()
-                .map(Instance.class::cast).toList();
+        List<JsonNode> instances = reader.made("ec2:CreateFleet", "instance", fleet, REGION).stream()
+                .map(JsonNode.class::cast).toList();
         assertEquals(List.of(List.of(REGION + "b", zoneId("b"), "default"), List.of(REGION + "c", zoneId("c"),
                 "default")), instances.stream().map(Ec2LaunchMadeResourcesTest::placement).toList());
         assertEquals(List.of("enabled", "enabled"),
@@ -346,9 +466,18 @@ class Ec2LaunchMadeResourcesTest {
         assertEquals(zoneId("c"), read.getAvailabilityZoneId());
     }
 
-    private static List<String> placement(Instance made) {
-        return Arrays.asList(made.getPlacement().getAvailabilityZone(), made.getPlacement().getAvailabilityZoneId(),
-                made.getPlacement().getTenancy());
+    private static List<String> placement(JsonNode made) {
+        return texts(made, "Placement.AvailabilityZone", "Placement.AvailabilityZoneId", "Placement.Tenancy");
+    }
+
+    private static List<String> texts(JsonNode made, String... members) {
+        return Arrays.stream(members).map(member -> text(made, member)).toList();
+    }
+
+    /** What IAM reads of the made resource in the botocore member {@code member}, null for nothing. */
+    private static String text(JsonNode made, String member) {
+        JsonNode value = RecordMembers.member(made, member);
+        return value == null || value.isNull() ? null : value.asString();
     }
 
     private String zoneId(String letter) {
@@ -356,8 +485,8 @@ class Ec2LaunchMadeResourcesTest {
                 .getAvailabilityZoneId();
     }
 
-    private static String metadataTags(Instance made) {
-        return made.getMetadataOptions().getInstanceMetadataTags();
+    private static String metadataTags(JsonNode made) {
+        return text(made, "MetadataOptions.InstanceMetadataTags");
     }
 
     /** Launch template data of the test image, whose instances' tags are in their metadata. */
@@ -376,25 +505,26 @@ class Ec2LaunchMadeResourcesTest {
         request.put("TargetCapacitySpecification.TotalTargetCapacity", capacity);
         return reader.made("ec2:CreateFleet", "instance", request, REGION).stream()
                 .map(made -> {
-                    assertNull(((Instance) made).getInstanceId());
-                    return keys((Instance) made);
+                    assertNull(text((JsonNode) made, "InstanceId"));
+                    return keys((JsonNode) made);
                 }).toList();
     }
 
-    private Instance onlyInstance(Map<String, String> request) {
+    private JsonNode onlyInstance(Map<String, String> request) {
         List<Object> made = reader.made("ec2:RunInstances", "instance", request, REGION);
         assertEquals(1, made.size());
-        return (Instance) made.getFirst();
+        return (JsonNode) made.getFirst();
     }
 
-    private static List<Object> keys(Instance made) {
-        return List.of(made.getInstanceType(), made.isEbsOptimized(), made.getRootDeviceType());
+    private static List<Object> keys(JsonNode made) {
+        return List.of(text(made, "InstanceType"), Boolean.valueOf(text(made, "EbsOptimized")),
+                text(made, "RootDeviceType"));
     }
 
-    private NetworkInterface onlyInterface(Map<String, String> request) {
+    private JsonNode onlyInterface(Map<String, String> request) {
         List<Object> made = reader.made("ec2:RunInstances", "network-interface", request, REGION);
         assertEquals(1, made.size());
-        return (NetworkInterface) made.getFirst();
+        return (JsonNode) made.getFirst();
     }
 
     /**
@@ -412,8 +542,8 @@ class Ec2LaunchMadeResourcesTest {
         assertEquals(List.of(), reader.used("ec2:CreateFleet", "volume", Map.of("ImageId", IMAGE), REGION));
     }
 
-    private static List<String> placement(NetworkInterface made) {
-        return List.of(made.getSubnetId(), made.getVpcId(), made.getAvailabilityZone());
+    private static List<String> interfacePlacement(JsonNode made) {
+        return texts(made, "SubnetId", "VpcId", "AvailabilityZone");
     }
 
     private List<Volume> volumes(Map<String, String> request) {

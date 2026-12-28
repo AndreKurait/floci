@@ -119,6 +119,12 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.NETWORK_CONNECTOR_UPDATE_SNAPSHOT_ATTR, before ->
+                settings(CfnRollback.snapshotText(before, "region"), CfnRollback.snapshotText(before, "arn")));
+    }
+
     /**
      * A replacement is undone through the cleanup record, and an in-place connector update from the
      * snapshot taken before it; a connector with neither changed nothing. An image updated in place
@@ -296,17 +302,21 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
 
     /** Records the connector's settings before an in-place update, for {@link #rollbackUpdate}. */
     private void snapshotConnector(StackResource r, ProvisionContext ctx) {
-        LambdaMicrovmsService.NetworkConnector current =
-                microvmsService.getConnector(ctx.region(), ctx.priorPhysicalId());
+        r.getAttributes().put(CfnRollback.NETWORK_CONNECTOR_UPDATE_SNAPSHOT_ATTR,
+                settings(ctx.region(), ctx.priorPhysicalId()).toString());
+    }
+
+    private ObjectNode settings(String region, String arn) {
+        LambdaMicrovmsService.NetworkConnector current = microvmsService.getConnector(region, arn);
         ObjectNode snapshot = MAPPER.createObjectNode();
-        snapshot.put("region", ctx.region());
+        snapshot.put("region", region);
         snapshot.put("arn", current.arn);
         current.subnetIds.forEach(snapshot.putArray("subnetIds")::add);
         current.securityGroupIds.forEach(snapshot.putArray("securityGroupIds")::add);
         snapshot.put("operatorRole", current.operatorRole);
         snapshot.put("networkProtocol", current.networkProtocol);
         current.associatedComputeResourceTypes.forEach(snapshot.putArray("associatedComputeResourceTypes")::add);
-        r.getAttributes().put(CfnRollback.NETWORK_CONNECTOR_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        return snapshot;
     }
 
     private static List<String> textList(JsonNode node) {
@@ -339,7 +349,8 @@ public class LambdaMicrovmsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         String prefix = matcher.group(1);
-        return prefix == null || (stackName + "-" + logicalId).startsWith(prefix);
+        return prefix == null || (stackName + "-" + logicalId).startsWith(prefix)
+                || ProvisionContext.isGeneratedPhysicalName(name, stackName, logicalId, 64, false);
     }
 
     /**

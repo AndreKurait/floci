@@ -15,6 +15,7 @@ A request acting on an instance, volume, snapshot, VPC, subnet, security group, 
 network ACL, internet gateway, DHCP options set, launch template, Capacity Reservation,
 transit gateway or transit gateway route table carries the same generated keys, read from the
 record Floci holds for it: `StopInstances` on an instance carries its `ec2:InstanceType`,
+`ec2:InstanceMarketType`, `ec2:InstanceProfile` and `ec2:MetadataHttpTokens`,
 `CreateSnapshot` on a volume its `ec2:VolumeSize` and `ec2:Encrypted`, and
 `AuthorizeSecurityGroupIngress` on a group its `ec2:Vpc`. A key whose member Floci's record
 does not hold (a volume's `ec2:AvailabilityZoneId`) stays absent. The read changes nothing

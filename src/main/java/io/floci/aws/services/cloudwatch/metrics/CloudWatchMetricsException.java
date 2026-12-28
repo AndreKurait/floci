@@ -66,6 +66,11 @@ public class CloudWatchMetricsException extends AwsException {
         return new CloudWatchMetricsException("LimitExceededException", "LimitExceededException", message, 400);
     }
 
+    /** The refusal of an action that a request needs beside its own. */
+    public static CloudWatchMetricsException accessDenied(String message) {
+        return new CloudWatchMetricsException("AccessDenied", "AccessDeniedException", message, 403);
+    }
+
     @Override
     public String jsonType() {
         return jsonType;

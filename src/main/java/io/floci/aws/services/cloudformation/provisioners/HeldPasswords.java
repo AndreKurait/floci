@@ -8,8 +8,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
@@ -59,6 +61,33 @@ final class HeldPasswords {
                     + "update and is no longer held, so it cannot be put back", 400);
         }
         return password;
+    }
+
+    static boolean isRecord(JsonNode node) {
+        return node.has("held") && node.has("digests");
+    }
+
+    /** Whether two definitions have the same here, where records of the same passwords have other ids. */
+    static boolean same(JsonNode one, JsonNode other) {
+        return isRecord(one) && isRecord(other) ? one.path("digests").equals(other.path("digests"))
+                : one.equals(other);
+    }
+
+    /** Drops the passwords of every record in {@code dropped} that {@code kept} does not name. */
+    static void releaseAll(JsonNode dropped, JsonNode kept) {
+        Set<String> named = held(kept);
+        held(dropped).stream().filter(id -> !named.contains(id)).forEach(HELD::remove);
+    }
+
+    /** The ids of the records in {@code node}, at any depth. */
+    private static Set<String> held(JsonNode node) {
+        Set<String> ids = new HashSet<>();
+        if (isRecord(node)) {
+            ids.add(JsonNodes.asText(node.path("held")));
+        } else {
+            node.forEach(member -> ids.addAll(held(member)));
+        }
+        return ids;
     }
 
     static void release(JsonNode recorded) {

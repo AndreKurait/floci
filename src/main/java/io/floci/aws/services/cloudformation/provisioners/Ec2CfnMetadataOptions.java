@@ -4,6 +4,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -112,6 +114,25 @@ final class Ec2CfnMetadataOptions {
                 || !Objects.equals(current.getHttpEndpoint(), applied.getHttpEndpoint())
                 || !Objects.equals(current.getHttpProtocolIpv6(), applied.getHttpProtocolIpv6())
                 || !Objects.equals(current.getInstanceMetadataTags(), applied.getInstanceMetadataTags());
+    }
+
+    /** What ModifyInstanceMetadataOptions is asked to give the instance the members {@code options} sets. */
+    static ObjectNode request(String instanceId, LaunchTemplateData.MetadataOptions options) {
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("InstanceId", instanceId);
+        putGiven(request, HTTP_TOKENS, options.getHttpTokens());
+        putGiven(request, HTTP_ENDPOINT, options.getHttpEndpoint());
+        putGiven(request, HTTP_PROTOCOL_IPV6, options.getHttpProtocolIpv6());
+        putGiven(request, INSTANCE_METADATA_TAGS, options.getInstanceMetadataTags());
+        if (options.getHttpPutResponseHopLimit() != null) {
+            request.put(HOP_LIMIT, options.getHttpPutResponseHopLimit());
+        }
+        return request;
+    }
+
+    private static void putGiven(ObjectNode request, String member, String value) {
+        if (value != null) {
+            request.put(member, value);
+        }
     }
 
     /**

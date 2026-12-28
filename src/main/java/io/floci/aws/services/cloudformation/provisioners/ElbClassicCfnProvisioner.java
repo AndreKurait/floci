@@ -459,6 +459,15 @@ public class ElbClassicCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT, before -> {
+            String region = CfnRollback.snapshotText(before, "region");
+            return before.set("configuration", snapshot(service.requireLoadBalancer(region,
+                    CfnRollback.snapshotText(before, "name")), region, null).path("configuration"));
+        });
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource) {
         return ReplacementCleanup.rollback(resource, this::delete) || restore(resource);
     }

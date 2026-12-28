@@ -28,12 +28,20 @@ final class MetricMath {
     private static final int MAX_SERIES_POINTS = 100800;
     private static final long MAX_GENERATED_POINTS = 10L * MAX_SERIES_POINTS;
     private static final String BAND = "ANOMALY_DETECTION_BAND";
+    private static final String INSIGHT_RULE = "INSIGHT_RULE_METRIC";
+    private static final Set<String> INSIGHT_RULE_METRICS = Set.of("UniqueContributors", "MaxContributorValue",
+            "SampleCount", "Sum", "Minimum", "Maximum", "Average");
+    private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^");
     private static final Pattern BAND_EXPRESSION = Pattern.compile("\\s*" + BAND + "\\s*\\(");
     private final Map<String, MetricDataQuery> queries = new LinkedHashMap<>();
     private final Map<String, Node> expressions = new HashMap<>();
     private final Map<String, Shape> shapes = new HashMap<>();
     private final Set<String> quotaMetrics = new HashSet<>();
-    private final Map<Node, Integer> fillPeriods = new IdentityHashMap<>();
+    private final Set<String> insightRules = new TreeSet<>();
+    /** The periods of the functions that make their own data points. */
+    private final Map<Node, Integer> periods = new IdentityHashMap<>();
+    /** The Period of the query whose expression is being checked, or null. */
+    private Integer queryPeriod;
     private int shapeDepth;
 
     MetricMath(List<MetricDataQuery> input) {
@@ -108,10 +116,21 @@ final class MetricMath {
         return quotaMetrics.stream().map(this::metric).toList();
     }
 
+    /** The Contributor Insights rules that the expressions read, also those of queries that return no data. */
+    Set<String> insightRules() {
+        return insightRules;
+    }
+
     List<MetricDataResult> evaluate(Instant start, Instant end,
                                     Function<MetricStat, Map<Instant, Double>> readMetric,
                                     ToDoubleFunction<MetricStat> readQuota) {
-        Evaluation evaluation = new Evaluation(start, end, readMetric, readQuota);
+        return evaluate(start, end, readMetric, readQuota, (rule, metric, from, period) -> Map.of());
+    }
+
+    List<MetricDataResult> evaluate(Instant start, Instant end,
+                                    Function<MetricStat, Map<Instant, Double>> readMetric,
+                                    ToDoubleFunction<MetricStat> readQuota, InsightRuleReader readInsightRule) {
+        Evaluation evaluation = new Evaluation(start, end, readMetric, readQuota, readInsightRule);
         List<MetricDataResult> results = new ArrayList<>();
         for (MetricDataQuery query : queries.values()) {
             if (query.returnData()) {
@@ -125,6 +144,11 @@ final class MetricMath {
         return results;
     }
 
+    /** Reads a metric of a Contributor Insights rule in the periods from {@code start} on. */
+    interface InsightRuleReader {
+        Map<Instant, Double> read(String rule, String metric, Instant start, int period);
+    }
+
     private Shape shape(String id, Set<String> visiting) {
         MetricDataQuery query = queries.get(id);
         if (query == null) {
@@ -136,8 +160,11 @@ final class MetricMath {
         if (!visiting.add(id)) {
             throw invalid("Metric queries contain a cycle at " + id);
         }
+        Integer outerPeriod = queryPeriod;
+        queryPeriod = query.period();
         Shape result = query.metricStat() == null
                 ? nodeShape(expressions.get(id), visiting) : new Shape(query.metricStat().period(), 1, false);
+        queryPeriod = outerPeriod;
         visiting.remove(id);
         shapes.put(id, result);
         return result;
@@ -160,6 +187,12 @@ final class MetricMath {
             throw invalid("PERIOD and SERVICE_QUOTA require a metric query: " + id);
         }
         return query.metricStat();
+    }
+
+    private List<Node> metricsWith(String part) {
+        return queries.values().stream()
+                .filter(query -> query.metricStat() != null && query.id().contains(part))
+                .<Node>map(query -> new Reference(query.id())).toList();
     }
 
     /** What an expression yields: a scalar, which has no period, a time series, or an array of time series. */
@@ -200,7 +233,7 @@ final class MetricMath {
             return scalar == null ? samples.getOrDefault(time, 0.0) : scalar;
         }
 
-        Value combine(char operator, Value other) {
+        Value combine(String operator, Value other) {
             if (!array.isEmpty()) {
                 return array(array.stream().map(series -> series.combine(operator, other)).toList());
             }
@@ -223,14 +256,28 @@ final class MetricMath {
         }
     }
 
-    private static double calculate(char operator, double left, double right) {
+    private static double calculate(String operator, double left, double right) {
         return switch (operator) {
-            case '+' -> left + right;
-            case '-' -> left - right;
-            case '*' -> left * right;
-            case '/' -> right == 0 ? Double.NaN : left / right;
-            case '^' -> Math.pow(left, right);
-            default -> throw invalid("Unsupported arithmetic operator.");
+            case "+" -> left + right;
+            case "-" -> left - right;
+            case "*" -> left * right;
+            case "/" -> right == 0 ? Double.NaN : left / right;
+            case "^" -> Math.pow(left, right);
+            default -> Double.isNaN(left) || Double.isNaN(right) ? Double.NaN : holds(operator, left, right) ? 1 : 0;
+        };
+    }
+
+    private static boolean holds(String operator, double left, double right) {
+        return switch (operator) {
+            case "==" -> left == right;
+            case "!=" -> left != right;
+            case "<=" -> left <= right;
+            case ">=" -> left >= right;
+            case "<" -> left < right;
+            case ">" -> left > right;
+            case "AND" -> left != 0 && right != 0;
+            case "OR" -> left != 0 || right != 0;
+            default -> throw invalid("Unsupported operator.");
         };
     }
 
@@ -267,10 +314,15 @@ final class MetricMath {
         }
     }
 
-    private record Binary(char operator, Node left, Node right) implements Node {
+    private record Binary(String operator, Node left, Node right) implements Node {
         @Override
         public Shape shape(MetricMath plan, Set<String> visiting) {
-            return plan.nodeShape(left, visiting).combine(plan.nodeShape(right, visiting));
+            Shape first = plan.nodeShape(left, visiting);
+            Shape second = plan.nodeShape(right, visiting);
+            if (!ARITHMETIC.contains(operator) && (first.array() || second.array())) {
+                throw invalid(operator + " takes single time series and scalars only.");
+            }
+            return first.combine(second);
         }
 
         @Override
@@ -294,6 +346,26 @@ final class MetricMath {
         public Value evaluate(Evaluation evaluation) {
             MetricStat metric = evaluation.metric(id);
             return "PERIOD".equals(name) ? Value.scalar(metric.period()) : evaluation.quota(metric);
+        }
+    }
+
+    /** INSIGHT_RULE_METRIC(rule, metric): it has the Period of its query, because a rule has none of its own. */
+    private record InsightRuleMetric(String rule, String metric) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            Integer period = plan.queryPeriod;
+            if (period == null || period < 60 || period > 86400 || period % 60 != 0) {
+                throw invalid(INSIGHT_RULE + " requires a query with a Period that is a multiple of 60 seconds, from 60 "
+                        + "to 86400.");
+            }
+            plan.periods.put(this, period);
+            plan.insightRules.add(rule);
+            return new Shape(period, 1, false);
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            return evaluation.insightRule(this);
         }
     }
 
@@ -346,6 +418,70 @@ final class MetricMath {
                 }
             }
             return evaluation.charge(Value.array(series));
+        }
+    }
+
+    /** METRICS(): the metrics of the request, without its expressions, whose ID contains {@code part}. */
+    private record Metrics(String part) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            List<Node> metrics = plan.metricsWith(part);
+            if (metrics.isEmpty()) {
+                throw invalid("METRICS(\"" + part + "\") matches no metric of the request.");
+            }
+            return plan.nodeShape(new SeriesArray(metrics), visiting);
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            return new SeriesArray(evaluation.metricsWith(part)).evaluate(evaluation);
+        }
+    }
+
+    /**
+     * IF(condition, then, otherwise): a value for each data point of the condition, or, when the condition is a scalar,
+     * the whole series it chooses. A value that is missing in a chosen series is 0, except beside a scalar
+     * {@code then}, where AWS drops the data point. Without {@code otherwise} the data points for which the condition is
+     * false are dropped.
+     */
+    private record If(Node condition, Node then, Node otherwise) implements Node {
+        @Override
+        public Shape shape(MetricMath plan, Set<String> visiting) {
+            Shape shape = plan.nodeShape(condition, visiting);
+            boolean chooses = shape.period() == null;
+            for (Node node : otherwise == null ? List.of(then) : List.of(then, otherwise)) {
+                Shape value = plan.nodeShape(node, visiting);
+                if (shape.array() || value.array()) {
+                    throw invalid("IF takes single time series and scalars only.");
+                }
+                if (chooses && value.period() == null) {
+                    throw invalid("IF with a scalar as its condition takes time series as its values.");
+                }
+                shape = shape.combine(value);
+            }
+            return shape;
+        }
+
+        @Override
+        public Value evaluate(Evaluation evaluation) {
+            Value decides = condition.evaluate(evaluation);
+            Value chosen = then.evaluate(evaluation);
+            Value other = otherwise == null ? null : otherwise.evaluate(evaluation);
+            if (decides.scalar() != null) {
+                Value series = decides.scalar() != 0 ? chosen : other;
+                return series == null || Double.isNaN(decides.scalar()) ? Value.series(Map.of()) : series;
+            }
+            Map<Instant, Double> result = new HashMap<>();
+            decides.samples().forEach((time, decision) -> {
+                Value source = decision != 0 ? chosen : other;
+                boolean dropped = source == null || (source == other && chosen.scalar() != null
+                        && other.scalar() == null && !other.samples().containsKey(time));
+                double value = dropped ? Double.NaN : source.at(time);
+                if (Double.isFinite(value)) {
+                    result.put(time, value);
+                }
+            });
+            return evaluation.charge(Value.series(result));
         }
     }
 
@@ -417,14 +553,14 @@ final class MetricMath {
                 }
                 depth = Math.max(depth, fillerShape.depth());
             }
-            plan.fillPeriods.put(this, shape.period());
+            plan.periods.put(this, shape.period());
             return new Shape(shape.period(), depth + 1, false);
         }
 
         @Override
         public Value evaluate(Evaluation evaluation) {
             TreeMap<Instant, Double> actual = new TreeMap<>(series.evaluate(evaluation).samples());
-            List<Instant> grid = evaluation.grid(evaluation.fillPeriod(this));
+            List<Instant> grid = evaluation.grid(evaluation.period(this));
             Map<Instant, Double> result = new TreeMap<>(actual);
             double constant = mode == FillMode.CONSTANT ? filler.evaluate(evaluation).scalar() : Double.NaN;
             if (mode == FillMode.CONSTANT && !Double.isFinite(constant)) {
@@ -455,24 +591,30 @@ final class MetricMath {
         private final Instant end;
         private final Function<MetricStat, Map<Instant, Double>> readMetric;
         private final ToDoubleFunction<MetricStat> readQuota;
+        private final InsightRuleReader readInsightRule;
         private final Map<String, Value> values = new HashMap<>();
         private final Map<Integer, List<Instant>> grids = new HashMap<>();
         private long computedPoints;
 
         Evaluation(Instant start, Instant end, Function<MetricStat, Map<Instant, Double>> readMetric,
-                   ToDoubleFunction<MetricStat> readQuota) {
+                   ToDoubleFunction<MetricStat> readQuota, InsightRuleReader readInsightRule) {
             this.start = start;
             this.end = end;
             this.readMetric = readMetric;
             this.readQuota = readQuota;
+            this.readInsightRule = readInsightRule;
         }
 
         MetricStat metric(String id) {
             return MetricMath.this.metric(id);
         }
 
-        int fillPeriod(Fill fill) {
-            return fillPeriods.get(fill);
+        List<Node> metricsWith(String part) {
+            return MetricMath.this.metricsWith(part);
+        }
+
+        int period(Node node) {
+            return periods.get(node);
         }
 
         /** Every period start in [start, end) on the grid that metric buckets use, which begins at the start. */
@@ -523,6 +665,13 @@ final class MetricMath {
             return result;
         }
 
+        Value insightRule(InsightRuleMetric node) {
+            int period = period(node);
+            List<Instant> grid = grid(period);
+            return charge(Value.series(grid.isEmpty() ? Map.of()
+                    : readInsightRule.read(node.rule(), node.metric(), grid.getFirst(), period)));
+        }
+
         Value quota(MetricStat metric) {
             double quota = readQuota.applyAsDouble(metric);
             if (!Double.isFinite(quota) || quota <= 0) {
@@ -537,6 +686,8 @@ final class MetricMath {
     }
 
     private static final class Parser {
+        /** The longer ones first, because "<" begins "<=", too. */
+        private static final List<String> COMPARISONS = List.of("==", "!=", "<=", ">=", "<", ">");
         private final String text;
         private int position;
         private int depth;
@@ -547,10 +698,36 @@ final class MetricMath {
         }
 
         Node parse() {
-            Node result = BAND_EXPRESSION.matcher(text).lookingAt() ? band() : sum();
+            Node result = BAND_EXPRESSION.matcher(text).lookingAt() ? band() : expression();
             whitespace();
             if (position != text.length()) {
                 throw invalid("Unsupported metric expression near offset " + position);
+            }
+            return result;
+        }
+
+        private Node expression() {
+            Node result = conjunction();
+            while (take("||") || takeWord("OR")) {
+                result = node(new Binary("OR", result, conjunction()));
+            }
+            return result;
+        }
+
+        private Node conjunction() {
+            Node result = comparison();
+            while (take("&&") || takeWord("AND")) {
+                result = node(new Binary("AND", result, comparison()));
+            }
+            return result;
+        }
+
+        private Node comparison() {
+            Node result = sum();
+            for (String operator : COMPARISONS) {
+                if (take(operator)) {
+                    return node(new Binary(operator, result, sum()));
+                }
             }
             return result;
         }
@@ -559,9 +736,9 @@ final class MetricMath {
             Node result = product();
             while (true) {
                 if (take('+')) {
-                    result = node(new Binary('+', result, product()));
+                    result = node(new Binary("+", result, product()));
                 } else if (take('-')) {
-                    result = node(new Binary('-', result, product()));
+                    result = node(new Binary("-", result, product()));
                 } else {
                     return result;
                 }
@@ -572,9 +749,9 @@ final class MetricMath {
             Node result = unary();
             while (true) {
                 if (take('*')) {
-                    result = node(new Binary('*', result, unary()));
+                    result = node(new Binary("*", result, unary()));
                 } else if (take('/')) {
-                    result = node(new Binary('/', result, unary()));
+                    result = node(new Binary("/", result, unary()));
                 } else {
                     return result;
                 }
@@ -590,10 +767,10 @@ final class MetricMath {
                     return unary();
                 }
                 if (take('-')) {
-                    return node(new Binary('-', node(new Constant(0)), unary()));
+                    return node(new Binary("-", node(new Constant(0)), unary()));
                 }
                 Node result = primary();
-                return take('^') ? node(new Binary('^', result, unary())) : result;
+                return take('^') ? node(new Binary("^", result, unary())) : result;
             } finally {
                 depth--;
             }
@@ -601,14 +778,14 @@ final class MetricMath {
 
         private Node primary() {
             if (take('(')) {
-                Node result = sum();
+                Node result = expression();
                 require(')');
                 return result;
             }
             if (take('[')) {
                 List<Node> elements = new ArrayList<>();
                 do {
-                    elements.add(sum());
+                    elements.add(expression());
                 } while (take(','));
                 require(']');
                 return node(new SeriesArray(List.copyOf(elements)));
@@ -642,9 +819,22 @@ final class MetricMath {
                 if ("FILL".equals(identifier)) {
                     return fill();
                 }
+                if ("IF".equals(identifier)) {
+                    return choice();
+                }
+                if ("METRICS".equals(identifier)) {
+                    String part = take(')') ? "" : string();
+                    if (!part.isEmpty()) {
+                        require(')');
+                    }
+                    return node(new Metrics(part));
+                }
+                if (INSIGHT_RULE.equals(identifier)) {
+                    return insightRule();
+                }
                 for (Statistic statistic : Statistic.values()) {
                     if (statistic.name().equals(identifier)) {
-                        Node input = sum();
+                        Node input = expression();
                         require(')');
                         return node(new Aggregation(statistic, input));
                     }
@@ -663,7 +853,7 @@ final class MetricMath {
         private Node band() {
             identifier();
             require('(');
-            Node series = sum();
+            Node series = expression();
             if (take(',') && !(sum() instanceof Constant(double width) && width > 0)) {
                 throw invalid(BAND + " takes a positive number of standard deviations.");
             }
@@ -671,8 +861,29 @@ final class MetricMath {
             return node(new Band(series));
         }
 
+        private Node insightRule() {
+            String rule = string();
+            require(',');
+            String metric = string();
+            require(')');
+            if (!INSIGHT_RULE_METRICS.contains(metric)) {
+                throw invalid(INSIGHT_RULE + " takes one of the metrics "
+                        + String.join(", ", new TreeSet<>(INSIGHT_RULE_METRICS)) + ".");
+            }
+            return node(new InsightRuleMetric(rule, metric));
+        }
+
+        private Node choice() {
+            Node condition = expression();
+            require(',');
+            Node then = expression();
+            Node otherwise = take(',') ? expression() : null;
+            require(')');
+            return node(new If(condition, then, otherwise));
+        }
+
         private Node fill() {
-            Node series = sum();
+            Node series = expression();
             require(',');
             for (FillMode mode : List.of(FillMode.REPEAT, FillMode.LINEAR)) {
                 int start = position;
@@ -688,9 +899,22 @@ final class MetricMath {
                 }
                 position = start;
             }
-            Node filler = sum();
+            Node filler = expression();
             require(')');
             return node(new Fill(series, FillMode.CONSTANT, filler));
+        }
+
+        /** A string of at least one character, in single or double quotes. */
+        private String string() {
+            whitespace();
+            char quote = position < text.length() ? text.charAt(position) : ' ';
+            int end = quote == '"' || quote == '\'' ? text.indexOf(quote, position + 1) : -1;
+            if (end <= position + 1) {
+                throw invalid("Expected a string in quotes near offset " + position);
+            }
+            String value = text.substring(position + 1, end);
+            position = end + 1;
+            return value;
         }
 
         private String identifier() {
@@ -726,6 +950,20 @@ final class MetricMath {
                 return true;
             }
             return false;
+        }
+
+        private boolean take(String value) {
+            whitespace();
+            boolean found = text.startsWith(value, position);
+            position += found ? value.length() : 0;
+            return found;
+        }
+
+        private boolean takeWord(String word) {
+            whitespace();
+            int after = position + word.length();
+            return (after >= text.length() || !(Character.isLetterOrDigit(text.charAt(after)) || text.charAt(after) == '_'))
+                    && take(word);
         }
 
         private void require(char value) {

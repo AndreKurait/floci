@@ -969,6 +969,13 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return BUCKET.equals(resource.getResourceType())
+                ? ChangedMembers.now(resource, CfnRollback.S3_BUCKET_UPDATE_SNAPSHOT_ATTR, before -> MAPPER.readTree(
+                        s3Service.snapshotBucketConfiguration(resource.getPhysicalId()))) : Map.of();
+    }
+
+    @Override
     public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress, Collection<StackResource> peers) {
         return BUCKET_POLICY.equals(resource.getResourceType()) ? takeMovedPolicyBack(resource, peers)
                 : rollbackUpdate(resource, progress);
@@ -1020,6 +1027,12 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
         List<Map<String, String>> others = CfnWrittenPolicy.attributesOf(peers);
         return undoneHere && CfnWrittenPolicy.isClaimed(others, bucketKey(bucketName))
                 || policyWrittenSince(resource.getAttributes(), bucketName, others) != null;
+    }
+
+    /** A move leaves the policy on the bucket it was on. */
+    @Override
+    public boolean holdsWhatItWrote(StackResource resource) {
+        return BUCKET_POLICY.equals(resource.getResourceType()) && holdsOwnPolicy(resource, resource.getPhysicalId());
     }
 
     /**
@@ -1774,6 +1787,12 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return CfnWrittenPolicy.holdsClaimed(CfnWrittenPolicy.claimed(claims, bucketKey(bucketName)), policy);
+    }
+
+    /** Whether the bucket still holds what {@code resource} says it wrote to it. */
+    private boolean holdsOwnPolicy(StackResource resource, String bucketName) {
+        return CfnWrittenPolicy.claimed(List.of(resource.getAttributes()), bucketKey(bucketName)).stream()
+                .anyMatch(wrote -> holdsPolicyOfTheCreate(bucketName, wrote));
     }
 
     /** Whether the bucket still holds the policy with the digest {@code wrote}. A bucket that is gone holds none. */

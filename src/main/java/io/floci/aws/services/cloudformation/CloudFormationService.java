@@ -7334,6 +7334,7 @@ public class CloudFormationService implements ResourceProvider {
                             RollbackDeployment deployment, Continuation continuation) {
         boolean restoredByPreviousProperties = false;
         boolean undoneEarlier = false;
+        boolean undoesMove = dispatcher.undoesMove(resource);
         String restored = resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR);
         if (CfnRollback.WROTE_NOTHING.equals(restored)) {
             undoneEarlier = undoEarlier(stack, resource, previous, region, deployment);
@@ -7341,7 +7342,9 @@ public class CloudFormationService implements ResourceProvider {
                 && !rollbackNestedStack(resource, previous, region, ownerAccount(stack), continuation)
                 && !rollbackUpdate(stack, resource, region, deployment)) {
             restoredByPreviousProperties = restoreByPreviousProperties(stack, resource, previous, deployment, region);
-            if (!restoredByPreviousProperties) {
+            // A move leaves in the former place what was there: what the resource had, unless a rollback skipped it.
+            if (!restoredByPreviousProperties
+                    && !(undoesMove && !isLeft(previous) && dispatcher.holdsWhatItWrote(resource))) {
                 return false;
             }
         }

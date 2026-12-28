@@ -1591,8 +1591,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                                              PointInTimeRecovery pitr, boolean kinesisManaged,
                                              boolean policyApplies, String resourcePolicy,
                                              ObjectNode streamPolicy, ArrayNode scaling) {
-        ObjectNode snapshot = MAPPER.createObjectNode();
+        ObjectNode snapshot = snapshotOf(r, scope, tableName, table, ttl, pitr, kinesisManaged, policyApplies,
+                resourcePolicy, streamPolicy, scaling);
         CfnRollback.noteTagsAlone(snapshot, r, ctx);
+        r.getAttributes().put(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    private static ObjectNode snapshotOf(StackResource r, Scope scope, String tableName, TableDefinition table,
+                                         TimeToLive ttl, PointInTimeRecovery pitr, boolean kinesisManaged,
+                                         boolean policyApplies, String resourcePolicy, ObjectNode streamPolicy,
+                                         JsonNode scaling) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("accountId", scope.accountId());
         snapshot.put("region", scope.region());
         snapshot.put("tableName", tableName);
@@ -1638,7 +1647,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                         .put("precision", destination.precision());
             }
         }
-        r.getAttributes().put(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+        return snapshot;
     }
 
     private static ObjectNode capacityNode(ProvisionedThroughput throughput) {
@@ -1685,6 +1694,23 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         ReplacementCleanup.clear(resource);
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR, before -> {
+            Scope scope = new Scope(CfnRollback.snapshotText(before, "accountId"),
+                    CfnRollback.snapshotText(before, "region"));
+            String tableName = CfnRollback.snapshotText(before, "tableName");
+            TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
+            boolean policyApplies = before.has(RESOURCE_POLICY);
+            return snapshotOf(resource, scope, tableName, table, dynamoDb.tables().timeToLive(scope, tableName),
+                    dynamoDb.tables().pointInTimeRecovery(scope, tableName), before.has("kinesisDestinations"),
+                    policyApplies, policyApplies ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null) : null,
+                    before.has(STREAM_POLICY_SNAPSHOT) ? streamPolicySnapshot(resource, scope, table) : null,
+                    before.has("capacityScaling")
+                            ? capacityScaling.now(tableName, before.path("capacityScaling"), scope.region()) : null);
+        });
     }
 
     /**

@@ -596,7 +596,7 @@ notes:
   AWS::EC2::Route: "`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, so the route names the attachment in `DependsOn`; `VpcEndpointId` must name an endpoint that exists, is described as the route's gateway and turns the route to `blackhole` when the endpoint is deleted; `CarrierGatewayId`, `LocalGatewayId`, `CoreNetworkArn` and `OdbNetworkArn` are stored and described as given, not looked up, and no traffic is routed through them"
   AWS::ApplicationAutoScaling::ScalableTarget: '`ScheduledActions` are accepted and not run; Floci has no scheduled scaling'
   AWS::RDS::DBParameterGroup: '`Parameters` are applied on create, and an update resets the ones the template drops, keeping parameters set outside the stack; a template without `Parameters` resets none'
-  AWS::RDS::DBClusterParameterGroup: '`Parameters` are applied on create, and an update resets the ones the template drops, keeping parameters set or changed outside the stack'
+  AWS::RDS::DBClusterParameterGroup: '`Parameters`, which the template must have, are applied on create, and an update resets the ones the template drops, keeping parameters set or changed outside the stack'
   AWS::RDS::DBInstance: starts a real container
   AWS::RDS::DBCluster: starts a real container
   AWS::RDS::DBSubnetGroup: '`DBSubnetGroupDescription`, `SubnetIds` and `Tags` update in place'

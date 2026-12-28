@@ -999,6 +999,7 @@ floci:
       enabled: true
       max-stored-datapoints: 100000
       pack-weighted-values: true
+      max-insight-rules: 100
       # stored-insight-rule-schemas:         # FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS - schema names other than CloudWatchLogRule that PutInsightRule accepts, stored but never evaluated, comma-separated
       # metric-condition-key-prefix:         # FLOCI_SERVICES_CLOUDWATCHMETRICS_METRIC_CONDITION_KEY_PREFIX - gives IAM policies the keys PREFIX:namespace, PREFIX:metricname, PREFIX:dimensions and PREFIX:dimension/NAME of the metric a request is about
     paymentcryptography:
@@ -1112,6 +1113,8 @@ floci:
       # Endpoint shape. floci is <host>:<port> of the domain's container or SigV4 front,
       # aws is search-<name>-<id>.<region>.es.<partition dns suffix>
       endpoint-strategy: floci   # FLOCI_SERVICES_OPENSEARCH_ENDPOINT_STRATEGY
+      # domain-ids: the ids in the hosts of single domains   # FLOCI_SERVICES_OPENSEARCH_DOMAIN_IDS
+      # domain-ids: 111111111111/eu-west-1/logs=abcdefghijklmnopqrstuvwxyz
       # default-image: optional override; uncomment to lock every domain to a
       # single image (e.g. private registry mirror). When unset, the image is
       # picked from OpenSearchVersions.imageFor(EngineVersion).

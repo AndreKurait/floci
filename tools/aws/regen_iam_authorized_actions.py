@@ -10151,9 +10151,11 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
     one placed on neither is left unread. And a sentence saying every request of the operation needs each action of
     a list ("This API operation requires the following IAM permissions:", CloudFront's CopyDistribution:
     GetDistribution, CreateDistribution), or one of another name ("The Identity and Access Management (IAM) permission
-    required for this operation is GetTable", Glue's GetColumnStatisticsForTable), each needed on every request, where the operation is (`always`), or on `*`
-    where the reference gives the action no type (`anyResource`), and left unread where it gives the action only types
-    the operation's own action is not given. A path the
+    required for this operation is GetTable", Glue's GetColumnStatisticsForTable), each needed on every request, where
+    the operation is (`always`), or on `*` where the reference gives the action no type (`anyResource`), and left unread
+    where it gives the action only types the operation's own action is not given. Where the reference does not list the
+    one such a sentence names, but one other alone, that one is needed (`DeleteTable` of Glue's
+    DeleteColumnStatisticsForTable, for which the reference lists glue:UpdateTable). A path the
     request does not hold, or a list's entry naming no action, fails the generation: botocore's documentation names a
     member its model does not, or its list changed."""
     from regen_iam_request_resources import related, stem
@@ -10175,7 +10177,15 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                     every.add(f"{namespace}:{each}")
             for sentence in REQUIRES_ONE_RE.finditer(plain):
                 each = sentence["action"]
-                every.add(each if ":" in each else f"{namespace}:{each}")
+                service, each = each.split(":", 1) if ":" in each else (namespace, each)
+                # The sentence says there is one, and the reference which: Glue refuses DeleteColumnStatisticsForTable
+                # for want of glue:UpdateTable to a caller that may glue:DeleteTable (aws-emulator-evaluation-suite,
+                # behavioral/glue__iam/check_delete_column_statistics_for_table_with_delete_table_only_denied_until_
+                # update_table_granted.py, and the one of ForPartition).
+                others = [other for other in listed if not _tagging(actions, other)]
+                if service == namespace and each != name and each not in listed and len(others) == 1:
+                    each = others[0]
+                every.add(f"{service}:{each}")
             for entry in REQUIRED_ENTRY_RE.finditer(text):
                 body = _plain(entry["body"])
                 when = WHEN_SPECIFYING_RE.match(body)

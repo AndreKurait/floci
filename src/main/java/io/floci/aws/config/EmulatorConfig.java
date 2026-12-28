@@ -1147,7 +1147,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean enabled();
 
-        /** The image builds from source run in. AWS builds on Node.js 24, and publishes no copy of its own image. */
+        /** The image builds and servers run in. AWS has both on Node.js 24, and publishes no copy of its own image. */
         @WithDefault("node:24@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f")
         String buildImage();
     }
@@ -3758,6 +3758,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         Optional<List<String>> storedInsightRuleSchemas();
 
         /**
+         * How many Contributor Insights rules an account can have in a Region. AWS raises its quota of 100 on request.
+         *
+         * Env var: FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_INSIGHT_RULES
+         */
+        @WithDefault("100")
+        int maxInsightRules();
+
+        /**
          * The prefix of condition keys that say which metric a request is about, for policies that hold a workload to
          * metrics of its own. With {@code example}, each metric of a PutMetricData, and a GetMetricStatistics, gives
          * {@code example:namespace}, {@code example:metricname}, {@code example:dimensions} (the names of its
@@ -4265,6 +4273,15 @@ public interface EmulatorConfig extends FlociCoreConfig {
             FLOCI,
             AWS
         }
+
+        /**
+         * Ids for the hosts of single domains, as {@code ACCOUNT/REGION/DOMAIN_NAME=ID} entries, for clients whose
+         * configuration names the addresses AWS gave two accounts' domains of one name. A domain gets its id when it is
+         * created.
+         *
+         * Env var: FLOCI_SERVICES_OPENSEARCH_DOMAIN_IDS
+         */
+        Optional<List<String>> domainIds();
 
         /**
          * Optional fixed image used for every domain regardless of the

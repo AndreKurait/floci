@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
@@ -81,6 +83,21 @@ class RdsIntegrationCfnProvisionerTest {
         String name = request.getValue().integrationName();
         assertTrue(name.contains("-Zero-") && name.length() <= 63, name);
         verify(integrations, never()).modifyIntegration(any(), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a-stack-name-long-enough-to-force-truncation", "two--hyphens"})
+    void aGeneratedNameHasNoTwoHyphensInARow(String stack) {
+        StackResource resource = ProvisionContexts.resource("AWS::RDS::Integration", "IntegrationOfTheWholeFleet");
+
+        provisioner.provision(resource, ProvisionContexts.json(BEFORE.replace("\"IntegrationName\":\"orders\",", "")),
+                new ProvisionContext(CloudFormationTemplateEngine.standalone("000000000000", REGION, stack,
+                        JacksonConfig.jsonMapper(), null), REGION, "000000000000", stack));
+
+        ArgumentCaptor<CreateRequest> request = ArgumentCaptor.captor();
+        verify(integrations).createIntegration(request.capture(), eq(REGION));
+        String name = request.getValue().integrationName();
+        assertTrue(name.matches("[a-z](-?[a-zA-Z0-9]+)*") && name.length() <= 63, name);
     }
 
     @ParameterizedTest

@@ -365,6 +365,10 @@ class LambdaMicrovmsCfnProvisionerTest {
         assertTrue(LambdaMicrovmsCfnProvisioner.wasGenerated("my-stack-Res-0123456789ab", "my-stack", "Res"));
         assertTrue(LambdaMicrovmsCfnProvisioner.wasGenerated("my-sta-0123456789ab", "my-stack", "Res"),
                 "a truncated prefix still counts");
+        String stack = "a-stack-name-long-enough-to-force-truncation";
+        assertTrue(LambdaMicrovmsCfnProvisioner.wasGenerated(
+                ProvisionContext.generatePhysicalName(stack, "TheImageOfTheWholeFleet", 64, false), stack,
+                "TheImageOfTheWholeFleet"), "a name that lost the end of the stack's name");
         assertFalse(LambdaMicrovmsCfnProvisioner.wasGenerated("explicit-name", "my-stack", "Res"));
         assertFalse(LambdaMicrovmsCfnProvisioner.wasGenerated("other-stack-Res-0123456789ab", "my-stack", "Res"));
     }

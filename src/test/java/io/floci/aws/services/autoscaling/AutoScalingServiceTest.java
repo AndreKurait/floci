@@ -2929,6 +2929,27 @@ class AutoScalingServiceTest {
         assertEquals(120, group.getDefaultInstanceWarmup());
     }
 
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {
+            "3, -, -, 3",
+            "-, 1, -, 1",
+            "0, 1, -, 1",
+            "-, 5, -, 2",
+            "3, 4, 4, 4",
+    })
+    void updateAutoScalingGroupMovesTheDesiredCapacityToALimitThatItDoesNotKeep(
+            Integer minSize, Integer maxSize, Integer desiredCapacity, int expected) {
+        service.createAutoScalingGroup(REGION, "limits-asg", null, "lt-original", null, "1", null,
+                0, 4, 2, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0,
+                List.of("Default"), Map.of(), Map.of(), null);
+
+        service.updateAutoScalingGroup(REGION, "limits-asg", null, null, null, null, null,
+                minSize, maxSize, desiredCapacity, null, null, null, null, null, null, null);
+
+        assertEquals(expected, service.describeAutoScalingGroups(REGION, List.of("limits-asg")).getFirst()
+                .getDesiredCapacity());
+    }
+
     @Test
     void updateAutoScalingGroupClearsDefaultInstanceWarmupOnTheRemovalSentinel() {
         service.createAutoScalingGroup(REGION, "warmup-asg", null, "lt-original", null, "1", null,

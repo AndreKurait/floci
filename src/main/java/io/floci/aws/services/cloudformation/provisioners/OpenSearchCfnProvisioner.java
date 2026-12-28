@@ -103,6 +103,14 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
         ReplacementCleanup.clear(resource);
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, SNAPSHOT_ATTR, before -> snapshot(
+                find(CfnRollback.snapshotText(before, "name"), AwsArnUtils.parse(
+                        CfnRollback.snapshotText(before, "arn")).region()).orElseThrow(),
+                before.withArray("managedTags"), Set.copyOf(texts(before.path("newTags")))));
+    }
+
     /** The snapshot is spent only once the restore succeeded, so one that throws can be tried again. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {

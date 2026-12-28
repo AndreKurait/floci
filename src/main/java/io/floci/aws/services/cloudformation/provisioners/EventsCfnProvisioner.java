@@ -563,6 +563,32 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                     || ReplacementCleanup.hasRollbackState(resource)));
     }
 
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return switch (resource.getResourceType()) {
+            case "AWS::Events::Rule" ->
+                    ChangedMembers.now(resource, CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR, this::ruleNow);
+            case "AWS::Events::EventBus" ->
+                    ChangedMembers.now(resource, CfnRollback.EVENT_BUS_UPDATE_SNAPSHOT_ATTR, this::eventBusNow);
+            default -> Map.of();
+        };
+    }
+
+    private JsonNode ruleNow(ObjectNode before) {
+        String ruleName = snapshotText(before, "ruleName");
+        String busName = snapshotText(before, "busName");
+        String region = snapshotText(before, "region");
+        before.set("settings", MAPPER.valueToTree(eventBridgeService.describeRule(ruleName, busName, region)));
+        return before.set("targets", MAPPER.valueToTree(
+                eventBridgeService.listTargetsByRule(ruleName, busName, region)));
+    }
+
+    private JsonNode eventBusNow(ObjectNode before) {
+        EventBus bus = eventBridgeService.describeEventBus(snapshotText(before, "name"), snapshotText(before, "region"));
+        return before.put("kmsKeyIdentifier", bus.getKmsKeyIdentifier())
+                .put("deadLetterConfig", bus.getDeadLetterConfig()).put("logConfig", bus.getLogConfig());
+    }
+
     /**
      * Puts the rule's settings and targets back to what the snapshot holds and spends it. Exact rather than
      * additive: a target the failed update added is removed, and every snapshotted target is put
