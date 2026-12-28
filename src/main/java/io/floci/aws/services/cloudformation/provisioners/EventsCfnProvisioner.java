@@ -36,6 +36,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -72,6 +73,8 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
     private static final Logger LOG = Logger.getLogger(EventsCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    private static final String PUT_TARGETS = "events:PutTargets";
+    private static final String REMOVE_TARGETS = "events:RemoveTargets";
     private static final String DEFAULT_EVENT_BUS = "default";
     private static final String EVENT_BUS_RESOURCE_PREFIX = EventBridgeResourceType.EVENT_BUS.prefix();
     /** Joins a custom bus to the rule name in a rule's physical id; neither name can contain it. */
@@ -293,6 +296,9 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         // CloudFormation makes no call for what the update leaves: the rule's role is not checked again, and what
         // was changed outside the stack stays.
         boolean leavesTargets = kept && ctx.leaves(r.getResourceType(), props, "Targets");
+        if (kept && !leavesTargets) {
+            requireTargets(r, before, busName, targets, ctx);
+        }
         Rule rule = kept && ctx.leavesAllBut(r.getResourceType(), props, "Targets", "Tags")
                 ? eventBridgeService.describeRule(ruleName, busName, ctx.region())
                 : eventBridgeService.putRule(ruleName, busName, eventPattern, scheduleExpression,
@@ -691,6 +697,47 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                 .toList();
     }
 
+    /** Requires the requests that give {@code rule} the targets it does not have so, and take its others. */
+    private void requireTargets(StackResource r, Rule rule, String busName, List<Target> desired,
+                                ProvisionContext ctx) {
+        String name = rule.getName();
+        Map<String, Target> held = eventBridgeService.listTargetsByRule(name, busName, ctx.region()).stream()
+                .collect(Collectors.toMap(Target::getId, target -> target));
+        desired.stream().map(Target::getEcsParameters).filter(Objects::nonNull).forEach(EcsParameters::applyDefaults);
+        List<Target> given = desired.stream().filter(target -> !MAPPER.valueToTree(target)
+                .equals(MAPPER.valueToTree(held.get(target.getId())))).toList();
+        if (!given.isEmpty()) {
+            ctx.requireUpdateCall(r, PUT_TARGETS, putting(name, busName, given));
+            List<String> added = given.stream().map(Target::getId).filter(id -> !held.containsKey(id)).toList();
+            if (!added.isEmpty()) {
+                ctx.undoneBy(r, REMOVE_TARGETS, removing(name, busName, added));
+            }
+        }
+        List<String> stale = staleTargets(name, busName, desired, ctx.region());
+        if (!stale.isEmpty()) {
+            ctx.requireUpdateCall(r, REMOVE_TARGETS, removing(name, busName, stale));
+            ctx.undoneBy(r, PUT_TARGETS, putting(name, busName, stale.stream().map(held::get).toList()));
+        }
+    }
+
+    private static ObjectNode putting(String rule, String busName, List<Target> targets) {
+        ObjectNode request = ofRule(rule, busName);
+        ArrayNode named = request.putArray("Targets");
+        targets.forEach(target -> named.addObject().put("Id", target.getId()).put("Arn", target.getArn()));
+        return request;
+    }
+
+    private static ObjectNode removing(String rule, String busName, List<String> targets) {
+        ObjectNode request = ofRule(rule, busName);
+        request.set("Ids", MAPPER.valueToTree(targets));
+        return request;
+    }
+
+    private static ObjectNode ofRule(String rule, String busName) {
+        ObjectNode request = MAPPER.createObjectNode().put("Rule", rule);
+        return busName == null || busName.isBlank() ? request : request.put("EventBusName", busName);
+    }
+
     /**
      * Requires what taking the targets and tags of the template that made it off a rule needs that is taken back: the
      * requests of a create give a rule those it is to have and remove none.
@@ -699,12 +746,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
                                  ProvisionContext ctx) {
         List<String> targets = staleTargets(rule.getName(), busName, desired, ctx.region());
         if (!targets.isEmpty()) {
-            ObjectNode request = MAPPER.createObjectNode().put("Rule", rule.getName());
-            if (busName != null && !busName.isBlank()) {
-                request.put("EventBusName", busName);
-            }
-            request.set("Ids", MAPPER.valueToTree(targets));
-            ctx.requireUpdateCall(r, "events:RemoveTargets", request);
+            ctx.requireUpdateCall(r, REMOVE_TARGETS, removing(rule.getName(), busName, targets));
         }
         List<String> tags = eventBridgeService.storedTags(rule.getArn()).keySet().stream()
                 .filter(key -> !key.startsWith("aws:") && !tagKeys.contains(key)).toList();

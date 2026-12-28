@@ -1064,9 +1064,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         for (Target newTarget : newTargets) {
             EcsParameters ecs = newTarget.getEcsParameters();
             if (ecs != null) {
-                ecs.setTaskCount(ecs.getTaskCount() == null ? 1 : ecs.getTaskCount());
-                ecs.setEnableECSManagedTags(ecs.getEnableECSManagedTags() == null ? false : ecs.getEnableECSManagedTags());
-                ecs.setEnableExecuteCommand(ecs.getEnableExecuteCommand() == null ? false : ecs.getEnableExecuteCommand());
+                ecs.applyDefaults();
             }
             if (newTarget.getRoleArn() == null && isCrossAccountEventBus(newTarget.getArn(), rule)) {
                 existing.stream()
