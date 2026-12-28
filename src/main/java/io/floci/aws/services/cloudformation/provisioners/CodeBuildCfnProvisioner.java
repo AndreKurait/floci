@@ -86,14 +86,15 @@ public class CodeBuildCfnProvisioner extends InPlaceCfnLifecycle {
         request.put("name", name);
 
         if (ctx.isUpdate() && !stub && !change.replaces()) {
-            if (ctx.leaves(PROJECT, props, "Tags")) {
-                request.remove("tags");
-            } else if (!request.has("tags") && ctx.previouslyDeclared("Tags")) {
-                // UpdateProject leaves the tags of a project that the request says nothing of.
-                request.putArray("tags");
+            // UpdateProject leaves what the request says nothing of, which may have been changed outside the stack.
+            ObjectNode written = (ObjectNode) ApiShapeConverter.convert(
+                    ctx.engine().resolveNode(ctx.written(PROJECT, props)), API_SHAPE);
+            written.put("name", name);
+            if (!written.has("tags") && !ctx.leaves(PROJECT, props, "Tags") && ctx.previouslyDeclared("Tags")) {
+                written.putArray("tags");
             }
             change(r, null, Map.of(), ctx, () -> {
-                JsonNode response = handle("UpdateProject", request, ctx.region(), ctx.accountId());
+                JsonNode response = handle("UpdateProject", written, ctx.region(), ctx.accountId());
                 identify(r, name, response, ctx);
                 // Both take requests of their own, whose rights an update that leaves these properties is not asked for.
                 if (!ctx.leaves(PROJECT, props, "Visibility", "ResourceAccessRole")) {
