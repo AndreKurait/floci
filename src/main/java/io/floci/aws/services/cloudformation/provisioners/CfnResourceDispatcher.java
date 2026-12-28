@@ -395,7 +395,8 @@ public class CfnResourceDispatcher {
                 };
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
-                boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource);
+                boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource)
+                        || engine.goesBackWith(resource) && keepsStableState(resource);
                 CfnHandlerWork.beginOwedUndo(resource, restores);
                 boolean recovers = (asksForWork || asksItself) && owed;
                 if (unfinished || owed) {
@@ -844,6 +845,14 @@ public class CfnResourceDispatcher {
     }
 
     /**
+     * Whether the resource has what the last stable state had in its place, which an update back to that state puts
+     * back also where the failed updates left the resource itself as it was then.
+     */
+    public boolean keepsStableState(StackResource resource) {
+        return resource.getAttributes().containsKey(CfnRollback.STABLE_BUCKET_POLICY_ATTR);
+    }
+
+    /**
      * The resources of {@code stack} that {@code resource} has to ask before it takes a policy off a target:
      * those still in the stack, other than itself, that kept a claim on what they wrote (see
      * {@link CfnWrittenPolicy}). Empty for almost every resource.
@@ -880,11 +889,20 @@ public class CfnResourceDispatcher {
         delete(resourceType, resource.getPhysicalId(), region);
     }
 
-    /** Whether the create being rolled back took over what was there, which is as it was again now. */
-    public boolean undoTakeover(StackResource resource, String region) {
+    /**
+     * Whether the create being rolled back took over what was there, which is as it was again now. {@code peers} are
+     * the {@link #claimingPeers} of the resource.
+     */
+    public boolean undoTakeover(StackResource resource, String region, Collection<StackResource> peers) {
         return registry.forType(resource.getResourceType())
                 .filter(owner -> SystemTags.during(CfnStackTags.ownKeys(resource.getResourceType()),
-                        () -> owner.undoTakeover(resource, region))).isPresent();
+                        () -> owner.undoTakeover(resource, region, peers))).isPresent();
+    }
+
+    /** As above, for what the stack had when it was last stable ({@link CfnResourceProvisioner#putBackStableState}). */
+    public boolean putBackStableState(StackResource resource, Collection<StackResource> peers) {
+        return registry.forType(resource.getResourceType())
+                .filter(owner -> owner.putBackStableState(resource, peers)).isPresent();
     }
 
     /** Whether the create of the resource wrote over what was there, which is not back yet. */

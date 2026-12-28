@@ -14,7 +14,21 @@ public final class CfnExceptions {
     public static final String REPLACEMENT_REFUSED =
             "Replacement type updates not supported on stack with disable-rollback.";
 
+    private static final String LAST_APPLIED_POLICY = "Last applied policy cannot be deleted. Please delete other "
+            + "policies applied to this resource before deleting the last applied policy. See "
+            + "https://repost.aws/knowledge-center/cloudformation-delete-policy-error";
+
     private CfnExceptions() {
+    }
+
+    /** Thrown when the policy a target holds would go while another resource of the stack has one for it, too. */
+    static AwsException lastAppliedPolicy() {
+        return new AwsException("InvalidRequest", LAST_APPLIED_POLICY, 400);
+    }
+
+    /** Whether {@code failure} is {@link #lastAppliedPolicy}. */
+    public static boolean isLastAppliedPolicy(Throwable failure) {
+        return LAST_APPLIED_POLICY.equals(failure.getMessage());
     }
 
     public static AwsException replacementRefused() {
