@@ -26110,7 +26110,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 secondaryPrivateIpAddressCount, natGatewayTags);
         if (!dryRun) {
             synchronized (privateIpAllocationLock) {
-                Optional<NatGateway> replay = natGatewayReplay(region, clientToken, creationParameters);
+                Optional<NatGateway> replay = natGatewayReplay(region, clientToken, null, creationParameters);
                 if (replay.isPresent()) {
                     return replay.get();
                 }
@@ -26120,6 +26120,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<String> secondaryEips = secondaryAllocationIds == null ? List.of() : secondaryAllocationIds;
         String connectivity = isSet(connectivityType) ? connectivityType : "public";
         Subnet subnet = requireSubnet(region, subnetId);
+        if (!dryRun) {
+            synchronized (privateIpAllocationLock) {
+                Optional<NatGateway> replay = natGatewayReplay(region, clientToken, subnet.getAvailabilityZone(),
+                        creationParameters);
+                if (replay.isPresent()) {
+                    return replay.get();
+                }
+            }
+        }
         boolean privateGateway = "private".equalsIgnoreCase(connectivityType);
         if (dryRun) {
             if (isSet(allocationId)) {
@@ -26182,7 +26191,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         synchronized (privateIpAllocationLock) {
-            Optional<NatGateway> replay = natGatewayReplay(region, clientToken, creationParameters);
+            Optional<NatGateway> replay = natGatewayReplay(region, clientToken, subnet.getAvailabilityZone(),
+                    creationParameters);
             if (replay.isPresent()) {
                 return replay.get();
             }
@@ -26341,19 +26351,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The gateway an earlier create with {@code clientToken} made, in the caller's account and Region, which a
-     * deleted record no longer answers. A retry with the token is answered with that gateway, and refused when its
-     * parameters differ, whatever zone they name.
+     * deleted record no longer answers. The token is literal and belongs to one availability zone: the EC2 idempotency
+     * guide refuses a retry with other parameters "other than the Region or Availability Zone", so a subnet of another
+     * zone makes a gateway of its own. With a null {@code availabilityZone}, which is before the subnet is looked up,
+     * only a retry with the same parameters is answered.
      */
-    private Optional<NatGateway> natGatewayReplay(String region, String clientToken,
+    private Optional<NatGateway> natGatewayReplay(String region, String clientToken, String availabilityZone,
                                                   Map<String, List<String>> parameters) {
-        return Ec2ClientTokens.replay(clientToken,
-                () -> natGateways.scan(k -> k.startsWith(region + "::")).stream()
-                        .filter(existing -> !"deleted".equals(existing.getState()))
-                        .filter(existing -> callerAccountId().equals(existing.getCreationAccountId())),
-                NatGateway::getClientToken,
-                existing -> parameters.equals(existing.getCreationParameters()),
-                "Arguments on this idempotent request are inconsistent with arguments used in previous request(s).")
-                .map(NatGateway::new);
+        if (clientToken == null) {
+            return Optional.empty();
+        }
+        Optional<NatGateway> first = natGateways.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(existing -> !"deleted".equals(existing.getState()))
+                .filter(existing -> clientToken.equals(existing.getClientToken())
+                        && callerAccountId().equals(existing.getCreationAccountId()))
+                .filter(existing -> availabilityZone == null ? parameters.equals(existing.getCreationParameters())
+                        : availabilityZone.equals(existing.getCreationAvailabilityZone()))
+                .findFirst();
+        if (first.isPresent() && !parameters.equals(first.get().getCreationParameters())) {
+            throw new AwsException("IdempotentParameterMismatch", "Arguments on this idempotent request are "
+                    + "inconsistent with arguments used in previous request(s).", 400);
+        }
+        return first.map(NatGateway::new);
     }
 
     private void rollbackUnpublishedNatGateway(String region, NatGateway gateway, RuntimeException failure) {

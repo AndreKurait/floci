@@ -2378,7 +2378,7 @@ Security groups are checked for OpenSearch domains, [while they are enforced](op
 
 | Action | Description |
 |--------|-------------|
-| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
+| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet of the same Availability Zone, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from what the gateway stores (`nat-gateway-id`, `state`, `subnet-id`, `vpc-id`, `tag:<key>`, `tag-key`), and so is `connectivity-type`, which AWS does not list; any other name is refused with `InvalidParameterValue` instead of matching every gateway. |
 | DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID; listener notifications derive blackhole state from committed gateway state. Other routes stay unchanged. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
@@ -2388,10 +2388,12 @@ creation or replacement validated the target immediately before deletion.
 
 `CreateNatGateway` accepts an optional, case-sensitive ASCII `ClientToken` of at most 64
 characters and echoes it in the response. An identical creation request with that token in the
-same account and Region returns the existing gateway, including its current state and tags.
-Changing a creation parameter, the subnet included, fails with `IdempotentParameterMismatch`,
-whatever Availability Zone the other subnet is in. Updating the gateway's tags does not change
-its original creation request.
+same account, Region and Availability Zone returns the existing gateway, including its current
+state and tags. Changing creation parameters in that scope fails with
+`IdempotentParameterMismatch`; using a subnet in another Availability Zone has an independent
+token scope, as the [EC2 idempotency guide](https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-idempotency.html#client-tokens)
+leaves the Region and the Availability Zone out of the parameters a retry must repeat. Updating the
+gateway's tags does not change its original creation request.
 After gateway deletion completes, the token can create a new gateway. Active token identity
 is stored with the gateway and follows the configured storage backend's persistence behavior.
 
