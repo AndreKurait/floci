@@ -1137,9 +1137,8 @@ class CloudFormationSchedulerScheduleIntegrationTest {
                     "EndDate", "2101-01-01T00:00:00Z").entrySet()) {
                 props.set(field.getKey(), conditionalOption(mapper.valueToTree(field.getValue())));
             }
-            props.set("KmsKeyArn", conditionalOption(mapper.readTree("""
-                    {"Fn::Sub":"arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/conditional"}
-                    """)));
+            ((ObjectNode) root.path("Resources")).putObject("Key").put("Type", "AWS::KMS::Key");
+            props.set("KmsKeyArn", conditionalOption(mapper.readTree("{\"Fn::GetAtt\":[\"Key\",\"Arn\"]}")));
         }
         if (nestedOptions) {
             ObjectNode window = (ObjectNode) props.get("FlexibleTimeWindow");

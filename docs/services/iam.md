@@ -3919,6 +3919,8 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   among: see [Log groups encrypted with a KMS key](cloudwatch.md#kms-keys).
   DynamoDB's come from its developer guide's page on the keys of encrypted tables: see
   [Tables encrypted with a KMS key](dynamodb.md#kms-keys).
+  EventBridge Scheduler's come from its user guide's page on encryption at rest, with the encryption context its example
+  event of a decryption shows: see [Customer managed keys](scheduler.md#kms-keys).
   What making, attaching or copying an encrypted EBS volume or snapshot needs is under `volumeKeys` instead, by the use
   of the key, from the EBS user guide and the KMS developer guide, since one EC2 operation can make several of them: see
   [EBS volumes encrypted with a KMS key](ec2.md#kms-keys).

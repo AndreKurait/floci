@@ -573,6 +573,9 @@ MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
 # What the user who has X-Ray encrypt its traces with a customer managed key needs of AWS KMS: the X-Ray developer
 # guide's section, as tools/aws/fetch_xray_kms_permissions.py copies it.
 XRAY_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/xray-kms-permissions.json"
+# What the principal calling EventBridge Scheduler and a schedule's execution role need of the customer managed key the
+# schedule is encrypted with: the user guide's page, as tools/aws/fetch_scheduler_kms_permissions.py copies it.
+SCHEDULER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/scheduler-kms-permissions.json"
 # The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
 # EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
 EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
@@ -2527,6 +2530,13 @@ def load_xray_kms_permissions(source: Path = XRAY_KMS_PERMISSIONS) -> dict:
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_scheduler_kms_permissions(source: Path = SCHEDULER_KMS_PERMISSIONS) -> dict:
+    """The vendored EventBridge Scheduler user guide's sentences on the AWS KMS actions a schedule encrypted with a
+    customer managed key needs, and what its AWS CloudTrail event says of a decryption. The file is required: without it
+    a caller could have Scheduler use a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
     """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
     and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
@@ -3062,6 +3072,7 @@ def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict,
             **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
             **glue_forwarded(documents, via_services),
             **xray_forwarded(documents, load_xray_kms_permissions(), via_services),
+            **scheduler_forwarded(documents, load_scheduler_kms_permissions()),
             **route53_forwarded(documents)}
 
 
@@ -8306,6 +8317,88 @@ def xray_forwarded(documents: list[dict], source: dict, via_services: dict[str, 
     return {"xray": {name: uses}}
 
 
+# The model's pattern of the ARN of an AWS KMS key.
+KMS_KEY_ARN_PATTERN = ":kms:"
+
+
+def scheduler_forwarded(documents: list[dict], source: dict, model: dict | None = None, kms_model: dict | None = None
+                        ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an EventBridge Scheduler operation has Scheduler make as the caller, on the customer managed
+    key a schedule is encrypted with, from the user guide (`source`, `load_scheduler_kms_permissions`): it needs
+    kms:DescribeKey "to validate that the key you provide is a symmetric encryption KMS key" and kms:GenerateDataKey "to
+    generate the data key that EventBridge Scheduler uses to perform client side encryption", and kms:Decrypt "[to]
+    decrypt the encrypted data key that EventBridge Scheduler stores together with your encrypted data".
+
+    The guide says so of a caller "creating a schedule" and names no operation. An operation makes the first two where
+    botocore's model of Scheduler (`model`, unless given) has its request give the key, CreateSchedule and
+    UpdateSchedule, and the third where the model has its answer give the key beside the data it decrypts, GetSchedule:
+    AWS's evaluation suite records CreateSchedule accepted for a caller without kms:Decrypt, and GetSchedule refused.
+    https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/iam__kms__scheduler/check_get_schedule_caller_without_kms_decrypt_rejected_until_granted.py
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the model's endpoint prefix, and, where AWS KMS's model (`kms_model`, unless given) has the action's request
+    take one, the one-pair encryption context of the guide's AWS CloudTrail event, holding the schedule's ARN. None
+    carries `calledVia`: no page names the principal Scheduler makes the request as.
+
+    The guide's action for the execution role has to be the one that decrypts for a caller, as Scheduler reads it from
+    here for a delivery too, and its event that action's, made by a session of the role itself. A guide saying anything
+    else, a model giving the key otherwise, an operation the reference does not list, or an action it does not give a
+    key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    scheduler = by_name.get("scheduler")
+    if scheduler is None or "kms" not in by_name:
+        return {}
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "scheduler"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    caller, event = source["caller"], source["event"]
+    decrypts, context = caller["decrypts"]["action"], event["encryptionContext"]
+    if source["executionRole"]["decrypts"]["action"] != decrypts or f"kms:{event['name']}" != decrypts:
+        raise ValueError(f"the EventBridge Scheduler user guide decrypts with {decrypts} for a caller, with "
+                         f"{source['executionRole']['decrypts']['action']} for a delivery and has an event of "
+                         f"{event['name']}, not one action for all three")
+    if (event["identity"], event["issuer"], event["invokedBy"]) != ("AssumedRole", "Role", None):
+        raise ValueError(f"the EventBridge Scheduler user guide's event is of a request by {event['identity']} of "
+                         f"{event['issuer']}, invoked by {event['invokedBy']}, not of the execution role's own session")
+    if (context["service"], context["resource"]) != ("scheduler", "schedule"):
+        raise ValueError(f"the EventBridge Scheduler user guide's encryption context holds the ARN of a "
+                         f"{context['service']} {context['resource']}, not of a schedule")
+
+    def giving(which: str) -> list[str]:
+        shapes, found = model["shapes"], []
+        for name, operation in model["operations"].items():
+            members = shapes.get((operation.get(which) or {}).get("shape"), {}).get("members") or {}
+            patterns = [shapes[member["shape"]].get("pattern") or "" for member in members.values()]
+            if any(KMS_KEY_ARN_PATTERN in pattern for pattern in patterns):
+                found.append(name)
+        return sorted(found)
+
+    listed_operations = {operation.get("Name") for operation in scheduler.get("Operations") or []}
+    uses = {**{name: [caller["validates"]["action"], caller["encrypts"]["action"]] for name in giving("input")},
+            **{name: [decrypts] for name in giving("output")}}
+    if len(uses) != len(giving("input")) + len(giving("output")) or not giving("input") or not giving("output"):
+        raise ValueError(f"botocore's model of EventBridge Scheduler has the requests of {giving('input')} and the "
+                         f"answers of {giving('output')} give a key, not some operations each and none both")
+    unknown = sorted(set(uses) - listed_operations)
+    if unknown:
+        raise ValueError(f"botocore's model of EventBridge Scheduler has {unknown} give a key, which the Service "
+                         f"Reference does not list for Scheduler")
+
+    def made(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"EventBridge Scheduler makes {action} as the caller, an action the Service Reference "
+                             f"does not give a key alone")
+        request = kms_model["shapes"][kms_model["operations"][action.split(":", 1)[1]]["input"]["shape"]]["members"]
+        return {**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+                **({"context": {"member": "EncryptionContext", "key": context["key"], "arn": "resource"}}
+                   if "EncryptionContext" in request else {})}
+
+    return {"scheduler": {name: [made(action) for action in actions] for name, actions in sorted(uses.items())}}
+
+
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
     """What a Parameter Store read of a parameter referencing a Secrets Manager secret needs of the caller on the
     secret, from the vendored pages (`source`, `load_ssm_secret_references`). The Systems Manager user guide: "When you
@@ -12790,6 +12883,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
                 import fetch_kinesis_kms_permissions
+                import fetch_scheduler_kms_permissions
                 import fetch_xray_kms_permissions
                 for vendored_source, fetcher, path, authority in (
                         (load_stepfunctions_task_permissions(), fetch_stepfunctions_task_permissions,
@@ -12812,6 +12906,8 @@ def main(argv: list[str] | None = None) -> int:
                          EMR_SERVERLESS_KMS_PERMISSIONS, "EMR Serverless user guide"),
                         (load_xray_kms_permissions(), fetch_xray_kms_permissions, XRAY_KMS_PERMISSIONS,
                          "X-Ray developer guide"),
+                        (load_scheduler_kms_permissions(), fetch_scheduler_kms_permissions, SCHEDULER_KMS_PERMISSIONS,
+                         "EventBridge Scheduler user guide"),
                         (load_kinesis_kms_permissions(), fetch_kinesis_kms_permissions, KINESIS_KMS_PERMISSIONS,
                          "Kinesis Data Streams developer guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
