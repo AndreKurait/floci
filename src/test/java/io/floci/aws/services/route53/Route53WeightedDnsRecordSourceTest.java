@@ -249,10 +249,7 @@ class Route53WeightedDnsRecordSourceTest {
     }
 
     private static CidrRoutingConfig routing(String collection, String location) {
-        CidrRoutingConfig routing = new CidrRoutingConfig();
-        routing.setCollectionId(collection);
-        routing.setLocationName(location);
-        return routing;
+        return new CidrRoutingConfig(collection, location);
     }
 
     private static ResourceRecordSet weighted(String identifier, long weight, String value) {

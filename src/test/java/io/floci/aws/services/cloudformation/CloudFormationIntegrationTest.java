@@ -6859,6 +6859,7 @@ class CloudFormationIntegrationTest {
                   "Type": "AWS::SNS::Topic",
                   "Properties": {
                     "TopicName": "cfn-test-topic.fifo",
+                    "FifoTopic": true,
                     "ContentBasedDeduplication": true
                   }
                 },

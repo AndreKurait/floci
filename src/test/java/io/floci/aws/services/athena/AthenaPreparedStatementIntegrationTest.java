@@ -1,50 +1,56 @@
 package io.floci.aws.services.athena;
 
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.athena.model.UpdateWorkGroupRequest;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
-import jakarta.inject.Inject;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.BatchGetPreparedStatementResponse;
+import software.amazon.awssdk.services.athena.model.BatchGetQueryExecutionResponse;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.PreparedStatement;
+import software.amazon.awssdk.services.athena.model.PreparedStatementSummary;
+import software.amazon.awssdk.services.athena.model.QueryExecution;
+import software.amazon.awssdk.services.athena.model.QueryExecutionState;
 import software.amazon.awssdk.services.athena.model.ResourceNotFoundException;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
+import software.amazon.awssdk.services.athena.model.StatementType;
+import software.amazon.awssdk.services.athena.model.UnprocessedPreparedStatementName;
 
-import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.hamcrest.Matchers.aMapWithSize;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/** Prepared statements over the API and in SQL. Queries here don't reach the engine; AthenaServiceTest binds them. */
 @QuarkusTest
 class AthenaPreparedStatementIntegrationTest {
+
     private static final String REGION = "eu-west-2";
-    private static final AtomicLong ACCOUNTS = new AtomicLong(741680900000L);
+    private static final AtomicLong ACCOUNTS = new AtomicLong(741680810000L);
+
     private String account;
     private AthenaClient client;
-    @Inject
-    AthenaService injectedAthena;
 
     @BeforeAll
-    static void configureJson() {
+    static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
@@ -52,232 +58,213 @@ class AthenaPreparedStatementIntegrationTest {
     void openClient() {
         account = Long.toString(ACCOUNTS.incrementAndGet());
         client = AwsTestClients.create(AthenaClient.builder(), account, Region.of(REGION));
+        client.createWorkGroup(request -> request.name("team"));
     }
 
     @AfterEach
     void closeClient() {
-        client.close();
-    }
-
-    @Test
-    void nativeSdkRoundTripsAllFiveOperationsWithNumericTimestampAndNoQueryExecution() {
-        client.createWorkGroup(r -> r.name("owned"));
-        Instant before = Instant.now().minusSeconds(1);
-        create(client, "owned", "first", "select ? from no_such_table");
-        client.createPreparedStatement(r -> r.workGroup("owned").statementName("second")
-                .queryStatement("select 2").description("old description"));
-        PreparedStatement saved = get(client, "owned", "first");
-        assertEquals("first", saved.statementName());
-        assertEquals("owned", saved.workGroupName());
-        assertEquals("select ? from no_such_table", saved.queryStatement());
-        assertNull(saved.description());
-        assertNotNull(saved.lastModifiedTime());
-        assertFalse(saved.lastModifiedTime().isBefore(before));
-        assertFalse(saved.lastModifiedTime().isAfter(Instant.now().plusSeconds(1)));
-        assertThrows(InvalidRequestException.class, () -> create(client, "owned", "first", "duplicate"));
-        client.updatePreparedStatement(r -> r.workGroup("owned").statementName("second").queryStatement("updated"));
-        assertEquals("old description", get(client, "owned", "second").description());
-        assertEquals(saved, get(client, "owned", "first"));
-        BatchGetPreparedStatementResponse batch = client.batchGetPreparedStatement(r -> r.workGroup("owned")
-                .preparedStatementNames("first", "missing", "second"));
-        assertEquals(List.of("first", "second"), batch.preparedStatements().stream().map(PreparedStatement::statementName).toList());
-        assertEquals("missing", batch.unprocessedPreparedStatementNames().getFirst().statementName());
-        assertEquals("STATEMENTNAME_NOT_FOUND", batch.unprocessedPreparedStatementNames().getFirst().errorCode());
-        assertNotNull(batch.unprocessedPreparedStatementNames().getFirst().errorMessage());
-        assertTrue(client.listQueryExecutions(r -> r.workGroup("owned")).queryExecutionIds().isEmpty());
-        client.deletePreparedStatement(r -> r.workGroup("owned").statementName("first"));
-        assertThrows(ResourceNotFoundException.class, () -> get(client, "owned", "first"));
-        client.deletePreparedStatement(r -> r.workGroup("owned").statementName("second"));
-        client.deleteWorkGroup(r -> r.workGroup("owned"));
-    }
-
-    @Test
-    void sdkMissingWorkGroupAndMissingStatementHaveDistinctErrors() {
-        assertThrows(InvalidRequestException.class, () -> get(client, "absent-group", "absent_statement"));
-        assertThrows(InvalidRequestException.class, () -> client.updatePreparedStatement(r ->
-                r.workGroup("absent-group").statementName("absent_statement").queryStatement("SELECT 1")));
-        assertThrows(InvalidRequestException.class, () -> client.deletePreparedStatement(r ->
-                r.workGroup("absent-group").statementName("absent_statement")));
-
-        client.createWorkGroup(r -> r.name("existing-group"));
-        try {
-            create(client, "existing-group", "retained_statement", "SELECT 1");
-            PreparedStatement retained = get(client, "existing-group", "retained_statement");
-            assertThrows(ResourceNotFoundException.class, () -> get(client, "existing-group", "absent_statement"));
-            assertThrows(ResourceNotFoundException.class, () -> client.updatePreparedStatement(r ->
-                    r.workGroup("existing-group").statementName("absent_statement").queryStatement("SELECT 1")));
-            assertThrows(ResourceNotFoundException.class, () -> client.deletePreparedStatement(r ->
-                    r.workGroup("existing-group").statementName("absent_statement")));
-            assertEquals(retained, get(client, "existing-group", "retained_statement"));
-        } finally {
-            client.deleteWorkGroup(r -> r.workGroup("existing-group").recursiveDeleteOption(true));
+        try (AthenaClient closing = client) {
+            closing.deleteWorkGroup(request -> request.workGroup("team").recursiveDeleteOption(true));
         }
     }
 
     @Test
-    void sdkUpdatePreservesOmittedDescriptionAndReplacesExplicitDescription() {
-        client.createWorkGroup(r -> r.name("description-scope"));
-        client.createPreparedStatement(r -> r.workGroup("description-scope").statementName("saved")
-                .queryStatement("SELECT 1").description("original description"));
-        client.updatePreparedStatement(r -> r.workGroup("description-scope").statementName("saved")
-                .queryStatement("SELECT 2"));
-        PreparedStatement updated = get(client, "description-scope", "saved");
-        assertEquals("SELECT 2", updated.queryStatement());
-        assertEquals("original description", updated.description());
-        client.updatePreparedStatement(r -> r.workGroup("description-scope").statementName("saved")
-                .queryStatement("SELECT 3").description("replacement description"));
-        assertEquals("replacement description", get(client, "description-scope", "saved").description());
-        client.updatePreparedStatement(r -> r.workGroup("description-scope").statementName("saved")
-                .queryStatement("SELECT 4"));
-        assertEquals("replacement description", get(client, "description-scope", "saved").description());
-        client.deleteWorkGroup(r -> r.workGroup("description-scope").recursiveDeleteOption(true));
+    void aStatementIsCreatedReadUpdatedAndDeleted() {
+        create("by_year", "SELECT ? AS col");
+        PreparedStatement created = read("by_year");
+        assertEquals("SELECT ? AS col", created.queryStatement());
+        assertEquals("team", created.workGroupName());
+        assertNull(created.description());
+
+        client.updatePreparedStatement(request -> request.workGroup("team").statementName("by_year")
+                .queryStatement("SELECT ? AS other").description("yearly"));
+        client.updatePreparedStatement(request -> request.workGroup("team").statementName("by_year")
+                .queryStatement("SELECT ? AS third"));
+        PreparedStatement updated = read("by_year");
+        assertEquals("SELECT ? AS third", updated.queryStatement());
+        assertEquals("yearly", updated.description());
+        assertFalse(updated.lastModifiedTime().isBefore(created.lastModifiedTime()));
+
+        client.deletePreparedStatement(request -> request.workGroup("team").statementName("by_year"));
+        assertEquals("No Prepared Statement with statement name by_year exists in WorkGroup team",
+                assertThrows(ResourceNotFoundException.class, () -> read("by_year"))
+                        .awsErrorDetails().errorMessage());
     }
 
     @Test
-    void sdkBatchMissingStatementReturnsAwsErrorCodeAndMessage() {
-        client.createWorkGroup(r -> r.name("batch-scope"));
-        create(client, "batch-scope", "saved", "SELECT 1");
-        BatchGetPreparedStatementResponse batch = client.batchGetPreparedStatement(r -> r.workGroup("batch-scope")
-                .preparedStatementNames("saved", "missing_statement"));
-        assertEquals(List.of("saved"), batch.preparedStatements().stream().map(PreparedStatement::statementName).toList());
-        assertEquals(1, batch.unprocessedPreparedStatementNames().size());
-        assertEquals("missing_statement", batch.unprocessedPreparedStatementNames().getFirst().statementName());
-        assertEquals("STATEMENTNAME_NOT_FOUND", batch.unprocessedPreparedStatementNames().getFirst().errorCode());
-        assertEquals("PreparedStatement missing_statement was not found",
-                batch.unprocessedPreparedStatementNames().getFirst().errorMessage());
-        client.deleteWorkGroup(r -> r.workGroup("batch-scope").recursiveDeleteOption(true));
-    }
+    void refusalsReadAsAthenasDo() {
+        create("by_year", "SELECT 1");
 
-    @Test
-    void sdkBatchAcceptsTheDocumented256NameLimitAndRejects257WithoutMutation() {
-        create(client, "primary", "saved", "original");
-        PreparedStatement saved = get(client, "primary", "saved");
-        List<String> names = new ArrayList<>();
-        names.add("saved");
-        for (int i = 0; i < 255; i++) {
-            names.add("missing" + i);
+        json("CreatePreparedStatement", """
+                {"WorkGroup":"team","StatementName":"by_year","QueryStatement":"SELECT 2"}""")
+                .statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"))
+                .body("AthenaErrorCode", equalTo("INVALID_INPUT"))
+                .body("message", equalTo("Prepared Statement by_year already exists in WorkGroup team "));
+        assertEquals("SELECT 1", read("by_year").queryStatement());
+        json("UpdatePreparedStatement", """
+                {"WorkGroup":"team","StatementName":"absent","QueryStatement":"SELECT 2"}""")
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("Prepared Statement absent does not exist in WorkGroup team "));
+        json("DeletePreparedStatement", """
+                {"WorkGroup":"team","StatementName":"absent"}""")
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("PreparedStatement absent was not found in WorkGroup team"));
+        for (String action : List.of("CreatePreparedStatement", "UpdatePreparedStatement", "GetPreparedStatement",
+                "DeletePreparedStatement", "ListPreparedStatements")) {
+            json(action, """
+                    {"WorkGroup":"gone","StatementName":"by_year","QueryStatement":"SELECT 2"}""")
+                    .statusCode(400)
+                    .body("__type", equalTo("InvalidRequestException"))
+                    .body("message", equalTo("WorkGroup is not found."));
         }
-        BatchGetPreparedStatementResponse batch = client.batchGetPreparedStatement(r -> r.workGroup("primary")
-                .preparedStatementNames(names));
-        assertEquals(List.of(saved), batch.preparedStatements());
-        assertEquals(255, batch.unprocessedPreparedStatementNames().size());
-        assertEquals(names.subList(1, 256), batch.unprocessedPreparedStatementNames().stream()
-                .map(value -> value.statementName()).toList());
-        names.add("overflow");
-        InvalidRequestException failure = assertThrows(InvalidRequestException.class,
-                () -> client.batchGetPreparedStatement(r -> r.workGroup("primary").preparedStatementNames(names)));
-        assertEquals(400, failure.statusCode());
-        assertTrue(failure.getMessage().contains("256"));
-        assertEquals(saved, get(client, "primary", "saved"));
-        client.deletePreparedStatement(r -> r.workGroup("primary").statementName("saved"));
+        json("CreatePreparedStatement", """
+                {"WorkGroup":"team","StatementName":"by_month","QueryStatement":""}""")
+                .statusCode(400)
+                .body("AthenaErrorCode", equalTo("INVALID_INPUT"))
+                .body("message", equalTo("1 validation error detected: Value at 'queryStatement' failed to satisfy "
+                        + "constraint: Member must have length greater than or equal to 1"));
+        json("ListPreparedStatements", """
+                {"WorkGroup":"team","NextToken":"nonsense"}""")
+                .statusCode(400)
+                .body("message", equalTo("The nextPageToken is malformed: nonsense"));
     }
 
     @Test
-    void flociPreparedChildDeletionPolicyRefusesNonrecursiveAndRecreatesEmpty() {
-        client.createWorkGroup(r -> r.name("owned"));
-        create(client, "owned", "saved", "original");
-        assertThrows(InvalidRequestException.class, () -> client.deleteWorkGroup(r -> r.workGroup("owned")));
-        assertThrows(InvalidRequestException.class, () -> client.deleteWorkGroup(r -> r.workGroup("owned").recursiveDeleteOption(false)));
-        assertEquals("original", get(client, "owned", "saved").queryStatement());
-        client.deleteWorkGroup(r -> r.workGroup("owned").recursiveDeleteOption(true));
-        assertThrows(InvalidRequestException.class, () -> client.getWorkGroup(r -> r.workGroup("owned")));
-        client.createWorkGroup(r -> r.name("owned"));
-        assertThrows(ResourceNotFoundException.class, () -> get(client, "owned", "saved"));
-        client.deleteWorkGroup(r -> r.workGroup("owned"));
-        create(client, "primary", "saved", "primary");
-        assertThrows(InvalidRequestException.class, () -> client.deleteWorkGroup(r -> r.workGroup("primary").recursiveDeleteOption(true)));
-        assertEquals("primary", get(client, "primary", "saved").queryStatement());
-        client.deletePreparedStatement(r -> r.workGroup("primary").statementName("saved"));
+    void listPagesThroughNamesAndTimesAndBatchGetReportsTheMissing() {
+        create("b_second", "SELECT 2");
+        create("a_first", "SELECT 1");
+
+        List<PreparedStatementSummary> listed = client.listPreparedStatementsPaginator(request -> request
+                .workGroup("team").maxResults(1)).stream().flatMap(page -> page.preparedStatements().stream()).toList();
+        assertEquals(List.of("a_first", "b_second"),
+                listed.stream().map(PreparedStatementSummary::statementName).toList());
+        json("ListPreparedStatements", "{\"WorkGroup\":\"team\",\"MaxResults\":1}")
+                .statusCode(200)
+                .body("PreparedStatements[0]", aMapWithSize(2));
+
+        BatchGetPreparedStatementResponse batch = client.batchGetPreparedStatement(request -> request
+                .workGroup("team").preparedStatementNames("a_first", "absent"));
+        assertEquals(List.of("SELECT 1"),
+                batch.preparedStatements().stream().map(PreparedStatement::queryStatement).toList());
+        UnprocessedPreparedStatementName missing = batch.unprocessedPreparedStatementNames().getFirst();
+        assertEquals("absent", missing.statementName());
+        assertEquals("STATEMENTNAME_NOT_FOUND", missing.errorCode());
+        assertEquals("PreparedStatement absent was not found", missing.errorMessage());
+        json("BatchGetPreparedStatement", "{\"WorkGroup\":\"team\",\"PreparedStatementNames\":[]}")
+                .statusCode(200)
+                .body("PreparedStatements", equalTo(List.of()))
+                .body("UnprocessedPreparedStatementNames", equalTo(List.of()));
     }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"us-west-2", "cn-north-1", "us-gov-west-1", "eusc-de-east-1"})
-    void accountRegionPartitionAndWorkGroupScopesHaveIndependentSameNamedStatements(String region) {
-        client.createWorkGroup(r -> r.name("other"));
-        create(client, "primary", "same", "original");
-        create(client, "other", "same", "other group");
-        try (AthenaClient otherAccount = AwsTestClients.create(AthenaClient.builder(), "741680999999", Region.of(REGION));
-             AthenaClient otherRegion = AwsTestClients.create(AthenaClient.builder(), account, Region.of(region))) {
-            assertThrows(ResourceNotFoundException.class, () -> get(otherAccount, "primary", "same"));
-            assertThrows(ResourceNotFoundException.class, () -> get(otherRegion, "primary", "same"));
-            create(otherAccount, "primary", "same", "other account");
-            create(otherRegion, "primary", "same", "other region");
-            assertEquals("original", get(client, "primary", "same").queryStatement());
-            assertEquals("other group", get(client, "other", "same").queryStatement());
-            assertEquals("other account", get(otherAccount, "primary", "same").queryStatement());
-            assertEquals("other region", get(otherRegion, "primary", "same").queryStatement());
-            otherAccount.deletePreparedStatement(r -> r.workGroup("primary").statementName("same"));
-            otherRegion.deletePreparedStatement(r -> r.workGroup("primary").statementName("same"));
-        }
-        client.deleteWorkGroup(r -> r.workGroup("other").recursiveDeleteOption(true));
-        client.deletePreparedStatement(r -> r.workGroup("primary").statementName("same"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"{\"StatementName\":3}", "{\"StatementName\":null}", "{\"StatementName\":\"a\"}",
-            "{\"QueryStatement\":[]}", "{\"QueryStatement\":null}", "{\"QueryStatement\":\"\"}",
-            "{\"Description\":{}}", "{\"Description\":\"\"}", "{\"WorkGroup\":1}", "{\"WorkGroup\":\"bad group\"}"})
-    void invalidRequestTypesAndShapesCannotMutateAnExistingStatement(String override) throws Exception {
-        create(client, "primary", "saved", "original");
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
-        ObjectNode body = mapper.createObjectNode().put("WorkGroup", "primary").put("StatementName", "saved")
-                .put("QueryStatement", "changed");
-        body.setAll((ObjectNode) mapper.readTree(override));
-        raw("UpdatePreparedStatement", body.toString()).then().statusCode(400);
-        assertEquals("original", get(client, "primary", "saved").queryStatement());
-        client.deletePreparedStatement(r -> r.workGroup("primary").statementName("saved"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"{}", "{\"WorkGroup\":\"primary\",\"PreparedStatementNames\":null}",
-            "{\"WorkGroup\":\"primary\",\"PreparedStatementNames\":\"saved\"}",
-            "{\"WorkGroup\":\"primary\",\"PreparedStatementNames\":[\"saved\",1]}",
-            "{\"WorkGroup\":\"primary\",\"PreparedStatementNames\":[\"saved\",null]}"})
-    void batchRejectsMissingAndWronglyTypedNames(String body) {
-        raw("BatchGetPreparedStatement", body).then().statusCode(400);
-    }
-
-
 
     @Test
-    void cdiClientProxyUsesTheSameTargetMonitorAsExistingParentMutations() throws Exception {
-        CountDownLatch attempted = new CountDownLatch(1);
-        AtomicReference<Throwable> outcome = new AtomicReference<>();
-        Thread worker;
-        synchronized (injectedAthena.workGroupLock()) {
-            worker = Thread.ofPlatform().start(() -> {
-                attempted.countDown();
-                try {
-                    injectedAthena.updateWorkGroup(new UpdateWorkGroupRequest(), REGION);
-                } catch (Throwable expected) {
-                    outcome.set(expected);
-                }
-            });
-            assertTrue(attempted.await(5, TimeUnit.SECONDS));
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (worker.isAlive() && worker.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-                Thread.sleep(1);
-            }
-            assertEquals(Thread.State.BLOCKED, worker.getState(), "the real synchronized target must wait for this monitor");
-            assertNull(outcome.get());
-        }
-        worker.join(5000);
-        assertFalse(worker.isAlive());
-        assertInstanceOf(AwsException.class, outcome.get());
+    void sqlPreparesReplacesRunsAndDeallocatesAStatement() {
+        QueryExecution prepared = run("PREPARE by_year FROM SELECT ? AS col;");
+        assertEquals(QueryExecutionState.SUCCEEDED, prepared.status().state());
+        assertEquals(StatementType.UTILITY, prepared.statementType());
+        assertEquals("SELECT ? AS col", read("by_year").queryStatement());
+
+        run("PREPARE by_year FROM SELECT ? AS other");
+        assertEquals("SELECT ? AS other", read("by_year").queryStatement());
+
+        QueryExecution executed = run("EXECUTE by_year USING 1");
+        assertEquals("EXECUTE by_year USING 1", executed.query());
+        assertEquals("EXECUTE", executed.substatementType());
+        InvalidRequestException elsewhere = assertThrows(InvalidRequestException.class, () -> client
+                .startQueryExecution(request -> request.queryString("EXECUTE by_year USING 1")));
+        assertEquals("PreparedStatement was not found in workGroup", elsewhere.awsErrorDetails().errorMessage());
+        assertTrue(client.listQueryExecutions(request -> request.workGroup("primary")).queryExecutionIds().isEmpty());
+
+        assertEquals(QueryExecutionState.SUCCEEDED, run("DEALLOCATE PREPARE by_year").status().state());
+        assertThrows(ResourceNotFoundException.class, () -> read("by_year"));
+        assertThrows(InvalidRequestException.class, () -> run("EXECUTE by_year USING 1"));
     }
 
-    private Response raw(String action, String body) {
-        return given().header("X-Amz-Target", "AmazonAthena." + action)
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account
-                        + "/20261112/" + REGION + "/athena/aws4_request, SignedHeaders=host, Signature=test")
-                .contentType("application/x-amz-json-1.1").body(body).post("/");
+    @Test
+    void aWorkgroupTakesItsStatementsWithIt() {
+        create("by_year", "SELECT 1");
+
+        // Without the option a workgroup that holds one is not deleted, see AthenaPreparedStatementScopeIntegrationTest.
+        client.deleteWorkGroup(request -> request.workGroup("team").recursiveDeleteOption(true));
+        client.createWorkGroup(request -> request.name("team"));
+
+        assertTrue(client.listPreparedStatements(request -> request.workGroup("team")).preparedStatements().isEmpty());
     }
 
-    private static void create(AthenaClient client, String group, String name, String query) {
-        client.createPreparedStatement(r -> r.workGroup(group).statementName(name).queryStatement(query));
+    @Test
+    void theRestRoutesReachEveryOperation() {
+        String statements = "/workgroups/team/prepared-statements";
+        rest().body("{\"StatementName\":\"by_year\",\"QueryStatement\":\"SELECT 1\"}")
+                .when().post(statements).then().statusCode(200);
+        rest().body("{\"QueryStatement\":\"SELECT 2\"}")
+                .when().patch(statements + "/by_year").then().statusCode(200);
+        rest().when().get(statements + "/by_year").then().statusCode(200)
+                .body("PreparedStatement.QueryStatement", equalTo("SELECT 2"))
+                .body("PreparedStatement", not(hasKey("Description")));
+        rest().when().get(statements + "?MaxResults=5").then().statusCode(200)
+                .body("PreparedStatements.StatementName", equalTo(List.of("by_year")));
+        rest().body("{\"PreparedStatementNames\":[\"by_year\"]}")
+                .when().post("/workgroups/team/batch-get-prepared-statements").then().statusCode(200)
+                .body("PreparedStatements.StatementName", equalTo(List.of("by_year")));
+        String id = run("EXECUTE by_year").queryExecutionId();
+        rest().body("{\"QueryExecutionIds\":[\"" + id + "\"]}")
+                .when().post("/batch-get-query-executions").then().statusCode(200)
+                .body("QueryExecutions.QueryExecutionId", equalTo(List.of(id)));
+        rest().when().delete(statements + "/by_year").then().statusCode(200);
+        rest().when().get(statements + "/by_year").then().statusCode(400);
     }
 
-    private static PreparedStatement get(AthenaClient client, String group, String name) {
-        return client.getPreparedStatement(r -> r.workGroup(group).statementName(name)).preparedStatement();
+    @Test
+    void queryExecutionsAreReadInABatch() {
+        String first = run("SELECT 1").queryExecutionId();
+        String second = run("SELECT 2").queryExecutionId();
+        String absent = UUID.randomUUID().toString();
+
+        BatchGetQueryExecutionResponse batch = client.batchGetQueryExecution(request -> request
+                .queryExecutionIds(first, absent, second));
+        assertEquals(List.of("SELECT 1", "SELECT 2"),
+                batch.queryExecutions().stream().map(QueryExecution::query).toList());
+        assertEquals(absent, batch.unprocessedQueryExecutionIds().getFirst().queryExecutionId());
+        assertEquals("QUERY_EXECUTION_NOT_FOUND", batch.unprocessedQueryExecutionIds().getFirst().errorCode());
+        assertEquals("QueryExecution " + absent + " was not found",
+                batch.unprocessedQueryExecutionIds().getFirst().errorMessage());
+
+        assertEquals("At least one valid query execution Id is required.", batchRefusal(List.of(absent)));
+        assertEquals("Duplicate keys in queryExecutionIds", batchRefusal(List.of(first, first)));
+        assertEquals("1 validation error detected: Value at 'queryExecutionIds' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 50",
+                batchRefusal(IntStream.range(0, 51).mapToObj(i -> UUID.randomUUID().toString()).toList()));
+    }
+
+    private String batchRefusal(List<String> ids) {
+        return assertThrows(InvalidRequestException.class,
+                () -> client.batchGetQueryExecution(request -> request.queryExecutionIds(ids)))
+                .awsErrorDetails().errorMessage();
+    }
+
+    private void create(String name, String query) {
+        client.createPreparedStatement(request -> request.workGroup("team").statementName(name).queryStatement(query));
+    }
+
+    private PreparedStatement read(String name) {
+        return client.getPreparedStatement(request -> request.workGroup("team").statementName(name))
+                .preparedStatement();
+    }
+
+    private QueryExecution run(String query) {
+        String id = client.startQueryExecution(request -> request.workGroup("team").queryString(query))
+                .queryExecutionId();
+        return client.getQueryExecution(request -> request.queryExecutionId(id)).queryExecution();
+    }
+
+    private ValidatableResponse json(String action, String body) {
+        return AthenaRequests.json(EnforcementFixtures.auth(account, REGION, "athena"), action, body);
+    }
+
+    private RequestSpecification rest() {
+        return given().contentType("application/json")
+                .header("Authorization", EnforcementFixtures.auth(account, REGION, "athena"));
     }
 }

@@ -117,8 +117,8 @@ class LambdaCrossAccountOperationsIntegrationTest {
 
     /**
      * UpdateFunctionCode's {@code S3Bucket} "can be in a different Amazon Web Services account" from the function's: it
-     * is the caller's, for a dry run too, where the function's account has a bucket of that name, whose uploads do not
-     * redeploy the function.
+     * is the caller's, for a dry run too, where the function's account has a bucket of that name. An upload to the
+     * caller's redeploys the function, and one to the other bucket does not.
      */
     @Test
     void anUpdateDeploysTheObjectOfTheCallersBucketAlone() {
@@ -144,6 +144,9 @@ class LambdaCrossAccountOperationsIntegrationTest {
 
         LambdaRestFixtures.putCode(cleanup, OWNER, bucket, "code.zip", owners);
         assertEquals(S3Checksum.sha256Base64(callers), LambdaRestFixtures.codeSha256(OWNER, theirs));
+        byte[] next = LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'next';");
+        LambdaRestFixtures.putCode(cleanup, CALLER, bucket, "code.zip", next);
+        assertEquals(S3Checksum.sha256Base64(next), LambdaRestFixtures.codeSha256(OWNER, theirs));
 
         given().header("Authorization", LambdaRestFixtures.authorization(CALLER, "s3"))
                 .delete("/" + bucket + "/code.zip").then().statusCode(204);

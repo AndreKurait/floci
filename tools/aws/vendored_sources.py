@@ -18,7 +18,19 @@ import sys
 from pathlib import Path
 from typing import Callable
 
+import http_fetch
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def fetch_bytes(url: str, agent: str = "floci-tools", *, timeout: float = http_fetch.DEFAULT_TIMEOUT_SECONDS) -> bytes:
+    """The page at `url`, asked for again when it is refused or the connection is lost, as http_fetch.get does."""
+    return http_fetch.get(url, headers={"User-Agent": agent}, timeout=timeout)
+
+
+def fetch_url(url: str) -> str:
+    """The text of the page at `url`, asked for again as `fetch_bytes` does."""
+    return fetch_bytes(url).decode("utf-8")
 
 
 def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:

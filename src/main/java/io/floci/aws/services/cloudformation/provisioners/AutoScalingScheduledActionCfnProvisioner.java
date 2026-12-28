@@ -65,7 +65,7 @@ public class AutoScalingScheduledActionCfnProvisioner implements CfnResourceProv
         String recurrence = ctx.resolveOptional(props, "Recurrence");
         Instant startTime = time("StartTime", ctx.resolveOptional(props, "StartTime"));
         Instant endTime = time("EndTime", ctx.resolveOptional(props, "EndTime"));
-        put(ctx.region(), group, name,
+        autoScaling.putScheduledUpdateGroupAction(ctx.region(), group, name,
                 startTime == null ? held.getStartTime() : startTime,
                 endTime == null ? held.getEndTime() : endTime,
                 recurrence == null ? held.getRecurrence() : recurrence,
@@ -83,12 +83,6 @@ public class AutoScalingScheduledActionCfnProvisioner implements CfnResourceProv
     private ScheduledAction held(String region, String group, String name) {
         return autoScaling.describeScheduledActions(region, group, List.of(name)).stream().findFirst()
                 .orElseThrow(() -> invalid("Scheduled action " + name + " of " + group + " not found."));
-    }
-
-    private void put(String region, String group, String name, Instant startTime, Instant endTime, String recurrence,
-                     String timeZone, Integer minSize, Integer maxSize, Integer desiredCapacity) {
-        autoScaling.putScheduledUpdateGroupAction(region, group, name, startTime, endTime, recurrence, timeZone,
-                minSize, maxSize, desiredCapacity);
     }
 
     private static Instant time(String property, String value) {
@@ -123,10 +117,7 @@ public class AutoScalingScheduledActionCfnProvisioner implements CfnResourceProv
         }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
         if (snapshot != null) {
-            ScheduledAction earlier = MAPPER.treeToValue(snapshot, ScheduledAction.class);
-            put(earlier.getRegion(), earlier.getAutoScalingGroupName(), earlier.getScheduledActionName(),
-                    earlier.getStartTime(), earlier.getEndTime(), earlier.getRecurrence(), earlier.getTimeZone(),
-                    earlier.getMinSize(), earlier.getMaxSize(), earlier.getDesiredCapacity());
+            autoScaling.restoreScheduledAction(MAPPER.treeToValue(snapshot, ScheduledAction.class));
             resource.getAttributes().remove(SNAPSHOT_ATTR);
         }
         return true;

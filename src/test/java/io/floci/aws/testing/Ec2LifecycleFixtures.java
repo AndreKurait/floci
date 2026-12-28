@@ -86,6 +86,7 @@ public final class Ec2LifecycleFixtures {
     public static Instance instance(String id, InstanceState state, String containerId) {
         Instance instance = new Instance();
         instance.setInstanceId(id);
+        instance.setInstanceType("t3.micro");
         instance.setRegion(REGION);
         instance.setState(state);
         instance.setDockerContainerId(containerId);

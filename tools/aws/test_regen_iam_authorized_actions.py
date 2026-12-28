@@ -6658,6 +6658,70 @@ def test_words_after_the_verb_of_a_required_permission_name_the_member_it_is_nee
          "callerPolicyWhenChained": False}]}}
 
 
+NAMES_DOCUMENTATION = (
+    "<p>The names of the contact attributes to return.</p> <p>A request that specifies one or more names also requires "
+    "permission for <code>ses:GetContact</code> on the contact list, in addition to <code>ses:ListContacts</code>. "
+    "Without that permission, the request fails with an <code>AccessDeniedException</code>.</p>")
+FILTER_DOCUMENTATION = (
+    "<p>This filter selects contacts by their attribute values. A <code>ListContacts</code> request that contains this "
+    "filter therefore also requires permission for <code>ses:GetContact</code> on the contact list, in addition to "
+    "<code>ses:ListContacts</code>.</p>")
+
+
+def contacts_document(names: str = NAMES_DOCUMENTATION, listed: tuple[str, ...] = ("ListContacts", "GetContact"),
+                      kind: str = "contact-list") -> tuple[dict, dict]:
+    """SES's reference listing ListContacts as authorized by `listed`, its other action on `kind`, and botocore's v2
+    model of its request, whose names are documented as `names` says, holding a filter that holds itself."""
+    document = {"Name": "ses", "Operations": [{"Name": "ListContacts", "SDK": [{"Name": "sesv2"}],
+                                               "AuthorizedActions": [{"Service": "ses", "Name": name}
+                                                                     for name in listed]}],
+                "Actions": [{"Name": "ListContacts", "Resources": [{"Name": "contact-list"}]},
+                            {"Name": "GetContact", "Resources": [{"Name": kind}]}]}
+    model = {"operations": {"ListContacts": {"input": {"shape": "ListContactsRequest"}}}, "shapes": {
+        "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}},
+        "ListContactsRequest": {"type": "structure", "members": {
+            "ContactListName": {"shape": "String", "location": "uri", "documentation": names},
+            "Filter": {"shape": "ListContactsFilter", "documentation": "<p>A filter.</p>"},
+            "AttributesToGet": {"shape": "Names", "documentation": names}}},
+        "ListContactsFilter": {"type": "structure", "members": {
+            "FilteredStatus": {"shape": "String"},
+            "AttributeFilter": {"shape": "AttributeFilter", "documentation": FILTER_DOCUMENTATION}}},
+        "AttributeFilter": {"type": "structure", "members": {
+            "LogicalOperator": {"shape": "String"}, "Nested": {"shape": "AttributeFilter"}}}}}
+    return document, {"sesv2": model}
+
+
+def test_a_member_documented_as_also_requiring_a_permission_needs_it_where_the_request_gives_the_member():
+    document, models = contacts_document()
+    needed = [{"action": "ses:GetContact", "member": member, "types": ["contact-list"],
+               "callerPolicyWhenChained": False} for member in ("AttributesToGet.*", "Filter.AttributeFilter.*")]
+    assert r.documented_member_companions([document], models) == {"ses": {"ListContacts": needed}}
+    assert r.companions([document], None, models=models) == {"ses": {"ListContacts": needed}}
+    built = anchored()
+    built["companions"] = {"ses": {"ListContacts": needed}}
+    assert r.validate(built, []) == []
+    assert json.loads(r.OUTPUT.read_text())["companions"]["ses"]["ListContacts"] == needed
+    # One another reading gives the operation is left to it.
+    assert r.documented_member_companions([document], models, {"ses": {"ListContacts": [
+        {"action": "ses:GetContact"}]}}) == {}
+
+
+def test_a_member_documented_for_another_operation_gives_this_one_nothing():
+    document, models = contacts_document(NAMES_DOCUMENTATION.replace("ses:ListContacts", "ses:ListContactLists"))
+    assert [companion["member"] for companion in r.documented_member_companions([document], models)["ses"][
+        "ListContacts"]] == ["Filter.AttributeFilter.*"]
+
+
+@pytest.mark.parametrize("changed, message", [
+    ({"listed": ("ListContacts",)}, "which the reference does not list for the operation"),
+    ({"kind": "identity"}, "on the contact list, which is no type the reference gives both"),
+])
+def test_a_member_documented_as_requiring_what_the_reference_does_not_give_fails_the_generation(changed, message):
+    document, models = contacts_document(**changed)
+    with pytest.raises(ValueError, match=message):
+        r.documented_member_companions([document], models)
+
+
 def copy_document(operation: str = "CopyDistribution", items: tuple[str, ...] = (
         "GetDistribution", "CreateDistribution", "CopyDistribution")) -> tuple[dict, dict]:
     """CloudFront's reference listing `operation` for the `cloudfront` client as authorized by its own action and each
@@ -8867,6 +8931,67 @@ def test_a_replica_in_another_region_needs_there_its_invoked_action_and_those_th
         [DYNAMODB_TABLES], source, replica_models())["dynamodb"]["UpdateTable"])
 
 
+DISASSOCIATION_TEXT = ("To disassociate an MREC replica and keep its regional table, you need both "
+                       "dynamodb:UpdateTable and dynamodb:DisassociateTableReplica on the replica's table ARN.")
+
+
+def disassociation_source(text: str = DISASSOCIATION_TEXT, *more: str) -> dict:
+    """The pages' requirement of a disassociated replica, its actions in the sentence and not in a list after it."""
+    source = global_tables_source([], [])
+    source["pages"][0]["requirements"] = [
+        {"section": "Disassociating a replica", "text": text, "actions": [],
+         "code": ["dynamodb:UpdateTable", "dynamodb:DisassociateTableReplica", *more]},
+        {"section": "Disassociating a replica", "text": "Changing disassociation protection requires "
+         "dynamodb:UpdateTable.", "code": ["dynamodb:UpdateTable"], "actions": []}]
+    # The multi-account page says the same.
+    source["pages"].append(copy.deepcopy(source["pages"][0]))
+    return source
+
+
+def disassociation_models(region: str = "RegionName") -> dict:
+    """`replica_models`, whose replica updates also disassociate one, which botocore says invokes no action."""
+    models = replica_models()
+    shapes = models["dynamodb"]["shapes"]
+    shapes["ReplicationGroupUpdate"]["members"]["Disassociate"] = {
+        "shape": "DisassociateReplicationGroupMemberAction"}
+    shapes["DisassociateReplicationGroupMemberAction"] = {"type": "structure", "members": {
+        region: {"shape": "RegionName"}, "DisassociationMode": {"shape": "TableArn"}}}
+    return models
+
+
+def with_disassociation_action() -> dict:
+    """The reference with the action, which it lists for no operation."""
+    table = copy.deepcopy(DYNAMODB_TABLES)
+    table["Actions"].append({"Name": "DisassociateTableReplica", "Resources": [{"Name": "table"}]})
+    return table
+
+
+def test_a_disassociated_replica_needs_the_action_the_pages_name_beside_the_operations_own():
+    companions = r.destination_region_companions([with_disassociation_action()], disassociation_source(),
+                                                 disassociation_models())["dynamodb"]["UpdateTable"]
+    assert companions == [replica_companion("CreateTableReplica", "Create"), replica_companion("UpdateTable", "Update"),
+                          replica_companion("DisassociateTableReplica", "Disassociate")]
+    assert all(r._companion_source_holds("dynamodb", companion) for companion in companions)
+    # A sentence that does not place the actions says nothing of the replica.
+    assert r.destination_region_companions(
+        [with_disassociation_action()], disassociation_source("You need both."), disassociation_models()
+    )["dynamodb"]["UpdateTable"] == companions[:2]
+
+
+@pytest.mark.parametrize("document, source, models, message", [
+    (DYNAMODB_TABLES, disassociation_source(), disassociation_models(), "gives none of its types"),
+    (with_disassociation_action(), disassociation_source(), replica_models(), "0 members of its request"),
+    (with_disassociation_action(), disassociation_source(), disassociation_models("Location"),
+     "0 members of its request"),
+    (with_disassociation_action(), disassociation_source(DISASSOCIATION_TEXT, "dynamodb:DescribeTable"),
+     disassociation_models(), "0 members of its request"),
+])
+def test_a_disassociation_the_pages_the_reference_or_botocore_no_longer_agree_on_fails_the_generation(
+        document, source, models, message):
+    with pytest.raises(ValueError, match=message):
+        r.destination_region_companions([document], source, models)
+
+
 def test_a_witness_needs_its_action_where_the_request_is_sent_and_in_the_regions_of_the_replicas_added_with_it():
     member = "GlobalTableWitnessUpdates.*.Create.RegionName"
     companions = r.destination_region_companions([with_witness_actions()], witness_source(), witness_models())
@@ -8924,7 +9049,8 @@ def test_the_vendored_pages_and_botocore_give_a_replica_update_its_actions_in_th
                "BatchWriteItem"}
     removed = {"DeleteTable", "DeleteTableReplica"}
     assert placed == {(f"dynamodb:{action}", "ReplicaUpdates.*.Create.RegionName") for action in created} | {
-        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName")} | {
+        ("dynamodb:UpdateTable", "ReplicaUpdates.*.Update.RegionName"),
+        ("dynamodb:DisassociateTableReplica", "ReplicaUpdates.*.Disassociate.RegionName")} | {
         (f"dynamodb:{action}", "ReplicaUpdates.*.Delete.RegionName") for action in removed}
     assert all(r._companion_source_holds("dynamodb", companion) for companion in companions)
     lists = [requirement["actions"] for page in r.load_dynamodb_global_tables_permissions()["pages"]

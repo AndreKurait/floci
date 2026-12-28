@@ -461,6 +461,21 @@ minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the
 `PublishBatch` refuses the whole request for a bad message attribute. For another error in an entry, such as a
 bad `Subject`, it refuses the whole request on a FIFO topic and only that entry on a standard topic.
 
+`CreateTopic` needs `FifoTopic=true` for a name ending in `.fifo`, and refuses it for any other name. A name and
+`FifoTopic` that do not match fail with `InvalidParameter` (`Invalid parameter: Topic Name`), also when a topic of
+that name exists. A `FifoTopic` other than `true` or `false` fails with `InvalidParameter` (`Invalid parameter:
+Attributes Reason: FifoTopic: Invalid value [yes]. Must be true or false.`). An `AWS::SNS::Topic` whose `TopicName`
+and `FifoTopic` do not match fails its stack the same way. Earlier Floci versions made a FIFO topic from the name
+alone. Those topics keep working, and a stack that has one still updates in place.
+
+`SetTopicAttributes` cannot change a topic's type. On a FIFO topic, any `FifoTopic` value other than
+`true` fails with `InvalidParameter` (`Invalid parameter: FifoTopic: Modifying topic type is not
+supported`), and `FifoTopic=true` is accepted. On a standard topic, `FifoTopic` fails with
+`InvalidParameter` (`Invalid parameter: AttributeName`) whatever its value. Earlier Floci versions
+stored the value: a `.fifo` topic saved with `FifoTopic=false` reports `false` and takes a publish
+without a `MessageGroupId` until you set `FifoTopic=true` on it. A standard topic saved with
+`FifoTopic=true` keeps demanding a `MessageGroupId`; delete it and create it again without `FifoTopic`.
+
 The `FifoThroughputScope` attribute decides how wide that deduplication reaches:
 
 | Value | Deduplication scope |
@@ -484,6 +499,43 @@ queue deduplicates topic-wide on the way in.
 CloudFormation carries both settings through: `AWS::SNS::Topic` forwards `FifoThroughputScope` and
 `ContentBasedDeduplication`, and a FIFO topic left unnamed gets a generated name ending in `.fifo`.
 
+### Message archive and replay
+
+A FIFO topic with an `ArchivePolicy` keeps the messages published to it, and a subscription with a `ReplayPolicy`
+gets them again, as the developer guide's
+[message archiving and replay](https://docs.aws.amazon.com/sns/latest/dg/fifo-message-archiving-replay.html) describes.
+
+```bash
+aws sns create-topic --name events.fifo \
+  --attributes '{"FifoTopic":"true","ArchivePolicy":"{\"MessageRetentionPeriod\":\"30\"}"}' \
+  --endpoint-url $AWS_ENDPOINT_URL
+
+aws sns subscribe --topic-arn $TOPIC_ARN --protocol sqs --notification-endpoint $NEW_QUEUE_ARN \
+  --attributes '{"ReplayPolicy":"{\"PointType\":\"Timestamp\",\"StartingPoint\":\"2026-01-01T00:00:00.000Z\"}"}' \
+  --endpoint-url $AWS_ENDPOINT_URL
+```
+
+- `MessageRetentionPeriod` is a number of days from 1 to 365. A message is dropped from the archive once it is older,
+  and with a shorter period from the next publish on. `GetTopicAttributes` returns `BeginningArchiveTime`, the
+  earliest time a replay can start at.
+- An archive policy of `{}` ends the archive and deletes its messages. `DeleteTopic` refuses a topic whose archive
+  policy is active with `InvalidState`, also when a stack deletes the topic.
+- `Subscribe` and `SetSubscriptionAttributes` take a `ReplayPolicy` with the `PointType` `Timestamp`, a
+  `StartingPoint` and an optional `EndingPoint`. The archived messages published from the start up to the end are
+  delivered at once, in the order they were published and through the subscription's filter policy, before any message
+  published later. A subscription waiting for confirmation gets them when it is confirmed.
+- `Subscribe` refuses a `ReplayPolicy` on a topic without an active archive policy with `InvalidParameter`.
+  `SetSubscriptionAttributes` stores it, and nothing is replayed.
+- After a replay with an `EndingPoint` the subscription is paused: it gets no message published at that time or later
+  until its replay policy is changed, or removed with `{}`.
+- A replayed message keeps its `MessageId`, `Timestamp` and deduplication ID, and its notification has
+  `"Replayed": true`. A raw delivery is not marked. An SQS FIFO queue drops one it got in the last five minutes.
+- `GetSubscriptionAttributes` returns `ReplayStatus`: `Completed`, `Failed`, or `Pending` before the confirmation.
+  Floci replays within the request, so it never returns `In progress`.
+- A message is replayed under the KMS key its topic had when it was published. The key has to be enabled, and with IAM
+  enforcement its policy has to allow `sns.amazonaws.com` `kms:GenerateDataKey` and `kms:Decrypt`; otherwise
+  nothing is replayed and the status is `Failed`. The AWS managed key only has to be enabled.
+
 ## CloudFormation topic and subscription properties
 
 `AWS::SNS::Topic` writes these properties onto the topic, on create and on update:
@@ -492,22 +544,23 @@ CloudFormation carries both settings through: `AWS::SNS::Topic` forwards `FifoTh
 |---|---|
 | `Tags` | Tags the topic. An update untags a key the template dropped, and a template with no `Tags` leaves the topic untagged. A rolled-back update puts the earlier tags back |
 | `TracingConfig`, `SignatureVersion` | Set as the topic attributes of the same name. Dropping one removes the attribute, which is the default (`PassThrough`, signature version `1`) |
-| `ArchivePolicy` | Set as the topic attribute of the same name, serialized as JSON, when the template adds or changes it. Dropping it removes the attribute. A rolled-back update puts the earlier policy back |
+| `ArchivePolicy` | Set as the topic attribute of the same name, serialized as JSON, when the template adds or changes it. Dropping it removes the attribute and the archived messages. A rolled-back update puts the earlier policy back. A topic with an active policy is not deleted (see Message archive and replay) |
 | `DeliveryStatusLogging` | Each entry's `SuccessFeedbackRoleArn`, `SuccessFeedbackSampleRate` and `FailureFeedbackRoleArn` become the topic attributes named for its protocol (`SQSSuccessFeedbackRoleArn` for `sqs`, `HTTPSuccessFeedbackRoleArn` for `http/s`, and so on for `lambda`, `firehose` and `application`). A protocol the template stops listing has its attributes removed. A `Protocol` that is not one of those five is refused |
 
 `AWS::SNS::Subscription` writes `DeliveryPolicy` as the subscription attribute of that name, serialized
-as JSON, and an update that drops it clears it. `SignatureVersion` picks the signature version of the
+as JSON, and an update that drops it clears it. It does the same with `ReplayPolicy`, which an update sets only when
+the template changes it, as setting it starts a replay. `SignatureVersion` picks the signature version of the
 notifications the topic delivers (see Message signatures). Floci stores `TracingConfig` and the feedback
 attributes and returns them from `GetTopicAttributes`, but does not trace or write delivery status logs
-because of them. It does the same with `ArchivePolicy`: the policy is stored and returned, and no message is
-archived because of it.
+because of them.
 
 Two `AWS::SNS::Subscription` resources of a stack with the same topic, protocol and endpoint are one
 subscription, and both return its ARN. It is removed with the last of them, so a resource that only gets
 another logical ID keeps its subscription.
 
-`DataProtectionPolicy` on the topic, and `ReplayPolicy` on the subscription, are accepted by
-CloudFormation and not applied: Floci has no data protection or replay feature behind them.
+`DataProtectionPolicy` on the topic is accepted by CloudFormation and not applied: Floci has no message data
+protection, which Amazon SNS
+[no longer offers to new customers](https://docs.aws.amazon.com/sns/latest/dg/sns-message-data-protection-policies.html).
 
 ## Control Tower managed topic
 

@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CostAndUsageReportFixtures;
+import io.floci.aws.testing.DataExportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -17,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -27,6 +30,7 @@ import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.not;
@@ -124,11 +128,42 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 .formatted(suffix, account, regions));
     }
 
+    /** A report is put back as it was, whatever the policy of the bucket it had says by then. */
+    @Test
+    void aCostReportIsPutBackAlthoughItsBucketsPolicyIsGone() {
+        String owner = auth(account, "s3");
+        for (String bucket : List.of(stack + "-one", stack + "-two")) {
+            EnforcementFixtures.createBucketWithPolicy(cleanup, port(), owner, bucket,
+                    CostAndUsageReportFixtures.bucketPolicy(bucket, account));
+        }
+        deploy("CreateStack", root, report(stack + "-one"), "CREATE_COMPLETE");
+        given().header("Authorization", owner).queryParam("policy", "").delete("/" + stack + "-one")
+                .then().statusCode(204);
+
+        send("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", report(stack + "-two")), null);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+
+        given().header("Authorization", auth(account, "cur"))
+                .header("X-Amz-Target", "AWSOrigamiServiceGatewayService.DescribeReportDefinitions")
+                .contentType("application/x-amz-json-1.1").body("{}").post("/")
+                .then().statusCode(200).body("ReportDefinitions.S3Bucket", contains(stack + "-one"));
+        deleteStack(root);
+    }
+
+    private String report(String bucket) {
+        return resource("AWS::CUR::ReportDefinition", """
+                "ReportName": "%s", "TimeUnit": "DAILY", "S3Region": "us-east-1", "S3Bucket": "%s", "S3Prefix": "p",
+                "ReportVersioning": "CREATE_NEW_REPORT", "Compression": "Parquet", "Format": "Parquet",
+                "RefreshClosedReports": false""".formatted(stack, bucket));
+    }
+
     /** Another caller may continue the rollback, who needs the action of CUR that an export of its table takes too. */
     @Test
     void aDataExportIsPutBackOnlyByWhoMay() {
         String put = "cur:PutReportDefinition";
         String tag = "bcm-data-exports:TagResource";
+        EnforcementFixtures.createBucketWithPolicy(cleanup, port(), auth(account, "s3"), stack + "-exports",
+                DataExportFixtures.bucketPolicy(stack + "-exports", account));
         deploy("CreateStack", root, export("a", ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"red\"}]"),
                 "CREATE_COMPLETE");
         assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", tag, "*")), export("b", ""), tag);
@@ -140,12 +175,12 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
     private String export(String description, String more) {
         return resource("AWS::BCMDataExports::Export", """
-                "Export": {"Name": "%s", "Description": "%s",
+                "Export": {"Name": "%1$s", "Description": "%2$s",
                   "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT"},
                   "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {
-                    "S3Bucket": "reports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
+                    "S3Bucket": "%1$s-exports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
                       "Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM",
-                      "Overwrite": "OVERWRITE_REPORT"}}}}%s""".formatted(stack, description, more));
+                      "Overwrite": "OVERWRITE_REPORT"}}}}%3$s""".formatted(stack, description, more));
     }
 
     @ParameterizedTest
@@ -453,6 +488,9 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     @CsvSource(delimiter = '|', textBlock = """
             AWS::ECR::Repository | "RepositoryName": "NAME" | "RepositoryPolicyText": {"Version": "2012-10-17", "Statement": [{"Sid": "red", "Effect": "Allow", "Principal": "*", "Action": "ecr:BatchGetImage"}]} | ecr:DeleteRepositoryPolicy | "Tags": [{"Key": "team", "Value": "a"}] | ecr:TagResource | ecr AmazonEC2ContainerRegistry_V20150921.GetRepositoryPolicy {"repositoryName": "NAME"}
             AWS::ECR::Repository | "RepositoryName": "NAME" | "RepositoryPolicyText": {"Version": "2012-10-17", "Statement": [{"Sid": "red", "Effect": "Allow", "Principal": "*", "Action": "ecr:BatchGetImage"}]} | ecr:DeleteRepositoryPolicy | "Tags": [{"Key": "aws:team", "Value": "a"}] | sns:Publish | ecr AmazonEC2ContainerRegistry_V20150921.GetRepositoryPolicy {"repositoryName": "NAME"}
+            AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteRolePolicy | "ManagedPolicyArns": ["arn:aws:iam::ACCOUNT:policy/none"] | sns:Publish | iam Action=ListRolePolicies&RoleName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::User | "UserName": "NAME" | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteUserPolicy | "ManagedPolicyArns": ["arn:aws:iam::ACCOUNT:policy/none"] | sns:Publish | iam Action=ListUserPolicies&UserName=PHYSICAL&Version=2010-05-08
+            AWS::IAM::Group | "GroupName": "NAME" | "Policies": [{"PolicyName": "red", "PolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}}] | iam:DeleteGroupPolicy | "ManagedPolicyArns": ["arn:aws:iam::ACCOUNT:policy/none"] | sns:Publish | iam Action=ListGroupPolicies&GroupName=PHYSICAL&Version=2010-05-08
             AWS::ECR::Repository | "RepositoryName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ecr:UntagResource | "ImageScanningConfiguration": {"ScanOnPush": true} | ecr:PutImageScanningConfiguration | ecr AmazonEC2ContainerRegistry_V20150921.ListTagsForResource {"resourceArn": "arn:aws:ecr:us-east-1:ACCOUNT:repository/NAME"}
             AWS::Logs::LogGroup | "LogGroupName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | logs:UntagResource | "RetentionInDays": 7 | logs:PutRetentionPolicy | logs Logs_20140328.ListTagsForResource {"resourceArn": "arn:aws:logs:us-east-1:ACCOUNT:log-group:NAME"}
             AWS::SSM::Parameter | "Name": "NAME", "Type": "String", "Value": "a" | "Tags": {"team": "red"} | ssm:RemoveTagsFromResource | "Description": "b" | ssm:PutParameter | ssm AmazonSSM.ListTagsForResource {"ResourceType": "Parameter", "ResourceId": "NAME"}
@@ -469,7 +507,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         String request = named(read).replace("PHYSICAL",
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
         assertThat(read(request), containsString("red"));
-        String next = resource(type, before + ", " + more);
+        String next = resource(type, before + ", " + named(more));
         String mayNotWrite = statement("Deny", refused, "*");
 
         deploy("UpdateStack", caller(ALL, mayNotWrite, mayNotUndo), next, "UPDATE_ROLLBACK_COMPLETE");
@@ -517,6 +555,8 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | "Tags": [{"Key": "cost", "Value": "blue"}] | ec2:DeleteTags | red | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
             AWS::IAM::Role | "RoleName": "NAME", "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]} | "Tags": [{"Key": "team", "Value": "red"}] | iam:UntagRole | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | iam:UntagRole | red | iam Action=ListRoleTags&RoleName=PHYSICAL&Version=2010-05-08
             AWS::CodeArtifact::Domain | "DomainName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | codeartifact:UntagResource | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | "Tags": [{"Key": "cost", "Value": "blue"}] | codeartifact:UntagResource | red | codeartifact /v1/tags?resourceArn=PHYSICAL {}
+            AWS::SSM::PatchBaseline | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ssm:RemoveTagsFromResource | "Description": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | ssm:RemoveTagsFromResource | red | ssm AmazonSSM.ListTagsForResource {"ResourceType": "PatchBaseline", "ResourceId": "PHYSICAL"}
+            AWS::SSM::PatchBaseline | "Name": "NAME" | "PatchGroups": ["red"] | ssm:DeregisterPatchBaselineForPatchGroup | "Description": "b" | "PatchGroups": ["blue"] | ssm:DeregisterPatchBaselineForPatchGroup | red | ssm AmazonSSM.GetPatchBaseline {"BaselineId": "PHYSICAL"}
             AWS::SES::EmailIdentity | "EmailIdentity": "NAME.example.com" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "FeedbackAttributes": {"EmailForwardingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/identities/PHYSICAL
             AWS::SES::ConfigurationSet | "Name": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | ses:UntagResource | "SendingOptions": {"SendingEnabled": false} | "Tags": [{"Key": "cost", "Value": "blue"}] | ses:UntagResource | red | ses /v2/email/configuration-sets/PHYSICAL
             AWS::RDS::DBParameterGroup | "DBParameterGroupName": "NAME", "Family": "postgres16", "Description": "a" | "Tags": [{"Key": "team", "Value": "red"}] | rds:RemoveTagsFromResource | "Parameters": {"log_statement": "all"} | "Tags": [{"Key": "cost", "Value": "blue"}] | rds:RemoveTagsFromResource | red | rds Action=ListTagsForResource&ResourceName=arn:aws:rds:us-east-1:ACCOUNT:pg:NAME&Version=2014-10-31
@@ -648,6 +688,99 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 "UPDATE_COMPLETE");
 
         assertThat(read(set), not(containsString("red")));
+        deleteStack(root);
+    }
+
+    /** Making or deleting the baseline is no right to join it to a patch group or to take it off one. */
+    @Test
+    void aPatchBaselineJoinsAndLeavesItsGroupsOnlyByWhoMayDoThat() {
+        String grouped = resource("AWS::SSM::PatchBaseline", "\"Name\": \"" + stack + "\", \"PatchGroups\": [\""
+                + stack + "\"]");
+        String join = "ssm:RegisterPatchBaselineForPatchGroup";
+        String leave = "ssm:DeregisterPatchBaselineForPatchGroup";
+        assertCreateRefused(caller(ALL, statement("Deny", join, "*")), grouped, join, "");
+        deleteStack(root);
+        deploy("CreateStack", root, grouped, "CREATE_COMPLETE");
+
+        cfn("DeleteStack", caller(ALL, statement("Deny", leave, "*"))).when().post("/").then().statusCode(200);
+
+        assertEquals("DELETE_FAILED", terminal());
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + leave));
+        deleteStack(root);
+    }
+
+    /** The first group was given before the second was refused, so the baseline stays the stack's until it may go. */
+    @Test
+    void aPatchBaselineWhoseCreateMayNotBeUndoneIsDeletedWithTheStackByWhoMay() {
+        String type = "AWS::SSM::PatchBaseline";
+        String other = JsonPath.from(answer("ssm", "AmazonSSM.CreatePatchBaseline", "{\"Name\": \"" + stack + "\"}"))
+                .getString("BaselineId");
+        String ofOther = "{\"BaselineId\": \"" + other + "\"";
+        cleanup.register(() -> answer("ssm", "AmazonSSM.DeletePatchBaseline", ofOther + "}"));
+        String taken = ofOther + ", \"PatchGroup\": \"" + stack + "-taken\"}";
+        answer("ssm", "AmazonSSM.RegisterPatchBaselineForPatchGroup", taken);
+        cleanup.register(() -> answer("ssm", "AmazonSSM.DeregisterPatchBaselineForPatchGroup", taken));
+        String leave = "ssm:DeregisterPatchBaselineForPatchGroup";
+
+        deploy("CreateStack", caller(ALL, statement("Deny", leave, "*")), resource(type, "\"Name\": \"" + stack
+                + "\", \"PatchGroups\": [\"" + stack + "\", \"" + stack + "-taken\"]"), "ROLLBACK_FAILED");
+
+        assertThat(stackEvents(), containsString("is not authorized to perform: " + leave));
+        String baseline = "ssm AmazonSSM.GetPatchBaseline {\"BaselineId\": \""
+                + CfnRequests.physicalId(stack, "Resource", root.get("Authorization")) + "\"}";
+        assertEquals(List.of(stack), JsonPath.from(read(baseline)).getList("PatchGroups"));
+        deleteStack(root);
+        assertThat(read(baseline), containsString("DoesNotExistException"));
+    }
+
+    /** A group taken off outside the stack comes back with the next change of the list, which needs the right to. */
+    @Test
+    void aPatchGroupTakenOffOutsideTheStackComesBackOnlyByWhoMayGiveIt() {
+        String type = "AWS::SSM::PatchBaseline";
+        String kept = "\"Name\": \"" + stack + "\", \"PatchGroups\": [\"" + stack + "\"";
+        deploy("CreateStack", root, resource(type, kept + ", \"" + stack + "-dropped\"]"), "CREATE_COMPLETE");
+        String baseline = "{\"BaselineId\": \""
+                + CfnRequests.physicalId(stack, "Resource", root.get("Authorization")) + "\"";
+        answer("ssm", "AmazonSSM.DeregisterPatchBaselineForPatchGroup",
+                baseline + ", \"PatchGroup\": \"" + stack + "\"}");
+        String next = resource(type, kept + "]");
+
+        deploy("UpdateStack", caller(ALL, statement("Deny", "ssm:RegisterPatchBaselineForPatchGroup", "*")), next,
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("is not authorized to perform: ssm:RegisterPatchBaselineForPatchGroup"));
+        deploy("UpdateStack", root, next, "UPDATE_COMPLETE");
+
+        assertEquals(List.of(stack), JsonPath.from(answer("ssm", "AmazonSSM.GetPatchBaseline", baseline + "}"))
+                .getList("PatchGroups"));
+        deleteStack(root);
+    }
+
+    /** The first group was registered before the second was refused, and the next update takes back what that one gave. */
+    @Test
+    void whatAFailedUpdateGaveAPatchBaselineIsTakenBackByTheNext() {
+        String type = "AWS::SSM::PatchBaseline";
+        String before = "\"Name\": \"" + stack + "\"";
+        String other = JsonPath.from(answer("ssm", "AmazonSSM.CreatePatchBaseline", "{\"Name\": \"" + stack + "\"}"))
+                .getString("BaselineId");
+        String ofOther = "{\"BaselineId\": \"" + other + "\"";
+        cleanup.register(() -> answer("ssm", "AmazonSSM.DeletePatchBaseline", ofOther + "}"));
+        String taken = ofOther + ", \"PatchGroup\": \"" + stack + "-taken\"}";
+        answer("ssm", "AmazonSSM.RegisterPatchBaselineForPatchGroup", taken);
+        cleanup.register(() -> answer("ssm", "AmazonSSM.DeregisterPatchBaselineForPatchGroup", taken));
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        deploy("UpdateStack", caller(ALL, statement("Deny", "ssm:DeregisterPatchBaselineForPatchGroup", "*")),
+                resource(type, before + ", \"PatchGroups\": [\"red\", \"" + stack + "-taken\"]"),
+                "UPDATE_ROLLBACK_FAILED");
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        String baseline = "ssm AmazonSSM.GetPatchBaseline {\"BaselineId\": \""
+                + CfnRequests.physicalId(stack, "Resource", root.get("Authorization")) + "\"}";
+        assertThat(read(baseline), containsString("red"));
+
+        deploy("UpdateStack", root, resource(type, before + ", \"Description\": \"b\""), "UPDATE_COMPLETE");
+
+        assertThat(read(baseline), not(containsString("red")));
         deleteStack(root);
     }
 

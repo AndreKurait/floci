@@ -228,7 +228,8 @@ class CfnEarlierUndoTest {
             case "AWS::Scheduler::Schedule" -> new SchedulerScheduleCfnProvisioner(schedules);
             case "AWS::Cognito::UserPoolResourceServer" -> new CognitoResourceServerCfnProvisioner(cognito);
             case "AWS::Cognito::UserPoolIdentityProvider" -> new CognitoIdentityProviderCfnProvisioner(cognito);
-            case "AWS::SSM::PatchBaseline" -> new SsmPatchBaselineCfnProvisioner(baselines);
+            case "AWS::SSM::PatchBaseline" ->
+                    new SsmPatchBaselineCfnProvisioner(baselines, CfnResourceAccesses.unchecked());
             default -> {
                 Instance<StackSetService> service = mock(Instance.class);
                 when(service.get()).thenReturn(stackSets);

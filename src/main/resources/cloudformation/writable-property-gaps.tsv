@@ -59,12 +59,9 @@ AWS::EC2::ClientVpnEndpoint	TransitGatewayConfiguration	an endpoint in Floci bel
 AWS::EC2::ClientVpnTargetNetworkAssociation	AvailabilityZone	an endpoint in Floci belongs to a VPC, whose association names a subnet
 AWS::EC2::ClientVpnTargetNetworkAssociation	AvailabilityZoneId	an endpoint in Floci belongs to a VPC, whose association names a subnet
 AWS::EC2::EC2Fleet	ReservedCapacityOptions	interruptible reserved capacity is not modeled
-AWS::EC2::EIP	Domain	accepted and ignored
-AWS::EC2::EIP	TransferAddress	accepted and ignored
+AWS::EC2::EIP	Domain	accepted and ignored: every address is for use in a VPC, as AWS has no EC2-Classic any more
 AWS::EC2::IPAM	DefaultResourceDiscoveryOrganizationalUnitExclusions	Floci has no resource discoveries
-AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored: Floci's NAT gateway carries no connections to wait for, so a secondary address it gives up is released at once
-AWS::EC2::NatGateway	VpcId	accepted and ignored
 AWS::EC2::NetworkInterface	ConnectionTrackingSpecification	accepted and ignored: Floci has no connection tracking timeouts
 AWS::EC2::NetworkInterface	InterfaceType	accepted and ignored: every Floci interface is of type interface
 AWS::EC2::NetworkInterfaceAttachment	EnaQueueCount	accepted and ignored: Floci interfaces have no ENA queues
@@ -95,12 +92,9 @@ AWS::ElastiCache::Snapshot	KmsKeyId	not read: Floci does not encrypt snapshots
 AWS::ElasticBeanstalk::ApplicationVersion	BuildConfiguration	ignored: Floci builds no version with CodeBuild
 AWS::ElasticBeanstalk::ApplicationVersion	ImageConfiguration	ignored: Floci builds no container image of a version
 AWS::ElasticBeanstalk::ApplicationVersion	Process	ignored: Floci validates no version
-AWS::ElasticLoadBalancingV2::LoadBalancer	EnableCapacityReservationProvisionStabilize	accepted and ignored
-AWS::ElasticLoadBalancingV2::LoadBalancer	EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic	accepted and ignored
-AWS::ElasticLoadBalancingV2::LoadBalancer	Ipv4IpamPoolId	accepted and ignored
-AWS::ElasticLoadBalancingV2::LoadBalancer	MinimumLoadBalancerCapacity	accepted and ignored
-AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored
-AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored
+AWS::ElasticLoadBalancingV2::LoadBalancer	EnableCapacityReservationProvisionStabilize	accepted and ignored: Floci provisions a capacity reservation at once, so a stack has nothing to wait for
+AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryption	accepted and ignored: Floci serves no QUIC listeners
+AWS::ElasticLoadBalancingV2::TargetGroup	QuicCidEncryptionEnabled	accepted and ignored: Floci serves no QUIC listeners
 AWS::Glue::UserDefinedFunction	ArtifactLocation	accepted and ignored: Floci has no Lake Formation governance of functions
 AWS::Glue::UserDefinedFunction	GovernanceMode	accepted and ignored: Floci has no Lake Formation governance of functions
 AWS::GuardDuty::Member	DisableEmailNotification	accepted and ignored: Floci sends no invitation
@@ -167,17 +161,9 @@ AWS::NetworkFirewall::Firewall	NatGatewayCreateMappings	accepted and ignored: Fl
 AWS::NetworkFirewall::Firewall	ProxySettings	accepted and ignored: Floci has no proxy mode firewalls
 AWS::NetworkFirewall::Firewall	TransparentFilteringNatScope	accepted and ignored: Floci has no proxy mode firewalls
 AWS::NetworkFirewall::Firewall	VpcEndpoint	accepted and ignored: Floci has no proxy mode firewalls
-AWS::OpenSearchService::Domain	AIMLOptions	accepted and ignored
-AWS::OpenSearchService::Domain	AcceptedWarnings	accepted and ignored
-AWS::OpenSearchService::Domain	AutomatedSnapshotPauseOptions	accepted and ignored
-AWS::OpenSearchService::Domain	CognitoOptions	accepted and ignored
-AWS::OpenSearchService::Domain	DeploymentStrategyOptions	accepted and ignored
-AWS::OpenSearchService::Domain	EngineMode	accepted and ignored
-AWS::OpenSearchService::Domain	IdentityCenterOptions	accepted and ignored
-AWS::OpenSearchService::Domain	LogPublishingOptions	accepted and ignored
-AWS::OpenSearchService::Domain	SkipShardMigrationWait	accepted and ignored
-AWS::OpenSearchService::Domain	SnapshotOptions	accepted and ignored
-AWS::OpenSearchService::Domain	UseCase	accepted and ignored
+AWS::OpenSearchService::Domain	AcceptedWarnings	accepted and ignored: Floci gives no warnings to accept
+AWS::OpenSearchService::Domain	IdentityCenterOptions	accepted and ignored: a domain takes no sign-in through IAM Identity Center
+AWS::OpenSearchService::Domain	SkipShardMigrationWait	accepted and ignored: a domain is one node, whose update moves no shards
 AWS::RAM::ResourceShare	PermissionTemplateParameters	accepted and ignored: Floci has no permission templates
 AWS::RAM::ResourceShare	ResourceShareConfiguration	accepted and ignored: Floci keeps no share of an account that leaves its organization
 AWS::RAM::ResourceShare	Sources	accepted and ignored: Floci shares nothing with service principals
@@ -241,8 +227,7 @@ AWS::S3::Bucket	MetadataConfiguration	accepted and ignored
 AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::S3Tables::TableBucket	LoggingConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Tables::TableBucket	ReplicationConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
-AWS::SNS::Subscription	ReplayPolicy	accepted and ignored
-AWS::SNS::Topic	DataProtectionPolicy	accepted and ignored
+AWS::SNS::Topic	DataProtectionPolicy	accepted and ignored: Floci has no message data protection, which Amazon SNS no longer offers to new customers
 AWS::SageMaker::Endpoint	DeploymentConfig	accepted and ignored: Floci replaces the container of an endpoint at once
 AWS::SageMaker::Endpoint	ExcludeRetainedVariantProperties	accepted and ignored: Floci replaces the container of an endpoint at once
 AWS::SageMaker::Endpoint	RetainAllVariantProperties	accepted and ignored: Floci replaces the container of an endpoint at once

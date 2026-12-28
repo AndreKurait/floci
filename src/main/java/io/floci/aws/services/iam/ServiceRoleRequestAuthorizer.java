@@ -133,9 +133,10 @@ public class ServiceRoleRequestAuthorizer {
                 return Optional.of("The role " + session.get().principalArn() + " is not in the partition of Region "
                         + region + ".");
             }
-            return roleAccess.requestRefusalAs(operation, SentRequest.json(request), partition, region, ownerAccount,
+            String calledIn = AwsPartitions.regionCalled(operation.substring(0, operation.indexOf(':')), region);
+            return roleAccess.requestRefusalAs(operation, SentRequest.json(request), partition, calledIn, ownerAccount,
                     (check, context) -> roleAccess.sessionRefusal(policies, session.get(), check.action(),
-                            check.resource(), region, context, request),
+                            check.resource(), calledIn, context, request),
                     roleAccess.sessionHeldDecision(policies, session.get()));
         });
     }

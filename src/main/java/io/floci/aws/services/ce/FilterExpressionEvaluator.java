@@ -31,6 +31,43 @@ final class FilterExpressionEvaluator {
     /** What AWS names an account's own costs, those of other sellers aside. */
     private static final String BILLING_ENTITY = "AWS";
 
+    /** Refuses an expression that lacks what it matches by, whether or not there is a cost to match. */
+    static void check(JsonNode expression) {
+        if (expression == null) {
+            return;
+        }
+        List<String> roots = roots(expression);
+        if (roots.size() > 1) {
+            throw moreThanOneRoot();
+        }
+        for (String root : roots) {
+            JsonNode operand = expression.path(root);
+            switch (root) {
+                case "And", "Or" -> operand.forEach(FilterExpressionEvaluator::check);
+                case "Not" -> check(operand);
+                case "Dimensions", "Tags", "CostCategories" -> checkCondition(root, operand);
+                default -> { }
+            }
+        }
+    }
+
+    private static void checkCondition(String root, JsonNode condition) {
+        boolean keyed = !JsonNodes.asText(condition.path("Key"), "").isEmpty();
+        if (!"Dimensions".equals(root) && isAbsent(condition)) {
+            if (!readValues(condition.path("Values")).isEmpty()) {
+                throw new AwsException("ValidationException",
+                        root + " filter must not specify Values with the ABSENT match option.", 400);
+            }
+        } else if ("CostCategories".equals(root)) {
+            if (!keyed || condition.path("Values").isEmpty()) {
+                throw new AwsException("ValidationException", "CostCategories filter requires a Key and Values.", 400);
+            }
+        } else if (!keyed) {
+            throw new AwsException("ValidationException", root + " filter requires a Key.", 400);
+        }
+    }
+
+    /** Whether {@code line} meets an expression that {@link #check} or {@link CostCategoryRules} let through. */
     static boolean matches(JsonNode expression, UsageLine line, CostCategoryValues categories) {
         if (expression == null || expression.isNull() || expression.isMissingNode()) {
             return true;
@@ -38,9 +75,6 @@ final class FilterExpressionEvaluator {
         List<String> roots = roots(expression);
         if (roots.isEmpty()) {
             return true;
-        }
-        if (roots.size() > 1) {
-            throw moreThanOneRoot();
         }
         JsonNode operand = expression.path(roots.getFirst());
         return switch (roots.getFirst()) {
@@ -82,52 +116,35 @@ final class FilterExpressionEvaluator {
     }
 
     private static boolean matchDimensions(JsonNode node, UsageLine line, CostCategoryValues categories) {
-        String key = JsonNodes.asText(node.path("Key"), null);
-        if (key == null || key.isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "Dimensions filter requires a Key.", 400);
-        }
+        String key = JsonNodes.asText(node.path("Key"), "");
         String actual = "LINKED_ACCOUNT_NAME".equals(key) ? categories.accountName(line) : dimensionValue(key, line);
         return valueMatches(actual, node);
     }
 
     private static boolean matchTags(JsonNode node, UsageLine line) {
-        String key = JsonNodes.asText(node.path("Key"), null);
-        if (key == null || key.isEmpty()) {
-            if (isAbsent(node, "Tags")) {
-                return line.tags() == null || line.tags().isEmpty();
-            }
-            throw new AwsException("ValidationException",
-                    "Tags filter requires a Key.", 400);
+        String key = JsonNodes.asText(node.path("Key"), "");
+        if (key.isEmpty()) {
+            return isAbsent(node) && (line.tags() == null || line.tags().isEmpty());
         }
         String actual = line.tags() == null ? null : line.tags().get(key);
-        return isAbsent(node, "Tags") ? actual == null : valueMatches(actual, node);
+        return isAbsent(node) ? actual == null : valueMatches(actual, node);
     }
 
     private static boolean matchCostCategories(JsonNode node, UsageLine line, CostCategoryValues categories) {
         String key = JsonNodes.asText(node.path("Key"), "");
-        if (isAbsent(node, "CostCategories")) {
+        if (isAbsent(node)) {
             return key.isEmpty() ? categories.of(line).isEmpty() : categories.value(key, line) == null;
         }
         JsonNode values = node.path("Values");
-        if (key.isEmpty() || values.isEmpty()) {
-            throw new AwsException("ValidationException", "CostCategories filter requires a Key and Values.", 400);
-        }
         String actual = categories.value(key, line);
         // An empty value is that of the group of costs without one.
         return actual == null ? values.valueStream().anyMatch(value -> JsonNodes.asText(value, "").isEmpty())
                 : !readValues(values).isEmpty() && valueMatches(actual, node);
     }
 
-    /** Whether the filter is for lines without a value; it names none then. */
-    private static boolean isAbsent(JsonNode node, String filter) {
-        if (!readValues(node.path("MatchOptions")).contains("ABSENT")) {
-            return false;
-        }
-        if (!readValues(node.path("Values")).isEmpty()) {
-            throw new AwsException("ValidationException", filter + " filter with ABSENT must not have Values.", 400);
-        }
-        return true;
+    /** Whether the condition is for lines without a value; it names none then. */
+    private static boolean isAbsent(JsonNode node) {
+        return readValues(node.path("MatchOptions")).contains("ABSENT");
     }
 
     private static boolean valueMatches(String actual, JsonNode node) {

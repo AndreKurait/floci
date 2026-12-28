@@ -229,7 +229,8 @@ public class OpenSearchCfnProvisioner implements CfnResourceProvisioner {
         snapshot.set("options", MAPPER.valueToTree(new DomainOptions(live.getVpcOptions(),
                 live.getAdvancedSecurityOptions(), live.getEncryptionAtRestOptions(),
                 live.getNodeToNodeEncryptionOptions(), live.getDomainEndpointOptions(), live.getAdvancedOptions(),
-                live.getIpAddressType(), live.getOffPeakWindowOptions(), live.getSoftwareUpdateOptions())));
+                live.getIpAddressType(), live.getOffPeakWindowOptions(), live.getSoftwareUpdateOptions(),
+                live.getSettings())));
         Map<String, String> tags = new LinkedHashMap<>(live.getTags());
         List<String> managed = texts(managedTags);
         tags.keySet().removeIf(key -> !managed.contains(key) && !newTags.contains(key));

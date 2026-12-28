@@ -9,6 +9,8 @@ import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudTrailRequests;
+import io.floci.aws.testing.CostAndUsageReportFixtures;
+import io.floci.aws.testing.DataExportFixtures;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
@@ -102,6 +104,7 @@ class IamRequestResourceEnforcementIntegrationTest {
             + "\"CloudWatchMetricsEnabled\":false,\"MetricName\":\"res\"}";
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
+    private static final String REPORT_BUCKET = "res-report-bucket";
     private static final String ELB = "arn:aws:elasticloadbalancing:" + REGION + ":" + ACCOUNT + ":";
     private static final String EVENTS = "arn:aws:events:" + REGION + ":" + ACCOUNT + ":";
     private static final String TARGETS = "arn:aws:application-autoscaling:" + REGION + ":" + ACCOUNT + ":scalable-target/";
@@ -3840,6 +3843,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void anExportIsCheckedOnItsArnAndOnTheTableItsQuerySelectsFrom() {
+        createBucketWithPolicy(DataExportFixtures.bucketPolicy(REPORT_BUCKET, ACCOUNT));
         String name = "res-export-" + suffix();
         String arn = adminJson("bcm-data-exports", "AWSBillingAndCostManagementDataExports.CreateExport")
                 .body("{\"Export\":" + export(name, null) + "}").post("/").then().statusCode(200).extract()
@@ -3898,6 +3902,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     void anExportOfACostAndUsageTableNeedsPutReportDefinitionToo() {
         String create = "AWSBillingAndCostManagementDataExports.CreateExport";
         String update = "AWSBillingAndCostManagementDataExports.UpdateExport";
+        createBucketWithPolicy(DataExportFixtures.bucketPolicy(REPORT_BUCKET, ACCOUNT));
         String name = "res-cur-export-" + suffix();
         String exports = allowOn("bcm-data-exports:*", "*");
         String put = allowOn("cur:PutReportDefinition", "*");
@@ -3931,6 +3936,11 @@ class IamRequestResourceEnforcementIntegrationTest {
         String made = madeExport(user, focus);
         String same = "{\"ExportArn\":\"" + made + "\"," + focus.substring(1);
         send(user, "bcm-data-exports", update, "1.1", same).statusCode(200);
+    }
+
+    private void createBucketWithPolicy(String document) {
+        EnforcementFixtures.createBucketWithPolicy(cleanup, baseUri.getPort(), auth(ADMIN, "s3"), REPORT_BUCKET,
+                document);
     }
 
     private ValidatableResponse storedExport(String arn) {
@@ -4470,6 +4480,7 @@ class IamRequestResourceEnforcementIntegrationTest {
     void aReportDefinitionIsCheckedOnTheArnItsNameGives() {
         String name = "res-report-" + suffix();
         String arn = "arn:aws:cur:" + REGION + ":" + ACCOUNT + ":definition/" + name;
+        createBucketWithPolicy(CostAndUsageReportFixtures.bucketPolicy(REPORT_BUCKET, ACCOUNT));
         User user = user("res-report");
         user.policy(allowOn("cur:PutReportDefinition", arn) + "," + allowOn("cur:ModifyReportDefinition", arn) + ","
                 + allowOn("cur:DeleteReportDefinition", arn));
@@ -4497,11 +4508,21 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(serviceQuota(user, "L-00000000"), "servicequotas:GetServiceQuota");
     }
 
-    /** A translation is checked on the terminology its {@code TerminologyNames} give, {@code terminology/<name>}. */
+    /**
+     * A translation is checked on the terminology its {@code TerminologyNames} give, by the ARN Translate stores it
+     * under, {@code terminology/<name>/LATEST}.
+     */
     @Test
     void aTranslationIsCheckedOnTheTerminologyItNames() {
         String name = "res-terminology-" + suffix();
-        String arn = "arn:aws:translate:" + REGION + ":" + ACCOUNT + ":terminology/" + name;
+        String arn = "arn:aws:translate:" + REGION + ":" + ACCOUNT + ":terminology/" + name + "/LATEST";
+        adminJson("translate", "AWSShineFrontendService_20170701.ImportTerminology")
+                .body("{\"Name\":\"" + name + "\",\"MergeStrategy\":\"OVERWRITE\",\"TerminologyData\":{"
+                        + "\"Format\":\"CSV\",\"File\":\"" + Base64.getEncoder()
+                        .encodeToString("en,fr\nhello,bonjour\n".getBytes(StandardCharsets.UTF_8)) + "\"}}")
+                .post("/").then().statusCode(200);
+        cleanup.register(() -> adminJson("translate", "AWSShineFrontendService_20170701.DeleteTerminology")
+                .body("{\"Name\":\"" + name + "\"}").post("/").then().statusCode(200));
         String text = "\"Text\":\"hello\",\"SourceLanguageCode\":\"en\",\"TargetLanguageCode\":\"fr\"";
         String document = "\"Document\":{\"Content\":\""
                 + Base64.getEncoder().encodeToString("hello".getBytes(StandardCharsets.UTF_8))
@@ -5418,7 +5439,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     /** A daily Parquet report definition of the name, with a billing view ARN when one is given. */
     private static String reportDefinition(String name, String billingViewArn) {
         return "{\"ReportName\":\"" + name + "\",\"TimeUnit\":\"DAILY\",\"Format\":\"Parquet\",\"Compression\":\"Parquet\","
-                + "\"AdditionalSchemaElements\":[\"RESOURCES\"],\"S3Bucket\":\"my-bucket\",\"S3Prefix\":\"reports/\","
+                + "\"AdditionalSchemaElements\":[\"RESOURCES\"],\"S3Bucket\":\"" + REPORT_BUCKET + "\","
+                + "\"S3Prefix\":\"reports/\","
                 + "\"S3Region\":\"" + REGION + "\"" + (billingViewArn == null ? ""
                 : ",\"BillingViewArn\":\"" + billingViewArn + "\"") + "}";
     }
@@ -7255,7 +7277,8 @@ class IamRequestResourceEnforcementIntegrationTest {
     private static String export(String name, String exportArn) {
         return "{\"Name\":\"" + name + "\"," + (exportArn == null ? "" : "\"ExportArn\":\"" + exportArn + "\",")
                 + "\"DataQuery\":{\"QueryStatement\":\"SELECT * FROM COST_AND_USAGE_REPORT\"},"
-                + "\"DestinationConfigurations\":{\"S3Destination\":{\"S3Bucket\":\"my-bucket\",\"S3Prefix\":\"out/\","
+                + "\"DestinationConfigurations\":{\"S3Destination\":{\"S3Bucket\":\"" + REPORT_BUCKET + "\","
+                + "\"S3Prefix\":\"out/\","
                 + "\"S3Region\":\"" + REGION + "\",\"S3OutputConfigurations\":{\"Format\":\"PARQUET\",\"Compression\":"
                 + "\"PARQUET\",\"OutputType\":\"CUSTOM\",\"Overwrite\":\"OVERWRITE_REPORT\"}}},"
                 + "\"RefreshCadence\":{\"Frequency\":\"SYNCHRONOUS\"}}";
@@ -7837,7 +7860,8 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"elasticbeanstalk:FromSolutionStack\":\""
                 + prefix + ":solutionstack/" + stack + "\"}}}");
         beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
-                .formParam("TemplateName", "on").formParam("SolutionStackName", stack).post("/").then().statusCode(200);
+                .formParam("TemplateName", "on").formParam("SolutionStackName", stack).post("/").then()
+                .statusCode(200);
         refused(beanstalk(user, "CreateConfigurationTemplate").formParam("ApplicationName", application)
                 .formParam("TemplateName", "off").formParam("SolutionStackName", stack.replace("3.11", "3.12"))
                 .post("/").then(), "elasticbeanstalk:CreateConfigurationTemplate");

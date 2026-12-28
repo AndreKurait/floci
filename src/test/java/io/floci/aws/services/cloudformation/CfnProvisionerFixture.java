@@ -380,7 +380,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionAdmissionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchAnomalyDetectorsService;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchDetectorsAndRulesHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
@@ -406,6 +406,7 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
+import io.floci.aws.services.ec2.Ec2AddressTransferService;
 import io.floci.aws.services.ec2.Ec2BlockPublicAccessService;
 import io.floci.aws.services.ec2.Ec2ClientVpnService;
 import io.floci.aws.services.ec2.Ec2CustomerGatewayService;
@@ -833,7 +834,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new SsmResourcePolicyCfnProvisioner(ssmService));
             }
             if (ssmPatchBaselines != null) {
-                discovered.add(new SsmPatchBaselineCfnProvisioner(ssmPatchBaselines));
+                discovered.add(new SsmPatchBaselineCfnProvisioner(ssmPatchBaselines, access));
             }
             if (ssmResourceDataSyncs != null) {
                 discovered.add(new SsmResourceDataSyncCfnProvisioner(ssmResourceDataSyncs));
@@ -1016,7 +1017,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new CloudWatchMetricStreamCfnProvisioner(mock(CloudWatchMetricStreamsService.class)));
                 discovered.add(new CloudWatchDashboardCfnProvisioner(cloudWatchDashboardsService));
                 discovered.add(new CloudWatchAnomalyDetectorCfnProvisioner(
-                        mock(CloudWatchAnomalyDetectorsService.class)));
+                        mock(CloudWatchDetectorsAndRulesHandler.class)));
             }
             if (cloudWatchInsightRulesService != null) {
                 discovered.add(new CloudWatchInsightRuleCfnProvisioner(cloudWatchInsightRulesService));
@@ -1260,7 +1261,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new Ec2InstanceCfnProvisioner(ec2Service, ssmService,
                         ssmService == null ? null : stateManager(ssmService), access));
                 discovered.add(new Ec2LaunchTemplateCfnProvisioner(ec2Service));
-                discovered.add(new Ec2NetworkCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
+                discovered.add(new Ec2NetworkCfnProvisioner(ec2Service, mock(Ec2IpamService.class),
+                        mock(Ec2AddressTransferService.class)));
                 discovered.add(new Ec2NetworkInterfaceCfnProvisioner(ec2Service));
                 discovered.add(new Ec2VpcCidrBlockCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));
                 discovered.add(new Ec2SubnetCidrBlockCfnProvisioner(ec2Service, mock(Ec2IpamService.class)));

@@ -110,16 +110,16 @@ public class AthenaRestController {
         return dispatch("StartQueryExecution", uriInfo, bodyMembers(headers, body));
     }
 
-    @POST
-    @Path("/batch-get-query-executions")
-    public Response batchGetQueryExecution(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
-        return dispatch("BatchGetQueryExecution", uriInfo, bodyMembers(headers, body));
-    }
-
     @GET
     @Path("/query-executions")
     public Response listQueryExecutions(@Context UriInfo uriInfo) {
         return dispatch("ListQueryExecutions", uriInfo, mapper.createObjectNode());
+    }
+
+    @POST
+    @Path("/batch-get-query-executions")
+    public Response batchGetQueryExecution(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
+        return dispatch("BatchGetQueryExecution", uriInfo, bodyMembers(headers, body));
     }
 
     @GET
@@ -174,6 +174,12 @@ public class AthenaRestController {
     @Path("/workgroups/{WorkGroup}/prepared-statements")
     public Response createPreparedStatement(@Context UriInfo uriInfo, @Context HttpHeaders headers, byte[] body) {
         return dispatch("CreatePreparedStatement", uriInfo, bodyMembers(headers, body));
+    }
+
+    @GET
+    @Path("/workgroups/{WorkGroup}/prepared-statements")
+    public Response listPreparedStatements(@Context UriInfo uriInfo) {
+        return dispatch("ListPreparedStatements", uriInfo, mapper.createObjectNode());
     }
 
     @GET
@@ -234,6 +240,12 @@ public class AthenaRestController {
     @Path("/data-catalogs/{CatalogName}/databases")
     public Response listDatabases(@Context UriInfo uriInfo) {
         return dispatch("ListDatabases", uriInfo, mapper.createObjectNode());
+    }
+
+    @GET
+    @Path("/data-catalogs/{CatalogName}/databases/{DatabaseName}")
+    public Response getDatabase(@Context UriInfo uriInfo) {
+        return dispatch("GetDatabase", uriInfo, mapper.createObjectNode());
     }
 
     @GET

@@ -1,6 +1,9 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CostAndUsageReportFixtures;
+import io.floci.aws.testing.DataExportFixtures;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -41,22 +44,28 @@ class CloudFormationReportsAndMonitorsIamIntegrationTest extends CloudFormationE
 
     @Test
     void aCostReport() {
+        String bucket = name + "-reports";
+        EnforcementFixtures.createBucketWithPolicy(cleanup, port(), auth(account, "s3"), bucket,
+                CostAndUsageReportFixtures.bucketPolicy(bucket, account));
         onlyThisOne("AWS::CUR::ReportDefinition", arn("cur", "definition/"), "cur:PutReportDefinition",
                 "cur:ModifyReportDefinition", "cur:TagResource", "cur:DeleteReportDefinition", """
-                "ReportName": "%s", "TimeUnit": "DAILY", "S3Region": "us-east-1", "S3Bucket": "reports",
+                "ReportName": "%s", "TimeUnit": "DAILY", "S3Region": "us-east-1",
                 "ReportVersioning": "CREATE_NEW_REPORT", "Compression": "Parquet", "Format": "Parquet",
-                "RefreshClosedReports": false, "S3Prefix": "%s"%s""");
+                "RefreshClosedReports": false, "S3Prefix": "%s"%s, "S3Bucket": \"""" + bucket + "\"");
     }
 
     @Test
     void aDataExport() {
         String type = "AWS::BCMDataExports::Export";
+        String bucket = name + "-exports";
+        EnforcementFixtures.createBucketWithPolicy(cleanup, port(), auth(account, "s3"), bucket,
+                DataExportFixtures.bucketPolicy(bucket, account));
         String properties = """
                 "Export": {"Name": "%s", "Description": "%s", "DataQuery": {"QueryStatement": "SELECT line_item_usage_amount FROM COST_AND_USAGE_REPORT"},
                   "RefreshCadence": {"Frequency": "SYNCHRONOUS"}, "DestinationConfigurations": {"S3Destination": {
-                    "S3Bucket": "reports", "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
+                    "S3Prefix": "p", "S3Region": "us-east-1", "S3OutputConfigurations": {
                       "Compression": "PARQUET", "Format": "PARQUET", "OutputType": "CUSTOM",
-                      "Overwrite": "OVERWRITE_REPORT"}}}}%s""";
+                      "Overwrite": "OVERWRITE_REPORT"}, "S3Bucket": \"""" + bucket + "\"}}}%s";
         String tables = "arn:aws:bcm-data-exports:us-east-1:" + account + ":table/";
         String table = tables + "COST_AND_USAGE_REPORT";
         String create = "bcm-data-exports:CreateExport";

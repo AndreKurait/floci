@@ -51,6 +51,9 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
     // Null on the hand-built ones, which hold no placement groups.
     @Inject
     Instance<Ec2PlacementGroupService> placementGroups;
+    // Null on the hand-built ones, which hand no addresses over.
+    @Inject
+    Instance<Ec2AddressTransferService> addressTransfers;
 
     @Inject
     public Ec2StoredResourceArns(Ec2Service ec2, RegionResolver regionResolver) {
@@ -247,7 +250,8 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
      * block, which DisassociateSubnetCidrBlock does, as EC2 holds each for the caller; none for an association it does
      * not hold, which the handler refuses. And the key pair a {@code KeyPairId} names, whose ARN ends in its name
      * (DeleteKeyPair), and the placement group a {@code GroupId} does, whose ARN does too (RunInstances'
-     * {@code Placement.GroupId}).
+     * {@code Placement.GroupId}), and the Elastic IP an AcceptAddressTransfer request names by its address, in the
+     * caller's account, whose it becomes.
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
@@ -262,6 +266,13 @@ public class Ec2StoredResourceArns implements StoredResourceArns, PassedRoleLook
         if (List.of("KeyPairId").equals(members) && names.size() == 1
                 && Ec2ResourceType.KEY_PAIR.stem().equals(type)) {
             return ec2.keyPairArn(region, names.getFirst());
+        }
+        if (Ec2ResourceType.ELASTIC_IP.stem().equals(type) && List.of("Address").equals(members)
+                && names.size() == 1) {
+            return addressTransfers == null || !addressTransfers.isResolvable() ? Optional.empty()
+                    : addressTransfers.get().offeredAllocation(region, names.getFirst())
+                            .map(id -> AwsArnUtils.Arn.of("ec2", region, regionResolver.getAccountId(),
+                                    Ec2ResourceType.ELASTIC_IP.prefix() + id).toString());
         }
         if (Ec2ResourceType.PLACEMENT_GROUP.stem().equals(type) && names.size() == 1) {
             return placementGroups().flatMap(groups -> groups.heldById(region, names.getFirst()))

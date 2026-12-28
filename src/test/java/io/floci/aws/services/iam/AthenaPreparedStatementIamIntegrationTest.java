@@ -11,10 +11,12 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.AthenaException;
+import software.amazon.awssdk.services.athena.model.PreparedStatementSummary;
 
 import java.net.URI;
 import java.util.List;
@@ -33,7 +35,7 @@ class AthenaPreparedStatementIamIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"CreatePreparedStatement", "GetPreparedStatement", "UpdatePreparedStatement",
-            "DeletePreparedStatement", "BatchGetPreparedStatement"})
+            "DeletePreparedStatement", "BatchGetPreparedStatement", "ListPreparedStatements"})
     void exactActionAndWorkGroupArnAllowOnlyTheirOperationAndResource(String operation) {
         try (AthenaClient admin = AwsTestClients.create(AthenaClient.builder(), "test", Region.US_EAST_1)) {
             String group = "prepared-iam-" + UUID.randomUUID();
@@ -46,7 +48,7 @@ class AthenaPreparedStatementIamIntegrationTest {
                 invoke(scoped, operation, group);
                 denied(() -> invoke(scoped, operation, other));
                 for (String different : List.of("CreatePreparedStatement", "GetPreparedStatement", "UpdatePreparedStatement",
-                        "DeletePreparedStatement", "BatchGetPreparedStatement")) {
+                        "DeletePreparedStatement", "BatchGetPreparedStatement", "ListPreparedStatements")) {
                     if (!operation.equals(different)) {
                         denied(() -> invoke(scoped, different, group));
                     }
@@ -60,7 +62,7 @@ class AthenaPreparedStatementIamIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"CreatePreparedStatement", "GetPreparedStatement", "UpdatePreparedStatement",
-            "DeletePreparedStatement", "BatchGetPreparedStatement"})
+            "DeletePreparedStatement", "BatchGetPreparedStatement", "ListPreparedStatements"})
     void explicitDenyOverridesWildcardAllowanceForEachOperation(String operation) {
         try (AthenaClient admin = AwsTestClients.create(AthenaClient.builder(), "test", Region.US_EAST_1)) {
             String group = "prepared-deny-" + UUID.randomUUID();
@@ -79,7 +81,7 @@ class AthenaPreparedStatementIamIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"team-a", "", " "})
-    void allFiveActionsUseLiveResourceTagsIncludingEmptyValues(String marker) {
+    void allActionsUseLiveResourceTagsIncludingEmptyValues(String marker) {
         try (AthenaClient admin = AwsTestClients.create(AthenaClient.builder(), "test", Region.US_EAST_1)) {
             String group = "prepared-tags-" + UUID.randomUUID();
             String other = group + "-other";
@@ -91,14 +93,15 @@ class AthenaPreparedStatementIamIntegrationTest {
             create(admin, other, "saved");
             String policy = """
                     {"Effect":"Allow","Action":["athena:CreatePreparedStatement","athena:GetPreparedStatement",
-                      "athena:UpdatePreparedStatement","athena:DeletePreparedStatement","athena:BatchGetPreparedStatement"],
+                      "athena:UpdatePreparedStatement","athena:DeletePreparedStatement","athena:BatchGetPreparedStatement",
+                      "athena:ListPreparedStatements"],
                      "Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/Owner":"%s"}}},
                     {"Effect":"Deny","Action":"athena:UpdatePreparedStatement","Resource":"*",
                      "Condition":{"StringEquals":{"aws:ResourceTag/Blocked":"yes"}}}
                     """.formatted(marker);
             try (AthenaClient scoped = caller(policy)) {
                 for (String operation : List.of("GetPreparedStatement", "BatchGetPreparedStatement", "UpdatePreparedStatement",
-                        "CreatePreparedStatement", "DeletePreparedStatement")) {
+                        "ListPreparedStatements", "CreatePreparedStatement", "DeletePreparedStatement")) {
                     invoke(scoped, operation, group);
                     denied(() -> invoke(scoped, operation, other));
                 }
@@ -108,7 +111,7 @@ class AthenaPreparedStatementIamIntegrationTest {
                 assertNotNull(scoped.getPreparedStatement(r -> r.workGroup(group).statementName("saved")).preparedStatement());
                 admin.untagResource(r -> r.resourceARN(arn(group)).tagKeys("Owner"));
                 for (String operation : List.of("CreatePreparedStatement", "GetPreparedStatement", "UpdatePreparedStatement",
-                        "DeletePreparedStatement", "BatchGetPreparedStatement")) {
+                        "DeletePreparedStatement", "BatchGetPreparedStatement", "ListPreparedStatements")) {
                     denied(() -> invoke(scoped, operation, group));
                 }
             } finally {
@@ -131,6 +134,40 @@ class AthenaPreparedStatementIamIntegrationTest {
                         denied(() -> invoke(scoped, "GetPreparedStatement", group));
                     }
                 }
+            } finally {
+                admin.deleteWorkGroup(r -> r.workGroup(group).recursiveDeleteOption(true));
+            }
+        }
+    }
+
+    /** "Run a PREPARE query" and the like need the action on prepared statements beside StartQueryExecution. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            PREPARE newone FROM SELECT 1 | CreatePreparedStatement | UpdatePreparedStatement
+            PREPARE saved FROM SELECT 2  | UpdatePreparedStatement | CreatePreparedStatement
+            EXECUTE saved                | GetPreparedStatement    | BatchGetPreparedStatement
+            DEALLOCATE PREPARE saved     | DeletePreparedStatement | UpdatePreparedStatement""")
+    void sqlNeedsTheActionOfWhatItDoesWithThePreparedStatement(String sql, String needed, String other) {
+        try (AthenaClient admin = AwsTestClients.create(AthenaClient.builder(), "test", Region.US_EAST_1)) {
+            String group = "prepared-sql-" + UUID.randomUUID();
+            admin.createWorkGroup(r -> r.name(group));
+            admin.createPreparedStatement(r -> r.workGroup(group).statementName("saved").queryStatement("SELECT 1"));
+            admin.tagResource(r -> r.resourceARN(arn(group)).tags(t -> t.key("Owner").value("team-a")));
+            String start = statement("Allow", "athena:StartQueryExecution", arn(group)) + ",";
+            String tagged = "{\"Effect\":\"Deny\",\"Action\":\"athena:" + needed + "\",\"Resource\":\"*\","
+                    + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/Owner\":\"team-a\"}}}";
+            try (AthenaClient without = caller(start + statement("Allow", "athena:" + other, arn(group)));
+                    AthenaClient denied = caller(start + statement("Allow", "athena:*", "*") + "," + tagged);
+                    AthenaClient allowed = caller(start + statement("Allow", "athena:" + needed, arn(group)))) {
+                denied(() -> without.startQueryExecution(r -> r.workGroup(group).queryString(sql)));
+                denied(() -> denied.startQueryExecution(r -> r.workGroup(group).queryString(sql)));
+                assertTrue(admin.listQueryExecutions(r -> r.workGroup(group)).queryExecutionIds().isEmpty());
+                assertEquals(List.of("saved"), admin.listPreparedStatements(r -> r.workGroup(group)).preparedStatements()
+                        .stream().map(PreparedStatementSummary::statementName).toList());
+                assertEquals("SELECT 1", admin.getPreparedStatement(r -> r.workGroup(group).statementName("saved"))
+                        .preparedStatement().queryStatement());
+
+                allowed.startQueryExecution(r -> r.workGroup(group).queryString(sql));
             } finally {
                 admin.deleteWorkGroup(r -> r.workGroup(group).recursiveDeleteOption(true));
             }
@@ -171,6 +208,7 @@ class AthenaPreparedStatementIamIntegrationTest {
                     .queryStatement("updated"));
             case "DeletePreparedStatement" -> client.deletePreparedStatement(r -> r.workGroup(group).statementName("saved"));
             case "BatchGetPreparedStatement" -> client.batchGetPreparedStatement(r -> r.workGroup(group).preparedStatementNames("saved"));
+            case "ListPreparedStatements" -> client.listPreparedStatements(r -> r.workGroup(group));
             default -> throw new IllegalArgumentException(operation);
         }
     }

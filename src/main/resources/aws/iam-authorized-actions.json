@@ -5878,6 +5878,16 @@
           ],
           "keys": {},
           "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DisassociateTableReplica",
+          "member": "ReplicaUpdates.*.Disassociate.RegionName",
+          "namesRegion": true,
+          "types": [
+            "table"
+          ],
+          "keys": {},
+          "callerPolicyWhenChained": false
         }
       ],
       "UpdateTimeToLive": [
@@ -7154,6 +7164,24 @@
               "region": true
             }
           },
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ListContacts": [
+        {
+          "action": "ses:GetContact",
+          "member": "AttributesToGet.*",
+          "types": [
+            "contact-list"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ses:GetContact",
+          "member": "Filter.AttributeFilter.*",
+          "types": [
+            "contact-list"
+          ],
           "callerPolicyWhenChained": false
         }
       ],

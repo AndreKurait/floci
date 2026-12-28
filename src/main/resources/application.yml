@@ -1673,6 +1673,10 @@ floci:
       enabled: true
       # docker-network: floci-network
       default-build-image: "node:22@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63"  # FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE
+    amplifybackend:
+      enabled: true
+    amplifygen3:
+      enabled: true
     amplifyuibuilder:
       enabled: true
       # docker-network: floci-network

@@ -25,6 +25,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import org.mockito.invocation.Invocation;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -528,7 +529,9 @@ class Route53CfnProvisionerTest {
                 .put("HostedZoneName", "example.com.")
                 .put("Name", "www.example.com")
                 .put("Type", "A");
-        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        CloudFormationTemplateEngine engine = recordEngine();
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
@@ -549,7 +552,9 @@ class Route53CfnProvisionerTest {
                 .put("HostedZoneName", "Example.COM.")
                 .put("Name", "www.example.com")
                 .put("Type", "A");
-        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        CloudFormationTemplateEngine engine = recordEngine();
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
@@ -570,7 +575,9 @@ class Route53CfnProvisionerTest {
                 .put("HostedZoneName", "app.example.com.")
                 .put("Name", "www.app.example.com")
                 .put("Type", "A");
-        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        CloudFormationTemplateEngine engine = recordEngine();
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
@@ -611,7 +618,9 @@ class Route53CfnProvisionerTest {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
-        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        CloudFormationTemplateEngine engine = recordEngine();
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
@@ -907,8 +916,8 @@ class Route53CfnProvisionerTest {
         assertEquals("EU", rrs.getGeoLocation().getContinentCode());
         assertEquals("DE", rrs.getGeoLocation().getCountryCode());
         assertEquals("BY", rrs.getGeoLocation().getSubdivisionCode());
-        assertEquals("col-1", rrs.getCidrRoutingConfig().getCollectionId());
-        assertEquals("office", rrs.getCidrRoutingConfig().getLocationName());
+        assertEquals("col-1", rrs.getCidrRoutingConfig().collectionId());
+        assertEquals("office", rrs.getCidrRoutingConfig().locationName());
     }
 
     @Test
@@ -951,6 +960,15 @@ class Route53CfnProvisionerTest {
         assertRecordSetRejected("""
                 {"HostedZoneId":"Z1", "Name":"multi.example.test.", "Type":"A", "TTL":"10",
                  "SetIdentifier":"instance-1", "ResourceRecords":["192.0.2.1"], "MultiValueAnswer":%s}
+                """.formatted(value));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"CollectionId\":\"c\"}", "{\"LocationName\":\"edge\"}", "\"edge\""})
+    void recordSetWithAnIncompleteCidrRoutingConfigIsRejected(String value) {
+        assertRecordSetRejected("""
+                {"HostedZoneId":"Z1", "Name":"edge.example.test.", "Type":"A", "TTL":"10",
+                 "SetIdentifier":"edge", "ResourceRecords":["192.0.2.1"], "CidrRoutingConfig":%s}
                 """.formatted(value));
     }
 
@@ -1102,7 +1120,8 @@ class Route53CfnProvisionerTest {
         when(service.listResourceRecordSets("Z1", null, null, 0)).thenReturn(List.of(written));
         assertTrue(owner.rollbackUpdate(resource));
 
-        verify(service, times(2)).changeResourceRecordSets(eq("Z1"), captor.capture(), any());
+        verify(service).changeResourceRecordSets(eq("Z1"), any(), any());
+        verify(service).restoreResourceRecordSets(eq("Z1"), captor.capture(), any());
         assertEquals(List.of("DELETE new.example.test.", "CREATE old.example.test.", "CREATE gone.example.test."),
                 describe(captor.getValue()));
         assertEquals(before, resource.getAttributes());
@@ -1377,7 +1396,7 @@ class Route53CfnProvisionerTest {
 
         assertEquals("Group-0a1b2c3d", resource.getPhysicalId());
         assertEquals(stub, resource.getAttributes());
-        verify(service).changeResourceRecordSets(eq("Z1"), argThat(changes -> describe(changes)
+        verify(service).restoreResourceRecordSets(eq("Z1"), argThat(changes -> describe(changes)
                 .equals(List.of("DELETE www.example.test."))), any());
     }
 
@@ -1814,6 +1833,7 @@ class Route53CfnProvisionerTest {
             JsonNode node = invocation.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
         });
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
             List<String> out = new ArrayList<>();
@@ -2220,14 +2240,12 @@ class Route53CfnProvisionerTest {
 
         assertEquals("auth.example.com", resource.getPhysicalId());
         assertEquals("Z1", resource.getAttributes().get("__FlociRoute53RecordZoneId"));
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<Map<String, Object>>> changes = ArgumentCaptor.forClass(List.class);
-        ArgumentCaptor<String> zones = ArgumentCaptor.forClass(String.class);
-        verify(service, times(expectedCalls.split(";").length))
-                .changeResourceRecordSets(zones.capture(), changes.capture(), any());
         List<String> calls = new ArrayList<>();
-        for (int i = 0; i < zones.getAllValues().size(); i++) {
-            calls.add(zones.getAllValues().get(i) + " " + String.join(",", describe(changes.getAllValues().get(i))));
+        for (Invocation call : Mockito.mockingDetails(service).getInvocations()) {
+            if (call.getMethod().getName().endsWith("ResourceRecordSets")
+                    && !call.getMethod().getName().startsWith("list")) {
+                calls.add(call.getArgument(0) + " " + String.join(",", describe(call.getArgument(1))));
+            }
         }
         assertEquals(expectedCalls, String.join(";", calls));
     }
@@ -2239,7 +2257,7 @@ class Route53CfnProvisionerTest {
         StackResource resource = trackedRecord("auth.example.com", "Z1");
         owner.provision(resource, recordProps("Z1", "login.example.com"), recordUpdateContext("auth.example.com"));
         doThrow(new AwsException("InvalidChangeBatch", "changed outside", 400)).when(service)
-                .changeResourceRecordSets(eq("Z1"), argThat(changes -> changes != null
+                .restoreResourceRecordSets(eq("Z1"), argThat(changes -> changes != null
                         && "DELETE".equals(changes.get(0).get("action"))), any());
 
         assertThrows(AwsException.class, () -> owner.rollbackUpdate(resource));

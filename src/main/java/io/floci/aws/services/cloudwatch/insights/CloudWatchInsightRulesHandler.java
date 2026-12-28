@@ -4,9 +4,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -25,15 +23,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
-import static io.floci.aws.services.cloudwatch.insights.InsightRuleDefinition.invalid;
-import static io.floci.aws.services.cloudwatch.insights.InsightRuleDefinition.unsupported;
+import static io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation.invalid;
+import static io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation.unsupported;
 
-/** Both public CloudWatch protocols use the same validation and response members. */
+/**
+ * The tags and the report of a stored rule. Both public CloudWatch protocols use the same validation and response
+ * members.
+ */
 @ApplicationScoped
 public class CloudWatchInsightRulesHandler {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final Set<String> OPERATIONS = Set.of("PutInsightRule", "DescribeInsightRules",
-            "DeleteInsightRules", "EnableInsightRules", "DisableInsightRules", "GetInsightRuleReport");
     private static final Set<String> TAG_OPERATIONS = Set.of("TagResource", "UntagResource", "ListTagsForResource");
     private final CloudWatchInsightRulesService service;
 
@@ -42,7 +41,7 @@ public class CloudWatchInsightRulesHandler {
     }
 
     public boolean handles(String operation, String resourceArn) {
-        return OPERATIONS.contains(operation) || TAG_OPERATIONS.contains(operation)
+        return "GetInsightRuleReport".equals(operation) || TAG_OPERATIONS.contains(operation)
                 && CloudWatchInsightRulesService.isInsightRuleArn(resourceArn);
     }
 
@@ -58,13 +57,12 @@ public class CloudWatchInsightRulesHandler {
 
     public Response query(String operation, MultivaluedMap<String, String> parameters, String region) {
         ObjectNode request = MAPPER.createObjectNode();
-        for (String field : List.of("RuleName", "RuleDefinition", "RuleState", "NextToken", "ResourceARN",
-                "StartTime", "EndTime", "OrderBy")) {
+        for (String field : List.of("RuleName", "ResourceARN", "StartTime", "EndTime", "OrderBy")) {
             if (parameters.containsKey(field)) {
                 request.put(field, single(parameters, field));
             }
         }
-        for (String field : List.of("MaxResults", "Period", "MaxContributorCount")) {
+        for (String field : List.of("Period", "MaxContributorCount")) {
             if (parameters.containsKey(field)) {
                 try {
                     request.put(field, Integer.parseInt(single(parameters, field)));
@@ -73,14 +71,7 @@ public class CloudWatchInsightRulesHandler {
                 }
             }
         }
-        if (parameters.containsKey("ApplyOnTransformedLogs")) {
-            String value = single(parameters, "ApplyOnTransformedLogs");
-            if (!"true".equals(value) && !"false".equals(value)) {
-                throw invalid("ApplyOnTransformedLogs must be a boolean.");
-            }
-            request.put("ApplyOnTransformedLogs", Boolean.parseBoolean(value));
-        }
-        for (String field : List.of("RuleNames", "TagKeys", "Metrics")) {
+        for (String field : List.of("TagKeys", "Metrics")) {
             List<String> values = queryList(parameters, field);
             if (!values.isEmpty() || parameters.containsKey(field)) {
                 ArrayNode array = request.putArray(field);
@@ -116,35 +107,6 @@ public class CloudWatchInsightRulesHandler {
     private ObjectNode result(String operation, JsonNode request, String region) {
         ObjectNode result = MAPPER.createObjectNode();
         switch (operation) {
-            case "PutInsightRule" -> service.put(text(request, "RuleName"), text(request, "RuleDefinition"),
-                    text(request, "RuleState"), bool(request, "ApplyOnTransformedLogs"), tags(request), region);
-            case "DescribeInsightRules" -> {
-                JsonNode maximum = request.get("MaxResults");
-                if (maximum != null && (!maximum.isIntegralNumber() || !maximum.canConvertToInt())) {
-                    throw invalid("MaxResults must be an integer.");
-                }
-                PaginatedResult<InsightRule> page = service.describe(maximum == null ? null : maximum.intValue(),
-                        text(request, "NextToken"), region);
-                ArrayNode rules = result.putArray("InsightRules");
-                for (InsightRule rule : page.items()) {
-                    rules.addObject().put("Name", rule.name()).put("Definition", rule.definition())
-                            .put("State", rule.state())
-                            .put("Schema", InsightRuleDefinition.schemaOf(rule.definition()))
-                            .put("ManagedRule", false).put("ApplyOnTransformedLogs", false);
-                }
-                if (page.nextToken() != null) {
-                    result.put("NextToken", page.nextToken());
-                }
-            }
-            case "DeleteInsightRules", "EnableInsightRules", "DisableInsightRules" -> {
-                ArrayNode failures = result.putArray("Failures");
-                for (CloudWatchInsightRulesService.Failure failure
-                        : service.change(strings(request, "RuleNames"), operation, region)) {
-                    failures.addObject().put("FailureResource", failure.resource())
-                            .put("ExceptionType", failure.exceptionType()).put("FailureCode", failure.code())
-                            .put("FailureDescription", failure.description());
-                }
-            }
             case "ListTagsForResource" -> {
                 ArrayNode tags = result.putArray("Tags");
                 service.listTags(text(request, "ResourceARN"), region).forEach((key, value) ->
@@ -219,17 +181,6 @@ public class CloudWatchInsightRulesHandler {
         } catch (ArithmeticException | DateTimeException error) {
             throw invalid(field + " must be a valid timestamp.");
         }
-    }
-
-    private static Boolean bool(JsonNode request, String field) {
-        JsonNode value = request.get(field);
-        if (value == null) {
-            return null;
-        }
-        if (!value.isBoolean()) {
-            throw invalid(field + " must be a boolean.");
-        }
-        return value.booleanValue();
     }
 
     private static List<String> strings(JsonNode request, String field) {

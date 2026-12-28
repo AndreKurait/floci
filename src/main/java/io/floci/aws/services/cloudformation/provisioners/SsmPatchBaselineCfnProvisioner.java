@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssm.SsmPatchBaselineService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -25,6 +26,8 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::SSM::PatchBaseline";
     private static final String UPDATE_SNAPSHOT = "__FlociSsmPatchBaselineUpdate";
     private static final String TAG_KEYS = CfnRollback.USES_ATTR_PREFIX + "SsmPatchBaselineTagKeys";
+    private static final String REGISTER_GROUP = "ssm:RegisterPatchBaselineForPatchGroup";
+    private static final String DEREGISTER_GROUP = "ssm:DeregisterPatchBaselineForPatchGroup";
     private static final String DEFAULT_DECLARED = CfnRollback.USES_ATTR_PREFIX + "SsmPatchBaselineDefault";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> CONFIGURATION = List.of(
@@ -33,9 +36,11 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
             "RejectedPatchesAction", "Description", "Sources", "AvailableSecurityUpdatesComplianceStatus");
 
     private final SsmPatchBaselineService baselines;
+    private final CfnResourceAccess access;
 
-    public SsmPatchBaselineCfnProvisioner(SsmPatchBaselineService baselines) {
+    public SsmPatchBaselineCfnProvisioner(SsmPatchBaselineService baselines, CfnResourceAccess access) {
         this.baselines = baselines;
+        this.access = access;
     }
 
     @Override
@@ -45,7 +50,7 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
-        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT)) {
+        if (resource.getAttributes().containsKey(UPDATE_SNAPSHOT) && ctx.owesUndo()) {
             ctx.finishUndo(resource, () -> rollbackUpdate(resource));
         }
         if (ctx.isUpdate()) {
@@ -69,13 +74,21 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         String id;
         if (update) {
             id = ctx.priorPhysicalId();
+            Set<String> registered = strings(current.path("PatchGroups"));
+            boolean leavesGroups = ctx.leaves(TYPE, properties, "PatchGroups");
+            if (!leavesGroups) {
+                // One that a skipped rollback left goes too, or one taken off since comes back, which the templates do
+                // not tell.
+                requireGroups(resource, ctx, DEREGISTER_GROUP, REGISTER_GROUP, without(registered, groups));
+                requireGroups(resource, ctx, REGISTER_GROUP, DEREGISTER_GROUP, without(groups, registered));
+            }
             snapshot(resource, current, before, tags.keySet(), previousDefault, desiredDefault, ctx.region());
             // The patch groups and the tags have actions of their own, so each is written only where it changes.
             if (!ctx.leavesAllBut(TYPE, properties, "DefaultBaseline", "PatchGroups", "Tags")) {
                 baselines.update(updateRequest(props, id), ctx.region());
             }
-            if (!ctx.leaves(TYPE, properties, "PatchGroups")) {
-                reconcileGroups(id, strings(current.path("PatchGroups")), groups, ctx.region());
+            if (!leavesGroups) {
+                reconcileGroups(id, registered, groups, ctx.region());
             }
             if (!ctx.leavesTags(resource)) {
                 reconcileTags(id, tagKeys(before), tags, ctx.region());
@@ -160,17 +173,25 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    private static void requireGroups(StackResource resource, ProvisionContext ctx, String operation, String undo,
+                                      Set<String> groups) {
+        if (!groups.isEmpty()) {
+            ctx.requireUpdateCall(resource, operation, address(ctx.priorPhysicalId()));
+            ctx.undoneBy(resource, undo, address(ctx.priorPhysicalId()));
+        }
+    }
+
+    private static Set<String> without(Set<String> groups, Set<String> others) {
+        Set<String> rest = new LinkedHashSet<>(groups);
+        rest.removeAll(others);
+        return rest;
+    }
+
     private void reconcileGroups(String id, Set<String> current, Set<String> desired, String region) {
-        for (String group : current) {
-            if (!desired.contains(group)) {
-                baselines.deregisterGroup(address(id).put("PatchGroup", group), region);
-            }
-        }
-        for (String group : desired) {
-            if (!current.contains(group)) {
-                baselines.registerGroup(address(id).put("PatchGroup", group), region);
-            }
-        }
+        without(current, desired)
+                .forEach(group -> baselines.deregisterGroup(address(id).put("PatchGroup", group), region));
+        without(desired, current)
+                .forEach(group -> baselines.registerGroup(address(id).put("PatchGroup", group), region));
     }
 
     private void reconcileTags(String id, Set<String> managed, Map<String, String> desired, String region) {
@@ -218,8 +239,12 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete("SSM patch baseline", physicalId, () -> {
-            ObjectNode current = baselines.get(address(physicalId), region);
-            reconcileGroups(physicalId, strings(current.path("PatchGroups")), Set.of(), region);
+            Set<String> groups = strings(baselines.get(address(physicalId), region).path("PatchGroups"));
+            if (!groups.isEmpty()) {
+                // A baseline that is registered for a patch group is not deleted, so it is taken off each first.
+                access.require(DEREGISTER_GROUP, address(physicalId), region);
+            }
+            reconcileGroups(physicalId, groups, Set.of(), region);
             baselines.delete(address(physicalId), region);
         }, "DoesNotExistException");
     }
@@ -229,13 +254,29 @@ public class SsmPatchBaselineCfnProvisioner implements CfnResourceProvisioner {
         return resource.getAttributes().containsKey(UPDATE_SNAPSHOT);
     }
 
+    /** Not where the snapshot is that of an update that succeeded and whose rollback was skipped. */
     @Override
     public boolean requiresUpdateRecovery(StackResource resource) {
+        return "UPDATE_FAILED".equals(resource.getStatus()) && retainsFailedUpdateState(resource);
+    }
+
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
         return resource.getAttributes().containsKey(UPDATE_SNAPSHOT);
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        try {
+            return restoreUpdate(resource);
+        } catch (RuntimeException failure) {
+            // It may have put part of it back, so the next update does all of it.
+            CfnHandlerWork.oweUndo(resource);
+            throw failure;
+        }
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }

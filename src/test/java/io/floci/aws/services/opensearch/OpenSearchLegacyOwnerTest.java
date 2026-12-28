@@ -35,7 +35,8 @@ class OpenSearchLegacyOwnerTest extends LegacyOwnerContract {
     protected void start(StorageFactory stores) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().opensearch().mock()).thenReturn(true);
-        OpenSearchService domains = new OpenSearchService(stores, config, regions, mock(OpenSearchDomainManager.class));
+        OpenSearchService domains = new OpenSearchService(stores, config, regions, mock(OpenSearchDomainManager.class),
+                mock(OpenSearchSettingAccess.class));
         domains.init();
         new OpenSearchVpcEndpointService(stores, domains, regions, mock(Ec2Service.class));
     }

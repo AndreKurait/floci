@@ -55,17 +55,20 @@ public class CurService {
 
     private final StorageBackend<String, ReportDefinition> store;
     private final RegionResolver regionResolver;
+    private final ReportBucketAccess bucketAccess;
 
     @Inject
-    public CurService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public CurService(StorageFactory storageFactory, RegionResolver regionResolver, ReportBucketAccess bucketAccess) {
         this(storageFactory.create("cur", "cur-report-definitions.json",
                         new TypeReference<Map<String, ReportDefinition>>() {}),
-                regionResolver);
+                regionResolver, bucketAccess);
     }
 
-    CurService(StorageBackend<String, ReportDefinition> store, RegionResolver regionResolver) {
+    CurService(StorageBackend<String, ReportDefinition> store, RegionResolver regionResolver,
+               ReportBucketAccess bucketAccess) {
         this.store = store;
         this.regionResolver = regionResolver;
+        this.bucketAccess = bucketAccess;
     }
 
     /** {@code PutReportDefinition} — creates a new report. Fails if one already exists. */
@@ -83,6 +86,7 @@ public class CurService {
                     "This account has the maximum number of report definitions ("
                             + MAX_REPORTS_PER_ACCOUNT + ").", 400);
         }
+        bucketAccess.requireDeliverable(definition, regionResolver.getAccountId());
 
         Instant now = Instant.now();
         definition.setCreatedDate(now);
@@ -104,19 +108,34 @@ public class CurService {
         }
         validateReportDefinition(incoming);
 
-        String key = compositeKey(region, reportName);
-        ReportDefinition existing = store.get(key).orElseThrow(() -> new AwsException(
+        ReportDefinition existing = stored(reportName, region);
+        bucketAccess.requireDeliverable(incoming, regionResolver.getAccountId());
+        return replace(existing, incoming, region);
+    }
+
+    /**
+     * Puts back {@code held}, the report as it was before an update, for the rollback of a stack. Its bucket's policy
+     * is not asked, which may have changed since the report was made; every delivery asks it.
+     */
+    public synchronized void putBack(String reportName, ReportDefinition held, String region) {
+        replace(stored(reportName, region), held, region);
+    }
+
+    private ReportDefinition stored(String reportName, String region) {
+        return store.get(compositeKey(region, reportName)).orElseThrow(() -> new AwsException(
                 "ReportNotFoundException",
                 "Report " + reportName + " not found.", 400));
+    }
 
+    private ReportDefinition replace(ReportDefinition existing, ReportDefinition incoming, String region) {
         incoming.setCreatedDate(existing.getCreatedDate());
         incoming.setTags(existing.getTags());
         incoming.setLastUpdatedDate(Instant.now());
         incoming.setReportStatus(existing.getReportStatus() == null ? "PENDING" : existing.getReportStatus());
         incoming.setOwnerAccountId(existing.getOwnerAccountId() != null
                 ? existing.getOwnerAccountId() : regionResolver.getAccountId());
-        store.put(key, incoming);
-        LOG.infov("Modified CUR report: {0}", reportName);
+        store.put(compositeKey(region, existing.getReportName()), incoming);
+        LOG.infov("Modified CUR report: {0}", existing.getReportName());
         return incoming;
     }
 

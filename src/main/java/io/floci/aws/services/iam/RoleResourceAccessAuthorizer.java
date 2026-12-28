@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.BeansOnce;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -103,12 +104,15 @@ public class RoleResourceAccessAuthorizer {
      * and their keys come from the generated tables, so a regeneration moves the call and the direct request together.
      * An operation the tables do not read is refused, since nothing says what it may act on. The role also needs what
      * the same request made directly has its service ask of another as the caller ({@link #heldRefusal}), and to create
-     * the service-linked roles that request has its service create ({@link #createdRoleRefusal}).
+     * the service-linked roles that request has its service create ({@link #createdRoleRefusal}). A request to a
+     * service with one endpoint for the partition is made in that endpoint's Region
+     * ({@link AwsPartitions#regionCalled}).
      */
     public Optional<String> requestRefusal(String roleArn, String operation, SentRequest request, String partition,
                                            String region, String accountId) {
-        return requestRefusal(operation, request, partition, region, accountId, (check, context) ->
-                refusal(roleArn, check.action(), check.resource(), region, context, request.body()),
+        String calledIn = AwsPartitions.regionCalled(operation.substring(0, operation.indexOf(':')), region);
+        return requestRefusal(operation, request, partition, calledIn, accountId, (check, context) ->
+                refusal(roleArn, check.action(), check.resource(), calledIn, context, request.body()),
                 heldDecision(roleArn), AwsArnUtils.parse(roleArn).accountId());
     }
 

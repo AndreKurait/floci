@@ -1327,6 +1327,16 @@ public class Ec2IpamService {
         return made;
     }
 
+    /**
+     * Refuses a pool that the caller cannot take public IPv4 addresses of for a resource in {@code region}: another
+     * account's that is not shared with it, one of private or of IPv6 addresses, and one of another locale.
+     */
+    public void requirePublicIpv4Pool(String region, String ipamPoolId, List<Tag> tags) {
+        if (isPrivate(usablePool(region, ipamPoolId, IpamCidrs.IPV4, tags).pool())) {
+            throw new AwsException("InvalidParameterValue", "Pool " + ipamPoolId + " is not in a public scope.", 400);
+        }
+    }
+
     private VpcIpv6CidrBlockAssociation giveSubnetBlock(String region, String subnetId, WantedBlock ipv6,
                                                         Function<String, VpcIpv6CidrBlockAssociation> give) {
         Subnet subnet = ec2.requireSubnet(region, subnetId);

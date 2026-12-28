@@ -3143,8 +3143,8 @@ denied; one of a type AWS owns, whose ARN's account is `aws` (an IAM Identity Ce
 provider), is checked in that account alone, and so is one its service acts on in the account the ARN names
 (the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns), and
 one of an action the owner's resource policy grants another account, which a vendored source of its service lists
-(`RESOURCE_POLICY_SOURCES`; SNS's topic actions, from its developer guide): the generated request resources mark
-those resources as read in their own account (`inItsAccount`), in each Region, never also the caller's. An
+(`RESOURCE_POLICY_SOURCES`; SNS's topic actions and Lambda's operations on a function, each from its developer
+guide): the generated request resources mark those resources as read in their own account (`inItsAccount`), in each Region, never also the caller's. An
 EC2 request names a resource by its ID, which says nothing of its account: one that another account owns and
 [shares](ram.md) with the caller (an IPAM pool, a Capacity Reservation, a transit gateway) is checked on its own ARN,
 in its owner's account, with its owner's tags, so a policy names `arn:aws:ec2::<owner>:ipam-pool/<id>` to allow or
@@ -4314,6 +4314,13 @@ when the caller may not pass the role.
   `iamIdentityCenterOptions.iamRoleForIdentityCenterApplicationArn`, "The ARN of the IAM role associated
   with the IAM Identity Center application", which the OpenSearch UI policy reference has `iam:PassRole`
   "Pass the IAM role to the AWS IAM Identity Center application".
+- Elastic Beanstalk's `CreateApplication` and `UpdateApplicationResourceLifecycle` pass the `ServiceRole` of the
+  application's `ResourceLifecycleConfig`, though the Service Reference lists no `iam:PassRole` for either: the API
+  reference names the two as the calls giving that role, and the
+  [IAM User Guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) says "A user can pass a
+  role ARN as a parameter in any API operation that uses the role to assign permissions to the service. The service then
+  checks whether that user has the iam:PassRole permission." The role is passed to the service that the trust policy on
+  the developer guide's page of the default service role names, `elasticbeanstalk.amazonaws.com`.
 - S3's two operations that set the role of a bucket's metadata annotation table pass it too, though the Service
   Reference lists no `iam:PassRole` for either: the API reference says of `UpdateBucketMetadataAnnotationTableConfiguration`
   "If you are specifying or changing the IAM role, you must also have iam:PassRole permission for the role" and of
@@ -5349,6 +5356,13 @@ floci populates:
   Signed S3 bucket-policy checks receive the same TLS
   state, including copy sources and browser POST uploads. Internal service calls
   retain their own condition context rather than inheriting the outer connection's TLS state.
+- `aws:RequestedRegion`: the Region the request is signed for. A request to a service with one endpoint for the
+  partition, as IAM, Organizations, Route 53 and CloudFront have, is called in the Region of that endpoint whatever
+  Region it is signed for: "IAM calls are always made to the us-east-1 Region"
+  ([IAM user guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)). So a
+  policy that denies everything outside `eu-west-1` refuses each IAM request, as on AWS. An ARN that names a Region,
+  as a Data Exports export's does, is in that Region too. `iam:PassRole` is checked with the Region of the operation
+  that is given the role, and a request on a bucket has the bucket's Region.
 - The `iam:` keys an IAM request carries in its own parameters, from
   `src/main/resources/aws/iam-condition-keys.json`. `tools/aws/regen_iam_condition_keys.py`
   generates it: for each action and `iam:` key the AWS Service Reference lists, the key is read
@@ -5625,9 +5639,14 @@ floci populates:
   and refuses one of an image the account registers.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
-  an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. Each is read from the record
-  the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the caller may
-  see, an invitation sent to it, an application of its account. A key whose member the record does not hold stays
+  an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
+  Reference types as an ARN that no member names is the member named as the key followed by `Arn`, which holds that
+  ARN: an ECS service deployment's or service revision's `ecs:cluster` and `ecs:service`, its `clusterArn` and
+  `serviceArn` (the Service Authorization Reference's "the ARN of an Amazon ECS cluster" and "the ARN of an Amazon ECS
+  service"), and an EC2 Capacity Reservation's `ec2:PlacementGroup`, its `PlacementGroupArn`. Each is read from the
+  record the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the
+  caller may see, an invitation sent to it, an application of its account, a deployment or revision of its account
+  and the request's Region. A key whose member the record does not hold stays
   absent: Floci's resource shares hold no `resourceShareConfiguration`, so their
   `ram:RetainSharingOnAccountLeaveOrganization` is absent, and its ElastiCache snapshots no `KmsKeyId`, so their
   `elasticache:KmsKeyId` is absent.
@@ -6651,6 +6670,19 @@ floci populates:
   gives each operation the members of its result naming the keys it records its use on (`recordedBy`), each
   operation's `KeyId` and `ReEncrypt`'s `SourceKeyId` too. The value is read from the record of the key the action
   is checked on, at the present time.
+- `memorydb:TLSEnabled` and `memorydb:UserAuthenticationMode`: the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_memorydb.html)
+  gives the first as "the TLSEnabled parameter present in the request or defaults to true value if parameter is not
+  present". It is read from `TLSEnabled` on `CreateCluster` and `CreateMultiRegionCluster`, `true` where the request
+  gives none, and is `true` on every other action the Service Reference lists it on, whose request has no such
+  parameter (a multi-Region cluster's `DeleteMultiRegionCluster`, or a `DeleteCluster` on the multi-Region cluster it
+  names, as `keyResourceTypes` keeps it to that type). The reference gives the second as "the
+  UserAuthenticationMode.Type parameter in the request", read on `CreateUser` and `UpdateUser` at
+  `AuthenticationMode.Type`. That is the one member whose name ends the parameter's, holding a `Type` to which
+  botocore gives every value the
+  [developer guide](https://docs.aws.amazon.com/memorydb/latest/devguide/security_iam_service-with-iam.html)'s
+  example policies give the key, `iam` and `password`. `tools/aws/fetch_memorydb_conditions.py` vendors both rows,
+  the guide's sentence and those values into `tools/aws/sources/memorydb-condition-keys.json`.
 - `ecs:capacity-provider`: the ARN of each capacity provider a request's strategy names, `capacityProviderStrategy` of
   `RunTask`, `CreateService`, `UpdateService` and `CreateTaskSet` or `defaultCapacityProviderStrategy` of
   `CreateCluster` and `PutClusterCapacityProviders`. A strategy gives "the [short
@@ -6658,6 +6690,20 @@ floci populates:
   provider", and the key is "the [ARN for the capacity
   provider](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security_iam_service-with-iam.html)", so
   `FARGATE_SPOT` is checked as `arn:aws:ecs:us-east-1:123456789012:capacity-provider/FARGATE_SPOT`.
+- `payment-cryptography:ResourceAliases` on the actions acting on a key: the name of each alias pointing at the key in
+  its Region, as `ListAliases` answers for its `KeyArn`, in its `Aliases`' `AliasName`. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_payment-cryptography.html)
+  gives the key as "aliases associated with a key", the user guide's
+  [page on aliases](https://docs.aws.amazon.com/payment-cryptography/latest/userguide/keys-managealias.html) says
+  access is allowed or denied "based on their aliases", and its
+  [page about them](https://docs.aws.amazon.com/payment-cryptography/latest/userguide/alias-about.html) that "you
+  specify the alias name". `tools/aws/fetch_payment_cryptography_conditions.py` vendors the three into
+  `associations`, and `tools/aws/regen_iam_request_resources.py` reads the key as it reads `kms:ResourceAliases`, from
+  the one list an operation answers whose request member, named as the type, botocore documents as "The keyARN for
+  which you want to list all aliases". A key with no alias has none. The Service Reference lists the key on the alias
+  type too, whose ARN names no key and for which no list is answered, so an action checked on an alias holds no value
+  for it: a known gap, which needs a source saying what an alias holds. No source gives the key to one policy type,
+  so the key's resource policy reads it beside the caller's own policies.
 - `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
   `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the

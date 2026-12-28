@@ -29,6 +29,8 @@ import static io.floci.aws.services.cloudformation.provisioners.ProvisionContext
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /** {@code AWS::IAM::Group} and {@code AWS::IAM::UserToGroupAddition} over an IAM service in memory. */
 class IamGroupCfnProvisionerTest {
@@ -117,6 +119,26 @@ class IamGroupCfnProvisionerTest {
         assertEquals("CREATE_FAILED", updated(groups, group, BEFORE, failing).getStatus());
 
         assertHolds("/old/", Set.of(READ), Map.of("changed", document("s3:Get*"), "dropped", document("sns:*")));
+    }
+
+    /** An inline policy made by hand under a name that the failed update did not reach is not the stack's. */
+    @Test
+    void theUpdateAfterAFailedUndoTakesOffOnlyWhatTheFailedOneGave() {
+        StackResource group = createdGroup(BEFORE);
+        IamService refusing = spy(iam);
+        doThrow(new AwsException("LimitExceeded", "refused", 409))
+                .when(refusing).putGroupPolicy("team", "added", document("sqs:*"));
+        doThrow(new AwsException("AccessDenied", "refused", 403)).when(refusing).detachGroupPolicy("team", AUDIT);
+        StackResource failed = updated(new IamGroupCfnProvisioner(CfnResourceAccesses.uncheckedIam(refusing)), group,
+                BEFORE, AFTER);
+        assertEquals("CREATE_FAILED", failed.getStatus());
+        assertHolds("/old/", Set.of(READ, AUDIT),
+                Map.of("changed", document("s3:Get*"), "dropped", document("sns:*")));
+        iam.putGroupPolicy("team", "added", document("ec2:*"));
+
+        updated(groups, failed, BEFORE, "{'GroupName':'team'}");
+
+        assertHolds("/", Set.of(), Map.of("added", document("ec2:*")));
     }
 
     /** A document from before IAM's check of it is put back as it was. */

@@ -5,9 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationResourceType;
-import io.floci.aws.services.apigateway.ExecuteApiResourceType;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayRestApiCfnProvisioner;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -60,8 +58,9 @@ class SamTransformProcessor {
     /** A {@code ${Name}} reference in an {@code Fn::Sub} string, as SAM matches one. */
     private static final Pattern SUB_REFERENCE = Pattern.compile("\\$\\{([A-Za-z0-9.]+|AWS::[A-Z][A-Za-z]*)}");
 
-    /** A parameter in the path of a route, such as {@code {id}} or {@code {proxy+}}. */
-    private static final Pattern PATH_PARAMETER = Pattern.compile("\\{[a-zA-Z0-9._-]+\\+?}");
+    /** A parameter of a REST API's path, and of an HTTP API's, that SAM writes {@code *} for in a permission. */
+    private static final Pattern REST_API_PARAMETER = Pattern.compile("\\{[a-zA-Z0-9._-]+\\+?}");
+    private static final Pattern HTTP_API_PARAMETER = Pattern.compile("\\{([a-zA-Z0-9._-]+|proxy\\+)}");
 
     /** The key of an HTTP API's catch-all route, and the name of the stage SAM gives it by default. */
     private static final String DEFAULT_ROUTE = "$default";
@@ -303,8 +302,9 @@ class SamTransformProcessor {
             }
             setCondition(conditions.both(route.condition(), SamConditions.of(expandedResources.path(route.apiId()))),
                     addInvokePermission(route.event().ownerId() + "ApiPermission" + sanitize(route.apiId()),
-                            targets.ref(route.event().ownerId()), route.apiId(),
-                            invokedRoute(route.method(), route.path()), expandedResources));
+                            targets.ref(route.event().ownerId()),
+                            SamPolicies.apiEventPermission("Api", ref(route.apiId()), permittedMethod(route.method()),
+                                    permittedPath(route.path(), REST_API_PARAMETER)), expandedResources));
         }
 
         usagePlans.finish();
@@ -656,8 +656,8 @@ class SamTransformProcessor {
                     authorizer -> authorizerId(logicalId, authorizer, auth, authorizerIds, resources));
         }
         auth.functionsToPermit().forEach((authorizer, functionArn) -> addInvokePermission(
-                logicalId + sanitize(authorizer) + "AuthorizerPermission", functionArn.deepCopy(), logicalId,
-                ExecuteApiResourceType.AUTHORIZER.resource("*"), resources));
+                logicalId + sanitize(authorizer) + "AuthorizerPermission", functionArn.deepCopy(),
+                SamPolicies.apiPermission("ApiV2Generator._get_authorizer_permission", ref(logicalId)), resources));
 
         String stageLogicalId = uniqueId(logicalId + "ApiDefaultStage", resources);
         ObjectNode stageDef = objectMapper.createObjectNode();
@@ -715,7 +715,7 @@ class SamTransformProcessor {
             }
             setCondition(condition, addInvokePermission(
                     route.functionLogicalId() + "HttpApiPermission" + sanitize(logicalId),
-                    targets.ref(route.functionLogicalId()), logicalId, invokedRoute(route), resources));
+                    targets.ref(route.functionLogicalId()), httpApiPermission(logicalId, route), resources));
         }
         auth.guardOthers(body, opened);
         for (String generated : resources.propertyNames()) {
@@ -956,34 +956,33 @@ class SamTransformProcessor {
         return routeProps;
     }
 
-    /** What a route is called in the source ARN of its Lambda calls: any stage, and {@code *} for a path parameter. */
-    private static String invokedRoute(HttpApiRoute route) {
-        if (DEFAULT_ROUTE.equals(route.path())) {
-            return "/*/*";
-        }
-        return invokedRoute(route.httpMethod(), route.path());
+    /** The permission of a route of an HTTP API: the catch-all one is for every method and path. */
+    private ObjectNode httpApiPermission(String apiLogicalId, HttpApiRoute route) {
+        boolean catchAll = DEFAULT_ROUTE.equals(route.path());
+        return SamPolicies.apiEventPermission("HttpApi", ref(apiLogicalId),
+                catchAll ? "*" : permittedMethod(route.httpMethod()),
+                catchAll ? "" : permittedPath(route.path(), HTTP_API_PARAMETER));
     }
 
-    private static String invokedRoute(String httpMethod, String routePath) {
-        String method = "ANY".equalsIgnoreCase(httpMethod) ? "*" : httpMethod.toUpperCase(Locale.ROOT);
-        String path = routePath.length() > 1 && routePath.endsWith("/")
-                ? routePath.substring(0, routePath.length() - 1) : routePath;
-        return "/*/" + method + PATH_PARAMETER.matcher(path).replaceAll("*");
+    /** The method a permission names for a route's: the translator writes {@code *} for every one. */
+    private static String permittedMethod(String method) {
+        return "any".equalsIgnoreCase(method) || "x-amazon-apigateway-any-method".equalsIgnoreCase(method) ? "*"
+                : method.toUpperCase(Locale.ROOT);
     }
 
-    /** Lets API Gateway invoke {@code function} for {@code invoked}, a route or authorizer of the API, as SAM does. */
-    private ObjectNode addInvokePermission(String logicalId, JsonNode function, String apiLogicalId, String invoked,
+    /** The path a permission names for a route's: no slash at its end, each {@code parameter} a {@code *}. */
+    private static String permittedPath(String path, Pattern parameter) {
+        String trimmed = path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+        return parameter.matcher(trimmed).replaceAll("*");
+    }
+
+    /** Gives API Gateway {@code permitted}, a permission SAM writes for a route or authorizer, on {@code function}. */
+    private ObjectNode addInvokePermission(String logicalId, JsonNode function, ObjectNode permitted,
                                            ObjectNode resources) {
         ObjectNode permission = objectMapper.createObjectNode();
         permission.put("Type", "AWS::Lambda::Permission");
-        ObjectNode properties = permission.putObject("Properties");
-        properties.set("FunctionName", function);
-        properties.put("Action", SamPolicies.permissionAction("PushEventSource._construct_permission"));
-        properties.put("Principal", ServicePrincipals.of("apigateway"));
-        ArrayNode sourceArn = properties.putObject("SourceArn").putArray("Fn::Sub");
-        sourceArn.add(new AwsArnUtils.Arn("${AWS::Partition}", "execute-api", "${AWS::Region}", "${AWS::AccountId}",
-                "${__ApiId__}" + invoked).toString());
-        sourceArn.addObject().set("__ApiId__", ref(apiLogicalId));
+        permitted.set("FunctionName", function);
+        permission.set("Properties", permitted);
         resources.set(uniqueId(logicalId, resources), permission);
         return permission;
     }
@@ -2059,8 +2058,8 @@ class SamTransformProcessor {
         document.addGatewayResponses(properties.path("GatewayResponses"));
         document.addModels(properties.path("Models"));
         auth.functionsToPermit().forEach((authorizer, functionArn) -> passThrough(source, addInvokePermission(
-                logicalId + sanitize(authorizer) + "AuthorizerPermission", functionArn, logicalId,
-                ExecuteApiResourceType.AUTHORIZER.resource("*"), resources)));
+                logicalId + sanitize(authorizer) + "AuthorizerPermission", functionArn,
+                SamPolicies.apiPermission("ApiGenerator._get_permission", ref(logicalId)), resources)));
         applyRestApiSettings(logicalId, properties, apiProps);
 
         apiDef.set("Properties", apiProps);

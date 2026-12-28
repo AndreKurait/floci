@@ -12,8 +12,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
-import static io.floci.aws.services.cloudwatch.insights.InsightRuleDefinition.invalid;
-import static io.floci.aws.services.cloudwatch.insights.InsightRuleDefinition.unsupported;
+import static io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation.invalid;
+import static io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation.unsupported;
 
 /** Report values are derived from committed minute counts; report reads never re-evaluate stored Logs. */
 public record InsightRuleReport(List<String> labels, double aggregate, long unique,
@@ -124,7 +124,7 @@ public record InsightRuleReport(List<String> labels, double aggregate, long uniq
             }
             bucket = Math.addExact(bucket, step);
         }
-        return new InsightRuleReport(InsightRuleDefinition.parse(rule.definition()).keys(), total, values.size(),
+        return new InsightRuleReport(InsightRuleEvaluation.of(rule).orElseThrow().keys(), total, values.size(),
                 List.copyOf(contributors.subList(0, Math.min(limit, contributors.size()))), List.copyOf(points));
     }
 

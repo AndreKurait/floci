@@ -50,7 +50,8 @@ import java.util.stream.Collectors;
  * or replayed after shutdown.
  *
  * <p>It also sends what a group's notification configuration names: the test notification when a topic is put, and
- * the launch, terminate and error events of an instance, to the topics that take that event type. Those go as the
+ * the launch, terminate and error events of an instance, to the topics that take that event type. Each is a JSON
+ * object with a subject that names the group. Those go as the
  * group's service-linked role, which the guide gives the permission to publish, through the same queue and the same
  * publish path, and a refused or failed delivery is only logged: it never fails or delays the scaling.
  */
@@ -65,14 +66,18 @@ public class AutoScalingLifecycleNotifier {
     static final String TERMINATE = "autoscaling:EC2_INSTANCE_TERMINATE";
     static final String TERMINATE_ERROR = "autoscaling:EC2_INSTANCE_TERMINATE_ERROR";
     private static final int MAX_PENDING = 4096;
+    private static final int MAX_SUBJECT_LENGTH = 100;
+    /** What the subject of a notification calls its event. */
+    private static final Map<String, String> SUBJECTS = Map.of(LAUNCH, "launch", LAUNCH_ERROR, "launch error",
+            TERMINATE, "termination", TERMINATE_ERROR, "termination error", TEST_NOTIFICATION, "test notification");
 
     /**
      * What one notification needs once it leaves the group's lock. {@code roleArn} is the hook's role, or, for a
      * notification of the group's configuration ({@code serviceLinked}), the group's own service-linked role, which is
-     * blank for the account's default one.
+     * blank for the account's default one. {@code subject} is null for a hook's.
      */
     private record Pending(String groupArn, String targetArn, String roleArn, boolean serviceLinked,
-                           Map<String, String> fields, String what) {}
+                           Map<String, Object> fields, String subject, String what) {}
 
     /**
      * One instance that a group really started or ended, or failed to, as its notification topics are told. Placement
@@ -132,7 +137,7 @@ public class AutoScalingLifecycleNotifier {
      */
     void testNotification(String groupArn, String groupName, String targetArn, String roleArn) {
         AwsArnUtils.Arn group = AwsArnUtils.parse(groupArn);
-        Map<String, String> fields = new LinkedHashMap<>();
+        Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("Service", SERVICE);
         fields.put("Time", TIME.format(clock.instant()));
         fields.put("RequestId", UUID.randomUUID().toString());
@@ -140,7 +145,7 @@ public class AutoScalingLifecycleNotifier {
         fields.put("AccountId", group.accountId());
         fields.put("AutoScalingGroupName", groupName);
         fields.put("AutoScalingGroupARN", groupArn);
-        Optional<String> failure = deliver(group, groupArn, targetArn, roleArn, fields, true);
+        Optional<String> failure = deliver(group, groupArn, targetArn, roleArn, fields, null, true);
         if (failure.isPresent()) {
             throw new AwsException("ValidationError", "Unable to publish test notification to the target " + targetArn
                     + ". Please check your target and role configuration. " + failure.get(), 400);
@@ -172,7 +177,7 @@ public class AutoScalingLifecycleNotifier {
             return;
         }
         try {
-            Map<String, String> fields = new LinkedHashMap<>();
+            Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("Service", SERVICE);
             fields.put("Time", TIME.format(time));
             fields.put("RequestId", UUID.randomUUID().toString());
@@ -188,7 +193,7 @@ public class AutoScalingLifecycleNotifier {
                 fields.put("NotificationMetadata", hook.getNotificationMetadata());
             }
             offer(new Pending(group.getAutoScalingGroupArn(), hook.getNotificationTargetArn(), hook.getRoleArn(),
-                    false, fields, "the launching notification of hook " + hook.getLifecycleHookName()));
+                    false, fields, null, "the launching notification of hook " + hook.getLifecycleHookName()));
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not queue the launching notification of hook {0} for {1}",
                     hook.getLifecycleHookName(), instanceId);
@@ -202,7 +207,7 @@ public class AutoScalingLifecycleNotifier {
     void testTopic(String groupArn, String groupName, String serviceRoleArn, String topicArn) {
         try {
             AwsArnUtils.Arn group = AwsArnUtils.parse(groupArn);
-            Map<String, String> fields = new LinkedHashMap<>();
+            Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("Service", SERVICE);
             fields.put("Time", TIME.format(clock.instant()));
             fields.put("RequestId", UUID.randomUUID().toString());
@@ -210,7 +215,8 @@ public class AutoScalingLifecycleNotifier {
             fields.put("AccountId", group.accountId());
             fields.put("AutoScalingGroupName", groupName);
             fields.put("AutoScalingGroupARN", groupArn);
-            offer(new Pending(groupArn, topicArn, serviceRoleArn, true, fields, "the test notification"));
+            offer(new Pending(groupArn, topicArn, serviceRoleArn, true, fields,
+                    subject(TEST_NOTIFICATION, groupName), "the test notification"));
         } catch (RuntimeException failure) {
             LOG.warnv(failure, "Could not queue the test notification of {0} for {1}", groupName, topicArn);
         }
@@ -226,9 +232,10 @@ public class AutoScalingLifecycleNotifier {
             return;
         }
         try {
-            Map<String, String> fields = scalingFields(groupArn, groupName, scaling);
+            Map<String, Object> fields = scalingFields(groupArn, groupName, scaling);
+            String subject = subject(scaling.event(), groupName);
             for (String topicArn : topicArns) {
-                offer(new Pending(groupArn, topicArn, serviceRoleArn, true, fields,
+                offer(new Pending(groupArn, topicArn, serviceRoleArn, true, fields, subject,
                         "the " + scaling.event() + " notification of " + scaling.instanceId()));
             }
         } catch (RuntimeException failure) {
@@ -237,7 +244,7 @@ public class AutoScalingLifecycleNotifier {
     }
 
     /** The message of the guide's example, in its order: the event, the group, then the activity and the instance. */
-    private Map<String, String> scalingFields(String groupArn, String groupName, Scaling scaling) {
+    private Map<String, Object> scalingFields(String groupArn, String groupName, Scaling scaling) {
         boolean launching = LAUNCH.equals(scaling.event()) || LAUNCH_ERROR.equals(scaling.event());
         ObjectNode details = mapper.createObjectNode();
         if (scaling.subnetId() != null) {
@@ -246,7 +253,7 @@ public class AutoScalingLifecycleNotifier {
         if (scaling.zone() != null) {
             details.put("Availability Zone", scaling.zone());
         }
-        Map<String, String> fields = new LinkedHashMap<>();
+        Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("Service", SERVICE);
         fields.put("Time", TIME.format(scaling.ended()));
         fields.put("RequestId", scaling.activityId());
@@ -261,12 +268,35 @@ public class AutoScalingLifecycleNotifier {
         fields.put("EndTime", TIME.format(scaling.ended()));
         fields.put("StatusCode", scaling.statusCode());
         fields.put("StatusMessage", scaling.statusMessage() == null ? "" : scaling.statusMessage());
-        fields.put("Progress", String.valueOf(scaling.progress()));
+        fields.put("Progress", scaling.progress());
         fields.put("EC2InstanceId", scaling.instanceId() == null ? "" : scaling.instanceId());
-        fields.put("Details", details.toString());
+        fields.put("Details", details);
         fields.put("Origin", launching ? "EC2" : "AutoScalingGroup");
         fields.put("Destination", launching ? "AutoScalingGroup" : "EC2");
         return fields;
+    }
+
+    private static String subject(String event, String groupName) {
+        String subject = "Auto Scaling: " + SUBJECTS.get(event) + " for group \"" + groupName + "\"";
+        return subject.length() > MAX_SUBJECT_LENGTH ? subject.substring(0, MAX_SUBJECT_LENGTH) : subject;
+    }
+
+    /**
+     * Whether a group's configuration cannot name {@code topicArn}: it is no topic there is, or, under IAM
+     * enforcement, one the group's service-linked role may not publish to.
+     */
+    boolean refusesTopic(String groupArn, String serviceRoleArn, String topicArn) {
+        if (!AwsArnUtils.isArnFor(topicArn, "sns")
+                || !snsService.topicExists(topicArn, AwsArnUtils.parse(topicArn).region())) {
+            return true;
+        }
+        if (!config.services().iam().enforcementEnabled()) {
+            return false;
+        }
+        AwsArnUtils.Arn group = AwsArnUtils.parse(groupArn);
+        return serviceRoles.refusal(serviceLinkedRole(group, serviceRoleArn), group.accountId(),
+                ServicePrincipals.of("autoscaling"), groupArn, List.of(new Permission("sns:Publish", topicArn)))
+                .isPresent();
     }
 
     private void offer(Pending message) {
@@ -297,7 +327,7 @@ public class AutoScalingLifecycleNotifier {
             AwsArnUtils.Arn group = AwsArnUtils.parse(message.groupArn());
             String role = message.serviceLinked() ? serviceLinkedRole(group, message.roleArn()) : message.roleArn();
             Optional<String> failure = deliver(group, message.groupArn(), message.targetArn(), role,
-                    message.fields(), !message.serviceLinked());
+                    message.fields(), message.subject(), !message.serviceLinked());
             if (failure.isPresent()) {
                 LOG.warnv("Could not send {0} to {1}: {2}", message.what(), message.targetArn(), failure.get());
             }
@@ -331,7 +361,7 @@ public class AutoScalingLifecycleNotifier {
      * that one is published to where its ARN says it is.
      */
     private Optional<String> deliver(AwsArnUtils.Arn group, String groupArn, String targetArn, String roleArn,
-                                     Map<String, String> fields, boolean hook) {
+                                     Map<String, Object> fields, String subject, boolean hook) {
         boolean queue = AwsArnUtils.isArnFor(targetArn, "sqs");
         Optional<String> refusal = refusal(group, groupArn, targetArn, roleArn, queue, hook);
         if (refusal.isPresent()) {
@@ -344,7 +374,7 @@ public class AutoScalingLifecycleNotifier {
                     sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(targetArn, config.baseUrl()), json(fields), null,
                             group.region());
                 } else {
-                    snsService.publish(targetArn, null, text(fields), null,
+                    snsService.publish(targetArn, null, subject == null ? text(fields) : json(fields), subject,
                             hook ? group.region() : AwsArnUtils.parse(targetArn).region());
                 }
                 return Optional.empty();
@@ -386,16 +416,14 @@ public class AutoScalingLifecycleNotifier {
                 : topicKeys.roleProducerRefusal(roleArn, targetArn);
     }
 
-    /** The key-value lines an SNS topic receives. */
-    private static String text(Map<String, String> fields) {
+    /** The key-value lines an SNS topic receives from a hook. */
+    private static String text(Map<String, Object> fields) {
         return fields.entrySet().stream().map(field -> field.getKey() + ": " + field.getValue())
                 .collect(Collectors.joining("\n"));
     }
 
-    /** The JSON object an SQS queue receives, with the members the key-value lines name. */
-    private String json(Map<String, String> fields) {
-        ObjectNode message = mapper.createObjectNode();
-        fields.forEach(message::put);
-        return message.toString();
+    /** The JSON object an SQS queue receives from a hook, and a topic of the group's configuration from the group. */
+    private String json(Map<String, Object> fields) {
+        return mapper.valueToTree(fields).toString();
     }
 }

@@ -1306,7 +1306,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return poolId;
     }
 
-    boolean hasDomain(String userPoolId) {
+    public boolean userPoolExists(String userPoolId) {
+        return poolStore.get(userPoolId).isPresent();
+    }
+
+    public boolean hasDomain(String userPoolId) {
         return domainStore.scan(k -> true).stream().anyMatch(d -> userPoolId.equals(d.getUserPoolId()));
     }
 

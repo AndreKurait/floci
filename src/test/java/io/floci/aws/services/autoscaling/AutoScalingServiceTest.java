@@ -2379,15 +2379,19 @@ class AutoScalingServiceTest {
     }
 
     @Test
-    void deleteNotificationConfigurationStopsOneTopicAndToleratesAnUnknownOne() {
+    void deleteNotificationConfigurationStopsOneTopicAndRefusesAnUnknownOne() {
         String one = "arn:aws:sns:us-east-1:000000000000:one";
         String two = "arn:aws:sns:us-east-1:000000000000:two";
         service.putNotificationConfiguration(REGION, "test-asg", one, List.of(LAUNCH));
         service.putNotificationConfiguration(REGION, "test-asg", two, List.of(LAUNCH, TERMINATE));
 
         service.deleteNotificationConfiguration(REGION, "test-asg", one);
-        service.deleteNotificationConfiguration(REGION, "test-asg", "arn:aws:sns:us-east-1:000000000000:never");
+        String never = "arn:aws:sns:us-east-1:000000000000:never";
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> service.deleteNotificationConfiguration(REGION, "test-asg", never));
 
+        assertEquals("ValidationError", unknown.getErrorCode());
+        assertEquals("Notification Topic '" + never + "' doesn't exist for '000000000000'", unknown.getMessage());
         assertEquals(List.of(two + " " + LAUNCH, two + " " + TERMINATE), notificationEntries(REGION, "test-asg"));
     }
 

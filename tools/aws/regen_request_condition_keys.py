@@ -293,6 +293,7 @@ import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
 import fetch_lambda_permissions
 import fetch_lambda_vpc_conditions
+import fetch_memorydb_conditions
 import fetch_mwaa_airflow_access
 import fetch_ram_conditions
 import fetch_rds_conditions
@@ -477,7 +478,12 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # CreateConfigurationTemplate under `elasticbeanstalk:FromSolutionStack` the ARN of the solution stack its
 # `SolutionStackName` names, which AWS's emulator of Elastic Beanstalk gives CreateEnvironment's condition context from
 # the same member; tools/aws/fetch_elasticbeanstalk_conditions.py vendors them with each key's resource type and its ARN
-# from the Service Reference, and `vendored_service` reads them (`resources`).
+# from the Service Reference, and `vendored_service` reads them (`resources`). And for MemoryDB: the Service
+# Authorization Reference's row of `memorydb:TLSEnabled` gives "the TLSEnabled parameter present in the request or
+# defaults to true value if parameter is not present", read at that member where a request has it and true on the other
+# operations listing the key (`operationValues`), and that of `memorydb:UserAuthenticationMode` "the
+# UserAuthenticationMode.Type parameter", read at the field of the member holding every value its developer guide's
+# policies give the key; tools/aws/fetch_memorydb_conditions.py vendors both.
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
@@ -536,6 +542,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                     {"model": "autoscaling",
                      "source": REPO_ROOT / "tools/aws/sources/autoscaling-subnet-condition-keys.json",
                      "fetcher": fetch_autoscaling_subnet_conditions}],
+    "memorydb": [{"model": "memorydb", "source": fetch_memorydb_conditions.OUTPUT,
+                  "fetcher": fetch_memorydb_conditions}],
     "bedrock-agentcore": [{"model": "bedrock-agentcore",
                            "source": REPO_ROOT / "tools/aws/sources/bedrock-agentcore-condition-keys.json",
                            "fetcher": fetch_bedrock_agentcore_conditions}],
@@ -920,8 +928,9 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
         return True
     if key in service.get("names", {}) or key in service.get("qualifiers", {}):
         return operation in service["operations"][key]
-    if key in service.get("operationValues", {}):
-        return operation in service["operationValues"][key]
+    if operation in service.get("operationValues", {}).get(key, {}):
+        # A key a page gives a value on some operations may be read from a member on others (`memorydb:TLSEnabled`).
+        return True
     if key in service.get("apiValues", {}):
         # A key a request takes by the API it is of is the page's on every operation, read from no member.
         return True
@@ -2701,9 +2710,10 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
                     keys.append(key)
                     continue
                 valued = service.get("operationValues", {})
-                if key in valued:
-                    if operation in valued[key]:
-                        keys.append(key)
+                if operation in valued.get(key, {}):
+                    keys.append(key)
+                    continue
+                if key in valued and key not in service["request"] and key not in service["stored"]:
                     continue
                 if key in service["request"] or key in service["stored"]:
                     if operation in service.get("operations", {}).get(key, ()):
@@ -3785,7 +3795,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             if key in service["names"]:
                 model = _model(data, service["models"][key])
                 members.setdefault(action, {})[key] = [names_member(action, model, service["names"][key]) + ".*()"]
-            if key in service["operationValues"]:
+            if operation in service["operationValues"].get(key, {}):
                 # A key the page gives a value on the operation holds it there, read from no member.
                 defaults.setdefault(action, {})[key] = service["operationValues"][key][operation]
                 continue

@@ -228,7 +228,10 @@ alone (FIS, MWAA, S3 Tables), and those are served everywhere.
 A partition also offers a service when that service's endpoint ruleset names the partition in a
 branch with its own endpoint, even where `endpoints.json` leaves it out: IAM, Route 53, Budgets and
 Cost Explorer in `aws-eusc` (`iam.eusc-de-east-1.amazonaws.eu`), IAM and Cost Explorer in
-`aws-iso-e`. The vendored data records these under `servicesFromRulesets`. The `execute-api`
+`aws-iso-e`. The vendored data records these under `servicesFromRulesets`. For a service that
+`endpoints.json` leaves out everywhere and whose ruleset gives each partition one endpoint, as Data
+Exports' does, `rulesetEndpointRegions` has that endpoint's Region, which `aws:RequestedRegion` and
+the service's ARNs name whatever Region a request is signed for. The `execute-api`
 signing name is never refused: API Gateway's invoke endpoints and its WebSocket management API
 (`apigatewaymanagementapi`) sign with it as well as Connect Participant, and `endpoints.json` lists
 the API Gateway side nowhere, so the data cannot say where the name is served.

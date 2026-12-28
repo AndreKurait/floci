@@ -279,8 +279,12 @@ NOT_READ: dict[str, str] = {
 # metadata annotation table say the caller must pass its role ("If you are specifying or changing the IAM role, you
 # must also have iam:PassRole permission for the role", "iam:PassRole - required if you include an
 # AnnotationTableConfiguration with an IAM role") and carry a trust policy for "metadata.s3.amazonaws.com", which the
-# reference does not list for those operations; `checked_operations` reads them. Each file is written by its own
-# script from the pages, unchanged, and nothing about an operation is stated here.
+# reference does not list for those operations; `checked_operations` reads them. And granted for Elastic Beanstalk,
+# none of whose operations the reference lists with a passed role: its API reference describes the role it "assumes in
+# order to apply lifecycle settings" and names the two calls giving it, its guide's page of that role carries the trust
+# policy for "elasticbeanstalk.amazonaws.com", and the IAM user guide says a service checks iam:PassRole for a role
+# ARN passed as a parameter; `checked_operations` reads them too. Each file is written by its own script from the
+# pages, unchanged, and nothing about an operation is stated here.
 ROLE_SOURCES: dict[str, Path] = {
     "apigateway": REPO_ROOT / "tools/aws/sources/apigateway-roles.json",
     "backup": REPO_ROOT / "tools/aws/sources/backup-roles.json",
@@ -356,15 +360,24 @@ def passed_role_operations(documents: list[dict]) -> dict[str, dict]:
                     if not isinstance(service, str) or not service.endswith(SERVICE_SUFFIX):
                         raise ValueError(f"{namespace}:{name}: {service!r} is not a service principal")
                     services.add(service[:-len(SERVICE_SUFFIX)])
-            clients = sorted({sdk["Name"] for sdk in operation.get("SDK") or []
-                              if isinstance(sdk, dict) and sdk.get("Package") == "Boto3"
-                              and isinstance(sdk.get("Name"), str)})
             key = f"{namespace}:{name}"
             entry = found.setdefault(key, {"passedTo": set(), "clients": set()})
             entry["passedTo"] |= services
-            entry["clients"] |= set(clients)
+            entry["clients"] |= sdk_clients(operation)
     return {key: {"passedTo": sorted(value["passedTo"]), "clients": sorted(value["clients"])}
             for key, value in sorted(found.items())}
+
+
+def sdk_clients(operation: dict) -> set[str]:
+    """The SDK clients the reference lists the operation for."""
+    return {sdk["Name"] for sdk in operation.get("SDK") or []
+            if isinstance(sdk, dict) and sdk.get("Package") == "Boto3" and isinstance(sdk.get("Name"), str)}
+
+
+def listed_clients(documents: list[dict]) -> dict[str, list[str]]:
+    """The SDK clients of every operation of the reference, one passing no role included."""
+    return {f"{document['Name']}:{operation['Name']}": sorted(sdk_clients(operation))
+            for document in documents for operation in document.get("Operations", [])}
 
 
 def under_route_scopes(upstream: dict[str, dict], scopes: dict[str, str]) -> dict[str, dict]:
@@ -713,15 +726,17 @@ def launch_template_members(namespace: str, model: dict, operation: str) -> dict
     return found
 
 
-def checked_operations(upstream: dict[str, dict]) -> dict[str, dict]:
+def checked_operations(upstream: dict[str, dict], listed: dict[str, list[str]] | None = None) -> dict[str, dict]:
     """The reference's operations, with those a namespace's vendored role source names as checking iam:PassRole for
     what a kind of member names (`checks`), and the services the roles of those members go to (`passedToService`, or
-    for an operation whose own page says its caller must pass the role, the services the trust policy on that page
-    names, `trustedBy`): Auto Scaling's guide's "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup
+    the ones the trust policy of the member's role names, `trustedBy`, or for an operation whose own page says its
+    caller must pass the role, the services the trust policy on that page names): Auto Scaling's guide's "When a user calls the CreateAutoScalingGroup , UpdateAutoScalingGroup
     , or StartInstanceRefresh APIs, Amazon EC2 Auto Scaling checks their permissions against the version of the launch
     template", whose instance profile's roles go to ec2, where the reference passes UpdateAutoScalingGroup's roles to
     autoscaling alone and does not list StartInstanceRefresh. An operation the reference does not list is listed for
-    the SDK clients of the namespace's others."""
+    the SDK clients of the namespace's others, or in a namespace with none, for those the reference gives the
+    operation itself (`listed`), as Elastic Beanstalk's calls giving the role of an application's lifecycle settings
+    are."""
     found = {operation: {"passedTo": list(entry["passedTo"]), "clients": list(entry["clients"])}
              for operation, entry in upstream.items()}
     for namespace in sorted(ROLE_SOURCES):
@@ -729,7 +744,8 @@ def checked_operations(upstream: dict[str, dict]) -> dict[str, dict]:
         for check in document.get("checks", ()):
             named = check.get("trustedBy") or [service for member in document.get("members", ())
                                                 if member.get(check["reads"])
-                                                for service in member.get("passedToService", ())]
+                                                for service in member.get("passedToService",
+                                                                          member.get("trustedBy", ()))]
             services = {service.removesuffix(SERVICE_SUFFIX) for service in named}
             if not services:
                 raise ValueError(f"{namespace}'s vendored role source names operations checking iam:PassRole for "
@@ -737,7 +753,10 @@ def checked_operations(upstream: dict[str, dict]) -> dict[str, dict]:
             clients = sorted({client for operation, entry in found.items() if namespace_of(operation) == namespace
                               for client in entry["clients"]})
             for name in check["operations"]:
-                entry = found.setdefault(f"{namespace}:{name}", {"passedTo": [], "clients": clients})
+                own = clients or (listed or {}).get(f"{namespace}:{name}", [])
+                if not own:
+                    raise ValueError(f"{namespace}:{name}: the reference gives no SDK client whose requests to read")
+                entry = found.setdefault(f"{namespace}:{name}", {"passedTo": [], "clients": own})
                 entry["passedTo"] = sorted(set(entry["passedTo"]) | services)
     return dict(sorted(found.items()))
 
@@ -1535,7 +1554,8 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
 
 
 def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> dict:
-    upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)))
+    upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)),
+                                  listed_clients(documents))
     covered = {operation: value for operation, value in upstream.items()
                if namespace_of(operation) in NAMESPACES}
     _check_overrides(covered)
@@ -1922,7 +1942,8 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         try:
             documents, provenance = fetch_references(args.source_dir)
-            upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)))
+            upstream = checked_operations(under_route_scopes(passed_role_operations(documents), rest_scopes(data)),
+                                          listed_clients(documents))
         except (OSError, ValueError) as e:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2

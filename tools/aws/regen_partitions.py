@@ -28,6 +28,11 @@ from two sources and a rule:
   `endpoints.json` omits some of those, so each partition's `services` adds them, recorded again
   under `servicesFromRulesets`. Only a service `endpoints.json` lists in some partition is added:
   a service it lists nowhere stays unknown everywhere rather than present in a few partitions.
+- The same rulesets, for `rulesetEndpointRegions`: the Region of the only endpoint a partition has
+  for a service `endpoints.json` lists nowhere (Data Exports'
+  `bcm-data-exports.{PartitionResult#implicitGlobalRegion}...`), read as an SDK resolves a plain
+  request. Only a ruleset that never puts the client's Region into a URL or an auth scheme counts,
+  and one that asks for anything but the Region, a custom endpoint, FIPS and dual-stack is left out.
 - botocore's `signin` endpoint ruleset, for `signinHost`: the host AWS Sign-In's data plane is
   served on in each partition (`{region}.signin.amazonaws.cn`), which no partition output can
   build because the domain is not the DNS suffix. Only the plain branches count (no FIPS, no
@@ -266,6 +271,95 @@ def collect_ruleset_partitions(botocore_data: Path) -> dict[str, list[str]]:
     return {prefix: sorted(partitions) for prefix, partitions in sorted(by_prefix.items())}
 
 
+def ruleset_endpoints(rules: list[dict]) -> list[dict]:
+    """Every endpoint of a ruleset with a URL of its own; a custom endpoint's is the client's."""
+    found: list[dict] = []
+    for rule in rules:
+        if rule.get("type") == "tree":
+            found += ruleset_endpoints(rule.get("rules", []))
+        elif rule.get("type") == "endpoint" and isinstance(rule["endpoint"].get("url"), str):
+            found.append(rule["endpoint"])
+    return found
+
+
+def signing_region(endpoint: dict) -> str | None:
+    schemes = endpoint.get("properties", {}).get("authSchemes", [])
+    return schemes[0].get("signingRegion") if schemes else None
+
+
+def names_no_client_region(rules: list[dict]) -> bool:
+    """True when no endpoint of a ruleset depends on the client's Region, and each gives the one it signs for."""
+    endpoints = ruleset_endpoints(rules)
+    return bool(endpoints) and all("{Region}" not in endpoint["url"]
+                                   and signing_region(endpoint) not in (None, "{Region}") for endpoint in endpoints)
+
+
+def plain_condition(condition: dict, outputs: dict) -> bool | None:
+    """Whether a condition holds for a plain request in the partition with these `outputs`: one that gives a Region
+    and neither a custom endpoint, FIPS nor dual-stack. None for a condition on anything else."""
+    argv = condition.get("argv", [])
+    if condition.get("fn") == "aws.partition":
+        return True
+    if condition.get("fn") == "isSet" and isinstance(argv[0], dict):
+        return {"Region": True, "Endpoint": False}.get(argv[0].get("ref"))
+    partition_id = partition_name_condition(condition)
+    if partition_id:
+        return partition_id == outputs["name"]
+    flag = boolean_condition(condition)
+    if flag and flag[0] in ("UseFIPS", "UseDualStack"):
+        return flag[1] is False
+    if condition.get("fn") == "booleanEquals":
+        for attribute, value in ((argv[0], argv[1]), (argv[1], argv[0])):
+            if isinstance(attribute, dict) and attribute.get("fn") == "getAttr" and isinstance(value, bool):
+                supported = outputs.get(attribute["argv"][1])
+                return None if supported is None else supported is value
+    return None
+
+
+def plain_endpoint(rules: list[dict], outputs: dict) -> dict | None:
+    """The endpoint a ruleset resolves a plain request to in the partition with these `outputs`, or None where it
+    refuses it or asks for something a plain request says nothing about."""
+    for rule in rules:
+        held = [plain_condition(condition, outputs) for condition in rule.get("conditions", [])]
+        if False in held:
+            continue
+        if None in held or rule.get("type") == "error":
+            return None
+        return plain_endpoint(rule.get("rules", []), outputs) if rule.get("type") == "tree" else rule["endpoint"]
+    return None
+
+
+def collect_single_endpoint_rulesets(botocore_data: Path) -> dict[str, list[dict]]:
+    """Endpoint prefix -> its endpoint rules, for each service whose rules name no Region of the client's."""
+    by_prefix: dict[str, list[dict]] = {}
+    for service_dir in sorted(p for p in botocore_data.iterdir() if p.is_dir()):
+        version = latest_version(service_dir)
+        if version is None or ruleset_file(version) is None:
+            continue
+        rules = load_model(ruleset_file(version)).get("rules", [])
+        prefix = load_model(service_model(version)).get("metadata", {}).get("endpointPrefix")
+        if prefix and names_no_client_region(rules):
+            by_prefix[prefix] = rules
+    return by_prefix
+
+
+def ruleset_endpoint_regions(single: dict[str, list[dict]], listed_anywhere: set[str],
+                             partition: dict) -> dict[str, str]:
+    """Endpoint prefix -> the Region of its only endpoint in a partition of `partitions.json`, for the services
+    `endpoints.json` lists nowhere. An endpoint in another partition's Region is none of this one."""
+    outputs = partition["outputs"]
+    regions = {}
+    for prefix, rules in sorted(single.items()):
+        endpoint = plain_endpoint(rules, outputs) if prefix not in listed_anywhere else None
+        if endpoint is not None:
+            regions[prefix] = signing_region(endpoint).replace(
+                "{PartitionResult#implicitGlobalRegion}", outputs["implicitGlobalRegion"])
+    unread = sorted(prefix for prefix, region in regions.items() if "{" in region)
+    if unread:
+        raise ValueError(f"endpoint rulesets sign for a Region this script cannot read: {', '.join(unread)}")
+    return {prefix: region for prefix, region in regions.items() if re.match(partition["regionRegex"], region)}
+
+
 SIGNIN_SERVICE = "signin"
 SIGNIN_URL_RE = re.compile(r"https://\{Region\}\.([a-z0-9-]+(?:\.[a-z0-9-]+)+)")
 
@@ -324,7 +418,8 @@ def build(partitions_doc: dict, endpoints_doc: dict, entities: list[str] | None,
           signing_names: dict[str, list[str]] | None = None,
           rulesets: dict[str, list[str]] | None = None,
           self_signed: set[str] | None = None,
-          signin: dict[str, str] | None = None) -> dict:
+          signin: dict[str, str] | None = None,
+          single_endpoint: dict[str, list[dict]] | None = None) -> dict:
     endpoint_partitions = {p["partition"]: p for p in endpoints_doc["partitions"]}
     listed_anywhere = {service for p in endpoints_doc["partitions"] for service in p.get("services", {})}
     if signing_names is not None and self_signed is not None:
@@ -407,6 +502,7 @@ def build(partitions_doc: dict, endpoints_doc: dict, entities: list[str] | None,
             "services": sorted(set(services) | set(from_rulesets)),
             "servicesFromRulesets": from_rulesets,
             "globalServices": global_services,
+            "rulesetEndpointRegions": ruleset_endpoint_regions(single_endpoint or {}, listed_anywhere, meta),
             "s3DualStackRegions": s3_dualstack_regions,
         })
         if partition_id in (signin or {}):
@@ -439,7 +535,7 @@ def generate(botocore_data: Path, provenance: str, cdk_root: Path | None, existi
     carried = load_json(existing) if existing.exists() else None
     document = build(partitions_doc, endpoints_doc, entities, carried, provenance, collect_signing_names(botocore_data),
                      collect_ruleset_partitions(botocore_data), collect_self_signed_prefixes(botocore_data),
-                     collect_signin_hosts(botocore_data))
+                     collect_signin_hosts(botocore_data), collect_single_endpoint_rulesets(botocore_data))
     if cdk_root is None and carried is not None and "regionFlags" in carried.get("_source", {}):
         document["_source"]["regionFlags"] = carried["_source"]["regionFlags"]
     return document

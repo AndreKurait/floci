@@ -2,12 +2,14 @@ package io.floci.aws.services.autoscaling;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.autoscaling.model.AutoScalingException;
 import software.amazon.awssdk.services.autoscaling.model.DescribeNotificationConfigurationsResponse;
 import software.amazon.awssdk.services.autoscaling.model.NotificationConfiguration;
+import software.amazon.awssdk.services.sns.SnsClient;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,6 +33,15 @@ class AutoScalingNotificationConfigurationIntegrationTest {
     private static final String TOPIC_A = "arn:aws:sns:us-east-1:616161616161:topic-a";
     private static final String TOPIC_B = "arn:aws:sns:us-east-1:616161616161:topic-b";
 
+    /** A group can name only a topic there is, whichever Region the group is in. */
+    @BeforeEach
+    void createTheTopics() {
+        try (SnsClient sns = AwsTestClients.create(SnsClient.builder(), ACCOUNT, REGION)) {
+            sns.createTopic(r -> r.name("topic-a"));
+            sns.createTopic(r -> r.name("topic-b"));
+        }
+    }
+
     @Test
     void putDescribeAndDeleteRoundTrip() {
         try (AutoScalingClient client = AwsTestClients.create(AutoScalingClient.builder(), ACCOUNT, REGION)) {
@@ -51,8 +62,10 @@ class AutoScalingNotificationConfigurationIntegrationTest {
 
             client.deleteNotificationConfiguration(r -> r.autoScalingGroupName("rt-asg").topicARN(TOPIC_A));
             assertEquals(List.of("rt-asg|" + TOPIC_B + "|" + LAUNCH), described(client, "rt-asg"));
-            // A topic the group does not send to is not an error.
-            client.deleteNotificationConfiguration(r -> r.autoScalingGroupName("rt-asg").topicARN(TOPIC_A));
+            AutoScalingException unknown = assertThrows(AutoScalingException.class, () -> client
+                    .deleteNotificationConfiguration(r -> r.autoScalingGroupName("rt-asg").topicARN(TOPIC_A)));
+            assertEquals("Notification Topic '" + TOPIC_A + "' doesn't exist for '" + ACCOUNT + "'",
+                    unknown.awsErrorDetails().errorMessage());
         }
     }
 

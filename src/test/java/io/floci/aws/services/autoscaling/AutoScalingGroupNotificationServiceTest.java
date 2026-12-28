@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.autoscaling.model.NotificationConfiguration;
 import io.floci.aws.services.autoscaling.model.ScalingActivity;
 import io.floci.aws.services.ec2.model.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -84,6 +85,47 @@ class AutoScalingGroupNotificationServiceTest {
                 List.of(LAUNCH)));
 
         verifyNoInteractions(notifier);
+    }
+
+    @Test
+    void aRefusedPutSaysWhyAndChangesNothing() {
+        service.putNotificationConfiguration(REGION, GROUP, TOPIC, List.of(LAUNCH));
+        when(notifier.refusesTopic(group.getAutoScalingGroupArn(), group.getServiceLinkedRoleArn(), OTHER_TOPIC))
+                .thenReturn(true);
+
+        assertEquals("\"autoscaling:NOPE\" is not a valid Notification Type.",
+                refusal(GROUP, TOPIC, "autoscaling:NOPE"));
+        assertEquals("Invalid TopicARN: " + OTHER_TOPIC, refusal(GROUP, OTHER_TOPIC, LAUNCH));
+        assertEquals("AutoScalingGroup name not found - absent", refusal("absent", OTHER_TOPIC, LAUNCH));
+
+        assertEquals(List.of(TOPIC), service.notificationsOf(REGION, GROUP).stream()
+                .map(NotificationConfiguration::getTopicArn).toList());
+        verify(notifier, never()).testTopic(anyString(), anyString(), any(), eq(OTHER_TOPIC));
+    }
+
+    private String refusal(String groupName, String topicArn, String type) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.putNotificationConfiguration(REGION, groupName, topicArn, List.of(type)));
+        assertEquals("ValidationError", refused.getErrorCode());
+        return refused.getMessage();
+    }
+
+    @Test
+    void anInstanceThatEndedOutsideTheGroupIsToldAsATermination() {
+        service.putNotificationConfiguration(REGION, GROUP, TOPIC, List.of(TERMINATE));
+        ScalingActivity activity = service.recordActivity(REGION, GROUP, "Removing stale references.",
+                "The instance is gone.", "Successful");
+
+        service.endedOutside(group, activity.getActivityId(), List.of("i-1"));
+
+        ArgumentCaptor<AutoScalingLifecycleNotifier.Scaling> told =
+                ArgumentCaptor.forClass(AutoScalingLifecycleNotifier.Scaling.class);
+        verify(notifier).scaling(eq(group.getAutoScalingGroupArn()), eq(GROUP), eq(group.getServiceLinkedRoleArn()),
+                eq(List.of(TOPIC)), told.capture());
+        assertEquals(TERMINATE, told.getValue().event());
+        assertEquals("i-1", told.getValue().instanceId());
+        assertEquals("InProgress", told.getValue().statusCode());
+        assertEquals(50, told.getValue().progress());
     }
 
     @Test

@@ -70,6 +70,7 @@ public class AutoScalingReconciler {
 
     private static final Logger LOG = Logger.getLogger(AutoScalingReconciler.class);
     private static final String SCALE_OUT_CAUSE = "An instance was started in response to a desired capacity change.";
+    private static final String LAUNCH_ABANDONED = "The instance stopped before it came into service.";
     static final int MAX_PENDING_CHANGES = 4096;
 
     /** The codes DescribeLaunchTemplates raises for an explicit name or id that does not exist. */
@@ -519,15 +520,28 @@ public class AutoScalingReconciler {
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
         staleInstances.forEach(instance -> asgService.completeStandbyActivity(instance, "Failed",
                 "The EC2 instance is no longer running."));
-        List<String> untracked = untrackedTerminations(staleInstances, instanceIds);
+        List<AsgInstance> abandoned = staleInstances.stream()
+                .filter(instance -> AutoScalingService.isPendingLaunch(instance.getLifecycleState()))
+                .toList();
+        List<String> untracked = untrackedTerminations(staleInstances.stream()
+                .filter(instance -> !abandoned.contains(instance)).toList(), instanceIds);
         staleInstances.forEach(instance -> asgService.completeTerminationActivity(instance, "Successful", null));
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
         asgService.saveAutoScalingGroupIfPresent(asg);
+        for (AsgInstance instance : abandoned) {
+            String description = "Launching a new EC2 instance: " + instance.getInstanceId();
+            recordFailedActivity(asg, description + "  Status Reason: " + LAUNCH_ABANDONED, SCALE_OUT_CAUSE,
+                    LAUNCH_ABANDONED, description, AutoScalingLifecycleNotifier.LAUNCH_ERROR,
+                    List.of(instance.getInstanceId()));
+        }
         if (!untracked.isEmpty()) {
-            asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
+            ScalingActivity activity = asgService.recordActivity(asg.getRegion(), asg.getAutoScalingGroupName(),
                     "Removing stale EC2 instance reference(s): " + untracked,
                     "Persisted Auto Scaling state referenced instance containers that are no longer running.",
                     "Successful");
+            if (activity != null) {
+                asgService.endedOutside(asg, activity.getActivityId(), untracked);
+            }
         }
         LOG.infov("ASG {0}: removed stale instance reference(s) {1}",
                 asg.getAutoScalingGroupName(), instanceIds);
@@ -1204,7 +1218,7 @@ public class AutoScalingReconciler {
      * {@code StatusMessage}). A failure that repeats on a later pass with the same error, because
      * scaling keeps failing, is not recorded again: the latest activity with the same
      * description already records it, whatever other activities were recorded after it. A
-     * different error is recorded, so the history carries the current reason.
+     * different error is recorded and sent to the group's topics, so the history carries the current reason.
      */
     private void recordFailedActivity(AutoScalingGroup asg, String description, String cause, Exception failure,
                                       String event, List<String> instanceIds) {

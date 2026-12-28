@@ -2541,7 +2541,7 @@ public class AslExecutor {
                         JsonNodes.asText(input.path("GroupName"), null), region);
                 return objectMapper.createObjectNode();
             }
-            ScheduleRequest request = schedulerController.parseScheduleRequest(
+            ScheduleRequest request = schedulerController.parseTaskArguments(
                     normalizeAwsSdkSchedulerInput(input));
             request.setName(JsonNodes.asText(input.path("Name"), null));
             Schedule schedule = creating

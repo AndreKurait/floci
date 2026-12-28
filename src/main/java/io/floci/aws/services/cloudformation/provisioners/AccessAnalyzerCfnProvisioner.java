@@ -106,7 +106,7 @@ public class AccessAnalyzerCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         try {
-            analyzers.deleteAnalyzer(region, nameOf(physicalId));
+            analyzers.deleteAnalyzer(region, nameOf(physicalId), null);
         } catch (AwsException refused) {
             if (!"ResourceNotFoundException".equals(refused.getErrorCode())) {
                 throw refused;
@@ -133,12 +133,12 @@ public class AccessAnalyzerCfnProvisioner extends InPlaceCfnLifecycle {
 
     @Override
     void tag(String arn, Map<String, String> tags, String region) {
-        analyzers.tagAnalyzer(region, nameOf(arn), tags);
+        analyzers.tagAnalyzer(region, arn, tags);
     }
 
     @Override
     void untag(String arn, List<String> keys, String region) {
-        analyzers.untagAnalyzer(region, nameOf(arn), keys);
+        analyzers.untagAnalyzer(region, arn, keys);
     }
 
     @Override

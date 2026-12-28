@@ -275,6 +275,47 @@ class SchedulerStepFunctionsIntegrationTest {
         assertEquals(expectedInput, targetExecution.jsonPath().getString("output"));
     }
 
+    /** A state's input often gives an id as a number, here for the group a message belongs to. */
+    @Test
+    void sdkTaskTakesANumberForAMemberThatIsAString() {
+        String scheduleName = uniqueName("sfn-sdk-number");
+        String creatorStateMachineArn = harness.createStateMachine(uniqueName("schedule-creator"), """
+                {
+                  "StartAt": "Create",
+                  "States": {
+                    "Create": {
+                      "Type": "Task",
+                      "Resource": "arn:aws:states:::aws-sdk:scheduler:createSchedule",
+                      "Parameters": {
+                        "Name": "SCHEDULE_NAME",
+                        "Description": 2026,
+                        "ScheduleExpression": "rate(1 day)",
+                        "FlexibleTimeWindow": {"Mode": "OFF"},
+                        "Target": {
+                          "Arn": "arn:aws:sqs:us-east-1:000000000000:orders.fifo",
+                          "RoleArn": "ROLE",
+                          "RetryPolicy": {"MaximumRetryAttempts": "5"},
+                          "SqsParameters": {"MessageGroupId": 42}
+                        }
+                      },
+                      "End": true
+                    }
+                  }
+                }
+                """
+                .replace("SCHEDULE_NAME", scheduleName)
+                .replace("ROLE", ROLE_ARN));
+
+        Response creation = harness.waitForTerminalExecution(harness.startExecution(creatorStateMachineArn));
+
+        assertEquals("SUCCEEDED", creation.jsonPath().getString("status"), creation.asString());
+        harness.trackSchedule(scheduleName);
+        Schedule schedule = schedulerService.getSchedule(scheduleName, null, REGION);
+        assertEquals("2026", schedule.getDescription());
+        assertEquals("42", schedule.getTarget().getSqsParameters().getMessageGroupId());
+        assertEquals(5, schedule.getTarget().getRetryPolicy().getMaximumRetryAttempts());
+    }
+
     private String createPassStateMachine() {
         String name = uniqueName("scheduled-workflow");
         String definition = "{\"StartAt\":\"Pass\",\"States\":{\"Pass\":{\"Type\":\"Pass\",\"End\":true}}}";

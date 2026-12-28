@@ -1438,9 +1438,17 @@ def test_what_only_moves_an_address_neither_makes_nor_releases_one():
     address = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::EC2::EIP"]
 
     assert {work: [need["action"] for need in address["needs"][work]] for work in ("create", "delete")} == {
-        "create": ["ec2:AllocateAddress"], "delete": ["ec2:ReleaseAddress"]}
+        "create": ["ec2:AllocateAddress", "ec2:AcceptAddressTransfer"], "delete": ["ec2:ReleaseAddress"]}
     assert {name: [need["action"] for need in needs["create"]] for name, needs in address["granting"].items()} == {
         "InstanceId": ["ec2:AssociateAddress"]}
+
+
+def test_an_address_another_account_offers_is_accepted_and_none_is_allocated():
+    address = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["types"]["AWS::EC2::EIP"]
+
+    allocated, accepted = address["needs"]["create"]
+    assert allocated["without"] == accepted["with"] == ["TransferAddress"]
+    assert accepted["members"] == {"Address": "TransferAddress"}
 
 
 def test_an_attachment_is_changed_by_the_action_that_modifies_its_interface():

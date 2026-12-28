@@ -2761,12 +2761,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return policies.get(policyArn);
     }
 
+    private void recordManagedSessionPolicies(SessionCredential session, List<String> policyArns) {
+        session.setManagedSessionPolicyArns(policyArns);
+        session.setManagedSessionPolicyIds(session.getManagedSessionPolicyArns().stream()
+                .flatMap(arn -> sessionPolicy(AwsArnUtils.parse(session.getRoleArn()).accountId(), arn).stream())
+                .map(IamPolicy::getPolicyId).toList());
+    }
+
+    /**
+     * The document of each managed session policy {@code session} was made with, at its default version now. A policy
+     * deleted since allows nothing, and so still restricts the session, also once another one has its ARN. A policy
+     * managed by AWS is known by its ARN alone: it is never deleted, and Floci gives it a new ID at each start.
+     */
     private List<String> managedSessionPolicyDocuments(SessionCredential session) {
         List<String> documents = new ArrayList<>();
         if (!session.getManagedSessionPolicyArns().isEmpty()) {
             String accountId = AwsArnUtils.parse(session.getRoleArn()).accountId();
             for (String arn : session.getManagedSessionPolicyArns()) {
-                documents.add(sessionPolicy(accountId, arn).map(IamPolicy::getDefaultDocument)
+                documents.add(sessionPolicy(accountId, arn)
+                        .filter(policy -> session.getManagedSessionPolicyIds() == null
+                                || AwsManagedPolicies.isManagedPolicyArn(arn)
+                                || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()))
+                        .map(IamPolicy::getDefaultDocument)
                         .orElse("{\"Statement\":[]}"));
             }
         }
@@ -7537,7 +7553,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         session.setRoleSessionName(sessionName);
         session.setAssumedRoleId(principalId);
         session.setAssumeRoleIssued(true);
-        session.setManagedSessionPolicyArns(managedPolicyArns);
+        recordManagedSessionPolicies(session, managedPolicyArns);
         session.setManagedSessionPolicyPresent(managedPolicyPresent || !session.getManagedSessionPolicyArns().isEmpty());
         session.setSessionTags(sessionTags);
         session.setTransitiveSessionTags(transitiveTags);
@@ -7631,7 +7647,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         session.setSessionTags(sessionTags);
         session.setTransitiveSessionTags(transitiveTags);
         session.setSourceIdentity(sourceIdentity);
-        session.setManagedSessionPolicyArns(managedPolicyArns);
+        recordManagedSessionPolicies(session, managedPolicyArns);
         putNewSession(sessionAccessKeyId, session);
     }
 
@@ -7659,7 +7675,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                       String originAccountId, String issuingAccessKeyId, List<String> managedPolicyArns) {
         SessionCredential session = issuedSession(sessionAccessKeyId, secretAccessKey, sessionToken,
                 federatedUserArn, expiration, sessionPolicyDocument, originAccountId, issuingAccessKeyId);
-        session.setManagedSessionPolicyArns(managedPolicyArns);
+        recordManagedSessionPolicies(session, managedPolicyArns);
         putNewSession(sessionAccessKeyId, session);
     }
 

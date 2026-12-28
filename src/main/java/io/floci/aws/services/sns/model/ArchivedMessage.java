@@ -1,0 +1,21 @@
+package io.floci.aws.services.sns.model;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.quarkus.runtime.annotations.RegisterForReflection;
+
+import java.time.Instant;
+import java.util.Map;
+
+/**
+ * A message in the archive of a FIFO topic, as it was published.
+ *
+ * @param publishedAt the message's {@code Timestamp}, in milliseconds as notifications show it
+ * @param kmsKey the key the topic was encrypted with then, or null
+ */
+@RegisterForReflection
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record ArchivedMessage(String topicArn, String messageId, Instant publishedAt, String message, String subject,
+                              String messageStructure, Map<String, MessageAttributeValue> attributes,
+                              String messageGroupId, String deduplicationId, String kmsKey) {
+}

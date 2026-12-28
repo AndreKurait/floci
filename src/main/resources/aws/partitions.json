@@ -823,6 +823,18 @@
           "regionalized": false
         }
       },
+      "rulesetEndpointRegions": {
+        "artifact": "us-east-1",
+        "bcm-dashboards": "us-east-1",
+        "bcm-data-exports": "us-east-1",
+        "bcm-pricing-calculator": "us-east-1",
+        "bcm-recommended-actions": "us-east-1",
+        "billing": "us-east-1",
+        "coda": "us-east-1",
+        "invoicing": "us-east-1",
+        "payments": "us-east-1",
+        "pricingplanmanager": "us-east-1"
+      },
       "s3DualStackRegions": [
         "af-south-1",
         "ap-east-1",
@@ -1096,6 +1108,17 @@
           "regionalized": true
         }
       },
+      "rulesetEndpointRegions": {
+        "artifact": "cn-northwest-1",
+        "bcm-dashboards": "cn-northwest-1",
+        "bcm-data-exports": "cn-northwest-1",
+        "bcm-pricing-calculator": "cn-northwest-1",
+        "bcm-recommended-actions": "cn-northwest-1",
+        "billing": "cn-northwest-1",
+        "coda": "cn-northwest-1",
+        "invoicing": "cn-northwest-1",
+        "payments": "cn-northwest-1"
+      },
       "s3DualStackRegions": [
         "cn-north-1",
         "cn-northwest-1"
@@ -1260,6 +1283,17 @@
         "route53"
       ],
       "globalServices": {},
+      "rulesetEndpointRegions": {
+        "artifact": "eusc-de-east-1",
+        "bcm-dashboards": "eusc-de-east-1",
+        "bcm-data-exports": "eusc-de-east-1",
+        "bcm-pricing-calculator": "eusc-de-east-1",
+        "bcm-recommended-actions": "eusc-de-east-1",
+        "billing": "eusc-de-east-1",
+        "coda": "eusc-de-east-1",
+        "invoicing": "eusc-de-east-1",
+        "payments": "eusc-de-east-1"
+      },
       "s3DualStackRegions": [],
       "signinHost": "{region}.signin.amazonaws-eusc.eu"
     },
@@ -1433,6 +1467,17 @@
           "regionalized": true
         }
       },
+      "rulesetEndpointRegions": {
+        "artifact": "us-iso-east-1",
+        "bcm-dashboards": "us-iso-east-1",
+        "bcm-data-exports": "us-iso-east-1",
+        "bcm-pricing-calculator": "us-iso-east-1",
+        "bcm-recommended-actions": "us-iso-east-1",
+        "billing": "us-iso-east-1",
+        "coda": "us-iso-east-1",
+        "invoicing": "us-iso-east-1",
+        "payments": "us-iso-east-1"
+      },
       "s3DualStackRegions": [
         "us-iso-east-1",
         "us-iso-west-1"
@@ -1598,6 +1643,17 @@
           "regionalized": true
         }
       },
+      "rulesetEndpointRegions": {
+        "artifact": "us-isob-east-1",
+        "bcm-dashboards": "us-isob-east-1",
+        "bcm-data-exports": "us-isob-east-1",
+        "bcm-pricing-calculator": "us-isob-east-1",
+        "bcm-recommended-actions": "us-isob-east-1",
+        "billing": "us-isob-east-1",
+        "coda": "us-isob-east-1",
+        "invoicing": "us-isob-east-1",
+        "payments": "us-isob-east-1"
+      },
       "s3DualStackRegions": [
         "us-isob-east-1"
       ],
@@ -1737,6 +1793,17 @@
           "signingRegion": "eu-isoe-west-1",
           "regionalized": false
         }
+      },
+      "rulesetEndpointRegions": {
+        "artifact": "eu-isoe-west-1",
+        "bcm-dashboards": "eu-isoe-west-1",
+        "bcm-data-exports": "eu-isoe-west-1",
+        "bcm-pricing-calculator": "eu-isoe-west-1",
+        "bcm-recommended-actions": "eu-isoe-west-1",
+        "billing": "eu-isoe-west-1",
+        "coda": "eu-isoe-west-1",
+        "invoicing": "eu-isoe-west-1",
+        "payments": "eu-isoe-west-1"
       },
       "s3DualStackRegions": [],
       "signinHost": "{region}.signin.csphome.adc-e.uk"
@@ -1899,6 +1966,17 @@
           "signingRegion": "us-isof-south-1",
           "regionalized": false
         }
+      },
+      "rulesetEndpointRegions": {
+        "artifact": "us-isof-south-1",
+        "bcm-dashboards": "us-isof-south-1",
+        "bcm-data-exports": "us-isof-south-1",
+        "bcm-pricing-calculator": "us-isof-south-1",
+        "bcm-recommended-actions": "us-isof-south-1",
+        "billing": "us-isof-south-1",
+        "coda": "us-isof-south-1",
+        "invoicing": "us-isof-south-1",
+        "payments": "us-isof-south-1"
       },
       "s3DualStackRegions": [],
       "signinHost": "{region}.signin.csphome.hci.ic.gov"
@@ -2153,6 +2231,17 @@
           "signingRegion": "us-gov-west-1",
           "regionalized": true
         }
+      },
+      "rulesetEndpointRegions": {
+        "artifact": "us-gov-west-1",
+        "bcm-dashboards": "us-gov-west-1",
+        "bcm-data-exports": "us-gov-west-1",
+        "bcm-pricing-calculator": "us-gov-west-1",
+        "bcm-recommended-actions": "us-gov-west-1",
+        "billing": "us-gov-west-1",
+        "coda": "us-gov-west-1",
+        "invoicing": "us-gov-west-1",
+        "payments": "us-gov-west-1"
       },
       "s3DualStackRegions": [
         "us-gov-east-1",

@@ -1496,6 +1496,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             extractZipCode(fn, zipFileBase64, region);
             fn.setS3Bucket(null);
             fn.setS3Key(null);
+            fn.setS3BucketAccountId(null);
         }
         if (imageUri != null) {
             synchronized (lockForImageUriPair(fn.getFunctionArn())) {
@@ -3799,6 +3800,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setCodeSigningConfigArn(fn.getCodeSigningConfigArn());
             snapshot.setS3Bucket(fn.getS3Bucket());
             snapshot.setS3Key(fn.getS3Key());
+            snapshot.setS3BucketAccountId(fn.getS3BucketAccountId());
             snapshot.setHotReloadHostPath(fn.getHotReloadHostPath());
             snapshot.setImageUri(fn.getImageUri());
             snapshot.setResolvedImageUri(fn.getResolvedImageUri());
@@ -5647,13 +5649,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                                       String region, LambdaPackageAccess.Reads reads) {
         deployPackage(fn, readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region,
                 object -> open(fn, object, region, null)), region);
-        // The reactive sync reads the bucket the name is in the function's account. Where another account's caller read
-        // a bucket of its own, that is one nobody has been checked for. It also follows each upload to the key, which
-        // leaves the version a function names as it is.
-        boolean followed = s3ObjectVersion == null && Objects.equals(bucketOwner(s3Bucket),
-                reads.inCallersAccount(() -> bucketOwner(s3Bucket)));
+        // The reactive sync follows each upload to the key, which leaves the version a function names as it is. It reads
+        // the bucket in the account whose caller was checked for it.
+        boolean followed = s3ObjectVersion == null;
         fn.setS3Bucket(followed ? s3Bucket : null);
         fn.setS3Key(followed ? s3Key : null);
+        fn.setS3BucketAccountId(followed && !reads.account().equals(ownerAccount(fn)) ? reads.account() : null);
     }
 
     /** Reads the code a request names in S3 for its caller, refusing what the caller or nobody can read. */
@@ -5714,6 +5715,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         fn.setCodeLocalPath(null);
         fn.setS3Bucket(null);
         fn.setS3Key(null);
+        fn.setS3BucketAccountId(null);
         fn.setCodeSizeBytes(0);
         fn.setCodeSha256("");
         LOG.infov("Hot-reload configured for function {0}: bind-mounting {1}", fn.getFunctionName(), resolvedHostPath);
@@ -6797,12 +6799,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (!event.bucketName().equals(fn.getS3Bucket()) || !event.key().equals(fn.getS3Key())) {
                 continue;
             }
-            // A function reads its code from the bucket its name resolves to in the function's own account, so
-            // only a function whose bucket is the one written redeploys: another account's same-named bucket
-            // must not replace its code.
+            // A function reads its code from the bucket its name resolves to in the account that deployed it
+            // (codeBucketOwner), so only a function whose bucket is the one written redeploys: another account's
+            // same-named bucket must not replace its code.
             String ownerAccountId = ownerAccount(fn);
-            if (writtenOwner == null
-                    || !writtenOwner.equals(RequestScopes.callAs(ownerAccountId, () -> bucketOwner(event.bucketName())))) {
+            if (writtenOwner == null || !writtenOwner.equals(codeBucketOwner(fn))) {
                 continue;
             }
             String region = regionResolver.regionOf(fn.getFunctionArn());
@@ -6834,6 +6835,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         } catch (AwsException noSuchBucket) {
             return null;
         }
+    }
+
+    /**
+     * The account that owns the bucket the function's code was deployed from, or null when none does: the one its name
+     * resolves to in the function's own account, or in the other account that updated it from a bucket of its own.
+     */
+    private String codeBucketOwner(LambdaFunction fn) {
+        String account = fn.getS3BucketAccountId() != null ? fn.getS3BucketAccountId() : ownerAccount(fn);
+        return RequestScopes.callAs(account, () -> bucketOwner(fn.getS3Bucket()));
     }
 
     /** Re-reads the function, which may have been redeployed or deleted while the sync was queued. */
@@ -6873,6 +6883,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         if (bucketName.equals(fn.getS3Bucket()) && key.equals(fn.getS3Key())) {
+            // An update since the upload may have deployed from another account's bucket of that name.
+            if (!Objects.equals(codeBucketOwner(fn), bucketOwner(bucketName))) {
+                return;
+            }
             LOG.infov("Reactive S3 Sync: updating function {0} from s3://{1}/{2}",
                     fn.getFunctionName(), bucketName, key);
             try {

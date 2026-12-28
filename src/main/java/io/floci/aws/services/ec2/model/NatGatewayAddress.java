@@ -1,12 +1,14 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
  * One entry of a NAT gateway's {@code natGatewayAddressSet}. A public gateway's entry carries the
  * Elastic IP it was given plus the private address and interface AWS creates for it; a private
- * gateway has no Elastic IP and so no {@code publicIp} or {@code associationId}.
+ * gateway has no Elastic IP and so no {@code publicIp} or {@code associationId}. A regional gateway's
+ * entry is an Elastic IP and the zone it is for, with no private address or interface.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -19,6 +21,10 @@ public class NatGatewayAddress {
     private String publicIp;
     private boolean primary = true;
     private String status = "succeeded";
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String availabilityZone;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String availabilityZoneId;
 
     public NatGatewayAddress() {}
 
@@ -42,4 +48,10 @@ public class NatGatewayAddress {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+
+    public String getAvailabilityZone() { return availabilityZone; }
+    public void setAvailabilityZone(String availabilityZone) { this.availabilityZone = availabilityZone; }
+
+    public String getAvailabilityZoneId() { return availabilityZoneId; }
+    public void setAvailabilityZoneId(String availabilityZoneId) { this.availabilityZoneId = availabilityZoneId; }
 }

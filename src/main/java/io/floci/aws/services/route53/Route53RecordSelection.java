@@ -15,9 +15,6 @@ import java.util.function.LongUnaryOperator;
 
 /** Shared selection for supported simple, weighted and IP-based public records. */
 final class Route53RecordSelection {
-    /** The location of the record that answers a client in no other record's location. */
-    private static final String DEFAULT_LOCATION = "*";
-
     private Route53RecordSelection() {}
 
     /** @param clientLocation the location of the client in the CIDR collection with the given ID, if it is in one */
@@ -28,7 +25,7 @@ final class Route53RecordSelection {
         Optional<CidrRoutingConfig> routing = matching.stream().map(ResourceRecordSet::getCidrRoutingConfig)
                 .filter(Objects::nonNull).findFirst();
         if (routing.isPresent()) {
-            return ofLocation(matching, routing.get().getCollectionId(), clientLocation);
+            return ofLocation(matching, routing.get().collectionId(), clientLocation);
         }
         Set<String> identifiers = new HashSet<>();
         long totalWeight = 0;
@@ -85,18 +82,18 @@ final class Route53RecordSelection {
         for (ResourceRecordSet record : matching) {
             CidrRoutingConfig routing = record.getCidrRoutingConfig();
             String identifier = record.getSetIdentifier();
-            if (routing == null || !Objects.equals(collection, routing.getCollectionId())
+            if (routing == null || !Objects.equals(collection, routing.collectionId())
                     || identifier == null || identifier.isBlank() || !identifiers.add(identifier)
                     || record.getWeight() != null || record.getRegion() != null || record.getFailover() != null
                     || record.getHealthCheckId() != null || record.getGeoLocation() != null
                     || Boolean.TRUE.equals(record.getMultiValueAnswer())
                     || record.getAliasTarget() != null && record.getAliasTarget().isEvaluateTargetHealth()
-                    || locations.put(routing.getLocationName(), record) != null) {
+                    || locations.put(routing.locationName(), record) != null) {
                 throw new IllegalArgumentException("Unsupported IP-based DNS record");
             }
         }
         ResourceRecordSet selected = clientLocation.apply(collection).map(locations::get)
-                .orElse(locations.get(DEFAULT_LOCATION));
+                .orElse(locations.get(CidrRoutingConfig.DEFAULT_LOCATION));
         return selected == null ? List.of() : List.of(selected);
     }
 }

@@ -92,9 +92,10 @@ public class ElasticBeanstalkVersionCfnProvisioner extends InPlaceCfnLifecycle {
         if (creates) {
             String name = ctx.generatePhysicalName(r.getLogicalId(), NAME_MAX, false);
             JsonNode source = structure(values, "SourceConfiguration");
-            beanstalk.createConfigurationTemplate(region, application, name, description,
-                    text(values, "SolutionStackName"), text(values, "PlatformArn"), text(source, "ApplicationName"),
-                    text(source, "TemplateName"), text(values, "EnvironmentId"),
+            beanstalk.createConfigurationTemplate(region, application, name,
+                    new ElasticBeanstalkService.TemplateSource(text(values, "SolutionStackName"),
+                            text(values, "PlatformArn"), text(values, "EnvironmentId"),
+                            text(source, "ApplicationName"), text(source, "TemplateName")), description,
                     ElasticBeanstalkCfnProvisioner.options(values.path("OptionSettings")), Map.of());
             r.setPhysicalId(application + SEPARATOR + name);
         } else {

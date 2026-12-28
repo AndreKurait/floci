@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlParser.XmlElement;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchDetectorsAndRulesHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsQueryHandler;
 import io.restassured.path.xml.XmlPath;
@@ -25,12 +26,16 @@ class CloudWatchInsightRulesProtocolTest {
     private static final String REGION = "us-east-1";
     private static final String BODY = "{\"Schema\":{\"Name\":\"CloudWatchLogRule\",\"Version\":1},"
             + "\"LogGroupNames\":[\"/example/service\"],\"LogFormat\":\"JSON\","
-            + "\"Contribution\":{\"Keys\":[\"$.client\"]},\"AggregateOn\":\"Count\"}";
+            + "\"Contribution\":{\"Keys\":[\"$.client\"],\"Filters\":[]},\"AggregateOn\":\"Count\"}";
     private final CloudWatchInsightRulesService service = new CloudWatchInsightRulesService(
             AccountAwareStorageBackend.inMemory("111122223333"), new RegionResolver(REGION, "111122223333"));
     private final CloudWatchInsightRulesHandler rules = new CloudWatchInsightRulesHandler(service);
-    private final CloudWatchMetricsQueryHandler query = new CloudWatchMetricsQueryHandler(null, null, null, rules);
-    private final CloudWatchMetricsJsonHandler json = new CloudWatchMetricsJsonHandler(null, null, null, MAPPER, rules);
+    private final CloudWatchDetectorsAndRulesHandler operations = new CloudWatchDetectorsAndRulesHandler(null, service,
+            new RegionResolver(REGION, "111122223333"), MAPPER);
+    private final CloudWatchMetricsQueryHandler query =
+            new CloudWatchMetricsQueryHandler(null, null, null, rules, null, null, null, operations);
+    private final CloudWatchMetricsJsonHandler json =
+            new CloudWatchMetricsJsonHandler(null, null, null, MAPPER, rules, null, null, null, operations);
 
     @Test
     void queryCreateJsonUpdateQueryTagsAndJsonDeleteShareOneRule() throws Exception {
@@ -62,11 +67,13 @@ class CloudWatchInsightRulesProtocolTest {
     }
 
     @Test
-    void malformedTypesAndSparseQueryMembersCannotChangeExistingRules() {
+    void malformedTypesAndMembersCannotChangeExistingRules() {
         service.put("rule", BODY, "DISABLED", false, Map.of("team", "keep"), REGION);
         String arn = service.arn("rule", REGION);
-        assertThrows(AwsException.class, () -> query.handle("DeleteInsightRules",
-                parameters(Map.of("RuleNames.member.2", "rule")), REGION));
+        for (String index : new String[] {"-1", "+1", " 1", "one"}) {
+            assertThrows(AwsException.class, () -> query.handle("DeleteInsightRules",
+                    parameters(Map.of("RuleNames.member." + index, "rule")), REGION), index);
+        }
         assertThrows(AwsException.class, () -> query.handle("TagResource",
                 parameters(Map.of("ResourceARN", arn, "Tags.member.1.Key", "team")), REGION));
         assertThrows(AwsException.class, () -> query.handle("PutInsightRule",

@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "ACMPrivateCA", "endpointPrefix": "acm-pca", "signingName": "acm-pca"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "ACMPrivateCA", "endpointPrefix": "acm-pca", "signingName": "acm-pca"},
  "operations": {
   "batchCreateCertificateAuthorityReplica": {"input": "BatchCreateCertificateAuthorityReplicaRequest"},
   "createCertificateAuthority": {"input": "CreateCertificateAuthorityRequest"},

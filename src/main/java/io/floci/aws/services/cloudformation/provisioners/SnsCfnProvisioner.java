@@ -44,6 +44,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     private static final String TOPIC_POLICY = "AWS::SNS::TopicPolicy";
     private static final int TOPIC_NAME_MAX_LENGTH = 256;
     private static final int DISPLAY_NAME_MAX_LENGTH = 100;
+    private static final String FIFO_TOPIC = "FifoTopic";
     private static final String FIFO_SUFFIX = ".fifo";
     private static final String SUBSCRIBE = "sns:Subscribe";
     private static final String UNSUBSCRIBE = "sns:Unsubscribe";
@@ -339,7 +340,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public String generatedName(String resourceType, JsonNode properties, String generated) {
-        return "true".equalsIgnoreCase(JsonNodes.asText(properties.path("FifoTopic"))) ? generated + FIFO_SUFFIX
+        return "true".equalsIgnoreCase(JsonNodes.asText(properties.path(FIFO_TOPIC))) ? generated + FIFO_SUFFIX
                 : generated;
     }
 
@@ -355,10 +356,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         String throughputScope = ctx.resolveOptional(props, "FifoThroughputScope");
         String maximumMessageSize = ctx.resolveOptional(props, "MaximumMessageSize");
         String displayName = ctx.resolveOptional(props, "DisplayName");
-        // The .fifo suffix is what makes SnsService treat a topic as FIFO, so an explicitly named
-        // one is FIFO with or without the flag, which only has to steer a generated name.
-        boolean fifo = "true".equalsIgnoreCase(ctx.resolveOptional(props, "FifoTopic"))
-                || (topicName != null && topicName.endsWith(FIFO_SUFFIX));
+        boolean declaredFifo = "true".equalsIgnoreCase(ctx.resolveOptional(props, FIFO_TOPIC));
+        // A topic named .fifo is FIFO whatever the flag says: earlier versions created one without it.
+        boolean fifo = declaredFifo || (topicName != null && topicName.endsWith(FIFO_SUFFIX));
         String priorName = r.getAttributes().get("TopicName");
         // The engine's change decides whether the update replaces the topic: TopicName and
         // FifoTopic are create-only in the registry. A topic's mode is carried by its name, so the
@@ -387,6 +387,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         Map<String, String> attributes = new HashMap<>();
+        // CreateTopic refuses a name that does not match the declared type. An update that keeps its
+        // topic keeps the type too, so a stack that names a .fifo topic without the flag still updates.
+        boolean keepsTopic = ctx.isUpdate() && topicName.equals(priorName);
+        if (keepsTopic ? fifo : declaredFifo) {
+            attributes.put(FIFO_TOPIC, "true");
+        }
         if (displayName != null) {
             attributes.put("DisplayName", displayName);
         }
@@ -478,6 +484,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && !leavesAttributes) {
             displayNameUndo = rememberDisplayName(r, props, ctx, creation);
             desired.putAll(attributes);
+            desired.remove(FIFO_TOPIC);
             // CloudFormation sets the archive policy only when the template changed it, so a policy
             // changed outside the stack stays while the update does something else.
             if (ctx.leaves(TOPIC, props, "ArchivePolicy")) {
@@ -828,6 +835,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (props.has("DeliveryPolicy") && !props.path("DeliveryPolicy").isNull()) {
             attributes.put("DeliveryPolicy", ctx.engine().resolveJsonAttribute(props.path("DeliveryPolicy")));
         }
+        if (props.has("ReplayPolicy") && !props.path("ReplayPolicy").isNull()) {
+            attributes.put("ReplayPolicy", ctx.engine().resolveJsonAttribute(props.path("ReplayPolicy")));
+        }
 
         String subscriptionArn;
         // TopicArn, Protocol and Endpoint are create-only in the registry, so the engine's change decides
@@ -843,6 +853,12 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             }
             Map<String, String> desired = new HashMap<>(attributes);
             desired.remove("SubscriptionRoleArn");
+            // Setting it starts a replay, so only a changed one is written.
+            if (ctx.leaves(SUBSCRIPTION, props, "ReplayPolicy")) {
+                desired.remove("ReplayPolicy");
+            } else if (!desired.containsKey("ReplayPolicy") && ctx.previouslyDeclared("ReplayPolicy")) {
+                desired.put("ReplayPolicy", "");
+            }
             for (String policy : List.of("FilterPolicy", "RedrivePolicy", "DeliveryPolicy")) {
                 if (!desired.containsKey(policy) && ctx.previouslyDeclared(policy)) {
                     desired.put(policy, "");
@@ -857,7 +873,10 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             writes.putAll(desired);
             requireSubscriptionWrites(subscriptionArn, writes, region);
             // A subscription removed outside the stack is not updated or adopted: NotFound before any write.
-            snsService.getSubscriptionAttributes(subscriptionArn, region);
+            Map<String, String> held = snsService.getSubscriptionAttributes(subscriptionArn, region);
+            if (Objects.equals(held.get("ReplayPolicy"), writes.get("ReplayPolicy"))) {
+                writes.remove("ReplayPolicy");
+            }
             writes.forEach((name, value) -> snsService.setSubscriptionAttribute(subscriptionArn, name, value, region));
         } else {
             requireSubscribe(topicArn, protocol, endpoint, attributes, region);

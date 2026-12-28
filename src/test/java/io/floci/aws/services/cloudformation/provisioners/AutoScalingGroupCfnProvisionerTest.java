@@ -1359,6 +1359,8 @@ class AutoScalingGroupCfnProvisionerTest {
     // that rewrites a topic whose event types did not change.
     @Test
     void groupUpdatePutsChangedAndAddedTopicsAndStopsDroppedOnes() throws Exception {
+        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(
+                sends(TOPIC_A, LAUNCH), sends(TOPIC_A, TERMINATE), sends(TOPIC_B, LAUNCH)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH, TERMINATE);
         notify(before, TOPIC_B, LAUNCH);
@@ -1407,9 +1409,25 @@ class AutoScalingGroupCfnProvisionerTest {
         verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
     }
 
+    // Catches: an update that fails for a dropped topic whose configuration was deleted outside the stack.
+    @Test
+    void groupUpdatePassesOverADroppedTopicTheGroupNoLongerSendsTo() throws Exception {
+        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(sends(TOPIC_B, LAUNCH)));
+        ObjectNode before = groupProps("EC2");
+        notify(before, TOPIC_A, LAUNCH);
+        notify(before, TOPIC_B, LAUNCH);
+
+        updateGroup(before, groupProps("EC2"));
+
+        verify(autoScaling).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_B);
+        verify(autoScaling, never()).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_A);
+    }
+
     // Catches: a template that drops the property and leaves the group sending to every topic it named.
     @Test
     void groupUpdateThatDropsNotificationConfigurationsStopsSendingToEachTopic() throws Exception {
+        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(
+                sends(TOPIC_A, LAUNCH), sends(TOPIC_B, TERMINATE)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH);
         notify(before, TOPIC_B, TERMINATE);
@@ -1421,7 +1439,8 @@ class AutoScalingGroupCfnProvisionerTest {
         verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
     }
 
-    // Catches: a rollback that leaves the topics the failed update changed, instead of what the group sent before.
+    // Catches: a rollback that leaves the topics the failed update changed, instead of what the group sent before, or
+    // that asks for each topic again, which fails for one that is gone or was never added.
     @Test
     void rollbackUpdatePutsBackWhatTheGroupSentBeforeTheUpdate() throws Exception {
         when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(
@@ -1437,11 +1456,10 @@ class AutoScalingGroupCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(autoScaling).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_C);
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_A, List.of(LAUNCH, TERMINATE));
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_B, List.of(LAUNCH));
-        verify(autoScaling, never()).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_A);
-        verify(autoScaling, never()).deleteNotificationConfiguration(REGION, "my-asg", TOPIC_B);
+        verify(autoScaling).putBackNotificationConfigurations(REGION, "my-asg",
+                Map.of(TOPIC_A, List.of(LAUNCH, TERMINATE), TOPIC_B, List.of(LAUNCH), TOPIC_C, List.of()));
+        verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
+        verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
     }
 
     // Catches: a rollback of an update that did not touch the notifications, which writes them from the snapshot.
@@ -1456,8 +1474,7 @@ class AutoScalingGroupCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(autoScaling, never()).putNotificationConfiguration(anyString(), anyString(), anyString(), anyList());
-        verify(autoScaling, never()).deleteNotificationConfiguration(anyString(), anyString(), anyString());
+        verify(autoScaling, never()).putBackNotificationConfigurations(anyString(), anyString(), anyMap());
     }
 
     // Catches: a rollback that puts the size, the metrics or the tags back too, which others may have changed since.
@@ -1473,8 +1490,8 @@ class AutoScalingGroupCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(autoScaling).putNotificationConfiguration(REGION, "my-asg", TOPIC_A, List.of(LAUNCH));
-        assertEquals(Set.of("putNotificationConfiguration"), mockingDetails(autoScaling).getInvocations().stream()
+        verify(autoScaling).putBackNotificationConfigurations(REGION, "my-asg", Map.of(TOPIC_A, List.of(LAUNCH)));
+        assertEquals(Set.of("putBackNotificationConfigurations"), mockingDetails(autoScaling).getInvocations().stream()
                 .map(invocation -> invocation.getMethod().getName())
                 .filter(name -> !name.startsWith("describe") && !name.equals("notificationsOf"))
                 .collect(Collectors.toSet()));
@@ -1528,6 +1545,7 @@ class AutoScalingGroupCfnProvisionerTest {
     // them, or that changes something else of the group first.
     @Test
     void droppedNotificationConfigurationsAreAskedAsDeleteNotificationConfigurationBeforeAnythingChanges() {
+        when(autoScaling.notificationsOf(REGION, "my-asg")).thenReturn(List.of(sends(TOPIC_A, LAUNCH)));
         ObjectNode before = groupProps("EC2");
         notify(before, TOPIC_A, LAUNCH);
 

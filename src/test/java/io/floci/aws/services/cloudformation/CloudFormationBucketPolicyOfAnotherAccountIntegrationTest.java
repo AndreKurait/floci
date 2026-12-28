@@ -74,6 +74,23 @@ class CloudFormationBucketPolicyOfAnotherAccountIntegrationTest extends CloudFor
         assertEquals(before, policy(own, ownBucket));
     }
 
+    // Guard, passes without the refusal of a bucket that has a policy: who may not put one is refused for that.
+    @Test
+    void aCallerWhoMayNotPutAPolicyIsNotToldThatTheBucketHasOne() {
+        own.createBucket(request -> request.bucket(ownBucket));
+        cleanup.register(() -> own.deleteBucket(request -> request.bucket(ownBucket)));
+        String before = document(account, "Owner", ownBucket);
+        own.putBucketPolicy(request -> request.bucket(ownBucket).policy(before));
+
+        createAs(caller(allow("cloudformation:*", "s3:GetBucketPolicy")), resource("AWS::S3::BucketPolicy",
+                "\"Bucket\":\"" + ownBucket + "\",\"PolicyDocument\":" + document(account, "Stack", ownBucket)), null);
+
+        assertEquals("ROLLBACK_COMPLETE", terminal());
+        assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                containsString("not authorized to perform: s3:PutBucketPolicy"));
+        assertEquals(before, policy(own, ownBucket));
+    }
+
     @Test
     void aStackStillWritesAndClearsThePolicyOfItsOwnBucket() {
         Map<String, String> caller = caller(EVERYTHING);

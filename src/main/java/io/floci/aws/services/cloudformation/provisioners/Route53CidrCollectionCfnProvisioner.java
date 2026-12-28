@@ -3,8 +3,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.route53.CidrCollections;
 import io.floci.aws.services.route53.Route53Service;
-import io.floci.aws.services.route53.model.CidrCollectionChange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -46,8 +46,8 @@ public class Route53CidrCollectionCfnProvisioner extends InPlaceCfnLifecycle {
             ctx.requireCreate(r, props);
         }
         JsonNode values = values(r, props, ctx);
-        List<CidrCollectionChange> locations = values.path("Locations").valueStream()
-                .map(location -> new CidrCollectionChange(text(location, "LocationName"), true,
+        List<CidrCollections.Change> locations = values.path("Locations").valueStream()
+                .map(location -> new CidrCollections.Change(text(location, "LocationName"), CidrCollections.PUT,
                         location.path("CidrList").valueStream().map(JsonNodes::asText).toList())).toList();
         if (creates) {
             String name = text(values, "Name");
@@ -67,7 +67,7 @@ public class Route53CidrCollectionCfnProvisioner extends InPlaceCfnLifecycle {
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete(resourceType, physicalId, () -> {
-            if (!route53.getCidrCollection(physicalId).blocks().isEmpty()) {
+            if (!route53.getCidrCollection(physicalId).locationsByBlock().isEmpty()) {
                 access.requireGlobal("route53:ChangeCidrCollection",
                         MAPPER.createObjectNode().put("Id", physicalId));
             }
@@ -78,13 +78,14 @@ public class Route53CidrCollectionCfnProvisioner extends InPlaceCfnLifecycle {
     /** The location of each CIDR block. */
     @Override
     Object held(String resourceType, String physicalId, String region) {
-        return route53.getCidrCollection(physicalId).blocks();
+        return route53.getCidrCollection(physicalId).locationsByBlock();
     }
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
         route53.replaceCidrLocations(physicalId, held.properties().stream()
-                .map(block -> new CidrCollectionChange(JsonNodes.asText(block.getValue()), true, List.of(block.getKey())))
+                .map(block -> new CidrCollections.Change(JsonNodes.asText(block.getValue()), CidrCollections.PUT,
+                        List.of(block.getKey())))
                 .toList());
     }
 

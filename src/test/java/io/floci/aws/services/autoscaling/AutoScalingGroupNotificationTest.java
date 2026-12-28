@@ -32,6 +32,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -101,51 +102,38 @@ class AutoScalingGroupNotificationTest {
     }
 
     @Test
-    void aTopicPutIntoTheConfigurationGetsTheTestNotificationAsTheKeyValueLinesTheGuideShows() {
+    void aTopicPutIntoTheConfigurationGetsTheTestNotification() {
         notifier.testTopic(GROUP_ARN, "my-asg", null, TOPIC_ARN);
 
-        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), message.capture(), isNull(), eq(REGION));
-        String[] lines = message.getValue().split("\n");
-        assertEquals(7, lines.length);
-        assertEquals("Service: AWS Auto Scaling", lines[0]);
-        assertEquals("Time: 2021-01-19T00:35:52.359Z", lines[1]);
-        assertTrue(lines[2].startsWith("RequestId: "));
-        assertEquals("Event: autoscaling:TEST_NOTIFICATION", lines[3]);
-        assertEquals("AccountId: 000000000000", lines[4]);
-        assertEquals("AutoScalingGroupName: my-asg", lines[5]);
-        assertEquals("AutoScalingGroupARN: " + GROUP_ARN, lines[6]);
+        JsonNode message = sent("Auto Scaling: test notification for group \"my-asg\"");
+        assertEquals(List.of("Service", "Time", "RequestId", "Event", "AccountId", "AutoScalingGroupName",
+                "AutoScalingGroupARN"), List.copyOf(message.propertyNames()));
+        assertEquals("AWS Auto Scaling", message.path("Service").asString());
+        assertEquals("2021-01-19T00:35:52.359Z", message.path("Time").asString());
+        assertFalse(message.path("RequestId").asString().isEmpty());
+        assertEquals("autoscaling:TEST_NOTIFICATION", message.path("Event").asString());
+        assertEquals("000000000000", message.path("AccountId").asString());
+        assertEquals("my-asg", message.path("AutoScalingGroupName").asString());
+        assertEquals(GROUP_ARN, message.path("AutoScalingGroupARN").asString());
         verifyNoInteractions(sqs);
     }
 
     @Test
-    void theLaunchOfAnInstanceGetsTheMessageTheGuideShowsInItsOrder() {
+    void theLaunchOfAnInstanceTellsOfTheActivityAndTheInstance() {
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN), launch());
 
-        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), message.capture(), isNull(), eq(REGION));
-        String[] lines = message.getValue().split("\n");
-        assertEquals(19, lines.length);
-        assertEquals("Service: AWS Auto Scaling", lines[0]);
-        assertEquals("Time: 2021-01-19T00:35:51.987Z", lines[1]);
-        assertEquals("RequestId: 4cf9a6ed-1a2b-4c3d-8e9f-0a1b2c3d4e5f", lines[2]);
-        assertEquals("Event: autoscaling:EC2_INSTANCE_LAUNCH", lines[3]);
-        assertEquals("AccountId: 000000000000", lines[4]);
-        assertEquals("AutoScalingGroupName: my-asg", lines[5]);
-        assertEquals("AutoScalingGroupARN: " + GROUP_ARN, lines[6]);
-        assertEquals("ActivityId: 4cf9a6ed-1a2b-4c3d-8e9f-0a1b2c3d4e5f", lines[7]);
-        assertEquals("Description: Launching a new EC2 instance: i-0123456789abcdef0", lines[8]);
-        assertEquals("Cause: At 2021-01-19T00:35:40Z an instance was started in response to a difference between "
-                + "desired and actual capacity.", lines[9]);
-        assertEquals("StartTime: 2021-01-19T00:35:40.123Z", lines[10]);
-        assertEquals("EndTime: 2021-01-19T00:35:51.987Z", lines[11]);
-        assertEquals("StatusCode: InProgress", lines[12]);
-        assertEquals("StatusMessage: ", lines[13]);
-        assertEquals("Progress: 50", lines[14]);
-        assertEquals("EC2InstanceId: i-0123456789abcdef0", lines[15]);
-        assertEquals("Details: {\"Subnet ID\":\"subnet-0abc\",\"Availability Zone\":\"us-east-1a\"}", lines[16]);
-        assertEquals("Origin: EC2", lines[17]);
-        assertEquals("Destination: AutoScalingGroup", lines[18]);
+        assertEquals(mapper.readTree("""
+                {"Service":"AWS Auto Scaling","Time":"2021-01-19T00:35:51.987Z",
+                "RequestId":"4cf9a6ed-1a2b-4c3d-8e9f-0a1b2c3d4e5f","Event":"autoscaling:EC2_INSTANCE_LAUNCH",
+                "AccountId":"000000000000","AutoScalingGroupName":"my-asg","AutoScalingGroupARN":"%s",
+                "ActivityId":"4cf9a6ed-1a2b-4c3d-8e9f-0a1b2c3d4e5f",
+                "Description":"Launching a new EC2 instance: i-0123456789abcdef0",
+                "Cause":"At 2021-01-19T00:35:40Z an instance was started in response to a difference between %s",
+                "StartTime":"2021-01-19T00:35:40.123Z","EndTime":"2021-01-19T00:35:51.987Z",
+                "StatusCode":"InProgress","StatusMessage":"","Progress":50,"EC2InstanceId":"i-0123456789abcdef0",
+                "Details":{"Subnet ID":"subnet-0abc","Availability Zone":"us-east-1a"},
+                "Origin":"EC2","Destination":"AutoScalingGroup"}""".formatted(GROUP_ARN,
+                "desired and actual capacity.")), sent("Auto Scaling: launch for group \"my-asg\""));
     }
 
     @Test
@@ -155,11 +143,11 @@ class AutoScalingGroupNotificationTest {
                         "Terminating EC2 instance: i-1", "At 2021-01-19T00:35:40Z an instance was taken out of service.",
                         STARTED, ENDED, "InProgress", "", 50, "i-1", "subnet-0abc", "us-east-1a"));
 
-        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), message.capture(), isNull(), eq(REGION));
-        assertTrue(message.getValue().contains("Event: autoscaling:EC2_INSTANCE_TERMINATE\n"));
-        assertTrue(message.getValue().contains("Description: Terminating EC2 instance: i-1\n"));
-        assertTrue(message.getValue().endsWith("Origin: AutoScalingGroup\nDestination: EC2"));
+        JsonNode message = sent("Auto Scaling: termination for group \"my-asg\"");
+        assertEquals("autoscaling:EC2_INSTANCE_TERMINATE", message.path("Event").asString());
+        assertEquals("Terminating EC2 instance: i-1", message.path("Description").asString());
+        assertEquals("AutoScalingGroup", message.path("Origin").asString());
+        assertEquals("EC2", message.path("Destination").asString());
     }
 
     @Test
@@ -169,19 +157,51 @@ class AutoScalingGroupNotificationTest {
                         "Launching a new EC2 instance.", "At 2021-01-19T00:35:40Z an instance was started.", STARTED,
                         ENDED, "Failed", "Not enough capacity.", 100, "", null, null));
 
+        JsonNode message = sent("Auto Scaling: launch error for group \"my-asg\"");
+        assertEquals("autoscaling:EC2_INSTANCE_LAUNCH_ERROR", message.path("Event").asString());
+        assertEquals("Failed", message.path("StatusCode").asString());
+        assertEquals("Not enough capacity.", message.path("StatusMessage").asString());
+        assertEquals(100, message.path("Progress").asInt());
+        assertEquals("", message.path("EC2InstanceId").asString());
+        assertEquals("{}", message.path("Details").toString());
+    }
+
+    @Test
+    void aLongGroupNameShortensTheSubjectToWhatSnsTakes() {
+        notifier.testTopic(GROUP_ARN, "g".repeat(255), null, TOPIC_ARN);
+
+        String subject = "Auto Scaling: test notification for group \"";
+        sent(subject + "g".repeat(100 - subject.length()));
+    }
+
+    @Test
+    void aGroupCannotNameATopicThatIsNotThereOrThatItMayNotPublishTo() {
+        assertTrue(notifier.refusesTopic(GROUP_ARN, null, "scaling"));
+        assertTrue(notifier.refusesTopic(GROUP_ARN, null, QUEUE_ARN));
+        assertTrue(notifier.refusesTopic(GROUP_ARN, null, TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        assertFalse(notifier.refusesTopic(GROUP_ARN, null, TOPIC_ARN));
+
+        when(serviceRoles.refusal(eq(DEFAULT_ROLE_ARN), eq(ACCOUNT), eq(ServicePrincipals.of("autoscaling")),
+                eq(GROUP_ARN), eq(List.of(new Permission("sns:Publish", TOPIC_ARN)))))
+                .thenReturn(Optional.of("The role is not allowed to publish."));
+        assertTrue(notifier.refusesTopic(GROUP_ARN, null, TOPIC_ARN));
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+        assertFalse(notifier.refusesTopic(GROUP_ARN, null, TOPIC_ARN));
+    }
+
+    private JsonNode sent(String subject) {
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), message.capture(), isNull(), eq(REGION));
-        assertTrue(message.getValue().contains("Event: autoscaling:EC2_INSTANCE_LAUNCH_ERROR\n"));
-        assertTrue(message.getValue().contains("StatusCode: Failed\nStatusMessage: Not enough capacity.\n"
-                + "Progress: 100\nEC2InstanceId: \nDetails: {}\n"));
+        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), message.capture(), eq(subject), eq(REGION));
+        return mapper.readTree(message.getValue());
     }
 
     @Test
     void everyTopicOfTheEventGetsItsOwnMessage() {
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN, OTHER_TOPIC_ARN), launch());
 
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
-        verify(sns, timeout(3000)).publish(eq(OTHER_TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
+        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), eq(REGION));
+        verify(sns, timeout(3000)).publish(eq(OTHER_TOPIC_ARN), isNull(), anyString(), anyString(), eq(REGION));
     }
 
     @Test
@@ -189,14 +209,14 @@ class AutoScalingGroupNotificationTest {
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(), launch());
 
         awaitSentinel();
-        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), anyString());
+        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), anyString());
     }
 
     @Test
     void theMessageGoesOutAsTheAccountsServiceLinkedRoleWhichAutoScalingMakesWhenItIsFirstNeeded() {
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN), launch());
 
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
+        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), eq(REGION));
         verify(iam).ensureServiceLinkedRole(ServicePrincipals.of("autoscaling"), null, null);
         ArgumentCaptor<List<Permission>> asked = permissions();
         verify(serviceRoles).refusal(eq(DEFAULT_ROLE_ARN), eq(ACCOUNT), eq(ServicePrincipals.of("autoscaling")),
@@ -209,7 +229,7 @@ class AutoScalingGroupNotificationTest {
     void aGroupThatNamesTheDefaultRoleGetsTheSameRoleAsOneThatNamesNone() {
         notifier.scaling(GROUP_ARN, "my-asg", DEFAULT_ROLE_ARN, List.of(TOPIC_ARN), launch());
 
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
+        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), eq(REGION));
         verify(iam).ensureServiceLinkedRole(ServicePrincipals.of("autoscaling"), null, null);
         verify(topicKeys).roleProducerRefusal(DEFAULT_ROLE_ARN, TOPIC_ARN);
     }
@@ -218,7 +238,7 @@ class AutoScalingGroupNotificationTest {
     void aGroupWithAServiceLinkedRoleOfItsOwnSendsAsThatRole() {
         notifier.scaling(GROUP_ARN, "my-asg", OWN_ROLE_ARN, List.of(TOPIC_ARN), launch());
 
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
+        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), eq(REGION));
         verifyNoInteractions(iam);
         verify(serviceRoles).refusal(eq(OWN_ROLE_ARN), eq(ACCOUNT), eq(ServicePrincipals.of("autoscaling")),
                 eq(GROUP_ARN), anyList());
@@ -234,7 +254,7 @@ class AutoScalingGroupNotificationTest {
         assertDoesNotThrow(() -> notifier.testTopic(GROUP_ARN, "my-asg", null, TOPIC_ARN));
 
         awaitSentinel();
-        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), anyString());
+        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -245,17 +265,17 @@ class AutoScalingGroupNotificationTest {
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN), launch());
 
         awaitSentinel();
-        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), anyString());
+        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), anyString());
     }
 
     @Test
     void aTopicThatFailsThePublishDoesNotStopTheNextMessage() {
         doThrow(new AwsException("NotFound", "Topic does not exist", 404)).when(sns)
-                .publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), anyString());
+                .publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), anyString());
 
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN, OTHER_TOPIC_ARN), launch());
 
-        verify(sns, timeout(3000)).publish(eq(OTHER_TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
+        verify(sns, timeout(3000)).publish(eq(OTHER_TOPIC_ARN), isNull(), anyString(), anyString(), eq(REGION));
     }
 
     @Test
@@ -264,8 +284,8 @@ class AutoScalingGroupNotificationTest {
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN), launch());
         notifier.scaling(GROUP_ARN, "my-asg", OWN_ROLE_ARN, List.of(OTHER_TOPIC_ARN), launch());
 
-        verify(sns, timeout(3000)).publish(eq(OTHER_TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
-        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), anyString());
+        verify(sns, timeout(3000)).publish(eq(OTHER_TOPIC_ARN), isNull(), anyString(), anyString(), eq(REGION));
+        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -274,7 +294,7 @@ class AutoScalingGroupNotificationTest {
 
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN), launch());
 
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), eq(REGION));
+        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), eq(REGION));
         verifyNoInteractions(iam, serviceRoles, topicKeys);
     }
 
@@ -284,7 +304,7 @@ class AutoScalingGroupNotificationTest {
 
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(abroad), launch());
 
-        verify(sns, timeout(3000)).publish(eq(abroad), isNull(), anyString(), isNull(), eq("eu-west-1"));
+        verify(sns, timeout(3000)).publish(eq(abroad), isNull(), anyString(), anyString(), eq("eu-west-1"));
     }
 
     @Test
@@ -294,7 +314,7 @@ class AutoScalingGroupNotificationTest {
 
         awaitSentinel();
         verifyNoInteractions(sqs);
-        verify(sns, never()).publish(eq(QUEUE_ARN), isNull(), anyString(), isNull(), anyString());
+        verify(sns, never()).publish(eq(QUEUE_ARN), isNull(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -303,7 +323,7 @@ class AutoScalingGroupNotificationTest {
         notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN), launch());
 
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        verify(sns, timeout(3000).times(2)).publish(eq(TOPIC_ARN), isNull(), message.capture(), isNull(), eq(REGION));
+        verify(sns, timeout(3000).times(2)).publish(eq(TOPIC_ARN), isNull(), message.capture(), anyString(), eq(REGION));
         assertTrue(message.getAllValues().get(0).contains("TEST_NOTIFICATION"));
         assertTrue(message.getAllValues().get(1).contains("EC2_INSTANCE_LAUNCH"));
     }
@@ -314,7 +334,7 @@ class AutoScalingGroupNotificationTest {
         assertDoesNotThrow(() -> notifier.scaling(null, "my-asg", null, List.of(TOPIC_ARN), launch()));
 
         awaitSentinel();
-        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), isNull(), anyString());
+        verify(sns, never()).publish(eq(TOPIC_ARN), isNull(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -335,23 +355,10 @@ class AutoScalingGroupNotificationTest {
         verify(sns, never()).publish(eq(abroad), isNull(), anyString(), isNull(), anyString());
     }
 
-    @Test
-    void theDetailsAreAJsonObjectWithTheSubnetAndTheZone() throws Exception {
-        notifier.scaling(GROUP_ARN, "my-asg", null, List.of(TOPIC_ARN), launch());
-
-        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
-        verify(sns, timeout(3000)).publish(eq(TOPIC_ARN), isNull(), message.capture(), isNull(), eq(REGION));
-        String details = message.getValue().lines().filter(line -> line.startsWith("Details: ")).findFirst().get()
-                .substring("Details: ".length());
-        JsonNode parsed = mapper.readTree(details);
-        assertEquals("subnet-0abc", parsed.path("Subnet ID").asText());
-        assertEquals("us-east-1a", parsed.path("Availability Zone").asText());
-    }
-
     /** One worker sends in order, so once the sentinel has gone out everything queued before it has been handled. */
     private void awaitSentinel() {
         notifier.scaling(GROUP_ARN, "my-asg", OWN_ROLE_ARN, List.of(SENTINEL_ARN), launch());
-        verify(sns, timeout(3000)).publish(eq(SENTINEL_ARN), isNull(), anyString(), isNull(), eq(REGION));
+        verify(sns, timeout(3000)).publish(eq(SENTINEL_ARN), isNull(), anyString(), anyString(), eq(REGION));
     }
 
     private static AutoScalingLifecycleNotifier.Scaling launch() {

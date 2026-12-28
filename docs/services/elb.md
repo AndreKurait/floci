@@ -86,9 +86,11 @@ the resolver does not synthesize an IPv6 address.
 | DeleteLoadBalancer | Deletes a load balancer and stops its listener sockets. It does not wait until the load balancer's network interfaces are gone. Refused while [deletion protection](#deletion-protection) is on. |
 | ModifyLoadBalancerAttributes | Updates persisted load balancer attributes, those [its type can have](#attributes-by-type). |
 | DescribeLoadBalancerAttributes | Returns attributes stored for a load balancer. |
-| DescribeCapacityReservation | Returns the stored capacity reservation fields for a load balancer. |
-| DescribeProvisionedCapacity | Legacy capacity view for an application load balancer without a reservation. |
-| SetSecurityGroups | Replaces the security groups associated with a load balancer. Refused without a security group, and for a Network Load Balancer that was [created without one](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_SetSecurityGroups.html). |
+| ModifyCapacityReservation | Reserves a [minimum capacity](#capacity-reservations) for a load balancer, or gives it up. |
+| DescribeCapacityReservation | Returns the [capacity reservation](#capacity-reservations) of a load balancer. |
+| DescribeProvisionedCapacity | Legacy capacity view for an application load balancer. |
+| ModifyIpPools | Gives an internet-facing Application Load Balancer another [IPAM pool](#ipam-pools), or takes away the one it has. |
+| SetSecurityGroups | Replaces the security groups associated with a load balancer. Refused without a security group, and for a Network Load Balancer that was [created without one](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_SetSecurityGroups.html). Keeps the [PrivateLink setting](#security-groups-and-privatelink) of a Network Load Balancer. |
 | SetSubnets | Replaces the subnets associated with a load balancer, with the `IpAddressType` and `EnablePrefixForIpv6SourceNat` it names, and returns its Availability Zones. |
 | SetIpAddressType | Updates the IP address type stored for a load balancer. `dualstack-without-public-ipv4` is refused for a Network or Gateway Load Balancer, and a type with IPv6 for subnets [without an IPv6 CIDR block](#dualstack-load-balancers). |
 
@@ -357,11 +359,11 @@ no blank lines, and its comments start with `#` and hold no `-`.
 - `CreateLoadBalancer` takes `Subnets` or `SubnetMappings`; specifying both is rejected with `ValidationError`. Application Load Balancers use the regional zone policy described below: by default, two distinct ordinary AZs are required in every region. Empty subnet requests remain invalid. Requests below the minimum return `ValidationError`: `At least two subnets in two different Availability Zones must be specified` (or `At least one subnet must be specified` when single-zone operation is enabled). Subnet-count checks precede lookup, and rejected requests create no load balancer. CloudFormation uses the same service validation; an update that keeps the balancer and omits subnets preserves its current subnets.
 - `SetSubnets` uses the same regional policy for `Subnets` and `SubnetMappings`. Specifying both, an empty request, or a request below the effective AZ minimum is rejected before mutation. Repeated zones return `InvalidConfigurationRequest`: `A load balancer cannot be attached to multiple subnets in the same Availability Zone`. With no subnets, NLB and GWLB return `ValidationError`: `At least one subnet must be specified`. AWS does not document the one-subnet ALB update error; Floci uses the create error and order. Each selected subnet must belong to the load balancer's VPC. Network Load Balancers may use one subnet. The AWS requirement that a Gateway Load Balancer retain every existing subnet is not currently enforced.
 - `DescribeProvisionedCapacity` is a Floci Query extension, using version `2015-12-01`
-  and one `LoadBalancerArn`. Its `ProvisionedCapacity` has `MinimumLBCapacityUnits=0`,
-  `Status=disabled` and `DecreasesRemaining=4`; `LastModifiedTime` is absent.
-  Capacity is never reserved, so no daily decreases are consumed. Load balancer
-  startup or health does not imply a pending capacity reservation. Per-account
-  capacity quota overrides and reservation mutations are not implemented.
+  and one `LoadBalancerArn`. Without a [capacity reservation](#capacity-reservations) its
+  `ProvisionedCapacity` has `MinimumLBCapacityUnits=0`, `Status=disabled` and
+  `DecreasesRemaining=4`. With one it has the reserved units, `Status=provisioned` and
+  what is left of the four decreases a day. `LastModifiedTime` is absent. Load balancer
+  startup or health does not imply a pending capacity reservation.
   The action rejects invalid scope and other types, and hides deleted or inaccessible
   load balancers. With IAM enforcement enabled, its policy action is
   `elasticloadbalancing:DescribeProvisionedCapacity`, scoped to the named load balancer.
@@ -603,9 +605,9 @@ Limits of the NLB rule:
 - Floci running outside a container admits nothing this way: it reaches containers from a
   Docker gateway that every host process shares.
 
-`EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic` is not handled by
-`SetSecurityGroups`, is not returned as an enforcement setting, and does not filter
-traffic. PrivateLink endpoint declarations do not add a separate ELBv2 ingress path
+`EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic` is kept by `SetSecurityGroups` and
+returned for a Network Load Balancer with security groups, `on` unless a request turned it
+`off`. It does not filter traffic. PrivateLink endpoint declarations do not add a separate ELBv2 ingress path
 or apply the AWS client-IP-based filtering contract. On AWS, security groups filter
 both client and target traffic, and the PrivateLink setting controls inbound-rule
 application; see [NLB security groups](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-security-groups.html).
@@ -614,6 +616,30 @@ No allowed/denied traffic checks are claimed for these unimplemented controls.
 Use host firewalls, Docker network isolation, and published-port restrictions to
 control access to the emulator. Test AWS security-group and PrivateLink enforcement
 against AWS when that behavior is part of the application contract.
+
+### Capacity reservations
+
+`ModifyCapacityReservation` sets the minimum capacity of a load balancer in Load Balancer Capacity Units (LCUs), and
+with `ResetCapacityReservation` gives it up. Floci keeps the reservation and reports it as provisioned at once, spread
+evenly over the load balancer's zones; it changes nothing about the traffic the load balancer can serve. The limits
+are those of the user guides:
+
+- An [Application Load Balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/capacity-unit-reservation.html)
+  takes 100 to 15,000 LCUs.
+- A [Network Load Balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/capacity-unit-reservation.html)
+  takes 2,750 to 45,000 LCUs for each of its zones, and none while it has a `TLS` listener.
+- A [Gateway Load Balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/gateway/capacity-unit-reservation.html)
+  takes at least 2,750 LCUs for each of its zones.
+- A reservation is lowered at most twice a day, in UTC. Giving it up does not count.
+
+The quota of reserved LCUs per Region, which is 0 in a new AWS account, is not applied.
+
+### IPAM pools
+
+An internet-facing Application Load Balancer can name an EC2 [IPAM](ec2.md) pool of public IPv4 addresses, with
+`IpamPools` in `CreateLoadBalancer` or later with `ModifyIpPools`. The pool has to be one the account can take public
+IPv4 addresses of in that Region. A pool is refused for an internal load balancer, for another type and with
+`dualstack-without-public-ipv4`. Floci keeps and returns the pool, but gives the load balancer no addresses of it.
 
 ### Deletion protection
 

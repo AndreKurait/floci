@@ -94,7 +94,7 @@ class CloudWatchInsightRuleEvaluationServiceTest {
         assertEquals("DISABLED", disabled.state());
         assertEquals(Map.of("team", "first"), disabled.tags());
         assertEquals(0, report(service, "rule").aggregate());
-        assertEquals("RULE_NAME", service.change(List.of("rule", "missing"), "EnableInsightRules", REGION)
+        assertEquals("RULE_NAME", service.setEnabled(List.of("rule", "missing"), true, REGION)
                 .getFirst().code());
         service.ingest(batch(ACCOUNT, REGION, GROUP, List.of(event(2000, "before", "500"))));
         InsightRuleReport before = report(service, "rule");
@@ -103,15 +103,15 @@ class CloudWatchInsightRuleEvaluationServiceTest {
         service.ingest(batch(ACCOUNT, REGION, GROUP,
                 List.of(event(3000, "after", "400"), event(4000, "old-filter", "500"))));
         assertEquals(2, report(service, "rule").aggregate());
-        service.change(List.of("rule"), "DisableInsightRules", REGION);
+        service.setEnabled(List.of("rule"), false, REGION);
         service.ingest(batch(ACCOUNT, REGION, GROUP, List.of(event(5000, "disabled-again", "400"))));
         assertEquals(2, report(service, "rule").aggregate());
-        service.change(List.of("rule"), "EnableInsightRules", REGION);
+        service.setEnabled(List.of("rule"), true, REGION);
         service.ingest(batch(ACCOUNT, REGION, GROUP, List.of(event(6000, "reenabled", "400"))));
         assertEquals(List.of(List.of("after"), List.of("before"), List.of("reenabled")),
                 report(service, "rule").contributors().stream().map(InsightRuleReport.Contributor::keys).toList());
         assertEquals(Map.of("team", "first"), service.listTags(service.arn("rule", REGION), REGION));
-        service.change(List.of("rule"), "DeleteInsightRules", REGION);
+        service.delete(List.of("rule"), REGION);
         assertEquals("RULE_NAME: rule", assertThrows(AwsException.class, () -> report(service, "rule")).getMessage());
         service.put("rule", definition("4"), null, false, Map.of(), REGION);
         assertEquals(0, report(service, "rule").aggregate());

@@ -898,6 +898,26 @@ def test_an_operation_whose_own_page_says_its_caller_passes_the_role_goes_to_the
     assert upstream["svc:PutPlan"]["passedTo"] == ["svc"]
 
 
+def test_operations_of_a_namespace_the_reference_lists_none_for_go_to_the_service_the_role_trusts(corrections, tmp_path):
+    # Elastic Beanstalk's page of an application's lifecycle settings names the calls giving their role, and the page of
+    # that role carries its trust policy; the reference lists no operation of the namespace with a passed role.
+    role_document(corrections, tmp_path, {
+        "members": [{"type": "Lifecycle", "member": "Role", "trustedBy": ["svc.amazonaws.com"]}],
+        "checks": [{"operations": ["CreateApp", "UpdateApp"], "reads": "trustedBy"}]})
+    documents = [reference("other", {"PutHook": ["other"]}),
+                 reference("svc", {"CreateApp": None, "UpdateApp": None, "GetApp": None},
+                           {"UpdateApp": ["svc", "svcv2"]})]
+    upstream = r.passed_role_operations(documents)
+    assert set(upstream) == {"other:PutHook"}
+    assert r.checked_operations(upstream, r.listed_clients(documents)) == {
+        **upstream,
+        "svc:CreateApp": {"passedTo": ["svc"], "clients": ["svc"]},
+        "svc:UpdateApp": {"passedTo": ["svc"], "clients": ["svc", "svcv2"]}}
+    # An operation no SDK client has could not be read, so it is refused rather than left out.
+    with pytest.raises(ValueError, match="svc:CreateApp: the reference gives no SDK client"):
+        r.checked_operations(upstream, {})
+
+
 def test_a_query_map_a_key_step_cannot_match_is_not_read_by_its_key():
     # A flattened map, or one naming its key otherwise, is sent in pairs PassedRoles does not match by the key.
     for spec in ({"flattened": True}, {"key": {"shape": "String", "locationName": "Name"}}):

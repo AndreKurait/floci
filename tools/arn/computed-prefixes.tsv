@@ -50,6 +50,10 @@ io.floci.aws.services.amazonmq.AmazonMqResourceType	CONFIGURATION	prefix	configu
 io.floci.aws.services.amazonmq.AmazonMqResourceType	CONFIGURATION	stem	configuration
 io.floci.aws.services.amazonmq.AmazonMqResourceType	BROKER	prefix	broker:
 io.floci.aws.services.amazonmq.AmazonMqResourceType	BROKER	stem	broker
+io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	APP	prefix	app/
+io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	APP	stem	app
+io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	ENVIRONMENT	prefix	/environment/
+io.floci.aws.services.amplifygen3.AmplifyGen3ResourceType	ENVIRONMENT	stem	/environment
 io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderResourceType	APP	prefix	app/
 io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderResourceType	APP	stem	app
 io.floci.aws.services.amplifyuibuilder.AmplifyUiBuilderResourceType	ENVIRONMENT	prefix	/environment/

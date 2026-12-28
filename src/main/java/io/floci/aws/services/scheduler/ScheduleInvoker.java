@@ -81,6 +81,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -95,7 +96,8 @@ import java.util.function.Supplier;
  * {@code cloudwatch:putMetricData}, {@code sns:tagResource}, {@code batch:tagResource},
  * {@code fis:tagResource}, {@code fis:startExperiment}, {@code cloudfront:createInvalidation},
  * {@code redshiftdata:executeStatement} and {@code redshiftdata:batchExecuteStatement}. Any other action
- * of a service that speaks an AWS JSON protocol goes to Floci's own endpoint as that service's request.
+ * of a service that speaks an AWS JSON protocol or REST JSON goes to Floci's own endpoint as that service's
+ * request.
  * Mirrors the subset handled by
  * {@code EventBridgeInvoker} but using Scheduler's {@link Target} model (raw
  * {@code input} string, no JSONPath/template). Every target is called as the schedule's execution role: Scheduler
@@ -501,7 +503,9 @@ public class ScheduleInvoker {
                 systemMetadata.put("ContentType", MediaType.APPLICATION_JSON);
                 Map<String, Object> entry = new TreeMap<>();
                 entry.put("Data", payload);
-                entry.put("Metadata", target.getEventBridgePutRawEventsParameters().metadata());
+                Map<String, String> metadata = new TreeMap<>(target.getEventBridgePutRawEventsParameters().metadata());
+                metadata.values().removeIf(Objects::isNull);
+                entry.put("Metadata", metadata);
                 entry.put("SystemMetadata", systemMetadata);
                 request.put("Entries", List.of(entry));
                 request.put("EventBusArn", arn);
@@ -831,8 +835,8 @@ public class ScheduleInvoker {
      * class have code of their own. The schedule's account scopes each of them but {@code sns:publish},
      * as storage is account-aware and the dispatcher thread carries no request account, and each is first
      * checked against the schedule's execution role. Any other action of a service that speaks an AWS JSON
-     * protocol is sent to Floci's own endpoint, signed by a session of the execution role, so the endpoint
-     * checks it. An action of a service with another protocol fails as unsupported.
+     * protocol or REST JSON is sent to Floci's own endpoint, signed by a session of the execution role, so the
+     * endpoint checks it. An action of a service with another protocol fails as unsupported.
      */
     private void invokeUniversalTarget(Schedule schedule, String serviceAction, String input, String region) {
         String scheduleAccountId = schedule.getAccountId();
@@ -975,10 +979,17 @@ public class ScheduleInvoker {
             throw new UnsupportedOperationException(
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }
-        // The account comes from the ARN, as a schedule stored by an older version has no account of its own.
-        sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
-                schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", ""),
-                AwsArnUtils.parse(schedule.getArn()).accountId()));
+        try {
+            // The account comes from the ARN, as a schedule stored by an older version has no account of its own.
+            sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
+                    schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", ""),
+                    AwsArnUtils.parse(schedule.getArn()).accountId()));
+        } catch (IllegalArgumentException e) {
+            LOG.debugv(e, "Scheduler could not write the request of {0}", serviceAction);
+            // The status keeps the delivery from being retried, as on AWS.
+            throw new AwsException(ScheduleDispatcher.DEFAULT_ERROR_CODE,
+                    "Unexpected error occurred while processing the request.", 400);
+        }
         LOG.debugv("Scheduler called {0} (universal target)", serviceAction);
     }
 
@@ -1159,8 +1170,7 @@ public class ScheduleInvoker {
         EventBridgeParameters ebp = target.getEventBridgeParameters();
         String source = ebp != null && ebp.getSource() != null && !ebp.getSource().isBlank()
                 ? ebp.getSource() : "aws.scheduler";
-        String detailType = ebp != null && ebp.getDetailType() != null && !ebp.getDetailType().isBlank()
-                ? ebp.getDetailType() : "Scheduled Event";
+        String detailType = ebp != null && ebp.getDetailType() != null ? ebp.getDetailType() : "Scheduled Event";
 
         Map<String, Object> entry = new TreeMap<>();
         entry.put("EventBusName", busArn);

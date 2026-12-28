@@ -518,7 +518,7 @@ public class CostAnomalyService implements Resettable {
         return node != null && node.hasNonNull(field);
     }
 
-    private static AwsException invalid(String message) {
+    static AwsException invalid(String message) {
         return new AwsException("ValidationException", message, 400);
     }
 }

@@ -296,6 +296,8 @@ part in authorizing calls to the function:
   same `lambda:InvokeFunction`), `GetFunction`, `GetFunctionConfiguration`, `UpdateFunctionCode`,
   `DeleteFunction`, `GetPolicy`, `PublishVersion`, `ListVersionsByFunction`, the alias operations,
   and those on reserved concurrency, provisioned concurrency and event-invoke configurations.
+  `UpdateFunctionCode` reads the `S3Bucket` it names in the caller's account, with `DryRun` too, so a
+  caller deploys from its own bucket, never from one of that name in the function's account.
   `ListTags`, `TagResource` and `UntagResource`, which name their resource by a full ARN alone, do
   the same for a function; the Resource Groups Tagging API acts in the caller's account only.
   `lambda-cross-account-actions.json` holds the guide's list, which the generated table reads.
@@ -729,13 +731,15 @@ This allows you to update your Lambda code by simply re-uploading your ZIP to S3
 An upload of the package the function already has changes nothing, neither the function nor its warm containers.
 
 The sync reads the object as it is after the upload, also for a function that was given an `S3ObjectVersion`, and
-asks no caller for permission: who linked the function to the object was checked then. A function that a caller of
-another account updated is linked only when the bucket name is the same bucket in the function's account.
+asks no caller for permission: who linked the function to the object was checked then.
 
 A function deployed with an `S3ObjectVersion` keeps that version: it is not linked to its object, and later uploads leave it alone.
 
 Published versions retain their own code snapshots. Reactive sync updates only `$LATEST`;
 publication and extraction share the per-function lock so a version cannot capture a partial update.
+
+A function another account's `UpdateFunctionCode` deployed from its own bucket follows that bucket: an
+upload to a bucket of the same name in the function's own account does not redeploy it.
 
 ### Example
 

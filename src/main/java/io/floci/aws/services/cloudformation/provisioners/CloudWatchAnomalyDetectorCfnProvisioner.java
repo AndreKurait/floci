@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchAnomalyDetectorsService;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchDetectorsAndRulesHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -17,9 +16,9 @@ public class CloudWatchAnomalyDetectorCfnProvisioner extends InPlaceCfnLifecycle
 
     private static final String TYPE = "AWS::CloudWatch::AnomalyDetector";
 
-    private final CloudWatchAnomalyDetectorsService detectors;
+    private final CloudWatchDetectorsAndRulesHandler detectors;
 
-    public CloudWatchAnomalyDetectorCfnProvisioner(CloudWatchAnomalyDetectorsService detectors) {
+    public CloudWatchAnomalyDetectorCfnProvisioner(CloudWatchDetectorsAndRulesHandler detectors) {
         this.detectors = detectors;
     }
 
@@ -40,16 +39,15 @@ public class CloudWatchAnomalyDetectorCfnProvisioner extends InPlaceCfnLifecycle
         ObjectNode request = request(values(r, props, ctx));
         String region = ctx.region();
         // MetricCharacteristics are create-only, but a metric has one model: its change stays on that.
-        creates |= replaces && !detectors.find(ctx.priorPhysicalId(), region)
-                .filter(detector -> detectors.isOn(detector, request)).isPresent();
+        creates |= replaces && !detectors.isDetectorOn(ctx.priorPhysicalId(), request, region);
         if (creates) {
             ctx.requireCreate(r, props);
-            String id = detectors.create(request, region)
-                    .orElseThrow(() -> CfnExceptions.alreadyExists(TYPE, r.getLogicalId())).id();
+            String id = detectors.createDetector(request, region)
+                    .orElseThrow(() -> CfnExceptions.alreadyExists(TYPE, r.getLogicalId()));
             r.setPhysicalId(id);
             r.getAttributes().put("AnomalyDetectorId", id);
         } else {
-            change(r, null, Map.of(), ctx, () -> detectors.put(request, region));
+            change(r, null, Map.of(), ctx, () -> detectors.putDetector(request, region));
         }
         settle(r, Map.of(), digest);
     }
@@ -77,21 +75,18 @@ public class CloudWatchAnomalyDetectorCfnProvisioner extends InPlaceCfnLifecycle
 
     @Override
     Object held(String resourceType, String physicalId, String region) {
-        return CloudWatchAnomalyDetectorsService.definition(detectors.find(physicalId, region)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "The anomaly detector " + physicalId + " does not exist.", 404)));
+        return detectors.detectorRequest(physicalId, region);
     }
 
     @Override
     void restore(String resourceType, String physicalId, JsonNode held, String region) {
-        detectors.put(held, region);
+        detectors.putDetector(held, region);
     }
 
     @Override
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete(resourceType, physicalId,
-                () -> detectors.delete(MAPPER.createObjectNode().put("AnomalyDetectorId", physicalId), region),
-                "ResourceNotFoundException");
+                () -> detectors.deleteDetector(physicalId, region), "ResourceNotFoundException");
     }
 
     @Override

@@ -157,7 +157,8 @@ class ElasticBeanstalkCloudFormationIntegrationTest {
         return """
                 {"Resources": {
                   "App": {"Type": "AWS::ElasticBeanstalk::Application", "Properties": {"Description": "%1$s",
-                    "ResourceLifecycleConfig": {"ServiceRole": "role", "VersionLifecycleConfig": {
+                    "ResourceLifecycleConfig": {"ServiceRole": "arn:aws:iam::000000000000:role/eb",
+                     "VersionLifecycleConfig": {
                       "MaxCountRule": {"Enabled": true, "MaxCount": %2$d}}}}},
                   "Version": {"Type": "AWS::ElasticBeanstalk::ApplicationVersion", "Properties": {
                     "ApplicationName": {"Ref": "App"}, "Description": "%1$s",

@@ -35,6 +35,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -79,6 +80,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final OpenSearchDomainManager domainManager;
+    private final OpenSearchSettingAccess settingAccess;
     private final EndpointStrategy endpointStrategy;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     // The account and storage key of each domain a createDomain is creating, from its existence
@@ -111,17 +113,20 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
-                             RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
+                             RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                             OpenSearchSettingAccess settingAccess) {
         this(storageFactory.create("opensearch", "opensearch-domains.json", new TypeReference<Map<String, Domain>>() {}),
-                config, regionResolver, domainManager);
+                config, regionResolver, domainManager, settingAccess);
     }
 
     OpenSearchService(AccountAwareStorageBackend<Domain> domainStore, EmulatorConfig config,
-                      RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
+                      RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                      OpenSearchSettingAccess settingAccess) {
         this.domainStore = domainStore;
         this.config = config;
         this.regionResolver = regionResolver;
         this.domainManager = domainManager;
+        this.settingAccess = settingAccess;
         this.endpointStrategy = config.services().opensearch().endpointStrategy();
     }
 
@@ -550,7 +555,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             Map<String, String> advancedOptions,
             String ipAddressType,
             OffPeakWindowOptions offPeakWindowOptions,
-            SoftwareUpdateOptions softwareUpdateOptions) {
+            SoftwareUpdateOptions softwareUpdateOptions,
+            Map<String, JsonNode> settings) {
 
         public static final DomainOptions EMPTY = new DomainOptions(null, null, null, null, null);
 
@@ -559,7 +565,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
                              NodeToNodeEncryptionOptions nodeToNodeEncryptionOptions,
                              DomainEndpointOptions domainEndpointOptions) {
             this(vpcOptions, advancedSecurityOptions, encryptionAtRestOptions, nodeToNodeEncryptionOptions,
-                    domainEndpointOptions, null, null, null, null);
+                    domainEndpointOptions, null, null, null, null, Map.of());
         }
     }
 
@@ -619,6 +625,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             domain.setTags(tags);
         }
         applyDomainOptions(domain, options);
+        domain.setSettings(settingsWith(domain, options, true));
         keepSecurityPluginSecrets(domain);
         applyCreateDefaults(domain);
 
@@ -768,6 +775,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
         Domain domain = describeDomain(domainName, region);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
+        settingsWith(domain, options, false);
         if (dryRun) {
             return domain;
         }
@@ -782,6 +790,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             applyClusterConfig(stored.getClusterConfig(), clusterConfig);
             applyEbsOptions(stored.getEbsOptions(), ebsOptions);
             applyDomainOptions(stored, options);
+            stored.setSettings(OpenSearchSettings.merged(stored.getSettings(), suppliedSettings(options), false));
             // The Security plugin's user database was written at the domain's first start; an update's password is
             // dropped unused, like every password.
             takeMasterUserPassword(stored);
@@ -813,9 +822,25 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns, 
             stored.setIpAddressType(options.ipAddressType());
             stored.setOffPeakWindowOptions(options.offPeakWindowOptions());
             stored.setSoftwareUpdateOptions(options.softwareUpdateOptions());
+            // A snapshot that an earlier version of Floci took of the domain has none.
+            if (options.settings() != null) {
+                stored.setSettings(options.settings());
+            }
             putDomain(stored);
             return stored;
         });
+    }
+
+    /** The domain's settings with those of the request, which are refused when the domain could not use them. */
+    private Map<String, JsonNode> settingsWith(Domain domain, DomainOptions options, boolean create) {
+        Map<String, JsonNode> supplied = suppliedSettings(options);
+        Map<String, JsonNode> settings = OpenSearchSettings.merged(domain.getSettings(), supplied, create);
+        settingAccess.requireUsable(domain, settings, supplied);
+        return settings;
+    }
+
+    private static Map<String, JsonNode> suppliedSettings(DomainOptions options) {
+        return options == null ? Map.of() : options.settings();
     }
 
     /** Copies only the fields the request supplied (non-null) onto {@code existing}. */

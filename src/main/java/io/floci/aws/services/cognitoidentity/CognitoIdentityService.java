@@ -160,6 +160,10 @@ public class CognitoIdentityService implements StoredResourceArns {
         return spec;
     }
 
+    public boolean identityPoolExists(String identityPoolId, String region) {
+        return pools.get(storageKey(region, identityPoolId)).isPresent();
+    }
+
     public IdentityPool describeIdentityPool(String identityPoolId, String region) {
         requireIdentityPoolId(identityPoolId);
         return pools.get(storageKey(region, identityPoolId))

@@ -2,6 +2,7 @@ import io
 import socket
 import urllib.error
 from datetime import datetime
+from http.client import HTTPResponse, RemoteDisconnected
 
 import pytest
 
@@ -104,14 +105,53 @@ def test_five_busy_answers_fail_with_a_line_naming_the_url_and_status():
 @pytest.mark.parametrize("failure", [
     urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer")),
     ConnectionResetError(104, "Connection reset by peer"),
+    RemoteDisconnected("Remote end closed connection without response"),
+    urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+    urllib.error.URLError(BrokenPipeError(32, "Broken pipe")),
+    ConnectionAbortedError(103, "Software caused connection abort"),
     urllib.error.URLError(TimeoutError("timed out")),
     TimeoutError("timed out"),
     urllib.error.URLError(socket.timeout("timed out")),
 ])
-def test_a_reset_or_timed_out_connection_is_asked_again(failure):
+def test_a_refused_broken_or_timed_out_connection_is_asked_again(failure):
     opener, sleeps = Scripted(failure, b"ok"), []
     assert fetch(opener, sleeps) == b"ok"
     assert sleeps == [1.0]
+
+
+def test_a_connection_reset_while_the_page_is_read_is_asked_again():
+    class Reset(io.BytesIO):
+        def read(self, *args):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    responses, sleeps = [Reset(), io.BytesIO(b"ok")], []
+    assert get(URL, open_url=lambda request, timeout: responses.pop(0), sleep=sleeps.append) == b"ok"
+    assert sleeps == [1.0]
+
+
+def cut_short() -> HTTPResponse:
+    """What http.client reads from a server that announces eight bytes, sends three and closes the connection."""
+    class Connection:
+        def makefile(self, *args):
+            return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nthe")
+
+    response = HTTPResponse(Connection())
+    response.begin()
+    return response
+
+
+def test_a_page_that_is_cut_short_is_asked_again():
+    answers, sleeps = [cut_short(), io.BytesIO(b"the page")], []
+    assert get(URL, open_url=lambda request, timeout: answers.pop(0), sleep=sleeps.append) == b"the page"
+    assert sleeps == [1.0]
+
+
+def test_a_page_that_is_cut_short_every_time_ends_the_run_with_status_2(capsys):
+    sleeps: list[float] = []
+    assert run_main(lambda: len(get(URL, open_url=lambda request, timeout: cut_short(), sleep=sleeps.append))) == 2
+    assert sleeps == [1.0, 2.0, 4.0, 8.0]
+    assert capsys.readouterr().err == (f"error: could not fetch {URL}: IncompleteRead(3 bytes read, 5 more expected) "
+                                       "after 5 attempts; the check could not run\n")
 
 
 def test_other_connection_failures_fail_at_once():

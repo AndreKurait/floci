@@ -171,7 +171,7 @@ public final class VpcRouteSelection {
         }
         return gateways.stream().filter(gateway -> route.getNatGatewayId().equals(gateway.getNatGatewayId())
                 && vpc.equals(gateway.getVpcId()) && "available".equals(gateway.getState())
-                && "public".equals(gateway.getConnectivityType())
+                && "public".equals(gateway.getConnectivityType()) && !gateway.regional()
                 && gateway.getNatGatewayAddresses().size() == 1
                 && gateway.getNatGatewayAddresses().getFirst().getPublicIp() != null).findFirst();
     }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.insights;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageBackend;
@@ -9,6 +10,7 @@ import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
@@ -31,7 +33,8 @@ class CloudWatchStoredInsightRuleServiceTest {
              "Contribution": {"Keys": ["Client"], "ValueOf": "Latency"}, "AggregateOn": "Sum"}""";
     private static final String EVALUATED = """
             {"Schema": {"Name": "CloudWatchLogRule", "Version": 1}, "LogGroupNames": ["/example/service"],
-             "LogFormat": "JSON", "Contribution": {"Keys": ["$.client"]}, "AggregateOn": "Count"}""";
+             "LogFormat": "JSON", "Contribution": {"Keys": ["$.client"], "Filters": []},
+             "AggregateOn": "Count"}""";
 
     private final StorageBackend<String, InsightRule> backend = new InMemoryStorage<>();
 
@@ -44,10 +47,11 @@ class CloudWatchStoredInsightRuleServiceTest {
         InsightRule rule = service.describe(null, null, REGION).items().getFirst();
         assertEquals(STORED, rule.definition());
         assertEquals("ENABLED", rule.state());
-        assertEquals("ExampleServiceRule/2", InsightRuleDefinition.schemaOf(rule.definition()));
+        assertEquals("ExampleServiceRule/2", InsightRuleEvaluation.schemaOf(rule.definition()));
         AwsException refused = assertThrows(AwsException.class, () -> report(service, "stored"));
         assertEquals("UnsupportedOperation", refused.getErrorCode());
-        assertEquals("Rules of the schema ExampleServiceRule/2 are stored but not evaluated.", refused.getMessage());
+        assertEquals("The rule stored is stored but not evaluated: Floci evaluates Count rules of JSON log events with "
+                + "StartsWith filters.", refused.getMessage());
     }
 
     /** Also once the setting is gone: a stored rule must not keep the others from counting. */
@@ -82,6 +86,54 @@ class CloudWatchStoredInsightRuleServiceTest {
         assertEquals(1, report(service, "rule").aggregate());
     }
 
+    /** An empty report would say that nobody contributed. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"Count\" | \"Sum\"", "\"JSON\" | \"CLF\"", "LogGroupNames | LogGroupARNs", "$.client | $.client_name",
+            "\"Filters\": [] | \"Filters\": [{\"Match\": \"$.client\", \"In\": [\"alpha\"]}]"})
+    void aRuleOfTheDocumentedSyntaxThatIsNotEvaluatedIsStoredAndHasNoReport(String text, String replacement) {
+        CloudWatchInsightRulesService service = service();
+        String definition = EVALUATED.replace(text, replacement)
+                .replace("\"Filters\"", "\"ValueOf\": \"$.bytes\", \"Filters\"");
+        service.put("other", definition, null, false, Map.of(), REGION);
+        service.put("transformed", EVALUATED, null, true, Map.of(), REGION);
+        service.put("evaluated", EVALUATED, null, false, Map.of(), REGION);
+        LogEvent event = new LogEvent();
+        event.setTimestamp(NOW.minusSeconds(30).toEpochMilli());
+        event.setMessage("{\"client\": \"alpha\"}");
+
+        service.ingest(new LogEventsIngested(ACCOUNT, REGION, GROUP, "events", List.of(event)));
+
+        assertEquals(1, report(service, "evaluated").aggregate());
+        assertEquals("UnsupportedOperation",
+                assertThrows(AwsException.class, () -> report(service, "other")).getErrorCode());
+        assertEquals("UnsupportedOperation",
+                assertThrows(AwsException.class, () -> report(service, "transformed")).getErrorCode());
+        assertEquals(definition, service.find("other", REGION).orElseThrow().definition());
+    }
+
+    /** Earlier versions took names of all printable characters, and definitions without {@code Filters}. */
+    @Test
+    void aRuleOfAnEarlierVersionStillCountsAndCanBeChanged() {
+        String definition = EVALUATED.replace(", \"Filters\": []", "");
+        String stored = JacksonConfig.jsonMapper().createObjectNode().put("name", "a rule").put("arn", "arn")
+                .put("definition", definition).put("state", "ENABLED").toString();
+        backend.put(REGION + "::a rule", JacksonConfig.jsonMapper().readValue(stored, InsightRule.class));
+        CloudWatchInsightRulesService service = service();
+        LogEvent event = new LogEvent();
+        event.setTimestamp(NOW.minusSeconds(30).toEpochMilli());
+        event.setMessage("{\"client\": \"alpha\"}");
+
+        service.ingest(new LogEventsIngested(ACCOUNT, REGION, GROUP, "events", List.of(event)));
+
+        assertEquals(1, report(service, "a rule").aggregate());
+        assertEquals(List.of(), service.setEnabled(List.of("a rule"), false, REGION));
+        service.put("a rule", EVALUATED, null, false, Map.of(), REGION);
+        assertEquals("DISABLED", service.find("a rule", REGION).orElseThrow().state());
+        assertEquals(List.of(), service.delete(List.of("a rule"), REGION));
+        assertEquals("INVALID_RULE_NAME", service.delete(List.of("a rule"), REGION).getFirst().code());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "{\"Schema\": {\"Name\": \"AnotherRule\", \"Version\": 1}}",
@@ -103,7 +155,7 @@ class CloudWatchStoredInsightRuleServiceTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.put("rule", STORED, null, false, Map.of(), REGION));
 
-        assertEquals("Schema must name CloudWatchLogRule version 1.", refused.getMessage());
+        assertEquals("INVALID_RULE_BODY: The RuleBody could not be parsed.", refused.getMessage());
     }
 
     private CloudWatchInsightRulesService service(String... storedSchemas) {

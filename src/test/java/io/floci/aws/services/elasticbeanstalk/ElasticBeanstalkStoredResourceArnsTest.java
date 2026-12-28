@@ -37,8 +37,8 @@ class ElasticBeanstalkStoredResourceArnsTest {
         BeanstalkEnvironment environment = service.createEnvironment(REGION, "shop", "shop-prod",
                 null, null, request(null, "v1"), Map.of("team", "data"));
         ElasticBeanstalkStoredResourceArns stored = new ElasticBeanstalkStoredResourceArns(service);
-        service.createConfigurationTemplate(REGION, "shop", "small", null, null, "platform", null, null, null,
-                List.of(), Map.of("team", "ops"));
+        service.createConfigurationTemplate(REGION, "shop", "small", platform(), null, List.of(),
+                Map.of("team", "ops"));
         String environmentArn = "arn:aws:elasticbeanstalk:us-east-1:000000000000:environment/shop/shop-prod";
         String versionArn = "arn:aws:elasticbeanstalk:us-east-1:000000000000:applicationversion/shop/v1";
 
@@ -140,6 +140,7 @@ class ElasticBeanstalkStoredResourceArnsTest {
         service.createApplicationVersion(REGION, "a/b", "c/d", null, false, null, null, Map.of());
         service.createApplicationVersion(REGION, "team/shop", "v1", null, false, null, null, Map.of());
         service.createEnvironment(REGION, "team/shop", "prod", null, null, versionOnly(), Map.of());
+        service.createConfigurationTemplate(REGION, "a/b", "t/u", platform(), null, List.of(), Map.of("team", "c"));
         ElasticBeanstalkStoredResourceArns stored = new ElasticBeanstalkStoredResourceArns(service);
 
         assertTrue(stored.holds("application", place("ApplicationName", "a/b")));
@@ -149,7 +150,10 @@ class ElasticBeanstalkStoredResourceArnsTest {
         assertTrue(stored.holds("environment", place("ApplicationName", "team/shop", "EnvironmentName", "prod")));
         assertFalse(stored.holds("environment", place("ApplicationName", "team", "EnvironmentName", "shop/prod")));
         assertFalse(stored.holds("environment", place("ApplicationName", "a", "EnvironmentName", "prod")));
-        assertFalse(stored.holds("configurationtemplate", place("ApplicationName", "a/b", "TemplateName", "t")));
+        assertTrue(stored.holds("configurationtemplate", place("ApplicationName", "a/b", "TemplateName", "t/u")));
+        assertFalse(stored.holds("configurationtemplate", place("ApplicationName", "a", "TemplateName", "b/t/u")));
+        assertEquals(Map.of("team", "c"), stored.storedTags(
+                "arn:aws:elasticbeanstalk:us-east-1:000000000000:configurationtemplate/a/b/t/u"));
 
         Map<String, String> other = new HashMap<>(place("ApplicationName", "a/b"));
         other.put("Account", "111111111111");
@@ -160,6 +164,11 @@ class ElasticBeanstalkStoredResourceArnsTest {
         other = new HashMap<>(place("ApplicationName", "a/b"));
         other.put("Partition", "aws-cn");
         assertFalse(stored.holds("application", other));
+    }
+
+    private static ElasticBeanstalkService.TemplateSource platform() {
+        return new ElasticBeanstalkService.TemplateSource("64bit Amazon Linux 2023 v4.3.0 running Docker", null, null,
+                null, null);
     }
 
     private static Map<String, String> place(String... names) {
