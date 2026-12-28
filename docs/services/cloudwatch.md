@@ -858,14 +858,16 @@ aws logs put-retention-policy \
 ## Contributor Insights
 
 Floci evaluates JSON `CloudWatchLogRule` version 1 rules with `AggregateOn: Count`, one to four
-contribution keys, and up to four `StartsWith` filters. Filters use AND between fields and OR
-between prefixes. Field names and values are case sensitive. JSON dot paths and array indices
-are supported. Local log groups can be selected by exact name or a trailing wildcard.
+contribution keys, and up to four filters with the operators `In`, `NotIn`, `StartsWith`,
+`GreaterThan`, `LessThan`, `EqualTo`, `NotEqualTo` and `IsPresent`. All filters have to select an event.
+A field that an event does not have fits `IsPresent: false` only. Field names and values are case
+sensitive. JSON dot paths and array indices are supported. Local log groups can be selected by exact name or a trailing wildcard.
 Referenced numbers outside -1e9 to 1e9 do not contribute; contributor keys are limited to 1 KB.
 
 `PutInsightRule`, `DescribeInsightRules`, `EnableInsightRules`, `DisableInsightRules`,
 `DeleteInsightRules`, and `GetInsightRuleReport` use the same account- and Region-scoped records
-through both CloudWatch Query and JSON. A Region has up to 100 rules, and a definition is checked
+through both CloudWatch Query and JSON. A Region has up to 100 rules, or as many as
+`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_INSIGHT_RULES` says, and a definition is checked
 against the [rule syntax](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-RuleSyntax.html),
 which needs `Filters` even when the list is empty. An omitted state enables a new rule and preserves an
 existing rule's state. Only new ingestion contributes: enabling a rule does not scan old Logs,
@@ -888,7 +890,10 @@ is logged; Logs ingestion remains committed and those contributions are not retr
 Tags on `PutInsightRule` apply only on creation; use `TagResource` and `UntagResource` to change
 existing tags. `ListTagsForResource` returns the current tags.
 
-Rules with `Sum`, CLF, other filter operators, `LogGroupARNs`, other JSON paths or
+The metric math function `INSIGHT_RULE_METRIC` gives a metric of a rule to `GetMetricData` and to alarms: see
+[Metric math and alarms](#metric-math-and-alarms).
+
+Rules with `Sum`, CLF, `LogGroupARNs`, other JSON paths or
 `ApplyOnTransformedLogs: true` are stored and not evaluated: `GetInsightRuleReport` answers
 `UnsupportedOperation` for them. Managed rules are unsupported. Changing contributor key paths after
 counts have accumulated is also unsupported, so existing history cannot be relabeled.
@@ -913,7 +918,7 @@ An existing native rule with the same name is not adopted by a stack.
 
 ### Rules of DynamoDB tables {#contributor-insights-dynamodb}
 
-`GetInsightRuleReport` also answers which partition keys of a DynamoDB table or global secondary index are hot. These rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. `DescribeInsightRules` does not list them. A rule stored with `PutInsightRule` under the same name is reported in their place. The metric math function `INSIGHT_RULE_METRIC` is not supported for any rule. What follows holds for the rules of DynamoDB only.
+`GetInsightRuleReport` also answers which partition keys of a DynamoDB table or global secondary index are hot. These rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. `DescribeInsightRules` does not list them. A rule stored with `PutInsightRule` under the same name is reported in their place. The metric math function `INSIGHT_RULE_METRIC` has no data for them. What follows holds for the rules of DynamoDB only.
 
 ```bash
 aws cloudwatch get-insight-rule-report --endpoint-url $AWS_ENDPOINT_URL \
@@ -1877,6 +1882,11 @@ and of `otherwise` if it is: `IF(errors >= 10, 100 * errors / total, 0)`. A chos
 time gives 0. Without `otherwise` a false data point is dropped, and so is one for which `then` is a scalar and the
 series `otherwise` has no value. With a scalar as its condition `IF` returns the whole series it chooses; scalar
 values are refused there.
+
+`INSIGHT_RULE_METRIC("rule", "UniqueContributors")` returns one of the seven report metrics of a
+[Contributor Insights](#contributor-insights) rule. The query needs a `Period`, a multiple of 60 seconds. A period
+without contributors has 0 for `UniqueContributors` and `SampleCount` and no value for the other metrics. A rule
+that does not exist, or that Floci stores without evaluating it, gives no data.
 
 An alarm based on an anomaly detection model names an `ANOMALY_DETECTION_BAND(m1, 2)` expression in
 `ThresholdMetricId`, with one of the three comparison operators AWS keeps for such alarms

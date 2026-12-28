@@ -17,11 +17,13 @@ import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsException;
+import io.floci.aws.services.cloudwatch.metrics.InsightRuleMetrics;
 import io.floci.aws.services.cloudwatch.metrics.InsightRuleNames;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -43,8 +45,8 @@ import static io.floci.aws.services.cloudwatch.insights.InsightRuleEvaluation.un
  * github.com/aws/aws-emulator-evaluation-suite, wire/cloudwatch.
  */
 @ApplicationScoped
-public class CloudWatchInsightRulesService implements Resettable {
-    private static final int MAX_RULES = 100;
+public class CloudWatchInsightRulesService implements InsightRuleMetrics, Resettable {
+    private static final int DEFAULT_MAX_RULES = 100;
     private static final int MAX_TAGS = 50;
     private static final int MAX_PAGE = 500;
 
@@ -52,6 +54,7 @@ public class CloudWatchInsightRulesService implements Resettable {
     private final RegionResolver regions;
     private final LongSupplier clock;
     private final List<String> storedSchemas;
+    private final int maxRules;
     private final SignedMarkers markers = new SignedMarkers();
     private boolean paused;
 
@@ -59,7 +62,8 @@ public class CloudWatchInsightRulesService implements Resettable {
     public CloudWatchInsightRulesService(StorageFactory storageFactory, RegionResolver regions, EmulatorConfig config) {
         this(storageFactory.create("cloudwatchmetrics", "cwinsightrules.json",
                 new TypeReference<Map<String, InsightRule>>() {}), regions, System::currentTimeMillis,
-                config.services().cloudwatchmetrics().storedInsightRuleSchemas().orElse(List.of()));
+                config.services().cloudwatchmetrics().storedInsightRuleSchemas().orElse(List.of()),
+                config.services().cloudwatchmetrics().maxInsightRules());
     }
 
     public CloudWatchInsightRulesService(StorageBackend<String, InsightRule> rules, RegionResolver regions) {
@@ -68,15 +72,16 @@ public class CloudWatchInsightRulesService implements Resettable {
 
     public CloudWatchInsightRulesService(StorageBackend<String, InsightRule> rules, RegionResolver regions,
                                         LongSupplier clock) {
-        this(rules, regions, clock, List.of());
+        this(rules, regions, clock, List.of(), DEFAULT_MAX_RULES);
     }
 
     CloudWatchInsightRulesService(StorageBackend<String, InsightRule> rules, RegionResolver regions,
-                                  LongSupplier clock, List<String> storedSchemas) {
+                                  LongSupplier clock, List<String> storedSchemas, int maxRules) {
         this.rules = rules;
         this.regions = regions;
         this.clock = clock;
         this.storedSchemas = storedSchemas.stream().map(String::strip).toList();
+        this.maxRules = maxRules;
     }
 
     public synchronized InsightRule put(String name, String definition, String state, Boolean transformed,
@@ -186,10 +191,17 @@ public class CloudWatchInsightRulesService implements Resettable {
         InsightRule rule = find(name, region).orElseThrow(() -> invalid("RULE_NAME: " + name));
         if (InsightRuleEvaluation.of(rule).isEmpty()) {
             throw unsupported("The rule " + name + " is stored but not evaluated: Floci evaluates Count rules of "
-                    + "JSON log events with StartsWith filters.");
+                    + "JSON log events.");
         }
         return InsightRuleReport.create(rule, start, end, period, maximum, order, metrics,
                 Instant.ofEpochMilli(clock.getAsLong()));
+    }
+
+    @Override
+    public Map<Instant, Double> insightRuleMetric(String ruleName, String metric, Instant start, Instant end,
+                                                  int periodSeconds, String region) {
+        return find(ruleName, region).filter(rule -> InsightRuleEvaluation.of(rule).isPresent())
+                .map(rule -> InsightRuleReport.metric(rule, metric, start, end, periodSeconds)).orElse(Map.of());
     }
 
     public synchronized void ingest(LogEventsIngested batch) {
@@ -207,10 +219,14 @@ public class CloudWatchInsightRulesService implements Resettable {
                 : scoped.scanForAccount(account, key -> key.startsWith(batch.region() + "::"));
         Map<String, InsightRule> changes = new LinkedHashMap<>();
         long oldest = clock.getAsLong() - 15 * 86400000L;
+        List<Event> events = null;
         for (InsightRule rule : candidates) {
             InsightRuleEvaluation evaluation = InsightRuleEvaluation.of(rule).orElse(null);
-            if (!"ENABLED".equals(rule.state()) || evaluation == null) {
+            if (!"ENABLED".equals(rule.state()) || evaluation == null || !evaluation.covers(batch.logGroupName())) {
                 continue;
+            }
+            if (events == null) {
+                events = events(batch, oldest);
             }
             Map<ContributionKey, Long> counts = new LinkedHashMap<>();
             for (InsightContribution previous : rule.history()) {
@@ -219,11 +235,10 @@ public class CloudWatchInsightRulesService implements Resettable {
                 }
             }
             boolean changed = false;
-            for (LogEvent event : batch.events()) {
-                List<String> keys = evaluation.contribution(batch.logGroupName(), event.getMessage());
-                if (!keys.isEmpty() && event.getTimestamp() >= oldest) {
-                    long bucket = Math.floorDiv(event.getTimestamp(), 60000) * 60000;
-                    counts.merge(new ContributionKey(bucket, keys), 1L, Math::addExact);
+            for (Event event : events) {
+                List<String> keys = evaluation.contribution(event.body());
+                if (!keys.isEmpty()) {
+                    counts.merge(new ContributionKey(event.minute(), keys), 1L, Math::addExact);
                     changed = true;
                 }
             }
@@ -241,6 +256,20 @@ public class CloudWatchInsightRulesService implements Resettable {
                 scoped.putAllAtomicallyForAccount(account, changes);
             }
         }
+    }
+
+    /** A log event that holds a JSON object, and the start of its minute. */
+    private record Event(long minute, JsonNode body) {}
+
+    private static List<Event> events(LogEventsIngested batch, long oldest) {
+        List<Event> events = new ArrayList<>();
+        for (LogEvent event : batch.events()) {
+            if (event.getTimestamp() >= oldest) {
+                long minute = Math.floorDiv(event.getTimestamp(), 60000) * 60000;
+                InsightRuleEvaluation.event(event.getMessage()).ifPresent(body -> events.add(new Event(minute, body)));
+            }
+        }
+        return events;
     }
 
     private record ContributionKey(long timestamp, List<String> keys) {}
@@ -392,9 +421,9 @@ public class CloudWatchInsightRulesService implements Resettable {
     }
 
     private void requireRoom(InsightRule previous, String region) {
-        if (previous == null && inRegion(region).size() >= MAX_RULES) {
+        if (previous == null && inRegion(region).size() >= maxRules) {
             throw CloudWatchMetricsException.limitExceeded("TOTAL_RULES_EXCEEDED: Put would exceed the total rule "
-                    + "limit of " + MAX_RULES + ".");
+                    + "limit of " + maxRules + ".");
         }
     }
 

@@ -64,14 +64,7 @@ public record InsightRuleReport(List<String> labels, double aggregate, long uniq
         } catch (ArithmeticException error) {
             throw invalid("INVALID_TIME_RANGE: Timestamp range is out of bounds.");
         }
-        Map<List<String>, Map<Long, Long>> values = new LinkedHashMap<>();
-        for (InsightContribution contribution : rule.history()) {
-            if (contribution.timestamp() < firstMinute || contribution.timestamp() >= end.toEpochMilli()) {
-                continue;
-            }
-            values.computeIfAbsent(contribution.keys(), ignored -> new TreeMap<>())
-                    .merge(contribution.timestamp(), contribution.count(), Math::addExact);
-        }
+        Map<List<String>, Map<Long, Long>> values = minuteCounts(rule, firstMinute, end);
         List<Contributor> contributors = new ArrayList<>();
         long total = 0;
         for (Map.Entry<List<String>, Map<Long, Long>> entry : values.entrySet()) {
@@ -85,8 +78,38 @@ public record InsightRuleReport(List<String> labels, double aggregate, long uniq
         }
         contributors.sort(Comparator.comparingDouble(Contributor::aggregate).reversed()
                 .thenComparing(Contributor::keys, InsightRuleReport::compareKeys));
+        return new InsightRuleReport(InsightRuleEvaluation.of(rule).orElseThrow().keys(), total, values.size(),
+                List.copyOf(contributors.subList(0, Math.min(limit, contributors.size()))),
+                metricPoints(values, firstMinute, end, step, selected));
+    }
+
+    /** The values of one metric of the rule, by the start of their period. The first period starts at {@code start}. */
+    static Map<Instant, Double> metric(InsightRule rule, String metric, Instant start, Instant end, int periodSeconds) {
+        long first = start.toEpochMilli();
+        Map<Instant, Double> values = new TreeMap<>();
+        for (MetricPoint point : metricPoints(minuteCounts(rule, first, end), first, end, periodSeconds * 1000L,
+                Set.of(metric))) {
+            values.put(Instant.ofEpochMilli(point.timestamp()), point.values().get(metric));
+        }
+        return values;
+    }
+
+    private static Map<List<String>, Map<Long, Long>> minuteCounts(InsightRule rule, long first, Instant end) {
+        Map<List<String>, Map<Long, Long>> values = new LinkedHashMap<>();
+        for (InsightContribution contribution : rule.history()) {
+            if (contribution.timestamp() < first || contribution.timestamp() >= end.toEpochMilli()) {
+                continue;
+            }
+            values.computeIfAbsent(contribution.keys(), ignored -> new TreeMap<>())
+                    .merge(contribution.timestamp(), contribution.count(), Math::addExact);
+        }
+        return values;
+    }
+
+    private static List<MetricPoint> metricPoints(Map<List<String>, Map<Long, Long>> values, long first, Instant end,
+                                                  long step, Set<String> selected) {
         List<MetricPoint> points = new ArrayList<>();
-        for (long bucket = firstMinute; bucket < end.toEpochMilli();) {
+        for (long bucket = first; bucket < end.toEpochMilli();) {
             long bucketEnd = end.toEpochMilli() - bucket <= step
                     ? end.toEpochMilli() : Math.addExact(bucket, step);
             long count = 0;
@@ -124,8 +147,7 @@ public record InsightRuleReport(List<String> labels, double aggregate, long uniq
             }
             bucket = Math.addExact(bucket, step);
         }
-        return new InsightRuleReport(InsightRuleEvaluation.of(rule).orElseThrow().keys(), total, values.size(),
-                List.copyOf(contributors.subList(0, Math.min(limit, contributors.size()))), List.copyOf(points));
+        return List.copyOf(points);
     }
 
     private static int compareKeys(List<String> first, List<String> second) {

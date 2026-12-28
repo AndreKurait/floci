@@ -50,8 +50,8 @@ class CloudWatchStoredInsightRuleServiceTest {
         assertEquals("ExampleServiceRule/2", InsightRuleEvaluation.schemaOf(rule.definition()));
         AwsException refused = assertThrows(AwsException.class, () -> report(service, "stored"));
         assertEquals("UnsupportedOperation", refused.getErrorCode());
-        assertEquals("The rule stored is stored but not evaluated: Floci evaluates Count rules of JSON log events with "
-                + "StartsWith filters.", refused.getMessage());
+        assertEquals("The rule stored is stored but not evaluated: Floci evaluates Count rules of JSON log events.",
+                refused.getMessage());
     }
 
     /** Also once the setting is gone: a stored rule must not keep the others from counting. */
@@ -160,7 +160,21 @@ class CloudWatchStoredInsightRuleServiceTest {
 
     private CloudWatchInsightRulesService service(String... storedSchemas) {
         return new CloudWatchInsightRulesService(backend, new RegionResolver(REGION, ACCOUNT), NOW::toEpochMilli,
-                List.of(storedSchemas));
+                List.of(storedSchemas), 2);
+    }
+
+    @Test
+    void aRegionTakesAsManyRulesAsTheSettingSays() {
+        CloudWatchInsightRulesService service = service();
+        service.put("first", EVALUATED, null, false, Map.of(), REGION);
+        service.put("second", EVALUATED, null, false, Map.of(), REGION);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.put("third", EVALUATED, null, false, Map.of(), REGION));
+
+        assertEquals("TOTAL_RULES_EXCEEDED: Put would exceed the total rule limit of 2.", refused.getMessage());
+        service.put("second", EVALUATED, "DISABLED", false, Map.of(), REGION);
+        service.put("first", EVALUATED, null, false, Map.of(), "eu-west-1");
     }
 
     private static InsightRuleReport report(CloudWatchInsightRulesService service, String name) {
