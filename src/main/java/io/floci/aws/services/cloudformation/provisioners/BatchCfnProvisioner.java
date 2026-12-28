@@ -166,8 +166,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
                 MovedTags.restore(resource, this::tagCalls);
             }
             case "AWS::Batch::JobDefinition" -> {
-                // A revision bump leaves the prior revision ACTIVE, as on AWS, so rolling back is
-                // deregistering the revision this update registered and naming the prior one again.
+                // The update kept the prior revision ACTIVE, so rolling back is deregistering the
+                // revision it registered and naming the prior one again.
                 String registered = resource.getPhysicalId();
                 if (registered != null && !registered.equals(priorId)) {
                     batchService.teardownJobDefinition(registered);
@@ -439,17 +439,10 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("JobDefinitionArn", arn);
         r.getAttributes().put("JobDefinitionName", name);
 
-        if (sameDefinition && !deregistersPriorRevision(props, ctx)) {
-            // A revision bump is not a replacement. The registry schema's primaryIdentifier for
-            // this type is JobDefinitionName, not the ARN, and the prior revision stays ACTIVE on
-            // AWS: registering revision 2 does not retire revision 1, which a job may still name.
-            // Recording it as displaced would have the cleanup deregister a live revision. Only a
-            // changed name replaces the entity, which is the branch below, and so does a template
-            // that sets ResourceRetentionPolicy.SkipDeregisterOnUpdate to false: it asks for the
-            // prior revision to be deregistered once the update commits.
-            //
-            // Rolling one back is still possible, and is the snapshot's job: deregister the
-            // revision this update registered and name the prior one again.
+        if (sameDefinition && keepsPriorRevision(props, ctx)) {
+            // Recording the prior revision as displaced would have the cleanup deregister it.
+            // Rolling the update back is the snapshot's job: deregister the revision this update
+            // registered and name the prior one again.
             ObjectNode snapshot = JsonNodeFactory.instance.objectNode();
             snapshot.put("type", "AWS::Batch::JobDefinition");
             snapshot.put("physicalId", priorArn);
@@ -460,16 +453,17 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Whether the template asks, with {@code ResourceRetentionPolicy.SkipDeregisterOnUpdate: false},
-     * for the prior revision to be deregistered after a new one is created. A template that says
-     * nothing, or says true, keeps the prior revision.
+     * Whether the template keeps the prior revision active after a new one is created. {@code SkipDeregisterOnUpdate}
+     * is false by default, so that a template that says nothing has it deregistered once the update commits.
+     *
+     * @see <a href="https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-batch-jobdefinition-resourceretentionpolicy.html">ResourceRetentionPolicy</a>
      */
-    private boolean deregistersPriorRevision(JsonNode props, ProvisionContext ctx) {
+    private boolean keepsPriorRevision(JsonNode props, ProvisionContext ctx) {
         if (props == null || !props.hasNonNull("ResourceRetentionPolicy")) {
             return false;
         }
         JsonNode skip = ctx.engine().resolveNode(props.get("ResourceRetentionPolicy")).path("SkipDeregisterOnUpdate");
-        return !skip.isMissingNode() && !skip.isNull() && !JsonNodes.asBoolean(skip, true);
+        return JsonNodes.asBoolean(skip, false);
     }
 
     /** The schema's required properties fail the resource with the repo's ValidationError wording. */

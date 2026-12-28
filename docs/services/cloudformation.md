@@ -1950,7 +1950,7 @@ With IAM enforcement on, [giving a tag and taking one away](#permissions-for-a-s
 
 - A type whose tags only a new resource can have, such as `AWS::EC2::KeyPair` or `AWS::Batch::ComputeEnvironment`, is
   replaced. With a name of its own in the template it needs a new one, as for every replacement.
-- `AWS::Batch::JobDefinition` registers a new revision with the tags of the template and leaves the one before as it is.
+- `AWS::Batch::JobDefinition` registers a new revision with the tags of the template and leaves those of the one before.
 - `AWS::AppConfig::Deployment`, `AWS::SSM::Association` and `AWS::SSM::Document` do not take `Tags`: a resource with them
   fails.
 - Floci cannot roll back an update in place of an `AWS::Redshift::Cluster` or an `AWS::RedshiftServerless::Workgroup`,

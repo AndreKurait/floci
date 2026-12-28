@@ -148,7 +148,9 @@ class CloudFormationBatchJobDefinitionSettingsIntegrationTest {
 
         describeDefinitions(name, 2)
             .body("jobDefinitions[0].schedulingPriority", equalTo(5))
+            .body("jobDefinitions[0].status", equalTo("INACTIVE"))
             .body("jobDefinitions[1].revision", equalTo(2))
+            .body("jobDefinitions[1].status", equalTo("ACTIVE"))
             .body("jobDefinitions[1].schedulingPriority", equalTo(7))
             .body("jobDefinitions[1].propagateTags", equalTo(true))
             .body("jobDefinitions[1].ecsProperties.taskProperties[0].containers[0].image",

@@ -7,6 +7,8 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -593,9 +595,11 @@ class BatchCfnProvisionerTest {
         return r;
     }
 
-    @Test
-    void aTemplateThatDoesNotSkipDeregisterOnUpdateDeregistersThePriorRevisionOnceTheUpdateCommits() {
-        StackResource r = updatedDefinitionResource(false, true);
+    /** SkipDeregisterOnUpdate is false by default, also where the template has no ResourceRetentionPolicy. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTemplateThatDoesNotSkipDeregisterOnUpdateDeregistersThePriorRevisionOnceTheUpdateCommits(boolean declared) {
+        StackResource r = updatedDefinitionResource(false, declared);
 
         assertTrue(provisioner.hasReplacementUpdate(r), "the prior revision is owed a deregister");
         assertEquals(JD_ARN, provisioner.updateCleanupPhysicalId(r));
@@ -964,10 +968,9 @@ class BatchCfnProvisionerTest {
     }
 
     @Test
-    void aJobDefinitionRevisionBumpIsNotAReplacement() {
-        // The prior revision stays ACTIVE on AWS, and the schema's primaryIdentifier for this type
-        // is JobDefinitionName rather than the ARN. Recording the bump as a replacement would have
-        // the cleanup deregister a revision a running job may still name.
+    void aJobDefinitionRevisionBumpThatKeepsThePriorOneIsNotAReplacement() {
+        // The schema's primaryIdentifier for this type is JobDefinitionName rather than the ARN. Recording the
+        // bump as a replacement would have the cleanup deregister the revision that the template keeps.
         when(batch.registerJobDefinition(any(), anyString()))
                 .thenReturn(mapper.createObjectNode().put("jobDefinitionArn", JD_ARN + "-r2"));
         StackResource r = resource("AWS::Batch::JobDefinition", "Definition");
@@ -975,6 +978,7 @@ class BatchCfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode();
         props.put("JobDefinitionName", "my-stack-Definition-ab12cd");
         props.put("Type", "container");
+        props.putObject("ResourceRetentionPolicy").put("SkipDeregisterOnUpdate", true);
 
         provisioner.provision(r, props, updateCtx(JD_ARN));
 
@@ -1105,6 +1109,7 @@ class BatchCfnProvisionerTest {
         ObjectNode props = mapper.createObjectNode();
         props.put("JobDefinitionName", "my-stack-Definition-ab12cd");
         props.put("Type", "container");
+        props.putObject("ResourceRetentionPolicy").put("SkipDeregisterOnUpdate", true);
         provisioner.provision(r, props, updateCtx(JD_ARN));
 
         assertTrue(provisioner.rollbackUpdate(r));

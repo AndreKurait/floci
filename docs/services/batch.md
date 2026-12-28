@@ -226,7 +226,9 @@ Floci provisions these resource types:
 - `AWS::Batch::ComputeEnvironment`
 - `AWS::Batch::JobQueue`. Another `JobQueueType` or name makes another queue, and the old one is deleted once the
   update is done.
-- `AWS::Batch::JobDefinition`
+- `AWS::Batch::JobDefinition`. An update registers a new revision and deregisters the one before, unless
+  [`SkipDeregisterOnUpdate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-batch-jobdefinition-resourceretentionpolicy.html)
+  of its `ResourceRetentionPolicy` is `true`.
 - `AWS::Batch::SchedulingPolicy`, whose `Ref` is its ARN. A policy that the template no longer has stays, as its type
   "cannot be removed or changed"; deleting one that a job queue uses fails.
 - `AWS::Batch::ConsumableResource`, whose `Ref` is its ARN. An update sets the quantity only when the template changes
