@@ -74,8 +74,10 @@ class SnsTopicTagsCfnIntegrationTest {
         sns.tagResource(r -> r.resourceArn(arn).tags(Tag.builder().key("owner").value("ops").build()));
     }
 
+    /** Without the ones CloudFormation gives every topic of a stack. */
     private static Map<String, String> tags(SnsClient sns, String arn) {
         return sns.listTagsForResource(r -> r.resourceArn(arn)).tags().stream()
+                .filter(tag -> !tag.key().startsWith("aws:cloudformation:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 }
