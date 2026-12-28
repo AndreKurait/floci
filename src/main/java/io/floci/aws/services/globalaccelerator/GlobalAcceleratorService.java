@@ -12,6 +12,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elbv2.ElbResourceType;
 import io.floci.aws.services.globalaccelerator.model.Accelerator;
 import io.floci.aws.services.globalaccelerator.model.AcceleratorAttributes;
+import io.floci.aws.services.globalaccelerator.model.AttachmentResource;
+import io.floci.aws.services.globalaccelerator.model.CrossAccountAttachment;
 import io.floci.aws.services.globalaccelerator.model.EndpointDescription;
 import io.floci.aws.services.globalaccelerator.model.EndpointGroup;
 import io.floci.aws.services.globalaccelerator.model.IpSet;
@@ -62,6 +64,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     private static final String HEALTH_STATE_HEALTHY = "HEALTHY";
     private static final String LISTENER_SEGMENT = GlobalAcceleratorResourceType.LISTENER.prefix();
     private static final String ENDPOINT_GROUP_SEGMENT = GlobalAcceleratorResourceType.ENDPOINT_GROUP.prefix();
+    private static final String ATTACHMENT_SEGMENT = ":" + GlobalAcceleratorResourceType.ATTACHMENT.prefix();
     private static final String DNS_SUFFIX = ".awsglobalaccelerator.com";
     private static final String DUAL_STACK_DNS_SUFFIX = ".dualstack.awsglobalaccelerator.com";
 
@@ -83,6 +86,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     private final StorageBackend<String, Listener> listeners;
     private final StorageBackend<String, EndpointGroup> endpointGroups;
     private final StorageBackend<String, Map<String, String>> tags;
+    private final CrossAccountAttachments attachments;
     private final RegionResolver regionResolver;
 
     @Inject
@@ -98,6 +102,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                 new TypeReference<Map<String, EndpointGroup>>() {});
         this.tags = storageFactory.create("globalaccelerator", "globalaccelerator-tags.json",
                 new TypeReference<Map<String, Map<String, String>>>() {});
+        this.attachments = new CrossAccountAttachments(storageFactory, regionResolver);
         this.regionResolver = regionResolver;
     }
 
@@ -305,11 +310,10 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                 GlobalAcceleratorService::invalidNextToken);
     }
 
-    public EndpointGroup createEndpointGroup(String listenerArn, String endpointGroupRegion,
-                                             JsonNode endpointConfigurations, Float trafficDialPercentage,
-                                             Integer healthCheckPort, String healthCheckProtocol,
-                                             String healthCheckPath, Integer healthCheckIntervalSeconds,
-                                             Integer thresholdCount, List<PortOverride> portOverrides) {
+    public synchronized EndpointGroup createEndpointGroup(
+            String listenerArn, String endpointGroupRegion, JsonNode endpointConfigurations,
+            Float trafficDialPercentage, Integer healthCheckPort, String healthCheckProtocol, String healthCheckPath,
+            Integer healthCheckIntervalSeconds, Integer thresholdCount, List<PortOverride> portOverrides) {
         Listener listener = describeListener(listenerArn);
         requireArgument(endpointGroupRegion, "EndpointGroupRegion");
         validateHealthCheck(healthCheckProtocol, healthCheckPort, healthCheckIntervalSeconds, thresholdCount);
@@ -326,7 +330,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         EndpointGroup group = new EndpointGroup();
         group.setEndpointGroupArn(listenerArn + ENDPOINT_GROUP_SEGMENT + randomId(12));
         group.setEndpointGroupRegion(endpointGroupRegion);
-        group.setEndpointDescriptions(toEndpointDescriptions(endpointConfigurations));
+        group.setEndpointDescriptions(toEndpointDescriptions(listenerArn, endpointConfigurations));
         group.setTrafficDialPercentage(trafficDialPercentage != null ? trafficDialPercentage : 100.0f);
         group.setHealthCheckPort(healthCheckPort != null ? healthCheckPort : defaultHealthCheckPort(listener));
         group.setHealthCheckProtocol(healthCheckProtocol != null ? healthCheckProtocol : "TCP");
@@ -347,18 +351,17 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                         "Endpoint group " + endpointGroupArn + " does not exist.", 400));
     }
 
-    public EndpointGroup updateEndpointGroup(String endpointGroupArn, JsonNode endpointConfigurations,
-                                             Float trafficDialPercentage, Integer healthCheckPort,
-                                             String healthCheckProtocol, String healthCheckPath,
-                                             Integer healthCheckIntervalSeconds, Integer thresholdCount,
-                                             List<PortOverride> portOverrides) {
+    public synchronized EndpointGroup updateEndpointGroup(
+            String endpointGroupArn, JsonNode endpointConfigurations, Float trafficDialPercentage,
+            Integer healthCheckPort, String healthCheckProtocol, String healthCheckPath,
+            Integer healthCheckIntervalSeconds, Integer thresholdCount, List<PortOverride> portOverrides) {
         EndpointGroup group = describeEndpointGroup(endpointGroupArn);
         validateHealthCheck(healthCheckProtocol, healthCheckPort, healthCheckIntervalSeconds, thresholdCount);
         validateHealthCheckPath(healthCheckPath);
         validateTrafficDial(trafficDialPercentage);
         validatePortOverrides(portOverrides);
         if (endpointConfigurations != null && endpointConfigurations.isArray()) {
-            group.setEndpointDescriptions(toEndpointDescriptions(endpointConfigurations));
+            group.setEndpointDescriptions(toEndpointDescriptions(endpointGroupArn, endpointConfigurations));
         }
         if (trafficDialPercentage != null) {
             group.setTrafficDialPercentage(trafficDialPercentage);
@@ -385,7 +388,23 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         return group;
     }
 
-    public void deleteEndpointGroup(String endpointGroupArn) {
+    /**
+     * Puts back what an endpoint group was before an update. What it holds does not name the attachments that let it
+     * have the endpoints of other accounts, so any attachment does; an endpoint none permits any more stays out, as the
+     * end of its attachment takes it from every group.
+     */
+    public synchronized void restoreEndpointGroup(EndpointGroup group) {
+        String arn = group.getEndpointGroupArn();
+        List<String> held = describeEndpointGroup(arn).getEndpointDescriptions().stream()
+                .map(EndpointDescription::getEndpointId).toList();
+        group.setEndpointDescriptions(group.getEndpointDescriptions().stream()
+                .filter(endpoint -> held.contains(endpoint.getEndpointId())
+                        || attachments.isPermitted(acceleratorArnOf(arn), endpoint.getEndpointId()))
+                .toList());
+        endpointGroups.put(arn, group);
+    }
+
+    public synchronized void deleteEndpointGroup(String endpointGroupArn) {
         describeEndpointGroup(endpointGroupArn);
         endpointGroups.delete(endpointGroupArn);
         tags.delete(endpointGroupArn);
@@ -406,13 +425,13 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                 GlobalAcceleratorService::invalidNextToken);
     }
 
-    public EndpointGroup addEndpoints(String endpointGroupArn, JsonNode endpointConfigurations) {
+    public synchronized EndpointGroup addEndpoints(String endpointGroupArn, JsonNode endpointConfigurations) {
         EndpointGroup group = describeEndpointGroup(endpointGroupArn);
         if (endpointConfigurations == null || !endpointConfigurations.isArray()) {
             throw new AwsException("InvalidArgumentException", "EndpointConfigurations is required.", 400);
         }
         List<EndpointDescription> merged = new ArrayList<>(group.getEndpointDescriptions());
-        for (EndpointDescription added : toEndpointDescriptions(endpointConfigurations)) {
+        for (EndpointDescription added : toEndpointDescriptions(endpointGroupArn, endpointConfigurations)) {
             merged.removeIf(existing -> existing.getEndpointId() != null
                     && existing.getEndpointId().equals(added.getEndpointId()));
             merged.add(added);
@@ -422,7 +441,7 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         return group;
     }
 
-    public void removeEndpoints(String endpointGroupArn, List<String> endpointIds) {
+    public synchronized void removeEndpoints(String endpointGroupArn, List<String> endpointIds) {
         EndpointGroup group = describeEndpointGroup(endpointGroupArn);
         if (endpointIds == null || endpointIds.isEmpty()) {
             throw new AwsException("InvalidArgumentException", "EndpointIdentifiers is required.", 400);
@@ -431,6 +450,80 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         remaining.removeIf(endpoint -> endpointIds.contains(endpoint.getEndpointId()));
         group.setEndpointDescriptions(remaining);
         endpointGroups.put(endpointGroupArn, group);
+    }
+
+    public synchronized CrossAccountAttachment createCrossAccountAttachment(
+            String token, String name, List<String> principals, List<AttachmentResource> resources,
+            Map<String, String> requestTags) {
+        Optional<CrossAccountAttachment> replayed = attachments.createdWith(token);
+        if (replayed.isPresent()) {
+            return replayed.get();
+        }
+        CrossAccountAttachment attachment = attachments.create(token, name, principals, resources);
+        tags.put(attachment.attachmentArn(),
+                requestTags != null ? new LinkedHashMap<>(requestTags) : new LinkedHashMap<>());
+        return attachment;
+    }
+
+    public CrossAccountAttachment describeCrossAccountAttachment(String attachmentArn) {
+        return attachments.describe(attachmentArn);
+    }
+
+    /** Changes an attachment, and takes the endpoints only it permitted from the accelerators that lose them. */
+    public synchronized CrossAccountAttachment updateCrossAccountAttachment(
+            String attachmentArn, String name, List<String> addPrincipals, List<String> removePrincipals,
+            List<AttachmentResource> addResources, List<AttachmentResource> removeResources) {
+        CrossAccountAttachment before = attachments.describe(attachmentArn);
+        CrossAccountAttachment updated = attachments.update(attachmentArn, name, addPrincipals, removePrincipals,
+                addResources, removeResources);
+        if (!updated.principals().containsAll(before.principals())
+                || !updated.resources().containsAll(before.resources())) {
+            removeRevokedEndpoints(before);
+        }
+        return updated;
+    }
+
+    public synchronized void deleteCrossAccountAttachment(String attachmentArn) {
+        CrossAccountAttachment before = attachments.describe(attachmentArn);
+        attachments.delete(attachmentArn);
+        tags.delete(attachmentArn);
+        removeRevokedEndpoints(before);
+    }
+
+    PaginatedResult<CrossAccountAttachment> listCrossAccountAttachments(Integer maxResults, String nextToken) {
+        return attachments.list(maxResults, nextToken);
+    }
+
+    PaginatedResult<CrossAccountAttachments.SharedResource> listCrossAccountResources(
+            String owner, String acceleratorArn, Integer maxResults, String nextToken) {
+        if (acceleratorArn != null) {
+            describeAccelerator(acceleratorArn);
+        }
+        return attachments.listResources(owner, acceleratorArn, maxResults, nextToken);
+    }
+
+    public List<String> listCrossAccountResourceAccounts() {
+        return attachments.listOwners();
+    }
+
+    /** Removes, in every account, the endpoints that only {@code before} permitted. */
+    private void removeRevokedEndpoints(CrossAccountAttachment before) {
+        for (AccountAwareStorageBackend.AccountEntry<EndpointGroup> entry
+                : AccountAwareStorageBackend.entriesOnceInEveryAccount(endpointGroups,
+                        regionResolver.getDefaultAccountId(), key -> true)) {
+            EndpointGroup group = entry.value();
+            List<EndpointDescription> kept = new ArrayList<>(group.getEndpointDescriptions());
+            if (kept.removeIf(endpoint -> attachments.isRevoked(before, entry.accountId(),
+                    acceleratorArnOf(group.getEndpointGroupArn()), endpoint.getEndpointId()))) {
+                group.setEndpointDescriptions(kept);
+                AccountAwareStorageBackend.putInRecordAccount(endpointGroups, entry.accountId(), entry.key(), group);
+            }
+        }
+    }
+
+    /** The accelerator a listener or an endpoint group belongs to. */
+    private static String acceleratorArnOf(String childArn) {
+        return childArn.substring(0, childArn.indexOf(LISTENER_SEGMENT));
     }
 
     public Map<String, String> listTagsForResource(String resourceArn) {
@@ -492,7 +585,8 @@ public class GlobalAcceleratorService implements StoredResourceArns {
             return Map.of();
         }
         StorageBackend<String, ?> resources = arn.contains(ENDPOINT_GROUP_SEGMENT) ? endpointGroups
-                : arn.contains(LISTENER_SEGMENT) ? listeners : accelerators;
+                : arn.contains(LISTENER_SEGMENT) ? listeners
+                : arn.contains(ATTACHMENT_SEGMENT) ? attachments.store() : accelerators;
         if (AccountAwareStorageBackend.readInAccount(resources, account, arn).isEmpty()) {
             return Map.of();
         }
@@ -531,11 +625,11 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         }
     }
 
-    private static int pageSize(Integer maxResults) {
+    static int pageSize(Integer maxResults) {
         return maxResults != null ? maxResults : 10;
     }
 
-    private static AwsException invalidNextToken(String token) {
+    static AwsException invalidNextToken(String token) {
         return new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
     }
 
@@ -545,6 +639,8 @@ public class GlobalAcceleratorService implements StoredResourceArns {
             describeEndpointGroup(resourceArn);
         } else if (resourceArn.contains(LISTENER_SEGMENT)) {
             describeListener(resourceArn);
+        } else if (resourceArn.contains(ATTACHMENT_SEGMENT)) {
+            attachments.describe(resourceArn);
         } else {
             describeAccelerator(resourceArn);
         }
@@ -559,7 +655,8 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         return null;
     }
 
-    private List<EndpointDescription> toEndpointDescriptions(JsonNode endpointConfigurations) {
+    /** The endpoints of a request on the listener or endpoint group {@code parentArn} names. */
+    private List<EndpointDescription> toEndpointDescriptions(String parentArn, JsonNode endpointConfigurations) {
         List<EndpointDescription> descriptions = new ArrayList<>();
         if (endpointConfigurations == null || !endpointConfigurations.isArray()) {
             return descriptions;
@@ -572,6 +669,8 @@ public class GlobalAcceleratorService implements StoredResourceArns {
                 throw new AwsException("InvalidArgumentException",
                         "EndpointId is required on every endpoint configuration.", 400);
             }
+            attachments.requirePermitted(JsonNodes.asText(configuration.path("AttachmentArn"), null),
+                    acceleratorArnOf(parentArn), endpointId);
             description.setEndpointId(endpointId);
             description.setWeight(configuration.hasNonNull("Weight")
                     ? requireWeight(JsonNodes.asInt(configuration.get("Weight"), 0))

@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticbeanstalk;
 
 import io.floci.aws.core.common.ArnResourcePrefix;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,8 +13,8 @@ import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkConfigurationTemplate;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironmentTier;
-import io.floci.aws.services.elasticbeanstalk.model.BeanstalkResourceLifecycle;
 import io.floci.aws.services.elasticbeanstalk.model.ConfigurationOptionSetting;
+import io.floci.aws.services.elasticbeanstalk.model.ResourceLifecycle;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackedMap;
 import io.floci.core.storage.StorageBatch;
@@ -32,13 +33,12 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
-import java.util.function.Predicate;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
@@ -50,13 +50,16 @@ public class ElasticBeanstalkService implements Resettable {
     private static final String DEFAULT_SOLUTION_STACK =
             "64bit Amazon Linux 2023 v4.3.0 running Docker";
 
-    /** The configuration template every application has, which holds nothing but the default solution stack. */
-    private static final String DEFAULT_TEMPLATE = "default";
-    private static final int TAG_LIMIT = 50;
+    private static final int MAX_TAGS = 50;
+    private static final Set<String> TAGGED_TYPES = Set.of("application", "applicationversion",
+            "configurationtemplate", "environment", "platform");
+    /** The prefixes a user's tag key cannot have: elasticbeanstalk/latest/dg/applications-tagging-resources.html. */
+    private static final List<String> RESERVED_TAG_PREFIXES = List.of("aws:", "elasticbeanstalk:");
     private static final String TERMINATED = "Terminated";
 
     private final RegionResolver regionResolver;
     private final StorageFactory storageFactory;
+    private final ElasticBeanstalkStorage storage;
     /** How the request resources table renders a variable no member of the request fills. */
     private static final String OPEN = "*";
 
@@ -71,9 +74,11 @@ public class ElasticBeanstalkService implements Resettable {
     private AccountAwareStorageBackend<BeanstalkConfigurationTemplate> templatesStore;
 
     @Inject
-    ElasticBeanstalkService(RegionResolver regionResolver, StorageFactory storageFactory) {
+    ElasticBeanstalkService(RegionResolver regionResolver, StorageFactory storageFactory,
+                            ElasticBeanstalkStorage storage) {
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
+        this.storage = storage;
     }
 
     @PostConstruct
@@ -109,26 +114,29 @@ public class ElasticBeanstalkService implements Resettable {
     // re-put and the get-mutate-put sequences must not interleave.
     public synchronized BeanstalkApplication createApplication(String region, String name, String description,
                                                   Map<String, String> tags) {
-        return createApplication(region, name, description, null, tags);
+        return createApplication(region, name, description, tags, null);
     }
 
+    /** {@code lifecycle} is the {@code ResourceLifecycleConfig} given, null for none. */
     public synchronized BeanstalkApplication createApplication(String region, String name, String description,
-                                                  BeanstalkResourceLifecycle lifecycle, Map<String, String> tags) {
+                                                  Map<String, String> tags, ResourceLifecycle lifecycle) {
         requireName(name, "ApplicationName");
         String key = appKey(region, name);
         if (applications.containsKey(key)) {
             throw new AwsException("InvalidParameterValue",
                     "Application " + name + " already exists.", 400);
         }
+        requireUsable(lifecycle);
+        requireTags(tags);
         Instant now = Instant.now();
         BeanstalkApplication app = new BeanstalkApplication();
         app.setApplicationName(name);
-        app.setApplicationArn(regionResolver.buildArn("elasticbeanstalk", region, ElasticBeanstalkResourceType.APPLICATION.resource(name)));
+        app.setApplicationArn(regionResolver.buildArn("elasticbeanstalk", region,
+                ElasticBeanstalkResourceType.APPLICATION.resource(name)));
         app.setDescription(description);
         app.setDateCreated(now);
         app.setDateUpdated(now);
         app.setResourceLifecycle(lifecycle);
-        app.getConfigurationTemplates().add(DEFAULT_TEMPLATE);
         app.getTags().putAll(tags);
         applications.put(key, app);
         return app;
@@ -155,22 +163,52 @@ public class ElasticBeanstalkService implements Resettable {
     public synchronized BeanstalkApplication updateApplication(String region, String name, String description) {
         BeanstalkApplication app = requireApplication(region, name);
         if (description != null) {
-            app.setDescription(cleared(description));
+            app.setDescription(emptyAsNull(description));
         }
         app.setDateUpdated(Instant.now());
         applications.put(appKey(region, name), app);
         return app;
     }
 
-    /** Gives the application the members of {@code lifecycle} that are not null. */
-    public synchronized BeanstalkApplication updateResourceLifecycle(String region, String name,
-                                                                     BeanstalkResourceLifecycle lifecycle) {
-        BeanstalkApplication app = requireApplication(region, name);
-        BeanstalkResourceLifecycle held = app.getResourceLifecycle();
-        app.setResourceLifecycle(held == null ? lifecycle : held.with(lifecycle));
+    /** Changes the parts of the lifecycle settings {@code changes} gives and answers all of them. */
+    public synchronized ResourceLifecycle updateResourceLifecycle(String region, String applicationName,
+                                                                  ResourceLifecycle changes) {
+        BeanstalkApplication app = requireApplication(region, applicationName);
+        ResourceLifecycle lifecycle = app.getResourceLifecycle() == null ? changes
+                : app.getResourceLifecycle().with(changes);
+        requireUsable(lifecycle);
+        app.setResourceLifecycle(lifecycle);
         app.setDateUpdated(Instant.now());
-        applications.put(appKey(region, name), app);
-        return app;
+        applications.put(appKey(region, applicationName), app);
+        return lifecycle;
+    }
+
+    /**
+     * Refuses rules without the service role that deletes versions, a role that is no IAM role's ARN, and a rule that
+     * would keep nothing.
+     */
+    private static void requireUsable(ResourceLifecycle lifecycle) {
+        if (lifecycle == null) {
+            return;
+        }
+        String role = lifecycle.serviceRole();
+        boolean named = role != null && AwsArnUtils.isArn(role) && AwsArnShapes.isIamRole(AwsArnUtils.parse(role));
+        if (!named && (role != null || lifecycle.maxCount() != null || lifecycle.maxAge() != null)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Parameter ServiceRole is invalid. Must be a valid IAM Role ARN.", 400);
+        }
+        if (keepsNothing(lifecycle.maxCount()) || keepsNothing(lifecycle.maxAge())) {
+            throw new AwsException("InvalidParameterValue",
+                    "MaxCount and MaxAgeInDays must be positive integers.", 400);
+        }
+    }
+
+    private static boolean keepsNothing(ResourceLifecycle.Rule rule) {
+        return rule != null && rule.limit() != null && rule.limit() < 1;
+    }
+
+    public String createStorageLocation(String region) {
+        return storage.createStorageLocation(region);
     }
 
     public synchronized void deleteApplication(String region, String name, boolean terminateEnvByForce) {
@@ -189,8 +227,9 @@ public class ElasticBeanstalkService implements Resettable {
             terminateEnvironment(region, env.getEnvironmentName(), env.getEnvironmentId());
         }
         applications.remove(appKey(region, name));
-        versions.entrySet().removeIf(e -> e.getKey().startsWith(versionPrefix(region, name)));
-        templates.entrySet().removeIf(e -> e.getKey().startsWith(versionPrefix(region, name)));
+        String prefix = applicationPrefix(region, name);
+        versions.entrySet().removeIf(e -> e.getKey().startsWith(prefix));
+        templates.entrySet().removeIf(e -> e.getKey().startsWith(prefix));
     }
 
     public synchronized BeanstalkApplicationVersion createApplicationVersion(String region, String applicationName,
@@ -201,13 +240,13 @@ public class ElasticBeanstalkService implements Resettable {
                                                                Map<String, String> tags) {
         requireName(applicationName, "ApplicationName");
         requireName(versionLabel, "VersionLabel");
+        requireTags(tags);
         BeanstalkApplication app = applications.get(appKey(region, applicationName));
         if (app == null && autoCreateApplication) {
             app = createApplication(region, applicationName, null, Map.of());
         }
         if (app == null) {
-            throw new AwsException("InvalidParameterValue",
-                    "No Application named " + applicationName + " found.", 400);
+            throw noApplication(applicationName);
         }
         String key = versionKey(region, applicationName, versionLabel);
         if (versions.containsKey(key)) {
@@ -229,7 +268,30 @@ public class ElasticBeanstalkService implements Resettable {
         app.getVersions().add(versionLabel);
         app.setDateUpdated(now);
         applications.put(appKey(region, applicationName), app);
+        applyLifecycle(region, app, version, now);
         return version;
+    }
+
+    /** Deletes what the application's lifecycle settings no longer keep, now that {@code created} was added. */
+    private void applyLifecycle(String region, BeanstalkApplication app, BeanstalkApplicationVersion created,
+                                Instant now) {
+        ResourceLifecycle lifecycle = app.getResourceLifecycle();
+        if (lifecycle == null) {
+            return;
+        }
+        String name = app.getApplicationName();
+        List<BeanstalkApplicationVersion> older = describeApplicationVersions(region, name, List.of()).stream()
+                .filter(version -> !version.getVersionLabel().equals(created.getVersionLabel())).toList();
+        VersionLifecyclePolicy.expired(lifecycle, older,
+                describeEnvironments(region, name, List.of(), List.of(), null, true), now)
+                .forEach((version, withSource) -> {
+                    deleteApplicationVersion(region, name, version.getVersionLabel());
+                    if (withSource && version.getSourceBundleBucket() != null
+                            && version.getSourceBundleKey() != null) {
+                        storage.deleteSourceBundle(lifecycle.serviceRole(), version.getSourceBundleBucket(),
+                                version.getSourceBundleKey());
+                    }
+                });
     }
 
     public Collection<BeanstalkApplicationVersion> describeApplicationVersions(String region,
@@ -246,17 +308,17 @@ public class ElasticBeanstalkService implements Resettable {
     }
 
     public synchronized BeanstalkApplicationVersion updateApplicationVersion(String region, String applicationName,
-                                                                             String versionLabel, String description) {
-        requireName(applicationName, "ApplicationName");
-        requireName(versionLabel, "VersionLabel");
+                                                                             String versionLabel,
+                                                                             String description) {
+        requireApplication(region, applicationName);
         String key = versionKey(region, applicationName, versionLabel);
         BeanstalkApplicationVersion version = versions.get(key);
         if (version == null) {
-            throw new AwsException("InvalidParameterValue",
-                    "No Application Version named " + versionLabel + " found.", 400);
+            throw new AwsException("InvalidParameterValue", "Application version with label '" + versionLabel
+                    + "' not found in application '" + applicationName + "'", 400);
         }
         if (description != null) {
-            version.setDescription(cleared(description));
+            version.setDescription(emptyAsNull(description));
         }
         version.setDateUpdated(Instant.now());
         versions.put(key, version);
@@ -280,125 +342,121 @@ public class ElasticBeanstalkService implements Resettable {
     }
 
     /**
-     * Creates a configuration template from the settings of {@code sourceTemplate}, a template of
-     * {@code sourceApplication}, of the environment {@code environmentId}, or of the platform named, each null where
-     * the request names none. {@code optionSettings} override those of the source.
+     * Saves a configuration. Its platform and settings start from the environment or the template named, or from the
+     * platform given, and {@code changes} go over them.
      */
-    public synchronized BeanstalkConfigurationTemplate createConfigurationTemplate(
-            String region, String applicationName, String templateName, String description, String solutionStackName,
-            String platformArn, String sourceApplication, String sourceTemplate, String environmentId,
-            List<ConfigurationOptionSetting> optionSettings, Map<String, String> tags) {
+    public synchronized ConfigurationSettings createConfigurationTemplate(String region, String applicationName,
+                                                                          String templateName, TemplateSource source,
+                                                                          String description,
+                                                                          List<ConfigurationOptionSetting> changes,
+                                                                          Map<String, String> tags) {
         BeanstalkApplication app = requireApplication(region, applicationName);
-        requireName(templateName, "TemplateName");
-        if (app.getConfigurationTemplates().contains(templateName)) {
+        String key = templateKey(region, applicationName, templateName);
+        if (templates.containsKey(key)) {
             throw new AwsException("InvalidParameterValue",
                     "Configuration Template " + templateName + " already exists.", 400);
         }
-        if (solutionStackName != null && platformArn != null) {
+        ConfigurationSettings from = sourceSettings(region, applicationName, source);
+        requireTags(tags);
+        Instant now = Instant.now();
+        BeanstalkConfigurationTemplate template = new BeanstalkConfigurationTemplate(applicationName, templateName,
+                emptyAsNull(description), from.solutionStackName(), from.platformArn(),
+                ConfigurationSettings.merged(from.optionSettings(), changes, List.of()), tags, now, now);
+        templates.put(key, template);
+        if (!app.getConfigurationTemplates().contains(templateName)) {
+            app.getConfigurationTemplates().add(templateName);
+        }
+        app.setDateUpdated(now);
+        applications.put(appKey(region, applicationName), app);
+        return ConfigurationSettings.of(template);
+    }
+
+    /**
+     * Where a new template's platform and settings come from; each part the request left out is null. A source
+     * template of no application given is one of the new template's own.
+     */
+    public record TemplateSource(String solutionStackName, String platformArn, String environmentId,
+                                 String applicationName, String templateName) {
+    }
+
+    private ConfigurationSettings sourceSettings(String region, String applicationName, TemplateSource source) {
+        String stack = source.solutionStackName();
+        if (stack != null && source.platformArn() != null) {
             throw new AwsException("InvalidParameterCombination",
                     "SolutionStackName and PlatformArn cannot both be specified.", 400);
         }
-        ConfigurationSettings source = null;
-        if (sourceTemplate != null) {
-            source = templateSettings(region, sourceApplication == null ? applicationName : sourceApplication,
-                    sourceTemplate);
-        } else if (environmentId != null) {
-            source = ConfigurationSettings.of(requireEnvironment(region, null, environmentId));
-        } else if (solutionStackName == null && platformArn == null) {
-            throw new AwsException("MissingParameter", "One of SolutionStackName, PlatformArn, SourceConfiguration "
-                    + "and EnvironmentId must be specified.", 400);
+        ConfigurationSettings from;
+        if (source.templateName() != null) {
+            String owner = source.applicationName() == null ? applicationName : source.applicationName();
+            from = ConfigurationSettings.of(requireTemplate(region, owner, source.templateName()));
+            if (stack != null && !stack.equals(from.solutionStackName())) {
+                throw new AwsException("InvalidParameterValue", "SolutionStackName must match the solution stack of "
+                        + "the source configuration template.", 400);
+            }
+        } else if (source.environmentId() != null) {
+            from = ConfigurationSettings.of(requireEnvironment(region, null, source.environmentId()));
+        } else if (stack != null || source.platformArn() != null) {
+            from = null;
+        } else {
+            throw new AwsException("InvalidParameterValue", "One of SolutionStackName, PlatformArn, "
+                    + "SourceConfiguration or EnvironmentId must be specified.", 400);
         }
-        if (sourceTemplate != null && solutionStackName != null
-                && !solutionStackName.equals(source.solutionStackName())) {
-            throw new AwsException("InvalidParameterValue", "The solution stack of the source configuration "
-                    + sourceTemplate + " is not " + solutionStackName + ".", 400);
-        }
-        Instant now = Instant.now();
-        BeanstalkConfigurationTemplate template = new BeanstalkConfigurationTemplate();
-        template.setApplicationName(applicationName);
-        template.setTemplateName(templateName);
-        template.setDescription(description);
-        template.setSolutionStackName(solutionStackName != null || platformArn != null || source == null
-                ? solutionStackName : source.solutionStackName());
-        template.setPlatformArn(solutionStackName != null || platformArn != null || source == null
-                ? platformArn : source.platformArn());
-        template.setDateCreated(now);
-        template.setDateUpdated(now);
-        if (source != null) {
-            template.getOptionSettings().addAll(source.optionSettings());
-        }
-        mergeOptionSettings(template.getOptionSettings(), optionSettings);
-        template.getTags().putAll(tags);
-        templates.put(versionKey(region, applicationName, templateName), template);
-        app.getConfigurationTemplates().add(templateName);
-        app.setDateUpdated(now);
-        applications.put(appKey(region, applicationName), app);
-        return template;
+        boolean ownPlatform = stack != null || source.platformArn() != null;
+        return new ConfigurationSettings(null, null, null, null,
+                ownPlatform ? stack : from.solutionStackName(),
+                ownPlatform ? source.platformArn() : from.platformArn(), null, null,
+                from == null ? List.of() : from.optionSettings());
     }
 
-    public synchronized BeanstalkConfigurationTemplate updateConfigurationTemplate(
-            String region, String applicationName, String templateName, String description,
-            List<ConfigurationOptionSetting> optionSettings, List<ConfigurationOptionSetting> optionsToRemove) {
-        requireApplication(region, applicationName);
-        requireName(templateName, "TemplateName");
-        String key = versionKey(region, applicationName, templateName);
-        BeanstalkConfigurationTemplate template = templates.get(key);
-        if (template == null) {
-            throw noSuchTemplate(templateName);
-        }
-        if (description != null) {
-            template.setDescription(cleared(description));
-        }
-        mergeOptionSettings(template.getOptionSettings(), optionSettings);
-        removeOptionSettings(template.getOptionSettings(), optionsToRemove);
-        template.setDateUpdated(Instant.now());
-        templates.put(key, template);
-        return template;
+    public synchronized ConfigurationSettings updateConfigurationTemplate(String region, String applicationName,
+                                                                          String templateName, String description,
+                                                                          List<ConfigurationOptionSetting> changes,
+                                                                          List<ConfigurationOptionSetting> removed) {
+        BeanstalkConfigurationTemplate template = requireTemplate(region, applicationName, templateName);
+        BeanstalkConfigurationTemplate updated = template.withSettings(
+                description == null ? template.description() : emptyAsNull(description),
+                ConfigurationSettings.merged(template.optionSettings(), changes, removed), Instant.now());
+        templates.put(templateKey(region, applicationName, templateName), updated);
+        return ConfigurationSettings.of(updated);
     }
 
-    public synchronized void deleteConfigurationTemplate(String region, String applicationName, String templateName) {
+    public synchronized void deleteConfigurationTemplate(String region, String applicationName,
+                                                         String templateName) {
         BeanstalkApplication app = requireApplication(region, applicationName);
-        requireName(templateName, "TemplateName");
-        if (templates.remove(versionKey(region, applicationName, templateName)) == null) {
-            throw noSuchTemplate(templateName);
-        }
+        requireTemplate(region, applicationName, templateName);
+        templates.remove(templateKey(region, applicationName, templateName));
         app.getConfigurationTemplates().remove(templateName);
         app.setDateUpdated(Instant.now());
         applications.put(appKey(region, applicationName), app);
     }
 
-    private ConfigurationSettings templateSettings(String region, String applicationName, String templateName) {
-        BeanstalkApplication app = requireApplication(region, applicationName);
-        BeanstalkConfigurationTemplate template = templates.get(versionKey(region, applicationName, templateName));
-        if (template != null) {
-            return ConfigurationSettings.of(template);
+    /** The application's templates; one stored before Floci kept them may list a {@code default} it never had. */
+    public List<String> templateNames(String region, BeanstalkApplication app) {
+        return app.getConfigurationTemplates().stream()
+                .filter(name -> templates.containsKey(templateKey(region, app.getApplicationName(), name)))
+                .toList();
+    }
+
+    private BeanstalkConfigurationTemplate requireTemplate(String region, String applicationName,
+                                                           String templateName) {
+        requireApplication(region, applicationName);
+        BeanstalkConfigurationTemplate template = templates.get(templateKey(region, applicationName, templateName));
+        if (template == null) {
+            throw new AwsException("InvalidParameterValue", "No Configuration Template named '" + applicationName
+                    + "/" + templateName + "' found.", 400);
         }
-        if (DEFAULT_TEMPLATE.equals(templateName)) {
-            return new ConfigurationSettings(applicationName, null, templateName, null, DEFAULT_SOLUTION_STACK, null,
-                    app.getDateCreated(), app.getDateCreated(), List.of());
-        }
-        throw noSuchTemplate(templateName);
+        return template;
     }
 
     /** The templates {@code names} of an application, or all it was given where there are none. */
     public List<BeanstalkConfigurationTemplate> describeConfigurationTemplates(String region, String applicationName,
                                                                                List<String> names) {
         return templates.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(versionPrefix(region, applicationName)))
+                .filter(e -> e.getKey().startsWith(applicationPrefix(region, applicationName)))
                 .map(Map.Entry::getValue)
-                .filter(template -> names.isEmpty() || names.contains(template.getTemplateName()))
-                .sorted(Comparator.comparing(BeanstalkConfigurationTemplate::getTemplateName))
+                .filter(template -> names.isEmpty() || names.contains(template.templateName()))
+                .sorted(Comparator.comparing(BeanstalkConfigurationTemplate::templateName))
                 .toList();
-    }
-
-    /** "To clear such properties, specify an empty string", as the API reference says of the updates. */
-    private static String cleared(String description) {
-        return description.isEmpty() ? null : description;
-    }
-
-    private static AwsException noSuchTemplate(String templateName) {
-        return new AwsException("InvalidParameterValue",
-                "No Configuration Template named " + templateName + " found.", 400);
     }
 
     public synchronized BeanstalkEnvironment createEnvironment(String region, String applicationName,
@@ -409,6 +467,7 @@ public class ElasticBeanstalkService implements Resettable {
             environmentName = generatedEnvironmentName(applicationName);
         }
         validateEnvironmentName(environmentName);
+        requireTags(tags);
         // A terminated environment stays only for DescribeEnvironments to list; its name is free.
         BeanstalkEnvironment named = environments.get(envKey(region, environmentName));
         if (named != null && !TERMINATED.equals(named.getStatus())) {
@@ -416,8 +475,7 @@ public class ElasticBeanstalkService implements Resettable {
                     "Environment " + environmentName + " already exists.", 400);
         }
         requireVersion(region, applicationName, request.versionLabel());
-        ConfigurationSettings template = request.templateName() == null ? null
-                : templateSettings(region, applicationName, request.templateName());
+        BeanstalkConfigurationTemplate template = deployedTemplate(region, applicationName, request);
 
         Instant now = Instant.now();
         String envId = "e-" + randomLower(10);
@@ -443,8 +501,7 @@ public class ElasticBeanstalkService implements Resettable {
         env.setHealthStatus("Ok");
         env.setDateCreated(now);
         env.setDateUpdated(now);
-        mergeOptionSettings(env.getOptionSettings(), request.optionSettings());
-        removeOptionSettings(env.getOptionSettings(), request.optionsToRemove());
+        setOptions(env, env.getOptionSettings(), request);
         env.getTags().putAll(tags);
         environments.put(envKey(region, environmentName), env);
         return env;
@@ -469,16 +526,34 @@ public class ElasticBeanstalkService implements Resettable {
                 .toList();
     }
 
-    /** Gives {@code env} the options and, where {@code request} names none, the platform of {@code template}. */
-    private static void takeTemplate(BeanstalkEnvironment env, ConfigurationSettings template,
+    private BeanstalkConfigurationTemplate deployedTemplate(String region, String applicationName,
+                                                            EnvironmentRequest request) {
+        return request.templateName() == null || request.templateName().isBlank() ? null
+                : requireTemplate(region, applicationName, request.templateName());
+    }
+
+    /**
+     * Gives {@code env} a copy of the options and, where {@code request} names none, the platform of {@code template},
+     * which later changes to the template leave alone.
+     */
+    private static void takeTemplate(BeanstalkEnvironment env, BeanstalkConfigurationTemplate template,
                                      EnvironmentRequest request) {
         env.setTemplateName(template.templateName());
         if (request.solutionStackName() == null && request.platformArn() == null) {
-            env.setSolutionStackName(template.solutionStackName());
+            env.setSolutionStackName(firstNonBlank(template.solutionStackName(), DEFAULT_SOLUTION_STACK));
             env.setPlatformArn(template.platformArn());
         }
         env.getOptionSettings().clear();
         env.getOptionSettings().addAll(template.optionSettings());
+    }
+
+    /** Gives {@code env} the options {@code request} sets and removes, over {@code held}. */
+    private static void setOptions(BeanstalkEnvironment env, List<ConfigurationOptionSetting> held,
+                                   EnvironmentRequest request) {
+        List<ConfigurationOptionSetting> settings =
+                ConfigurationSettings.merged(held, request.optionSettings(), request.optionsToRemove());
+        env.getOptionSettings().clear();
+        env.getOptionSettings().addAll(settings);
     }
 
     private void requireVersion(String region, String applicationName, String versionLabel) {
@@ -497,8 +572,7 @@ public class ElasticBeanstalkService implements Resettable {
             throw new AwsException("InvalidParameterValue",
                     "The tier of environment " + env.getEnvironmentName() + " cannot be changed.", 400);
         }
-        ConfigurationSettings template = request.templateName() == null ? null
-                : templateSettings(region, env.getApplicationName(), request.templateName());
+        BeanstalkConfigurationTemplate template = deployedTemplate(region, env.getApplicationName(), request);
         if (request.description() != null) {
             env.setDescription(request.description());
         }
@@ -514,8 +588,7 @@ public class ElasticBeanstalkService implements Resettable {
         if (template != null) {
             takeTemplate(env, template, request);
         }
-        mergeOptionSettings(env.getOptionSettings(), request.optionSettings());
-        removeOptionSettings(env.getOptionSettings(), request.optionsToRemove());
+        setOptions(env, env.getOptionSettings(), request);
         env.setStatus("Ready");
         env.setHealth("Green");
         env.setHealthStatus("Ok");
@@ -571,27 +644,36 @@ public class ElasticBeanstalkService implements Resettable {
 
     /** Puts back {@code held}, what a configuration template was before a change that is undone. */
     public synchronized void restoreConfigurationTemplate(String region, BeanstalkConfigurationTemplate held) {
-        String key = versionKey(region, held.getApplicationName(), held.getTemplateName());
-        if (!templates.containsKey(key)) {
-            throw noSuchTemplate(held.getTemplateName());
-        }
-        templates.put(key, held);
+        requireTemplate(region, held.applicationName(), held.templateName());
+        templates.put(templateKey(region, held.applicationName(), held.templateName()), held);
     }
 
-    public synchronized BeanstalkEnvironment terminateEnvironment(String region, String environmentName, String environmentId) {
+    public synchronized BeanstalkEnvironment terminateEnvironment(String region, String environmentName,
+                                                                  String environmentId) {
         BeanstalkEnvironment env = requireEnvironment(region, environmentName, environmentId);
+        Instant now = Instant.now();
         env.setStatus(TERMINATED);
         env.setHealth("Grey");
         env.setHealthStatus("NoData");
-        env.setDateUpdated(Instant.now());
+        env.setDateUpdated(now);
         environments.put(envKey(region, env.getEnvironmentName()), env);
+        // A new environment may take the name and with it the place of this one, so the version tells for itself how
+        // long the lifecycle settings must keep it.
+        String key = env.getVersionLabel() == null ? null
+                : versionKey(region, env.getApplicationName(), env.getVersionLabel());
+        BeanstalkApplicationVersion version = key == null ? null : versions.get(key);
+        if (version != null) {
+            version.setDeployedUntil(now);
+            versions.put(key, version);
+        }
         return env;
     }
 
     public ConfigurationSettings describeConfigurationSettings(String region, String applicationName,
                                                                String environmentName, String templateName) {
         requireApplication(region, applicationName);
-        if ((environmentName == null || environmentName.isBlank()) && (templateName == null || templateName.isBlank())) {
+        if ((environmentName == null || environmentName.isBlank())
+                && (templateName == null || templateName.isBlank())) {
             throw new AwsException("MissingParameter",
                     "Either EnvironmentName or TemplateName must be specified.", 400);
         }
@@ -607,7 +689,7 @@ public class ElasticBeanstalkService implements Resettable {
             }
             return ConfigurationSettings.of(env);
         }
-        return templateSettings(region, applicationName, templateName);
+        return ConfigurationSettings.of(requireTemplate(region, applicationName, templateName));
     }
 
     public boolean isCnameAvailable(String cnamePrefix, String region) {
@@ -632,8 +714,7 @@ public class ElasticBeanstalkService implements Resettable {
         requireName(name, "ApplicationName");
         BeanstalkApplication app = applications.get(appKey(region, name));
         if (app == null) {
-            throw new AwsException("InvalidParameterValue",
-                    "No Application named " + name + " found.", 400);
+            throw noApplication(name);
         }
         return app;
     }
@@ -698,7 +779,8 @@ public class ElasticBeanstalkService implements Resettable {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String[] parts = parsed.resource().split("/", -1);
-        if (parts.length != 3 || !ElasticBeanstalkResourceType.ENVIRONMENT.stem().equals(parts[0]) || !OPEN.equals(parts[1]) || OPEN.equals(parts[2])) {
+        if (parts.length != 3 || !ElasticBeanstalkResourceType.ENVIRONMENT.stem().equals(parts[0])
+                || !OPEN.equals(parts[1]) || OPEN.equals(parts[2])) {
             return Optional.empty();
         }
         return readInAccount(environmentsStore, environments, parsed.accountId(), envKey(parsed.region(), parts[2]))
@@ -708,10 +790,10 @@ public class ElasticBeanstalkService implements Resettable {
     }
 
     /**
-     * Whether Elastic Beanstalk holds the application, application version, configuration template or environment of the
-     * names {@code values} gives an ARN of that type's variables, in the account and Region they name and the Region's
-     * partition: the one an ARN naming an application, a version or a template whose names hold a {@code /} names, which
-     * the ARN alone does not tell. An environment is held under its application's name.
+     * Whether Elastic Beanstalk holds the application, application version, configuration template or environment of
+     * the names {@code values} gives an ARN of that type's variables, in the account and Region they name and its
+     * partition: the one an ARN naming an application, a version or a template whose names hold a {@code /} names,
+     * which the ARN alone does not tell. An environment is held under its application's name.
      */
     public boolean holds(String type, Map<String, String> values) {
         String region = values.get("Region");
@@ -730,7 +812,7 @@ public class ElasticBeanstalkService implements Resettable {
             case "applicationversion" -> version != null && readInAccount(versionsStore, versions, account,
                     versionKey(region, application, version)).isPresent();
             case "configurationtemplate" -> template != null && readInAccount(templatesStore, templates, account,
-                    versionKey(region, application, template)).isPresent();
+                    templateKey(region, application, template)).isPresent();
             case "environment" -> environment != null && readInAccount(environmentsStore, environments, account,
                     envKey(region, environment)).filter(env -> application.equals(env.getApplicationName()))
                     .isPresent();
@@ -758,26 +840,25 @@ public class ElasticBeanstalkService implements Resettable {
         // An application's name may hold a `/`, so an application is all after its word, and an environment, whose
         // name holds only letters, digits and hyphens, the last part after its application's name.
         String named = resource.substring(slash + 1);
-        int first = named.indexOf('/');
         int last = named.lastIndexOf('/');
+        // A version or a template keeps no ARN, so its own is the one its Region's partition and two names give.
+        // Either name may hold a `/`, and the ARN does not say which one ends the application's, so it is the one
+        // Floci holds.
+        List<Names> possible = parsed.partition().equals(regionResolver.partitionForRegion(region))
+                ? split(named) : List.of();
         Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(
                 ElasticBeanstalkResourceType.values(), resource.substring(0, slash))) {
             case APPLICATION -> readInAccount(applicationsStore, applications, account, appKey(region, named))
                     .filter(app -> arn.equals(app.getApplicationArn()))
                     .map(BeanstalkApplication::getTags);
-            // A version or a template keeps no ARN, so its own is the one its Region's partition, application and name
-            // give; its name may hold a `/` too, and the ARN does not say which `/` ends the application's name, so it
-            // is read at the first.
-            case APPLICATION_VERSION -> first < 0
-                    || !parsed.partition().equals(regionResolver.partitionForRegion(region)) ? Optional.empty()
-                    : readInAccount(versionsStore, versions, account,
-                            versionKey(region, named.substring(0, first), named.substring(first + 1)))
-                            .map(BeanstalkApplicationVersion::getTags);
-            case CONFIGURATION_TEMPLATE -> first < 0
-                    || !parsed.partition().equals(regionResolver.partitionForRegion(region)) ? Optional.empty()
-                    : readInAccount(templatesStore, templates, account,
-                            versionKey(region, named.substring(0, first), named.substring(first + 1)))
-                            .map(BeanstalkConfigurationTemplate::getTags);
+            case APPLICATION_VERSION -> possible.stream()
+                    .flatMap(names -> readInAccount(versionsStore, versions, account,
+                            versionKey(region, names.application(), names.own())).stream())
+                    .findFirst().map(BeanstalkApplicationVersion::getTags);
+            case CONFIGURATION_TEMPLATE -> possible.stream()
+                    .flatMap(names -> readInAccount(templatesStore, templates, account,
+                            templateKey(region, names.application(), names.own())).stream())
+                    .findFirst().map(BeanstalkConfigurationTemplate::tags);
             case ENVIRONMENT -> last < 0 ? Optional.empty()
                     : readInAccount(environmentsStore, environments, account, envKey(region, named.substring(last + 1)))
                             .filter(env -> arn.equals(env.getEnvironmentArn()))
@@ -787,69 +868,138 @@ public class ElasticBeanstalkService implements Resettable {
         return new LinkedHashMap<>(tags.orElse(Map.of()));
     }
 
-    public String applicationVersionArn(String region, BeanstalkApplicationVersion version) {
+    /** The ARN of a version, which keeps none of its own. */
+    public String versionArn(String region, BeanstalkApplicationVersion version) {
         return regionResolver.buildArn("elasticbeanstalk", region, ElasticBeanstalkResourceType.APPLICATION_VERSION
                 .resource(version.getApplicationName() + "/" + version.getVersionLabel()));
     }
 
+    /** The tags of the resource an ARN names, refused as AWS refuses an ARN it cannot tag or does not hold. */
     public Map<String, String> listTags(String region, String arn) {
-        return Map.copyOf(tagged(region, arn).tags());
+        return requireTagged(region, arn).tags();
     }
 
     public synchronized void updateTags(String region, String arn, Map<String, String> added, List<String> removed) {
-        Tagged tagged = tagged(region, arn);
+        Tagged tagged = requireTagged(region, arn);
+        if (added.isEmpty() && removed.isEmpty()) {
+            throw new AwsException("InvalidParameterValue",
+                    "At least one of TagsToAdd and TagsToRemove must be specified.", 400);
+        }
+        if (removed.stream().anyMatch(added::containsKey)) {
+            throw new AwsException("InvalidParameterValue",
+                    "A tag with the same key can't be added and removed in a single operation.", 400);
+        }
         Map<String, String> tags = new LinkedHashMap<>(tagged.tags());
         removed.forEach(tags::remove);
         tags.putAll(added);
-        if (SystemTags.counted(tags) > TAG_LIMIT) {
-            throw new AwsException("TooManyTagsException",
-                    "The resource would have more than " + TAG_LIMIT + " tags.", 400);
+        requireTags(added);
+        if (SystemTags.counted(tags) > MAX_TAGS) {
+            throw tooManyTags();
         }
-        tagged.tags().clear();
-        tagged.tags().putAll(tags);
-        tagged.store().run();
+        tagged.store().accept(tags);
     }
 
-    /** The tags of a resource, and what stores the resource once they are changed. */
-    private record Tagged(Map<String, String> tags, Runnable store) { }
+    private static void requireTags(Map<String, String> tags) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
+            throw tooManyTags();
+        }
+        for (String key : tags.keySet()) {
+            if (!SystemTags.given(key) && RESERVED_TAG_PREFIXES.stream().anyMatch(key::startsWith)) {
+                throw new AwsException("InvalidParameterValue", "The tag key '" + key
+                        + "' is invalid: keys cannot begin with 'aws:' or 'elasticbeanstalk:'.", 400);
+            }
+        }
+    }
 
-    private Tagged tagged(String region, String arn) {
-        requireName(arn, "ResourceArn");
-        return tagged(applications, region, app -> arn.equals(app.getApplicationArn()), BeanstalkApplication::getTags)
-                .or(() -> tagged(versions, region, version -> arn.equals(applicationVersionArn(region, version)),
-                        BeanstalkApplicationVersion::getTags))
-                .or(() -> tagged(templates, region, template -> arn.equals(regionResolver.buildArn("elasticbeanstalk",
-                        region, ElasticBeanstalkResourceType.CONFIGURATION_TEMPLATE.resource(
-                                template.getApplicationName() + "/" + template.getTemplateName()))),
-                        BeanstalkConfigurationTemplate::getTags))
-                .or(() -> tagged(environments, region, env -> arn.equals(env.getEnvironmentArn()),
-                        BeanstalkEnvironment::getTags))
+    private static AwsException tooManyTags() {
+        return new AwsException("TooManyTagsException", "The maximum number of tags per resource is exceeded. "
+                + "The number of allowed tags is " + MAX_TAGS + ".", 400);
+    }
+
+    /** A resource's tags and how to keep other ones on it. */
+    private record Tagged(Map<String, String> tags, Consumer<Map<String, String>> store) {
+    }
+
+    private Tagged requireTagged(String region, String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "elasticbeanstalk")) {
+            throw new AwsException("InvalidParameterValue", "The name '" + arn
+                    + "' isn't a valid ARN of an Elastic Beanstalk resource.", 400);
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String type = parsed.resourceType();
+        if (!TAGGED_TYPES.contains(type)) {
+            throw new AwsException("ResourceTypeNotSupportedException",
+                    "Tags aren't supported for the resource type of the ARN '" + arn + "'.", 400);
+        }
+        boolean here = region.equals(parsed.region()) && regionResolver.getAccountId().equals(parsed.accountId())
+                && regionResolver.partitionForRegion(region).equals(parsed.partition());
+        return (here ? tagged(region, type, parsed.resourceAfterType()) : Optional.<Tagged>empty())
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "No Elastic Beanstalk resource has the ARN " + arn + ".", 400));
+                        "Resource not found for ARN '" + arn + "'.", 400));
     }
 
-    private static <T> Optional<Tagged> tagged(Map<String, T> stored, String region, Predicate<T> named,
-                                               Function<T, Map<String, String>> tags) {
-        return stored.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(region + "::") && named.test(e.getValue()))
-                .findFirst()
-                .map(e -> new Tagged(tags.apply(e.getValue()), () -> stored.put(e.getKey(), e.getValue())));
+    private Optional<Tagged> tagged(String region, String type, String named) {
+        return switch (type) {
+            case "application" -> Optional.ofNullable(applications.get(appKey(region, named)))
+                    .map(app -> new Tagged(app.getTags(), tags -> {
+                        replace(app.getTags(), tags);
+                        applications.put(appKey(region, named), app);
+                    }));
+            case "applicationversion" -> split(named).stream()
+                    .map(names -> versionKey(region, names.application(), names.own()))
+                    .filter(versions::containsKey).findFirst()
+                    .map(key -> {
+                        BeanstalkApplicationVersion version = versions.get(key);
+                        return new Tagged(version.getTags(), tags -> {
+                            replace(version.getTags(), tags);
+                            versions.put(key, version);
+                        });
+                    });
+            case "configurationtemplate" -> split(named).stream()
+                    .map(names -> templateKey(region, names.application(), names.own()))
+                    .filter(templates::containsKey).findFirst()
+                    .map(key -> {
+                        BeanstalkConfigurationTemplate template = templates.get(key);
+                        return new Tagged(template.tags(), tags -> templates.put(key, template.withTags(tags)));
+                    });
+            case "environment" -> split(named).stream()
+                    .map(names -> environments.get(envKey(region, names.own())))
+                    .filter(environment -> environment != null
+                            && named.equals(environment.getApplicationName() + "/" + environment.getEnvironmentName()))
+                    .findFirst()
+                    .map(environment -> new Tagged(environment.getTags(), tags -> {
+                        replace(environment.getTags(), tags);
+                        environments.put(envKey(region, environment.getEnvironmentName()), environment);
+                    }));
+            default -> Optional.empty();
+        };
     }
 
-    private static void mergeOptionSettings(List<ConfigurationOptionSetting> existing,
-                                            List<ConfigurationOptionSetting> incoming) {
-        for (ConfigurationOptionSetting next : incoming) {
-            removeOptionSettings(existing, List.of(next));
-            existing.add(next);
-        }
+    private static void replace(Map<String, String> kept, Map<String, String> tags) {
+        Map<String, String> replacement = new LinkedHashMap<>(tags);
+        kept.clear();
+        kept.putAll(replacement);
     }
 
-    private static void removeOptionSettings(List<ConfigurationOptionSetting> existing,
-                                             List<ConfigurationOptionSetting> removed) {
-        existing.removeIf(setting -> removed.stream().anyMatch(option ->
-                Objects.equals(setting.getNamespace(), option.getNamespace())
-                        && Objects.equals(setting.getOptionName(), option.getOptionName())
-                        && Objects.equals(setting.getResourceName(), option.getResourceName())));
+    /** An application's name and the name of one of its resources, as an ARN joins them with a {@code /}. */
+    private record Names(String application, String own) {
+    }
+
+    /** Every way {@code named} reads as two names, as either may hold a {@code /}, the shortest application first. */
+    private static List<Names> split(String named) {
+        return IntStream.range(0, named.length())
+                .filter(index -> named.charAt(index) == '/')
+                .mapToObj(index -> new Names(named.substring(0, index), named.substring(index + 1)))
+                .toList();
+    }
+
+    private static AwsException noApplication(String name) {
+        return new AwsException("InvalidParameterValue", "No Application named '" + name + "' found.", 400);
+    }
+
+    /** A description given as an empty string clears the one before. */
+    private static String emptyAsNull(String description) {
+        return description == null || description.isEmpty() ? null : description;
     }
 
     private static void requireName(String value, String field) {
@@ -895,7 +1045,7 @@ public class ElasticBeanstalkService implements Resettable {
         return region + "::" + name;
     }
 
-    private static String versionPrefix(String region, String applicationName) {
+    private static String applicationPrefix(String region, String applicationName) {
         return region + "::" + escapeKeyPart(applicationName) + "::";
     }
 
@@ -906,8 +1056,14 @@ public class ElasticBeanstalkService implements Resettable {
      * key it had before.
      */
     private static String versionKey(String region, String applicationName, String versionLabel) {
-        return versionPrefix(region, applicationName) + escapeKeyPart(versionLabel);
+        return applicationPrefix(region, applicationName) + escapeKeyPart(versionLabel);
     }
+
+    /** The key a template is stored under, made as {@link #versionKey} makes a version's. */
+    private static String templateKey(String region, String applicationName, String templateName) {
+        return applicationPrefix(region, applicationName) + escapeKeyPart(templateName);
+    }
+
 
     private static String escapeKeyPart(String name) {
         return name.replace("%", "%25").replace(":", "%3A");

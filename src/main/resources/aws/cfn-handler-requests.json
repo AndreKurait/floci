@@ -27481,6 +27481,9 @@
           {
             "action": "memorydb:CreateUser",
             "call": "memorydb:CreateUser",
+            "conditions": {
+              "AuthenticationMode.Type": "AuthenticationMode/Type"
+            },
             "requestTags": true
           }
         ],
@@ -27490,6 +27493,9 @@
             "call": "memorydb:UpdateUser",
             "members": {
               "UserName": "UserName"
+            },
+            "changed": {
+              "AuthenticationMode.Type": "AuthenticationMode/Type"
             }
           }
         ],

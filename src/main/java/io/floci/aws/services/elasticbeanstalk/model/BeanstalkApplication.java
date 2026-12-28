@@ -15,12 +15,13 @@ public class BeanstalkApplication {
     private String applicationName;
     private String applicationArn;
     private String description;
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private BeanstalkResourceLifecycle resourceLifecycle;
     private Instant dateCreated;
     private Instant dateUpdated;
     private final List<String> versions = new ArrayList<>();
     private final List<String> configurationTemplates = new ArrayList<>();
+    /** Null for an application whose lifecycle was never set. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ResourceLifecycle resourceLifecycle;
     private final Map<String, String> tags = new LinkedHashMap<>();
 
     public String getApplicationName() {
@@ -47,14 +48,6 @@ public class BeanstalkApplication {
         this.description = description;
     }
 
-    public BeanstalkResourceLifecycle getResourceLifecycle() {
-        return resourceLifecycle;
-    }
-
-    public void setResourceLifecycle(BeanstalkResourceLifecycle resourceLifecycle) {
-        this.resourceLifecycle = resourceLifecycle;
-    }
-
     public Instant getDateCreated() {
         return dateCreated;
     }
@@ -77,6 +70,14 @@ public class BeanstalkApplication {
 
     public List<String> getConfigurationTemplates() {
         return configurationTemplates;
+    }
+
+    public ResourceLifecycle getResourceLifecycle() {
+        return resourceLifecycle;
+    }
+
+    public void setResourceLifecycle(ResourceLifecycle resourceLifecycle) {
+        this.resourceLifecycle = resourceLifecycle;
     }
 
     public Map<String, String> getTags() {

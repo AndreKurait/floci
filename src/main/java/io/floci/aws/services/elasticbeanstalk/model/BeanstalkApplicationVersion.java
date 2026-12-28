@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticbeanstalk.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -17,6 +18,9 @@ public class BeanstalkApplicationVersion {
     private Instant dateCreated;
     private Instant dateUpdated;
     private String status;
+    /** When the last environment that had it deployed was terminated, null where none was. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant deployedUntil;
     private final Map<String, String> tags = new LinkedHashMap<>();
 
     public String getApplicationName() {
@@ -81,6 +85,14 @@ public class BeanstalkApplicationVersion {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public Instant getDeployedUntil() {
+        return deployedUntil;
+    }
+
+    public void setDeployedUntil(Instant deployedUntil) {
+        this.deployedUntil = deployedUntil;
     }
 
     public Map<String, String> getTags() {

@@ -5,12 +5,14 @@
   },
   "operations": {
     "CreateCostCategoryDefinition": "CreateCostCategoryDefinitionRequest",
-    "DescribeCostCategoryDefinition": "DescribeCostCategoryDefinitionRequest",
-    "UpdateCostCategoryDefinition": "UpdateCostCategoryDefinitionRequest",
     "DeleteCostCategoryDefinition": "DeleteCostCategoryDefinitionRequest",
+    "DescribeCostCategoryDefinition": "DescribeCostCategoryDefinitionRequest",
+    "GetCostCategories": "GetCostCategoriesRequest",
+    "ListCostAllocationTags": "ListCostAllocationTagsRequest",
     "ListCostCategoryDefinitions": "ListCostCategoryDefinitionsRequest",
     "ListCostCategoryResourceAssociations": "ListCostCategoryResourceAssociationsRequest",
-    "GetCostCategories": "GetCostCategoriesRequest"
+    "UpdateCostAllocationTagsStatus": "UpdateCostAllocationTagsStatusRequest",
+    "UpdateCostCategoryDefinition": "UpdateCostCategoryDefinitionRequest"
   },
   "shapes": {
     "Arn": {
@@ -24,6 +26,48 @@
       "min": 20,
       "max": 2048,
       "pattern": "^arn:aws[a-z-]*:(billing)::[0-9]{12}:billingview/[-a-zA-Z0-9/:_+=.-@]{1,43}$"
+    },
+    "CostAllocationTagKeyList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "TagKey"
+    },
+    "CostAllocationTagStatus": {
+      "type": "string",
+      "enum": [
+        "Active",
+        "Inactive"
+      ]
+    },
+    "CostAllocationTagStatusEntry": {
+      "type": "structure",
+      "required": [
+        "TagKey",
+        "Status"
+      ],
+      "members": {
+        "TagKey": "TagKey",
+        "Status": "CostAllocationTagStatus"
+      }
+    },
+    "CostAllocationTagStatusList": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "CostAllocationTagStatusEntry"
+    },
+    "CostAllocationTagType": {
+      "type": "string",
+      "enum": [
+        "AWSGenerated",
+        "UserDefined"
+      ]
+    },
+    "CostAllocationTagsMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
     },
     "CostCategoryInheritedValueDimension": {
       "type": "structure",
@@ -292,6 +336,16 @@
         "NextPageToken": "NextPageToken"
       }
     },
+    "ListCostAllocationTagsRequest": {
+      "type": "structure",
+      "members": {
+        "Status": "CostAllocationTagStatus",
+        "TagKeys": "CostAllocationTagKeyList",
+        "Type": "CostAllocationTagType",
+        "NextToken": "NextPageToken",
+        "MaxResults": "CostAllocationTagsMaxResults"
+      }
+    },
     "ListCostCategoryDefinitionsRequest": {
       "type": "structure",
       "members": {
@@ -443,6 +497,15 @@
         "Key": "TagKey",
         "Values": "Values",
         "MatchOptions": "MatchOptions"
+      }
+    },
+    "UpdateCostAllocationTagsStatusRequest": {
+      "type": "structure",
+      "required": [
+        "CostAllocationTagsStatus"
+      ],
+      "members": {
+        "CostAllocationTagsStatus": "CostAllocationTagStatusList"
       }
     },
     "UpdateCostCategoryDefinitionRequest": {
