@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBClusterRole;
+import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DBInstanceRole;
 
 import java.util.List;
@@ -102,6 +103,39 @@ class CloudFormationUnchangedDatabaseSettingsIamIntegrationTest extends CloudFor
                 retagged.replace("role/given", "role/other"), "UPDATE_COMPLETE");
         assertEquals(List.of(false, 3, 1), settings.get());
         neptune.close();
+    }
+
+    /** Dropping the source of a read replica promotes it, which is a right of its own. */
+    @ParameterizedTest
+    @CsvSource({"SourceDBInstanceIdentifier,AWS::RDS::DBInstance,DBInstanceClass",
+            "SourceDBClusterIdentifier,AWS::RDS::DBCluster,DBClusterInstanceClass"})
+    void aPromotionAsksForItsRight(String source, String sourceType, String classProperty) {
+        String template = "{\"Resources\":{\"Source\":{\"Type\":\"" + sourceType + "\",\"Properties\":{" + LOGIN
+                + "\"Engine\":\"postgres\",\"AllocatedStorage\":\"100\",\"" + classProperty
+                + "\":\"db.m5d.large\"}},\"Resource\":{\"Type\":\"AWS::RDS::DBInstance\",\"Properties\":{"
+                + "\"DBInstanceClass\":\"db.m5d.large\"%s}}}}";
+        deploy("CreateStack", root, template.formatted(",\"" + source + "\":{\"Ref\":\"Source\"}"),
+                "CREATE_COMPLETE");
+        String promoted = template.formatted(",\"BackupRetentionPeriod\":2");
+        String everyOther = allow("rds:ModifyDBInstance", "rds:AddRoleToDBInstance");
+        try (RdsClient rds = AwsTestClients.create(RdsClient.builder(), account, Region.US_EAST_1, baseUri)) {
+            Supplier<List<DBInstance>> replicas = () -> rds.describeDBInstances().dbInstances().stream()
+                    .filter(instance -> instance.readReplicaSourceDBInstanceIdentifier() != null
+                            || instance.readReplicaSourceDBClusterIdentifier() != null).toList();
+            List<DBInstance> before = replicas.get();
+            assertEquals(1, before.size());
+
+            deploy("UpdateStack", caller(STACKS_ONLY, everyOther + ","
+                    + statement("Deny", "rds:PromoteReadReplica", "*")), promoted, "UPDATE_ROLLBACK_COMPLETE");
+            assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
+                    containsString("is not authorized to perform: rds:PromoteReadReplica on resource: "
+                            + before.getFirst().dbInstanceArn()));
+            assertEquals(before, replicas.get());
+
+            deploy("UpdateStack", caller(STACKS_ONLY, everyOther + "," + allow("rds:PromoteReadReplica")), promoted,
+                    "UPDATE_COMPLETE");
+            assertEquals(List.of(), replicas.get());
+        }
     }
 
     @Test

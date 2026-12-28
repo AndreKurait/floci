@@ -145,16 +145,15 @@ record DbClusterApiSettings(Integer backupRetentionPeriod, Boolean copyTagsToSna
      * Refuses what the API refuses, before anything is created or changed: a retention period outside
      * its range, and Performance Insights or Database Insights values that are invalid on their own or
      * with the ones the cluster has ({@code create}: a cluster with none), and engine settings the
-     * database {@code engine} does not take, and an insights key the account cannot use.
+     * database {@code engine} does not take, or only takes for a cluster {@code inGlobalCluster}, and
+     * an insights key the account cannot use.
      */
-    void validate(RdsService rds, String region, String id, boolean create, String engine) {
+    void validate(RdsService rds, String region, String id, boolean create, String engine,
+                  boolean inGlobalCluster) {
         if (backupRetentionPeriod != null) {
             RdsService.validateBackupRetentionPeriod(backupRetentionPeriod);
         }
-        engineSettings.validate(engine);
-        if (!create && Boolean.TRUE.equals(engineSettings.globalWriteForwarding())) {
-            RdsService.requireClusterEngineSettings(rds.getDbCluster(id, region), engineSettings);
-        }
+        RdsService.requireClusterEngineSettings(engine, inGlobalCluster, engineSettings);
         if (masterUserAuthenticationType != null) {
             if (create) {
                 RdsService.validateMasterAuthentication(masterUserAuthenticationType, engine);

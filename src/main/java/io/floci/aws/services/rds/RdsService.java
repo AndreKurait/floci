@@ -3927,7 +3927,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return zones;
     }
 
-    public void discardCreatedCluster(String region, String clusterId, boolean deletionProtection, Exception cause) {
+    private void discardCreatedCluster(String region, String clusterId, boolean deletionProtection, Exception cause) {
         if (deletionProtection) {
             try {
                 setDeletionProtection(region, clusterId, false);
@@ -15950,8 +15950,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /** Refuses the settings that {@code cluster} does not take, before anything else of a request changes it. */
     public static void requireClusterEngineSettings(DbCluster cluster, DbClusterEngineSettings settings) {
-        settings.validate(engineName(cluster));
-        if (Boolean.TRUE.equals(settings.globalWriteForwarding()) && cluster.getGlobalClusterIdentifier() == null) {
+        requireClusterEngineSettings(engineName(cluster), cluster.getGlobalClusterIdentifier() != null, settings);
+    }
+
+    /** As above, for a cluster of {@code engine} that is, or will be, a member of a global cluster or none. */
+    public static void requireClusterEngineSettings(String engine, boolean inGlobalCluster,
+                                                    DbClusterEngineSettings settings) {
+        settings.validate(engine);
+        if (Boolean.TRUE.equals(settings.globalWriteForwarding()) && !inGlobalCluster) {
             throw new AwsException("InvalidParameterCombination", "EnableGlobalWriteForwarding is only supported for "
                     + "Aurora DB clusters that are members of a global cluster.", 400);
         }

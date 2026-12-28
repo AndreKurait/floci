@@ -1375,6 +1375,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             // A template that drops the source of a read replica makes it an instance of its own.
             boolean promotes = instance.hasReadReplicaSource() && REPLICA_SOURCES.stream().anyMatch(name ->
                     ctx.previouslyDeclared(name) && blankToNull(resolveOptional(props, name, engine)) == null);
+            if (promotes) {
+                ctx.requireUpdateCall(r, "rds:PromoteReadReplica",
+                        MAPPER.createObjectNode().put("DBInstanceIdentifier", id));
+            }
             if (replication != null && replicationChanges) {
                 Integer declared = parseOptionalIntProp(props, "BackupRetentionPeriod", engine);
                 int retention = declared != null ? declared : promotes ? 1 : instance.getBackupRetentionPeriod();
@@ -2256,13 +2260,15 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     previousApiSettings(ctx.priorProperties(), ctx.priorEngine(), DbClusterApiSettings.NONE)
                             .leftOut(cluster)).without(unsent);
         }
-        if (created || modifies) {
-            apiSettings.validate(rdsService, region, id, created,
-                    created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier());
-        }
         // the port and the global cluster are set when the cluster is created; ModifyDBCluster has neither
         Integer requestedPort = parseOptionalIntProp(props, "Port", engine);
         String globalClusterId = resolveOptional(props, "GlobalClusterIdentifier", engine);
+        if (created || modifies) {
+            apiSettings.validate(rdsService, region, id, created,
+                    created ? resolveOptional(props, "Engine", engine) : cluster.getEngineIdentifier(),
+                    created ? !restores && blankToNull(globalClusterId) != null
+                            : cluster.getGlobalClusterIdentifier() != null);
+        }
         // What an in-place update can change, copied before modifyDbCluster, for rollbackUpdate.
         boolean changesPassword = !created && !unsent.contains("MasterUserPassword");
         DbClusterInPlaceState stateBefore = cluster == null ? null
@@ -2374,6 +2380,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } catch (RuntimeException e) {
             if (!created) {
                 restoreFailedClusterUpdate(r, stateBefore, passwordReference, ctx, region, id, roleChanges);
+            } else if (cluster != null) {
+                String refused = id;
+                CfnRollback.removeCreated(r, ctx, refused, e, () -> {
+                    if (deletionProtection) {
+                        rdsService.setDeletionProtection(region, refused, false);
+                    }
+                    rdsService.deleteDbCluster(refused, region);
+                });
             }
             throw e;
         }
@@ -2714,8 +2728,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Brings a cluster's roles in line with the template. A new cluster takes them all in one step,
-     * and is deleted again if they are refused, so a failed resource leaves no cluster behind. On an
+     * Brings a cluster's roles in line with the template. A new cluster takes them all in one step. On an
      * update the roles the last template declared and this one does not are removed, and the ones
      * this template adds are associated.
      */
@@ -2724,12 +2737,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         String id = cluster.getDbClusterIdentifier();
         if (created) {
             if (!roles.isEmpty()) {
-                try {
-                    cluster = rdsService.addRolesToNewDbCluster(region, id, roles);
-                } catch (AwsException e) {
-                    rdsService.discardCreatedCluster(region, id, cluster.isDeletionProtection(), e);
-                    throw e;
-                }
+                cluster = rdsService.addRolesToNewDbCluster(region, id, roles);
             }
             return new RoleReconcile(cluster, List.of(), List.of());
         }

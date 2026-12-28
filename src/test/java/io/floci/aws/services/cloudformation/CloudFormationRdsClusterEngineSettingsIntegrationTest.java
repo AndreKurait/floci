@@ -7,13 +7,17 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBCluster;
+import software.amazon.awssdk.services.rds.model.DbClusterNotFoundException;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -106,6 +110,16 @@ class CloudFormationRdsClusterEngineSettingsIntegrationTest {
         assertEquals("aurora", unchanged.storageType());
         assertEquals("IPV4", unchanged.networkType());
         assertEquals(3000, unchanged.iops());
+    }
+
+    /** The first is refused before the cluster is made, the second by the cluster that then goes again. */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"EnableGlobalWriteForwarding\": true", "\"VpcSecurityGroupIds\": [\"sg-missing\"]"})
+    void aRefusedCreateLeavesNoClusterBehind(String refused) {
+        stack.create(template(", \"DBClusterIdentifier\": \"" + stack.name() + "\", \"DeletionProtection\": true, "
+                + refused, false), "ROLLBACK_COMPLETE");
+
+        assertThrows(DbClusterNotFoundException.class, () -> describe(stack.name()));
     }
 
     private static String settings(String storageType, String networkType, int iops, boolean minorUpgrade) {

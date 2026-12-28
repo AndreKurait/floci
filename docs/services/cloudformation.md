@@ -2470,7 +2470,7 @@ encryption come from the source, and the other settings the template declares ar
 one is refused, the new instance is deleted and the resource fails. A source that does not exist fails the resource.
 
 - An update that names another source replaces the instance. One that drops the source keeps it, and promotes a read
-  replica. A failed update does not undo the promotion.
+  replica, which needs `rds:PromoteReadReplica`. A failed update does not undo the promotion.
 - `ManageMasterUserPassword: true` is refused together with a source.
 - `ReplicaMode` is refused, as it is for the engines Floci runs.
 
