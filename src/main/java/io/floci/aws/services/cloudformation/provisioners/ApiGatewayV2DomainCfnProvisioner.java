@@ -180,9 +180,7 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
             provisioned = ctx.changesTagsAlone(r) ? existing
                     : apiGatewayService.replaceV2DomainConfiguration(ctx.region(), domainName, request);
             r.getAttributes().put(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR, snapshot);
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(provisioned, tags, ctx.region());
-            }
+            MovedTags.move(r, tags, ctx, domainName, this::tagCalls);
         } else {
             provisioned = apiGatewayService.createV2DomainName(ctx.region(), request);
         }
@@ -243,10 +241,6 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         snapshot.put("certificateName", ApiGatewayService.v2CertificateName(domain));
         snapshot.put("endpointType", domain.getEndpointConfigurationType());
         snapshot.put("securityPolicy", domain.getSecurityPolicy());
-        ObjectNode tags = snapshot.putObject("tags");
-        if (domain.getTags() != null) {
-            domain.getTags().forEach(tags::put);
-        }
         return snapshot.toString();
     }
 
@@ -269,28 +263,19 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("domainName", domainName);
         request.put("domainNameConfigurations", List.of(configuration));
-        CustomDomain restored = apiGatewayService.replaceV2DomainConfiguration(region, domainName, request);
-        Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileTags(restored, tags, region);
+        apiGatewayService.replaceV2DomainConfiguration(region, domainName, request);
+        MovedTags.restore(resource, this::tagCalls);
         // Spent only once the restore succeeded, so a restore that throws can be tried again.
         resource.getAttributes().remove(CfnRollback.API_GATEWAY_V2_DOMAIN_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
 
-    /** Drives the domain's tags to the template's: a dropped key is untagged, an unchanged set is left alone. */
-    private void reconcileTags(CustomDomain existing, Map<String, String> desired, String region) {
-        Map<String, String> current = existing.getTags() == null ? Map.of() : existing.getTags();
-        if (desired.equals(current)) {
-            return;
-        }
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            apiGatewayService.untagDomainName(region, existing.getDomainName(), stale);
-        }
-        if (!desired.isEmpty()) {
-            apiGatewayService.tagDomainName(region, existing.getDomainName(), desired);
-        }
+    private MovedTags.Calls tagCalls(String domainName, String region) {
+        return new MovedTags.Calls(() -> {
+            Map<String, String> tags = apiGatewayService.getDomainName(region, domainName).getTags();
+            return tags == null ? Map.of() : tags;
+        }, keys -> apiGatewayService.untagDomainName(region, domainName, keys),
+                tags -> apiGatewayService.tagDomainName(region, domainName, tags));
     }
 
     private CustomDomain findDomain(String domainName, String region) {

@@ -104,11 +104,11 @@ class ApiGatewayApiKeyCfnProvisionerTest {
     private void storeHolds(ApiKey stored) {
         when(apiGateway.findApiKey(REGION, stored.getId())).thenReturn(Optional.of(stored));
         when(apiGateway.getApiKey(REGION, stored.getId())).thenReturn(stored);
-        when(apiGateway.replaceApiKeyTags(eq(REGION), eq(stored.getId()), anyMap())).thenAnswer(inv -> {
-            Map<String, String> replaced = inv.getArgument(2);
-            stored.setTags(new HashMap<>(replaced));
-            return stored;
-        });
+        doAnswer(inv -> {
+            List<String> keys = inv.getArgument(2);
+            keys.forEach(stored.getTags()::remove);
+            return null;
+        }).when(apiGateway).untagApiKey(eq(REGION), eq(stored.getId()), anyList());
         when(apiGateway.restoreApiKeyTags(eq(REGION), eq(stored.getId()), anyMap())).thenAnswer(inv -> {
             Map<String, String> restored = inv.getArgument(2);
             stored.setTags(new HashMap<>(restored));
@@ -344,6 +344,7 @@ class ApiGatewayApiKeyCfnProvisionerTest {
     void updateWithEnabledOmittedDisablesAnEnabledKey() {
         ApiKey existing = key("abc123", "my-key", "abc123", true, null, Map.of());
         when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
+        when(apiGateway.getApiKey(REGION, "abc123")).thenReturn(existing);
         when(apiGateway.updateApiKey(eq(REGION), eq("abc123"), anyList())).thenReturn(existing);
 
         provisioner.provision(resource("abc123"), mapper.createObjectNode().put("Name", "my-key"), ctx("abc123"));
@@ -360,6 +361,7 @@ class ApiGatewayApiKeyCfnProvisionerTest {
         ApiKey existing = key("abc123", "my-key", "abc123", false, "old", Map.of());
         existing.setCustomerId("marketplace-customer-1");
         when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
+        when(apiGateway.getApiKey(REGION, "abc123")).thenReturn(existing);
         when(apiGateway.updateApiKey(eq(REGION), eq("abc123"), anyList())).thenReturn(existing);
         ObjectNode props = mapper.createObjectNode()
                 .put("Name", "my-key")
@@ -388,6 +390,7 @@ class ApiGatewayApiKeyCfnProvisionerTest {
     void droppingDescriptionClearsItOnTheKey() {
         ApiKey existing = key("abc123", "my-key", "abc123", true, "old", Map.of());
         when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
+        when(apiGateway.getApiKey(REGION, "abc123")).thenReturn(existing);
         when(apiGateway.updateApiKey(eq(REGION), eq("abc123"), anyList())).thenReturn(existing);
 
         provisioner.provision(resource("abc123"), mapper.createObjectNode().put("Name", "my-key"), ctx("abc123"));
@@ -403,6 +406,7 @@ class ApiGatewayApiKeyCfnProvisionerTest {
     void anUnchangedUpdateTouchesNothing() {
         ApiKey existing = key("abc123", "my-key", "abc123", false, "same", Map.of("team", "core"));
         when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
+        when(apiGateway.getApiKey(REGION, "abc123")).thenReturn(existing);
         ObjectNode props = tags("team", "core").put("Name", "my-key").put("Description", "same");
         StackResource r = resource("abc123");
 
@@ -410,19 +414,23 @@ class ApiGatewayApiKeyCfnProvisionerTest {
 
         verify(apiGateway, never()).createApiKey(any(), anyMap());
         verify(apiGateway, never()).updateApiKey(any(), any(), anyList());
-        verify(apiGateway, never()).replaceApiKeyTags(any(), any(), anyMap());
+        verify(apiGateway, never()).untagApiKey(any(), any(), anyList());
+        verify(apiGateway, never()).restoreApiKeyTags(any(), any(), anyMap());
         assertEquals("abc123", r.getAttributes().get("APIKeyId"));
     }
 
     @Test
-    void changedTagsAreReplacedWholesale() {
-        ApiKey existing = key("abc123", "my-key", "abc123", false, null, Map.of("team", "core", "stale", "x"));
-        when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
-        when(apiGateway.replaceApiKeyTags(eq(REGION), eq("abc123"), anyMap())).thenReturn(existing);
+    void changedTagsLeaveTheOnesGivenOutsideTheStack() {
+        ApiKey existing = key("abc123", "my-key", "abc123", false, null,
+                Map.of("team", "core", "stale", "x", "by-hand", "y"));
+        storeHolds(existing);
+        StackResource r = resource("abc123");
+        TagFixtures.gave(r, "stale");
 
-        provisioner.provision(resource("abc123"), tags("team", "platform").put("Name", "my-key"), ctx("abc123"));
+        provisioner.provision(r, tags("team", "platform").put("Name", "my-key"), ctx("abc123"));
 
-        verify(apiGateway).replaceApiKeyTags(REGION, "abc123", Map.of("team", "platform"));
+        verify(apiGateway).untagApiKey(REGION, "abc123", List.of("stale"));
+        assertEquals(Map.of("team", "platform", "by-hand", "y"), existing.getTags());
         verify(apiGateway, never()).updateApiKey(any(), any(), anyList());
     }
 
@@ -501,6 +509,7 @@ class ApiGatewayApiKeyCfnProvisionerTest {
     void anUnchangedUpdateLeavesNothingForARollbackToUndo() {
         ApiKey existing = key("abc123", "my-key", "abc123", true, "old", Map.of());
         when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
+        when(apiGateway.getApiKey(REGION, "abc123")).thenReturn(existing);
         when(apiGateway.updateApiKey(eq(REGION), eq("abc123"), anyList())).thenReturn(existing);
         StackResource r = resource("abc123");
         // An earlier update that changed the key and committed, then one that changes nothing.
@@ -541,28 +550,26 @@ class ApiGatewayApiKeyCfnProvisionerTest {
         storeHolds(existing);
         ObjectNode props = tags("team", "core").put("Name", "my-key").put("Description", "old").put("Enabled", "true");
         StackResource r = resource("abc123");
+        TagFixtures.gave(r, "_custom_id_", "team");
         provisioner.provision(r, props, ctx("abc123"));
         clearInvocations(apiGateway);
 
         assertTrue(provisioner.rollbackUpdate(r));
 
         verify(apiGateway).restoreApiKeyTags(REGION, "abc123", Map.of("_custom_id_", "pinned", "team", "core"));
-        verify(apiGateway, never()).replaceApiKeyTags(any(), any(), anyMap());
+        verify(apiGateway, never()).untagApiKey(any(), any(), anyList());
     }
 
     @Test
     void aRefusedTagChangeLeavesTheOtherValuesUnpatched() {
         ApiKey existing = key("abc123", "my-key", "abc123", true, "old", Map.of());
         storeHolds(existing);
-        doThrow(new AwsException("BadRequestException",
-                "Reserved tag key _custom_id_ can only be supplied during resource creation.", 400))
-                .when(apiGateway).replaceApiKeyTags(REGION, "abc123", Map.of("_custom_id_", "other"));
         ObjectNode props = tags("_custom_id_", "other").put("Name", "my-key").put("Description", "new");
 
         assertThrows(AwsException.class, () -> provisioner.provision(resource("abc123"), props, ctx("abc123")));
 
         verify(apiGateway, never()).updateApiKey(any(), any(), anyList());
-        verify(apiGateway, times(1)).replaceApiKeyTags(any(), any(), anyMap());
+        verify(apiGateway, never()).untagApiKey(any(), any(), anyList());
         verify(apiGateway, never()).restoreApiKeyTags(any(), any(), anyMap());
     }
 
@@ -591,7 +598,7 @@ class ApiGatewayApiKeyCfnProvisionerTest {
 
         assertSame(failure, thrown);
         InOrder order = inOrder(apiGateway);
-        order.verify(apiGateway).replaceApiKeyTags(REGION, "abc123", Map.of("team", "platform"));
+        order.verify(apiGateway).restoreApiKeyTags(REGION, "abc123", Map.of("team", "platform"));
         order.verify(apiGateway).restoreApiKeyTags(REGION, "abc123", Map.of("team", "core"));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Map<String, String>>> patches = ArgumentCaptor.forClass(List.class);
@@ -652,6 +659,7 @@ class ApiGatewayApiKeyCfnProvisionerTest {
     void aRollbackOfAKeyDeletedSinceTheUpdateFails() {
         ApiKey existing = key("abc123", "my-key", "abc123", true, "old", Map.of());
         when(apiGateway.findApiKey(REGION, "abc123")).thenReturn(Optional.of(existing));
+        when(apiGateway.getApiKey(REGION, "abc123")).thenReturn(existing);
         when(apiGateway.updateApiKey(eq(REGION), eq("abc123"), anyList())).thenReturn(existing);
         StackResource r = resource("abc123");
         provisioner.provision(r, mapper.createObjectNode().put("Name", "my-key"), ctx("abc123"));

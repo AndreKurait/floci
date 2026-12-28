@@ -503,10 +503,12 @@ class ApiGatewayDomainCfnProvisionerTest {
         props.putArray("Tags").addObject().put("Key", "stack").put("Value", "my-stack");
         props.withArray("Tags").addObject().put("Key", "team").put("Value", "api");
 
-        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), props, ctx(DOMAIN));
+        StackResource r = resource(DOMAIN_TYPE, DOMAIN);
+        TagFixtures.gave(r, "owner");
+        provisioner.provision(r, props, ctx(DOMAIN));
 
         verify(apiGateway).untagDomainName(REGION, DOMAIN, List.of("owner"));
-        verify(apiGateway).tagDomainName(REGION, DOMAIN, Map.of("stack", "my-stack", "team", "api"));
+        verify(apiGateway).tagDomainName(REGION, DOMAIN, Map.of("team", "api"));
     }
 
     @Test
@@ -515,7 +517,9 @@ class ApiGatewayDomainCfnProvisionerTest {
         ObjectNode props = domainProps(CERTIFICATE_ARN, "TLS_1_2");
         props.remove("Tags");
 
-        provisioner.provision(resource(DOMAIN_TYPE, DOMAIN), props, ctx(DOMAIN));
+        StackResource r = resource(DOMAIN_TYPE, DOMAIN);
+        TagFixtures.gave(r, "stack");
+        provisioner.provision(r, props, ctx(DOMAIN));
 
         verify(apiGateway).untagDomainName(REGION, DOMAIN, List.of("stack"));
         verify(apiGateway, never()).tagDomainName(any(), any(), anyMap());

@@ -757,6 +757,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         existingApi(existing);
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
 
+        TagFixtures.gave(r, "old");
         provisioner.provision(r, props("""
                 {"Name": "shop", "Tags": [{"Key": "team", "Value": "core"}, {"Key": "new", "Value": "y"}]}
                 """), ctx("api-1"));
@@ -2237,7 +2238,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                  "Tags": [{"Key": "team", "Value": "new"}, {"Key": "fresh", "Value": "y"}]}
                 """), stageCtx("prod", props("""
                 {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
-                 "Variables": {"a": "1", "gone": "1"}}
+                 "Variables": {"a": "1", "gone": "1"}, "Tags": [{"Key": "stale", "Value": "x"}]}
                 """)));
 
         Map<String, String> expected = new HashMap<>();
@@ -2256,8 +2257,8 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
-    void stageUpdateThatDropsItsSettingsRemovesPriorVariablesAndStaleTagsAndKeepsTheRest() throws Exception {
-        existingStage(Map.of("team", "old", "stale", "x"));
+    void stageUpdateThatDropsItsSettingsRemovesPriorVariablesAndTagsAndKeepsTheRest() throws Exception {
+        existingStage(Map.of("team", "old", "by-hand", "x"));
 
         provisioner.provision(resource("AWS::ApiGateway::Stage", "Stage"), props("""
                 {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1"}
@@ -2273,8 +2274,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         expected.put("/variables/a", null);
         expected.put("/variables/gone", null);
         verify(api).updateStageForStack("us-east-1", "api-1", "prod", expected, Map.of());
-        verify(api).untagStage(eq("us-east-1"), eq("api-1"), eq("prod"), argThat(keys ->
-                keys.size() == 2 && keys.containsAll(List.of("team", "stale"))));
+        verify(api).untagStage("us-east-1", "api-1", "prod", List.of("team"));
         verify(api, never()).tagStage(anyString(), anyString(), anyString(), anyMap());
     }
 
@@ -2299,6 +2299,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void stageRollbackPutsTheTagsBack() throws Exception {
         existingStage(Map.of("team", "old", "stale", "x"));
         StackResource r = resource("AWS::ApiGateway::Stage", "Stage");
+        TagFixtures.gave(r, "team", "stale");
         provisioner.provision(r, props("""
                 {"RestApiId": "api-1", "StageName": "prod", "DeploymentId": "dep-1",
                  "Tags": [{"Key": "team", "Value": "new"}, {"Key": "fresh", "Value": "y"}]}
@@ -2397,6 +2398,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
         live.setDeploymentId("dep-1");
         live.setTags(new HashMap<>(tags));
         when(api.getStage("us-east-1", "api-1", "prod")).thenReturn(live);
+        when(api.getStageTags("us-east-1", "api-1", "prod")).thenReturn(new HashMap<>(tags));
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {

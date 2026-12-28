@@ -279,19 +279,23 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
 
         verify(apiGateway, never()).createUsagePlan(any(), anyMap());
         verify(apiGateway, never()).updateUsagePlan(any(), any(), anyList());
-        verify(apiGateway, never()).replaceUsagePlanTags(any(), any(), anyMap());
+        verify(apiGateway, never()).tagUsagePlan(any(), any(), anyMap());
+        verify(apiGateway, never()).untagUsagePlan(any(), any(), anyList());
         verify(apiGateway, never()).replaceUsagePlanLimits(any(), any(), any());
     }
 
     @Test
-    void changedUsagePlanTagsAreReplacedWholesale() {
-        UsagePlan existing = plan("plan-1", "gold", null, Map.of("stack", "v1", "stale", "x"));
-        when(apiGateway.getUsagePlan(REGION, "plan-1")).thenReturn(existing);
-        when(apiGateway.replaceUsagePlanTags(eq(REGION), eq("plan-1"), anyMap())).thenReturn(existing);
+    void changedUsagePlanTagsLeaveTheOnesGivenOutsideTheStack() {
+        UsagePlan existing = plan("plan-1", "gold", null, Map.of("stack", "v1", "stale", "x", "by-hand", "y"));
+        storeHolds(existing);
+        StackResource r = resource(PLAN, "Plan", "plan-1");
+        TagFixtures.gave(r, "stale");
+        clearInvocations(apiGateway);
 
-        provisioner.provision(resource(PLAN, "Plan", "plan-1"), planProps("gold", null, "v2"), ctx("plan-1"));
+        provisioner.provision(r, planProps("gold", null, "v2"), ctx("plan-1"));
 
-        verify(apiGateway).replaceUsagePlanTags(REGION, "plan-1", Map.of("stack", "v2"));
+        verify(apiGateway).untagUsagePlan(REGION, "plan-1", List.of("stale"));
+        assertEquals(Map.of("stack", "v2", "by-hand", "y"), existing.getTags());
         verify(apiGateway, never()).updateUsagePlan(any(), any(), anyList());
     }
 
@@ -552,18 +556,21 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
             stored.applyLimits(inv.getArgument(2));
             return stored;
         });
-        when(apiGateway.replaceUsagePlanTags(eq(REGION), eq(stored.getId()), anyMap())).thenAnswer(inv -> {
+        doAnswer(inv -> {
             Map<String, String> tags = inv.getArgument(2);
-            stored.setTags(new HashMap<>(tags));
-            return stored;
-        });
-        when(apiGateway.restoreUsagePlan(eq(REGION), eq(stored.getId()), any(), any(), any(), anyMap()))
+            stored.getTags().putAll(tags);
+            return null;
+        }).when(apiGateway).tagUsagePlan(eq(REGION), eq(stored.getId()), anyMap());
+        doAnswer(inv -> {
+            List<String> keys = inv.getArgument(2);
+            keys.forEach(stored.getTags()::remove);
+            return null;
+        }).when(apiGateway).untagUsagePlan(eq(REGION), eq(stored.getId()), anyList());
+        when(apiGateway.restoreUsagePlan(eq(REGION), eq(stored.getId()), any(), any(), any()))
                 .thenAnswer(inv -> {
                     stored.setName(inv.getArgument(2));
                     stored.setDescription(inv.getArgument(3));
                     stored.applyLimits(inv.getArgument(4));
-                    Map<String, String> tags = inv.getArgument(5);
-                    stored.setTags(new HashMap<>(tags));
                     return stored;
                 });
     }
@@ -588,7 +595,6 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
         assertEquals("gold", snapshot.path("name").asString());
         assertTrue(snapshot.path("description").isNull(), snapshot.toString());
         assertEquals(ORIGINAL_LIMITS, mapper.convertValue(snapshot.path("limits"), UsagePlan.Limits.class));
-        assertEquals(Map.of("stack", "v1"), mapper.convertValue(snapshot.path("tags"), Map.class));
     }
 
     @Test
@@ -602,7 +608,7 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(apiGateway).restoreUsagePlan(REGION, "plan-1", "gold", null, ORIGINAL_LIMITS, Map.of("stack", "v1"));
+        verify(apiGateway).restoreUsagePlan(REGION, "plan-1", "gold", null, ORIGINAL_LIMITS);
         assertOriginal(stored);
         assertFalse(r.getAttributes().containsKey(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR));
     }
@@ -646,7 +652,9 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verifyNoInteractions(apiGateway);
+        verify(apiGateway, never()).restoreUsagePlan(any(), any(), any(), any(), any());
+        verify(apiGateway, never()).tagUsagePlan(any(), any(), anyMap());
+        verify(apiGateway, never()).untagUsagePlan(any(), any(), anyList());
         assertEquals("platinum", stored.getName());
     }
 
@@ -667,7 +675,7 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(apiGateway).restoreUsagePlan(REGION, "plan-1", "gold", null, ORIGINAL_LIMITS, Map.of("stack", "v1"));
+        verify(apiGateway).restoreUsagePlan(REGION, "plan-1", "gold", null, ORIGINAL_LIMITS);
         assertOriginal(stored);
         assertFalse(r.getAttributes().containsKey(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR));
     }
@@ -706,7 +714,7 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
                 () -> provisioner.provision(r, changedPlanProps(), ctx("plan-1")));
 
         assertSame(failure, thrown);
-        verify(apiGateway).restoreUsagePlan(REGION, "plan-1", "gold", null, ORIGINAL_LIMITS, Map.of("stack", "v1"));
+        verify(apiGateway).restoreUsagePlan(REGION, "plan-1", "gold", null, ORIGINAL_LIMITS);
         assertOriginal(stored);
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
     }
@@ -715,10 +723,9 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
     void aFailedUndoOfAFailedUpdateMarksTheRollbackFailed() {
         storeHolds(originalPlan());
         RuntimeException failure = new IllegalStateException("store write failed");
-        doThrow(failure).when(apiGateway).replaceUsagePlanTags(eq(REGION), eq("plan-1"), anyMap());
+        doThrow(failure).when(apiGateway).tagUsagePlan(eq(REGION), eq("plan-1"), anyMap());
         RuntimeException restoreFailure = new IllegalStateException("store write failed again");
-        doThrow(restoreFailure).when(apiGateway).restoreUsagePlan(eq(REGION), eq("plan-1"), any(), any(), any(),
-                anyMap());
+        doThrow(restoreFailure).when(apiGateway).restoreUsagePlan(eq(REGION), eq("plan-1"), any(), any(), any());
         StackResource r = resource(PLAN, "Plan", "plan-1");
 
         RuntimeException thrown = assertThrows(RuntimeException.class,
@@ -736,8 +743,8 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
         storeHolds(originalPlan());
         RuntimeException failure = new IllegalStateException("store write failed");
         // The update and its restore both fail to save the plan with the same exception object.
-        doThrow(failure).when(apiGateway).replaceUsagePlanTags(eq(REGION), eq("plan-1"), anyMap());
-        doThrow(failure).when(apiGateway).restoreUsagePlan(eq(REGION), eq("plan-1"), any(), any(), any(), anyMap());
+        doThrow(failure).when(apiGateway).tagUsagePlan(eq(REGION), eq("plan-1"), anyMap());
+        doThrow(failure).when(apiGateway).restoreUsagePlan(eq(REGION), eq("plan-1"), any(), any(), any());
         StackResource r = resource(PLAN, "Plan", "plan-1");
 
         RuntimeException thrown = assertThrows(RuntimeException.class,
@@ -806,8 +813,7 @@ class ApiGatewayUsagePlanCfnProvisionerTest {
         StackResource r = resource(PLAN, "Plan", "plan-1");
         provisioner.provision(r, changedPlanProps(), ctx("plan-1"));
         doThrow(NOT_FOUND).when(apiGateway).getUsagePlan(REGION, "plan-1");
-        doThrow(NOT_FOUND).when(apiGateway).restoreUsagePlan(eq(REGION), eq("plan-1"), any(), any(), any(),
-                anyMap());
+        doThrow(NOT_FOUND).when(apiGateway).restoreUsagePlan(eq(REGION), eq("plan-1"), any(), any(), any());
 
         AwsException e = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 

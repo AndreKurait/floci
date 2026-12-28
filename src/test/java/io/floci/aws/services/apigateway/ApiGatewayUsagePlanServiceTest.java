@@ -174,7 +174,7 @@ class ApiGatewayUsagePlanServiceTest {
                 List.of(new UsagePlan.ApiStage("api", "v1", Map.of("/pets/GET", new UsagePlan.Throttle(3, 1.0)))),
                 new UsagePlan.Throttle(10, 5.0), new UsagePlan.Quota(100, 0, "DAY"));
 
-        service.restoreUsagePlan(REGION, planId, "restored", null, limits, Map.of("stack", "v1"));
+        service.restoreUsagePlan(REGION, planId, "restored", null, limits);
 
         UsagePlan plan = service.getUsagePlan(REGION, planId);
         assertEquals("restored", plan.getName());

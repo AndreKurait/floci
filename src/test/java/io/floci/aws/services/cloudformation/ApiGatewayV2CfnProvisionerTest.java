@@ -810,7 +810,7 @@ class ApiGatewayV2CfnProvisionerTest {
         prior.setName("old-name");
         prior.setTags(new HashMap<>(Map.of("Env", "old")));
         when(apiGatewayV2Service.getVpcLink(REGION, "vl-1")).thenReturn(prior);
-        when(apiGatewayV2Service.getTags(anyString())).thenReturn(Map.of("Env", "new"));
+        when(apiGatewayV2Service.getTags(anyString())).thenReturn(Map.of("Env", "old"), Map.of("Env", "new"));
         StackResource link = provisionVpcLink("""
                 {"Name":"new-name","SubnetIds":["subnet-a"],"Tags":{"Env":"new"}}
                 """, "vl-1", Map.of("VpcLinkId", "vl-1"));
