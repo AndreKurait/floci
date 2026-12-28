@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.JacksonConfig;
@@ -246,7 +247,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean leavesUndoToTheStack(StackResource resource) {
         return Stream.of(CACHE_CLUSTER_UPDATE_SNAPSHOT_ATTR, REPLICATION_GROUP_UPDATE_SNAPSHOT_ATTR,
-                USER_UPDATE_SNAPSHOT_ATTR, USER_GROUP_UPDATE_SNAPSHOT_ATTR)
+                SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, USER_UPDATE_SNAPSHOT_ATTR, USER_GROUP_UPDATE_SNAPSHOT_ATTR)
                 .anyMatch(resource.getAttributes()::containsKey);
     }
 
@@ -268,7 +269,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             case REPLICATION_GROUP -> undoReplicationGroupChange(resource);
             case SUBNET_GROUP -> restore(resource, SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, SubnetGroupSnapshot.class,
                     snapshot -> elastiCacheService.modifyCacheSubnetGroup(snapshot.name(), snapshot.description(),
-                            snapshot.subnetIds(), snapshot.tags()));
+                            snapshot.subnetIds()));
             case USER -> restore(resource, USER_UPDATE_SNAPSHOT_ATTR, UserSnapshot.class,
                     snapshot -> elastiCacheService.modifyUser(snapshot.userId(), snapshot.authMode(),
                             snapshot.passwords(), snapshot.accessString(), null, snapshot.engine()));
@@ -950,15 +951,15 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
                 SubnetGroupSnapshot snapshot = new SubnetGroupSnapshot(
                         prior.getName(),
                         prior.getDescription(),
-                        new ArrayList<>(prior.getSubnetAvailabilityZones().keySet()),
-                        prior.getTags());
+                        new ArrayList<>(prior.getSubnetAvailabilityZones().keySet()));
                 r.getAttributes().put(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
             }
             // What the update leaves is not written again: it may have been changed outside the stack since.
             group = elastiCacheService.modifyCacheSubnetGroup(id,
                     ctx.leaves(SUBNET_GROUP, props, "Description") ? null : description,
-                    ctx.leaves(SUBNET_GROUP, props, "SubnetIds") ? null : subnetIds,
-                    ctx.leavesTags(r) ? null : ctx.resolveTags(props, "Tags"));
+                    ctx.leaves(SUBNET_GROUP, props, "SubnetIds") ? null : subnetIds);
+            MovedTags.move(r, props, ctx, AwsArnUtils.Arn.of("elasticache", ctx.region(), ctx.accountId(),
+                    ElastiCacheResourceType.SUBNET_GROUP.prefix() + id).toString(), this::tagCalls);
         } else {
             group = elastiCacheService.createCacheSubnetGroup(id, description, subnetIds,
                     ctx.resolveTags(props, "Tags"));
@@ -1260,8 +1261,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @RegisterForReflection
-    private record SubnetGroupSnapshot(String name, String description, List<String> subnetIds,
-                                       Map<String, String> tags) {}
+    private record SubnetGroupSnapshot(String name, String description, List<String> subnetIds) {}
 
     @RegisterForReflection
     private record UserSnapshot(String userId, AuthMode authMode, List<String> passwords,

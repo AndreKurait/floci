@@ -375,7 +375,8 @@ class ElastiCacheServerlessCfnProvisionerTest {
         StackResource r = resource("AWS::ElastiCache::ServerlessCache", "Sl");
 
         assertThrows(AwsException.class, () -> serverlessProvisioner.provision(r, props("""
-                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new"}
+                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new",
+                 "Tags":[{"Key":"team","Value":"x"}]}
                 """), ctx("sl")));
 
         ArgumentCaptor<ElastiCacheServerlessService.ModifyServerlessCacheRequest> request =
@@ -388,7 +389,30 @@ class ElastiCacheServerlessCfnProvisionerTest {
         assertEquals(7, restore.snapshotRetentionLimit());
         assertEquals("05:00", restore.dailySnapshotTime());
         assertEquals(4000, restore.cacheUsageLimits().ecpuPerSecond().maximum());
-        verify(serverless).replaceTags("sl", Map.of("env", "dev"));
+        verify(serverless).replaceTags("sl", Map.of("env", "dev", "team", "x"));
+    }
+
+    @Test
+    void aTagGivenOutsideTheStackStays() throws Exception {
+        ServerlessCache existing = existingWithSettings();
+        when(serverless.getServerlessCache("sl")).thenReturn(existing);
+        when(serverless.modifyServerlessCache(any())).thenReturn(existing);
+        when(serverless.replaceTags(eq("sl"), any())).thenAnswer(call -> {
+            existing.setTags(call.getArgument(1));
+            return existing;
+        });
+        StackResource r = resource("AWS::ElastiCache::ServerlessCache", "Sl");
+        String template = "{\"ServerlessCacheName\":\"sl\",\"Engine\":\"valkey\",\"Tags\":[%s]}";
+
+        serverlessProvisioner.provision(r, props(template.formatted("{\"Key\":\"team\",\"Value\":\"x\"}")), ctx("sl"));
+        assertEquals(Map.of("env", "dev", "team", "x"), existing.getTags());
+        serverlessProvisioner.completeUpdate(r);
+
+        serverlessProvisioner.provision(r, props(template.formatted("")), ctx("sl"));
+        assertEquals(Map.of("env", "dev"), existing.getTags());
+
+        assertTrue(serverlessProvisioner.rollbackUpdate(r));
+        assertEquals(Map.of("env", "dev", "team", "x"), existing.getTags());
     }
 
     @Test
@@ -401,7 +425,8 @@ class ElastiCacheServerlessCfnProvisionerTest {
 
         ProvisionContexts.assertUndoIsLeftToTheStack(serverlessProvisioner,
                 resource("AWS::ElastiCache::ServerlessCache", "Sl"), props("""
-                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new"}
+                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new",
+                 "Tags":[{"Key":"team","Value":"x"}]}
                 """), ctx("sl"), calls -> verify(serverless, calls).modifyServerlessCache(
                         argThat(request -> "old".equals(request.description()))));
     }
@@ -418,7 +443,8 @@ class ElastiCacheServerlessCfnProvisionerTest {
         StackResource r = resource("AWS::ElastiCache::ServerlessCache", "Sl");
 
         AwsException failure = assertThrows(AwsException.class, () -> serverlessProvisioner.provision(r, props("""
-                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new"}
+                {"ServerlessCacheName":"sl","Engine":"valkey","Description":"new",
+                 "Tags":[{"Key":"team","Value":"x"}]}
                 """), ctx("sl")));
 
         assertEquals("too many", failure.getMessage());
@@ -439,6 +465,7 @@ class ElastiCacheServerlessCfnProvisionerTest {
                 """), ctx("sl"));
 
         serverlessProvisioner.completeUpdate(r);
+        r.getAttributes().remove(MovedTags.SNAPSHOT_ATTR);
 
         assertFalse(serverlessProvisioner.rollbackUpdate(r),
                 "the commit spent the snapshot, so a later rollback has nothing to undo");

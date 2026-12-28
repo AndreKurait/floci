@@ -863,8 +863,7 @@ are all it may need, more than one request takes, so Floci asks for less:
   `AWS::CodeBuild::Project` and an `AWS::CloudFormation::StackSet` get their whole list of tags with the update, so a
   tag given outside the stack goes there, too.
 - An update that only takes tags away gives none: another tag of the template that was changed or lost outside the stack
-  stays as it is until an update gives a tag. The eleven types and `AWS::ElastiCache::SubnetGroup` put it back, and need
-  the action that gives tags for it.
+  stays as it is until an update gives a tag. The eleven types put it back, and need the action that gives tags for it.
 - AWS has not published the handlers of other types. Where each request that writes a property has to have a value for
   it, as [`PutBucketWebsite`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketWebsite.html) has, and Floci
   takes the property away, the same holds: `WebsiteConfiguration` of a bucket needs `s3:DeleteBucketWebsite`. So do

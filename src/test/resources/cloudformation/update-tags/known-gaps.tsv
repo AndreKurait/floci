@@ -64,13 +64,6 @@ AWS::EMRServerless::Application	one dropped	has: [new]	The update gives the reso
 AWS::EMRServerless::Application	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
 AWS::EMRServerless::Application	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
 AWS::EMRServerless::Application	outside: rollback	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
-AWS::ElastiCache::ServerlessCache	outside: change	taken	The update still gives the resource exactly the tags of the template.
-AWS::ElastiCache::ServerlessCache	outside: drop	taken	The update still gives the resource exactly the tags of the template.
-AWS::ElastiCache::ServerlessCache	outside: rollback	taken	The update still gives the resource exactly the tags of the template.
-AWS::ElastiCache::SubnetGroup	one dropped	has: [new]	The update gives the resource exactly the tags of the template, and asks for the right to give the one it lost.
-AWS::ElastiCache::SubnetGroup	outside: change	taken	The update still gives the resource exactly the tags of the template.
-AWS::ElastiCache::SubnetGroup	outside: drop	taken	The update still gives the resource exactly the tags of the template.
-AWS::ElastiCache::SubnetGroup	outside: rollback	taken	The update still gives the resource exactly the tags of the template.
 AWS::Logs::LogGroup	one dropped	has: [new]	The update gives the resource exactly the tags of the template, and asks for the right to give the one it lost.
 AWS::Logs::LogGroup	outside: change	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
 AWS::Logs::LogGroup	outside: drop	taken	AWS's published update handler reads the tags of the resource and takes every one the template does not have.
