@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatcher;
 
@@ -109,7 +110,7 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
 
         runTask(roleArn, functionArn)
                 .body("status", equalTo("FAILED"))
-                .body("error", equalTo("Lambda.AccessDeniedException"))
+                .body("error", equalTo("Lambda.AWSLambdaException"))
                 .body("cause", equalTo("User: arn:aws:sts::" + SFN_ACCOUNT + ":assumed-role/" + roleName
                         + " is not authorized to perform: lambda:InvokeFunction on resource: " + functionArn
                         + " because no resource-based policy allows the lambda:InvokeFunction action"));
@@ -127,7 +128,7 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
 
         runTask(roleArn, functionArn)
                 .body("status", equalTo("FAILED"))
-                .body("error", equalTo("Lambda.AccessDeniedException"))
+                .body("error", equalTo("Lambda.AWSLambdaException"))
                 .body("cause", containsString("because no identity-based policy allows the lambda:InvokeFunction action"));
 
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
@@ -157,6 +158,25 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
     }
 
+    /** By AWS's name for the refusal; the optimized integration's is one the CDK's own {@code Retry} lists. */
+    @ParameterizedTest
+    @CsvSource({"arn:aws:states:::lambda:invoke, Lambda.AWSLambdaException",
+            "arn:aws:states:::aws-sdk:lambda:invoke, Lambda.LambdaException"})
+    void aRefusedInvocationIsCaughtByTheNameOfItsIntegration(String resource, String error) {
+        String roleArn = createRole("sfn-exec-" + suffix(), IamTestPolicies.EMPTY_POLICY_DOCUMENT);
+        String functionArn = createFunction(SFN_ACCOUNT, "own-" + suffix());
+
+        run(roleArn, "caught-" + suffix(), """
+                {"StartAt":"Call","States":{"Call":{"Type":"Task","Resource":"%s",
+                  "Parameters":{"FunctionName":"%s"},
+                  "Catch":[{"ErrorEquals":["%s"],"Next":"Refused"}],"End":true},
+                  "Refused":{"Type":"Pass","End":true}}}""".formatted(resource, functionArn, error), "{}")
+                .body("status", equalTo("SUCCEEDED"))
+                .body("output", containsString("is not authorized to perform: lambda:InvokeFunction"));
+
+        verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
+    }
+
     @Test
     void aGrantOnAnAliasCoversTasksThatNameTheAliasOnly() {
         String roleArn = createRole("sfn-exec-" + suffix(), INVOKE_ANYTHING);
@@ -169,7 +189,7 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         verify(executor).invoke(argThat(isFunction(functionArn + ":1")), any(), any(), eq(0), eq("live"));
         runTask(roleArn, functionArn)
                 .body("status", equalTo("FAILED"))
-                .body("error", equalTo("Lambda.AccessDeniedException"));
+                .body("error", equalTo("Lambda.AWSLambdaException"));
     }
 
     @Test
@@ -191,7 +211,7 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
         verify(executor).invoke(argThat(isFunction(functionArn + ":1")), any(), any(), eq(0), eq("live"));
         runTask(roleArn, functionArn)
                 .body("status", equalTo("FAILED"))
-                .body("error", equalTo("Lambda.AccessDeniedException"));
+                .body("error", equalTo("Lambda.AWSLambdaException"));
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
     }
 
@@ -212,7 +232,7 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
 
         runTask(roleArn, functionArn)
                 .body("status", equalTo("FAILED"))
-                .body("error", equalTo("Lambda.AccessDeniedException"))
+                .body("error", equalTo("Lambda.AWSLambdaException"))
                 .body("cause", containsString("because no identity-based policy allows the lambda:InvokeFunction action"));
 
         verify(executor, never()).invoke(argThat(isFunction(functionArn)), any(), any());
@@ -240,7 +260,7 @@ class StepFunctionsLambdaTaskAuthorizationIntegrationTest {
                   {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"},
                   {"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"%s*"}]}""".formatted(functionArn));
 
-        for (Map.Entry<String, String> call : Map.of(functionArn, "Lambda.AccessDeniedException",
+        for (Map.Entry<String, String> call : Map.of(functionArn, "Lambda.AWSLambdaException",
                 functionArn.replaceFirst("^arn:aws:", "arn:aws-cn:"), "Lambda.ResourceNotFoundException").entrySet()) {
             String stateMachineArn = sfn(region, "CreateStateMachine", Map.of("name", "local-" + suffix(),
                     "type", "EXPRESS", "roleArn", roleArn, "definition", """

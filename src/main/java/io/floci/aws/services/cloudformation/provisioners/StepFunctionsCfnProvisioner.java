@@ -745,7 +745,9 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             String replacementArn,
             String replacementRevisionId) {
         if (hasReplacementUpdate(resource)) {
-            // A rollback skipped the resource: only this tells which state machine it displaced.
+            // A rollback skipped the resource: only this tells which state machine it displaced. Written again it is the
+            // record of this update as well.
+            resource.getAttributes().put(SFN_UPDATE_SNAPSHOT_ATTR, snapshot(resource).toString());
             return;
         }
         resource.getAttributes().remove(SFN_UPDATE_SNAPSHOT_ATTR);

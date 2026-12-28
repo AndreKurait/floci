@@ -195,6 +195,10 @@ public class GlueDefinitionCfnProvisioner extends GlueCfnLifecycle {
         if (target == null) {
             return;
         }
+        if (target.update()) {
+            ctx.requireCreate(r, props);
+            ctx.requireDelete(r);
+        }
         ObjectNode encryption = structure(values, "EncryptionConfiguration");
         rename(encryption, "S3Encryptions", "S3Encryption");
         ObjectNode configuration = MAPPER.createObjectNode().put("Name", target.name());

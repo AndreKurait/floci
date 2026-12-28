@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -86,6 +87,10 @@ public class LambdaFunction {
     private Integer durableExecutionTimeout;
     private Integer durableRetentionPeriodInDays;
     private String durableKmsKeyArn;
+
+    /** {@code PER_TENANT} for a function created with a TenancyConfig, null for any other. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String tenantIsolationMode;
 
     /** Non-null only for hot-reload functions. Holds the Docker-host path bind-mounted into /var/task. */
     private String hotReloadHostPath;
@@ -278,6 +283,9 @@ public class LambdaFunction {
 
     @JsonIgnore
     public boolean isDurable() { return durableExecutionTimeout != null; }
+
+    public String getTenantIsolationMode() { return tenantIsolationMode; }
+    public void setTenantIsolationMode(String tenantIsolationMode) { this.tenantIsolationMode = tenantIsolationMode; }
 
     public String getHotReloadHostPath() { return hotReloadHostPath; }
     public void setHotReloadHostPath(String hotReloadHostPath) { this.hotReloadHostPath = hotReloadHostPath; }

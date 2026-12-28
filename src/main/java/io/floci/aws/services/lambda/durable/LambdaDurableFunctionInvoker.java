@@ -47,10 +47,19 @@ public class LambdaDurableFunctionInvoker implements DurableFunctionInvoker {
     @Override
     public DurableInvocationResult invoke(ResolvedDurableTarget target, byte[] payload, String requestId,
                                           String traceId, boolean logTail) {
+        return invoke(target, payload, requestId, traceId, logTail, null);
+    }
+
+    @Override
+    public DurableInvocationResult invoke(ResolvedDurableTarget target, byte[] payload, String requestId,
+                                          String traceId, boolean logTail, String tenantId) {
         LambdaFunction fn = targetResolver.resolveInvokeTargetForAccount(target.accountId(), target.region(),
                 target.functionName(), target.version());
         InvokeResult result = RequestScopes.callAs(target.accountId(),
-                () -> logTail
+                () -> tenantId != null
+                        ? executorService.invoke(fn, payload, InvocationType.RequestResponse, requestId, traceId,
+                                logTail, tenantId)
+                        : logTail
                         ? executorService.invoke(fn, payload, InvocationType.RequestResponse, requestId, traceId, true)
                         : executorService.invoke(fn, payload, InvocationType.RequestResponse, requestId, traceId));
         return new DurableInvocationResult(result.getRequestId(), result.getPayload(), result.getFunctionError(),

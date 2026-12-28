@@ -535,6 +535,30 @@ class RuntimeApiServerTest {
 
     @Test
     @Timeout(10)
+    void nextEndpoint_emitsTenantIdHeaderOnlyWhenPresent() throws Exception {
+        PendingInvocation ofATenant = new PendingInvocation(
+                "req-tenant", "{}".getBytes(), System.currentTimeMillis() + 60_000,
+                "arn:aws:lambda:us-east-1:000000000000:function:test",
+                new CompletableFuture<>());
+        ofATenant.setTenantId("acme");
+        server.enqueue(ofATenant);
+
+        HttpRequest next = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/2018-06-01/runtime/invocation/next"))
+                .GET().build();
+        HttpResponse<String> first = httpClient.send(next, HttpResponse.BodyHandlers.ofString());
+        assertEquals("acme", first.headers().firstValue("Lambda-Runtime-Aws-Tenant-Id").orElse(null));
+
+        server.enqueue(new PendingInvocation(
+                "req-notenant", "{}".getBytes(), System.currentTimeMillis() + 60_000,
+                "arn:aws:lambda:us-east-1:000000000000:function:test",
+                new CompletableFuture<>()));
+        HttpResponse<String> second = httpClient.send(next, HttpResponse.BodyHandlers.ofString());
+        assertTrue(second.headers().firstValue("Lambda-Runtime-Aws-Tenant-Id").isEmpty());
+    }
+
+    @Test
+    @Timeout(10)
     void nextEndpoint_startsDeadlineWhenInvocationIsDispatched() throws Exception {
         TestTime time = TestTime.create();
         Duration handlerTimeout = Duration.ofSeconds(1);

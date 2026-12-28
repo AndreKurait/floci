@@ -105,6 +105,9 @@ class CfnReplacementIntegrationTest {
     private static final String JOB_QUEUE =
             "'Priority': 1, 'ComputeEnvironmentOrder': [{'Order': 1, 'ComputeEnvironment': {'Ref': 'Compute'}}]";
 
+    private static final String COMPUTE_ENVIRONMENT = json("'Type': 'MANAGED', 'ComputeResources': {'Type': 'EC2',"
+            + " 'MaxvCpus': 4, 'InstanceTypes': ['m5.large'], 'InstanceRole': 'batch', 'Subnets': ['subnet-@V@']}");
+
     /** The cluster names a subnet group whose own name comes from a parameter that changes in the update. */
     private static final Row SUBNET_GROUP_REPLACED = createOnlyRow("ElastiCache cluster in a replaced subnet group",
             json(vpcAndSubnet("10.73")
@@ -373,6 +376,12 @@ class CfnReplacementIntegrationTest {
                         json("'Compute': {'Type': 'AWS::Batch::ComputeEnvironment', 'Properties': {'Type': 'UNMANAGED'}}"),
                         "", "AWS::Batch::JobQueue", json("'JobQueueType': 'ECS', " + JOB_QUEUE),
                         json("'JobQueueType': 'EKS', " + JOB_QUEUE), "True", false, null),
+                createOnlyRow("Batch compute environment Subnets", "", "", "AWS::Batch::ComputeEnvironment",
+                        COMPUTE_ENVIRONMENT, COMPUTE_ENVIRONMENT, "True", false, null),
+                createOnlyRow("Batch compute environment Subnets without a replacement", "", "",
+                        "AWS::Batch::ComputeEnvironment",
+                        json("'ReplaceComputeEnvironment': false, ") + COMPUTE_ENVIRONMENT,
+                        json("'ReplaceComputeEnvironment': false, ") + COMPUTE_ENVIRONMENT, "False", false, null),
                 createOnlyRow("trail TrailName", "", "", "AWS::CloudTrail::Trail",
                         json("'TrailName': 'repl-trail-@V@', 'S3BucketName': 'repl-trail-logs'"),
                         json("'TrailName': 'repl-trail-@V@', 'S3BucketName': 'repl-trail-logs'"), "True", false, null),

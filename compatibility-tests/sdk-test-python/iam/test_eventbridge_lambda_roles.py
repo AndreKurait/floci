@@ -217,7 +217,7 @@ def test_cross_account_role_rechecks_trust_grants_boundary_and_scp(
                     assert attributes["ERROR_CODE"] == error
                     assert attributes["RULE_ARN"] == rule
                     assert attributes["TARGET_ARN"] == endpoint
-                    assert attributes["RETRY_ATTEMPTS"] == "0"
+                    assert "RETRY_ATTEMPTS" not in attributes
                     assert "EXHAUSTED_RETRY_CONDITION" not in attributes
 
             publish("wrong-trust", error="FAILED_TO_ASSUME_ROLE")

@@ -25,11 +25,11 @@ import static org.hamcrest.Matchers.containsString;
 /**
  * An operation needs an action the Service Reference lists for it beside its own where botocore's documentation of the
  * operation says the request asks for it through a member: Aurora DSQL's CreateCluster needs dsql:AddPeerCluster on
- * its cluster and on each peer its {@code multiRegionProperties.clusters} lists, and dsql:PutWitnessRegion where its
- * {@code multiRegionProperties.witnessRegion} sets one; ElastiCache's and MemoryDB's deletes need their snapshot
- * action where the request asks for a final snapshot ("CreateSnapshot permission is required to create a final
- * snapshot"). A request not giving the member needs only its own action. The checks run before the handler, so a
- * caller they allow gets the handler's answer for a resource that does not exist.
+ * its cluster and on each peer its {@code multiRegionProperties.clusters} lists, dsql:PutWitnessRegion where its
+ * {@code multiRegionProperties.witnessRegion} sets one, and dsql:PutMultiRegionProperties for either; ElastiCache's
+ * and MemoryDB's deletes need their snapshot action where the request asks for a final snapshot ("CreateSnapshot
+ * permission is required to create a final snapshot"). A request not giving the member needs only its own action. The
+ * checks run before the handler, so a caller they allow gets the handler's answer for a resource that does not exist.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -64,12 +64,17 @@ class IamDocumentedActionEnforcementIntegrationTest {
                 + statement("Allow", "dsql:AddPeerCluster", local));
         dsql(accessKeyId).body(body).when().post("/cluster").then().statusCode(403)
                 .body(containsString("dsql:AddPeerCluster"));
-        userPolicy(user, own + "," + statement("Allow", "dsql:AddPeerCluster", "*"));
+        String regions = statement("Allow", "dsql:PutMultiRegionProperties", "*");
+        userPolicy(user, own + "," + regions + "," + statement("Allow", "dsql:AddPeerCluster", "*"));
         dsql(accessKeyId).body(body).when().post("/cluster").then().statusCode(403)
                 .body(containsString("dsql:PutWitnessRegion"));
 
-        userPolicy(user, own + "," + statement("Allow", "dsql:AddPeerCluster", "*") + ","
-                + statement("Allow", "dsql:PutWitnessRegion", "*"));
+        String peers = statement("Allow", "dsql:AddPeerCluster", "*") + ","
+                + statement("Allow", "dsql:PutWitnessRegion", "*");
+        userPolicy(user, own + "," + peers);
+        dsql(accessKeyId).body(body).when().post("/cluster").then().statusCode(403)
+                .body(containsString("dsql:PutMultiRegionProperties"));
+        userPolicy(user, own + "," + regions + "," + peers);
         String created = dsql(accessKeyId).body(body).when().post("/cluster").then().statusCode(200)
                 .extract().path("identifier");
         deleteCluster(created);

@@ -1,7 +1,11 @@
 package io.floci.aws.services.elasticbeanstalk;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -16,15 +20,22 @@ class ElasticBeanstalkStorage {
 
     private static final Logger LOG = Logger.getLogger(ElasticBeanstalkStorage.class);
 
+    private static final String ELASTIC_BEANSTALK = ServicePrincipals.of("elasticbeanstalk");
+
     private final S3Service s3Service;
     private final LifecycleServiceRole serviceRole;
     private final RegionResolver regionResolver;
+    private final IamEnforcementFilter enforcement;
+    private final IamConditionContextResolver conditions;
 
     @Inject
-    ElasticBeanstalkStorage(S3Service s3Service, LifecycleServiceRole serviceRole, RegionResolver regionResolver) {
+    ElasticBeanstalkStorage(S3Service s3Service, LifecycleServiceRole serviceRole, RegionResolver regionResolver,
+                            IamEnforcementFilter enforcement, IamConditionContextResolver conditions) {
         this.s3Service = s3Service;
         this.serviceRole = serviceRole;
         this.regionResolver = regionResolver;
+        this.enforcement = enforcement;
+        this.conditions = conditions;
     }
 
     /**
@@ -57,6 +68,36 @@ class ElasticBeanstalkStorage {
         } catch (AwsException e) {
             LOG.warnv(e, "Could not delete the source bundle {0}/{1}", bucket, key);
         }
+    }
+
+    /**
+     * Deletes the source bundle of a version that is deleted, for the signer of the request. AWS asks S3 for the object
+     * first: its error for one that is not there ends in S3's answer to HeadObject, and DeleteObject gives none.
+     *
+     * @throws AwsException {@code SourceBundleDeletionFailure} when the bundle is not there or may not be deleted
+     */
+    void deleteSourceBundle(String bucket, String key) {
+        try {
+            requireMay("HeadObject", bucket, key);
+            if (!s3Service.bucketExists(bucket) || !s3Service.objectExists(bucket, key)) {
+                throw new AwsException("NotFound", "Not Found", 404);
+            }
+            requireMay("DeleteObject", bucket, key);
+            s3Service.deleteObject(bucket, key);
+        } catch (AwsException e) {
+            throw new AwsException("SourceBundleDeletionFailure",
+                    "Application version deleted but unable to delete S3 source bundle: " + e.getMessage(), 400);
+        }
+    }
+
+    private void requireMay(String operation, String bucket, String key) {
+        if (!enforcement.enforces()) {
+            return;
+        }
+        String action = S3ObjectActions.forOperation(operation);
+        String object = S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key);
+        enforcement.authorizeDelegatedResource(action, object, IamEnforcementFilter.withForwardedCall(
+                conditions.objectVersionConditions(action, object, null), ELASTIC_BEANSTALK));
     }
 
     private boolean ownsBucket(String bucket) {

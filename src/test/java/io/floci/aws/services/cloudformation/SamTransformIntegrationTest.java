@@ -777,12 +777,12 @@ class SamTransformIntegrationTest {
     /**
      * Under AutoPublishAliasAllProperties a Tags change names a new id but publishes nothing, since
      * the function has not changed. A new VersionDescription alone keeps the id: the change set
-     * reports the version replaced, but floci keeps it with its first description, where AWS fails
-     * the update. The next new id, from another Tags change, publishes with the new description,
-     * which no longer matches the last version's.
+     * reports the version replaced, and the update fails, since the function has no other version to
+     * publish. The next new id, from another Tags change, publishes with the new description, which no
+     * longer matches the last version's.
      */
     @Test
-    void samVersionDescriptionAloneKeepsThePublishedVersion() {
+    void samVersionDescriptionAloneFailsTheUpdateAndKeepsThePublishedVersion() {
         String stackName = "sam-version-description-only-stack";
         String function = "sam-version-description-only-func";
         stacksToDelete.add(stackName);
@@ -837,7 +837,9 @@ class SamTransformIntegrationTest {
             .formParam("Action", "ExecuteChangeSet").formParam("StackName", stackName)
             .formParam("ChangeSetName", "described")
         .when().post("/").then().statusCode(200);
-        waitForStackStatus(stackName, "UPDATE_COMPLETE");
+        waitForStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stackName), equalTo(
+                "A version for this Lambda function exists ( 1 ). Modify the function to create a new version."));
         given().when().get("/2015-03-31/functions/" + function + "/versions")
             .then().statusCode(200)
             .body("Versions.Version", equalTo(List.of("$LATEST", "1")))

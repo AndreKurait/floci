@@ -26,6 +26,7 @@ import fetch_iam_principal_types
 import fetch_instance_scheduler_permissions
 import fetch_lambda_permissions
 import fetch_lambda_source_refusals
+import fetch_logs_http_endpoints
 import fetch_pi_iam
 import fetch_redshift_data_credentials
 import fetch_iam_slr_refusals
@@ -46,7 +47,7 @@ FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_ro
             fetch_dynamodb_stream_view_type, fetch_elbv2_cognito_permissions, fetch_glue_iceberg_rest_translations,
             fetch_iam_access_denied_messages, fetch_iam_principal_types, fetch_iam_slr_refusals,
             fetch_instance_scheduler_permissions, fetch_lambda_permissions, fetch_lambda_source_refusals,
-            fetch_redshift_data_credentials, fetch_resource_policy_requirements, fetch_s3tables_conditions,
+            fetch_logs_http_endpoints, fetch_redshift_data_credentials, fetch_resource_policy_requirements, fetch_s3tables_conditions,
             fetch_s3tables_iceberg_rest_members, fetch_s3tables_iceberg_rest_translations,
             fetch_service_authorization_tagging, fetch_tagging_api_exceptions, fetch_tagging_api_permissions)
 

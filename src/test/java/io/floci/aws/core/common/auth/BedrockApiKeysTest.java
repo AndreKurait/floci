@@ -164,6 +164,37 @@ class BedrockApiKeysTest {
         assertEquals("ACCAEXAMPLECREDENTIAL", key.accessKeyId());
         assertEquals(ACCOUNT, key.keyAccountId());
         assertNull(key.credential());
+        assertEquals("bedrock", key.signingName());
+    }
+
+    @Test
+    void aCloudWatchLogsKeyActsAsItsCredentialOnlyForCloudWatchLogs() {
+        when(iamService.findApiKey("logs.amazonaws.com", "ACWLlogs-secret"))
+                .thenReturn(Optional.of(new IamService.ApiKey("ACCAEXAMPLELOGSKEY", ACCOUNT)));
+
+        BedrockApiKeys.ApiKey key = apiKeys.resolve("logs", "Bearer ACWLlogs-secret").orElseThrow();
+
+        assertFalse(key.shortTerm());
+        assertEquals("ACCAEXAMPLELOGSKEY", key.accessKeyId());
+        assertEquals(ACCOUNT, key.keyAccountId());
+        assertNull(key.credential());
+        assertEquals("logs", key.signingName());
+        assertFalse(apiKeys.resolve("bedrock", "Bearer ACWLlogs-secret").isPresent());
+        assertFalse(apiKeys.resolve("s3", "Bearer ACWLlogs-secret").isPresent());
+        assertFalse(apiKeys.resolve("logs", "Bearer ").isPresent());
+        assertFalse(apiKeys.resolve("logs", null).isPresent());
+    }
+
+    @Test
+    void anAmazonBedrockKeyIsNoneOfCloudWatchLogs() {
+        when(iamService.findApiKey("bedrock.amazonaws.com", "ABSKlong-term-secret"))
+                .thenReturn(Optional.of(new IamService.ApiKey("ACCAEXAMPLECREDENTIAL", ACCOUNT)));
+        String shortTerm = shortTermKey(ACCESS_KEY_ID, SECRET, "us-east-1", Duration.ofHours(1), Instant.now());
+
+        assertTrue(apiKeys.resolve("bedrock", "Bearer ABSKlong-term-secret").isPresent());
+        assertTrue(apiKeys.resolve("bedrock", "Bearer " + shortTerm).isPresent());
+        assertFalse(apiKeys.resolve("logs", "Bearer ABSKlong-term-secret").isPresent());
+        assertFalse(apiKeys.resolve("logs", "Bearer " + shortTerm).isPresent());
     }
 
     @ParameterizedTest

@@ -1908,6 +1908,10 @@ name, as in the API model.
 `ConflictException` and leaves that stage as it is. An `AWS::ApiGatewayV2::Stage` of that name fails the
 stack with the same message.
 
+An authorizer of an HTTP API is of type `JWT` or `REQUEST` and one of a WebSocket API of type
+`REQUEST`. `CreateAuthorizer` and `UpdateAuthorizer` refuse any other type with
+`BadRequestException`, one in another case such as `jwt` included, and store nothing.
+
 A route keeps the `requestParameters` it declares, and `UpdateRoute` adds to them or changes them;
 `DeleteRouteRequestParameter` removes one. Floci does not refuse a request that lacks a required one.
 A stage without access log settings answers `DeleteAccessLogSettings` with `204`, as on AWS.

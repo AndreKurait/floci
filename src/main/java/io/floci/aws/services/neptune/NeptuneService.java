@@ -227,7 +227,7 @@ public class NeptuneService implements Resettable, AccountPurgeable {
 
                 proxyManager.startProxy(identity, proxyPort, handle.getHost(), handle.getPort(), dbType,
                         access(cluster), () -> clusterVpc(cluster));
-            } else {
+            } else if (!config.services().neptune().mock()) {
                 LOG.warnv("Neptune cluster {0} created without a backing graph database container: "
                         + "no Docker daemon is reachable. Metadata operations work; connections to "
                         + "the cluster do not until a daemon appears.", id);

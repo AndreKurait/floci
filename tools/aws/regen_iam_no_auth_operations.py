@@ -25,7 +25,9 @@ an unsigned request names it with:
   its `Authorization` header, by botocore client: those whose `auth`, or their model's when they give none,
   names Smithy's `httpBearerAuth`, as a Bedrock API key is sent, and every operation of a model signed
   `bearer`. The filter leaves a `Bearer` header on such a request alone, and refuses one on any other route a
-  model's operation takes, as a header that does not start with an algorithm name.
+  model's operation takes, as a header that does not start with an algorithm name. The operations of an endpoint no
+  botocore model has, whose page says each takes one (`bearerToken`), are kept by the endpoint's name in the routes
+  (`regen_rest_routes.ROUTED`): CloudWatch Logs' HTTP ingestion endpoints.
 
 A model serving an unsigned operation over another protocol (`ec2`, `smithy-rpc-v2-cbor`) fails the
 generation, since the filter would refuse every unsigned request for it, and so does a model taking a bearer
@@ -50,6 +52,7 @@ from pathlib import Path
 
 from regen_partitions import latest_version, resolve_botocore_data, strip_source
 from regen_query_services import client_of, versioned_models
+from regen_rest_routes import routed_routes, routed_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-no-auth-operations.json"
@@ -81,9 +84,16 @@ def protocols(model: dict) -> list[str]:
     return list(metadata.get("protocols") or [metadata["protocol"]])
 
 
-def build(models: dict[str, dict], provenance: str) -> dict:
+def routed_bearer(sources: dict[str, dict]) -> dict[str, list[str]]:
+    """The operations of each endpoint a fetcher vendors from the page documenting it (`regen_rest_routes.ROUTED`) that
+    the page says take a bearer token, by the endpoint's name."""
+    return {name: sorted({action.split(":", 1)[1] for action, _ in routed_routes(source)})
+            for name, source in sources.items() if "bearerToken" in source}
+
+
+def build(models: dict[str, dict], provenance: str, routed: dict[str, dict] | None = None) -> dict:
     """The vendored document from every model, by its botocore client name, or `<client>@<apiVersion>` for an older API
-    version of the client's (`versioned_models`)."""
+    version of the client's (`versioned_models`), and from the endpoints the routes read from their pages (`routed`)."""
     targets: dict[str, list[str]] = {}
     query: dict[str, str] = {}
     rest: dict[str, list[str]] = {}
@@ -144,7 +154,7 @@ def build(models: dict[str, dict], provenance: str) -> dict:
         "targets": dict(sorted(targets.items())),
         "query": sorted(query),
         "rest": dict(sorted(rest.items())),
-        "bearer": dict(sorted(bearer.items())),
+        "bearer": dict(sorted({**bearer, **routed_bearer(routed or {})}.items())),
     }
 
 
@@ -169,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     data, provenance = resolve_botocore_data(args.botocore_data)
-    fresh = render(build(load_models(data), provenance))
+    fresh = render(build(load_models(data), provenance, routed_sources()))
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""

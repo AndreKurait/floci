@@ -63,5 +63,6 @@
   {"case": "SESReceiptRule", "change": {"Rule": {"Name": "other-{S}", "Enabled": true}}},
   {"type": "AWS::SES::ConfigurationSetEventDestination", "extra": {"One": {"Type": "AWS::SES::ConfigurationSet", "Properties": {"Name": "one-{S}"}}, "Two": {"Type": "AWS::SES::ConfigurationSet", "Properties": {"Name": "two-{S}"}}}, "fixed": {"ConfigurationSetName": {"Ref": "One"}, "EventDestination": {"Name": "{S}", "Enabled": true, "MatchingEventTypes": ["SEND"], "SnsDestination": {"TopicARN": "@{TopicA}"}}}, "change": {"ConfigurationSetName": {"Ref": "Two"}}},
   {"type": "AWS::S3Vectors::VectorBucket", "fixed": {"VectorBucketName": "{S}"}, "change": {"VectorBucketName": "other-{S}"}},
-  {"type": "AWS::EC2::KeyPair", "fixed": {"KeyName": "{S}"}, "change": {"KeyName": "other-{S}"}}
+  {"type": "AWS::EC2::KeyPair", "fixed": {"KeyName": "{S}"}, "change": {"KeyName": "other-{S}"}},
+  {"type": "AWS::Batch::ComputeEnvironment", "fixed": {"Type": "MANAGED", "ComputeResources": {"Type": "EC2", "MaxvCpus": 4, "InstanceTypes": ["m5.large"], "InstanceRole": "ecsInstanceRole", "SecurityGroupIds": ["sg-1"], "Subnets": ["subnet-1"]}}, "change": {"ComputeResources": {"Type": "EC2", "MaxvCpus": 4, "InstanceTypes": ["m5.large"], "InstanceRole": "ecsInstanceRole", "SecurityGroupIds": ["sg-1"], "Subnets": ["subnet-2"]}}}
 ]

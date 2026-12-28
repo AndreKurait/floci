@@ -281,6 +281,49 @@ class CloudWatchLogsHandlerTest {
     }
 
     @Test
+    void bearerTokenAuthenticationIsPutByNameOrArnAndDescribed() {
+        ObjectNode describe = MAPPER.createObjectNode();
+        describe.put("logGroupNamePrefix", GROUP);
+        assertFalse(describedBearerTokens(describe));
+
+        assertEquals(200, putBearerTokens(GROUP, true).getStatus());
+        assertTrue(describedBearerTokens(describe));
+        putBearerTokens(GROUP_ARN, false);
+        assertFalse(describedBearerTokens(describe));
+        putBearerTokens(GROUP_ARN, true);
+        assertTrue(describedBearerTokens(describe));
+    }
+
+    @Test
+    void bearerTokenAuthenticationNeedsAnExistingGroupAndABoolean() {
+        ObjectNode unnamed = MAPPER.createObjectNode();
+        unnamed.put("bearerTokenAuthenticationEnabled", true);
+        ObjectNode unset = MAPPER.createObjectNode();
+        unset.put("logGroupIdentifier", GROUP);
+        ObjectNode text = unset.deepCopy();
+        text.put("bearerTokenAuthenticationEnabled", "true");
+        for (ObjectNode request : List.of(unnamed, unset, text)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> handler.handle("PutBearerTokenAuthentication", request, REGION), request.toString());
+            assertEquals("InvalidParameterException", error.getErrorCode(), request.toString());
+        }
+        assertEquals("ResourceNotFoundException",
+                assertThrows(AwsException.class, () -> putBearerTokens("/missing", true)).getErrorCode());
+    }
+
+    private Response putBearerTokens(String identifier, boolean enabled) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("logGroupIdentifier", identifier);
+        request.put("bearerTokenAuthenticationEnabled", enabled);
+        return handler.handle("PutBearerTokenAuthentication", request, REGION);
+    }
+
+    private boolean describedBearerTokens(ObjectNode describe) {
+        JsonNode described = (JsonNode) handler.handle("DescribeLogGroups", describe, REGION).getEntity();
+        return described.path("logGroups").get(0).path("bearerTokenAuthenticationEnabled").booleanValue();
+    }
+
+    @Test
     void protectedLogGroupCannotBeDeletedUntilProtectionIsDisabled() {
         ObjectNode protection = MAPPER.createObjectNode();
         protection.put("logGroupIdentifier", GROUP);

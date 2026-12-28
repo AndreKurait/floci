@@ -9,7 +9,6 @@ AWS::CloudFormation::StackSet	cloudformation-stacksets.	as on AWS: its handler s
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.declaration.version	a pipeline counts its updates
 AWS::CodePipeline::Pipeline	codepipeline-pipelines.version	a pipeline counts its updates
 AWS::EC2::LaunchTemplate	ec2-launch-templates >> one more record	an update of the data or its description makes the next version
-AWS::ElastiCache::ParameterGroup	elasticache-parameter-groups.	gap: an update of the tags writes the description and the parameters too
 AWS::Glue::Crawler	crawlers.Version	a crawler counts its updates
 AWS::IoT::ThingGroup	iot-thing-groups.version	a thing group counts its updates
 AWS::Lambda::MicrovmImage	lambda-microvm-images.	UpdateMicrovmImage makes the next version, of which it has every setting

@@ -1983,7 +1983,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         : kms().generate(bucketName, key, encryption.kmsKeyId(), bucket.getRegion(),
                                 object.isBucketKeyEnabled(), object.getSseKmsEncryptionContext(),
                                 effectiveOptions.getCallerRole(), effectiveOptions.getCallerSession(),
-                                effectiveOptions.getServiceWriter())) {
+                                effectiveOptions.getServiceWriter(), effectiveOptions.isInParts())) {
                     envelope = material.envelope();
                     if (body instanceof AssembledBody assembled) {
                         encryptFile(assembled.file(), material);
@@ -2190,7 +2190,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return kms().generate(bucketName, key, encryption.kmsKeyId(), bucket.getRegion(),
                 usesBucketKey(bucket, encryption, options.getBucketKeyEnabled()),
                 keptEncryptionContext(encryption, options.getSseKmsEncryptionContext()), options.getCallerRole(),
-                options.getCallerSession(), options.getServiceWriter());
+                options.getCallerSession(), options.getServiceWriter(), options.isInParts());
     }
 
     /**

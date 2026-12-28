@@ -529,7 +529,6 @@ class CfnResourceDispatcherHandlerAccessTest {
             AWS::Logs::LogGroup | KmsKeyId | "a" | logs:AssociateKmsKey | logs:DisassociateKmsKey
             AWS::Logs::LogGroup | RetentionInDays | 7 | logs:PutRetentionPolicy | logs:DeleteRetentionPolicy
             AWS::RDS::DBClusterParameterGroup | Parameters | {"a": "b"} | rds:ModifyDBClusterParameterGroup | rds:ResetDBClusterParameterGroup
-            AWS::RDS::DBParameterGroup | Parameters | {"a": "b"} | rds:ModifyDBParameterGroup | rds:ResetDBParameterGroup
             AWS::RDS::DBInstance | AutomaticBackupReplicationRegion | "us-west-2" | rds:StartDBInstanceAutomatedBackupsReplication | rds:StopDBInstanceAutomatedBackupsReplication
             AWS::Redshift::Cluster | DestinationRegion | "us-west-2" | redshift:EnableSnapshotCopy | redshift:DisableSnapshotCopy
             AWS::Redshift::Cluster | LoggingProperties | {"BucketName": "a"} | redshift:EnableLogging | redshift:DisableLogging

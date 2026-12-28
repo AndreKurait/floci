@@ -56,6 +56,9 @@ public class CloudWatchInsightRuleCfnProvisioner implements CfnResourceProvision
         // What the update leaves as it was is written as the rule has it. A rule that was deleted outside the
         // stack is made again from the whole template.
         Optional<InsightRule> present = inPlace ? service.find(name, ctx.region()) : Optional.empty();
+        if (present.isEmpty()) {
+            ctx.requireCreate(resource, props);
+        }
         Optional<InsightRule> held = present.filter(rule -> ctx.changesTagsAlone(resource));
         boolean leavesTags = present.isPresent() && ctx.leavesTags(resource);
         Map<String, String> given = present.isEmpty() ? desiredTags

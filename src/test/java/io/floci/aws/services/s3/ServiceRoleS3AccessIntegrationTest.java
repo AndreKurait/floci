@@ -276,6 +276,25 @@ class ServiceRoleS3AccessIntegrationTest {
         assertEquals(key, written.getSseKmsKeyId());
     }
 
+    /** Completing a multipart upload reads its parts with the key they are encrypted with. */
+    @Test
+    void anObjectIsWrittenInPartsOnlyByARoleThatMayReadWithItsKeyToo() {
+        String key = kms.createKey(name, REGION).getArn();
+        PutObjectOptions options = new PutObjectOptions().withServerSideEncryption("aws:kms").withSseKmsKeyId(key)
+                .withCallerRole(role.arn());
+        iam.putRolePolicy(name, "Write", allowing("kms:GenerateDataKey", key));
+        s3.putObject(name, "output/whole", FIRST, "text/plain", Map.of(), options);
+
+        options.withInParts(true);
+        assertRefused("kms:Decrypt", () -> s3.putObject(name, "output/log", FIRST, "text/plain", Map.of(), options));
+        assertRefused("kms:Decrypt", () -> s3.putObjectFromStream(name, "output/log",
+                new ByteArrayInputStream(FIRST), "text/plain", Map.of(), options));
+
+        iam.putRolePolicy(name, "Read", allowing("kms:Decrypt", key));
+        s3.putObjectFromStream(name, "output/log", new ByteArrayInputStream(FIRST), "text/plain", Map.of(), options);
+        assertEquals(key, s3.headObject(name, "output/log").getSseKmsKeyId());
+    }
+
     @Test
     void aWorkloadWithoutASessionOrPastItsEndUsesNothing() {
         allow("s3:*", "*", "{}");

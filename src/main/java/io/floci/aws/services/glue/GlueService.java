@@ -3624,6 +3624,11 @@ public class GlueService {
         }
     }
 
+    /** The ARN of the registry a schema is made in when its request names none. */
+    String defaultRegistryArn(String region) {
+        return schemaRegistryService.defaultRegistryArn(region);
+    }
+
     /**
      * The tags of the resource stored under {@code arn}, in the account and Region it names: a registry's or a schema's
      * from the schema registry, any other resource's from the tags applied to its ARN, which Glue drops when it deletes

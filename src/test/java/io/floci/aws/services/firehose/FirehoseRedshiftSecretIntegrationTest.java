@@ -1,6 +1,7 @@
 package io.floci.aws.services.firehose;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
@@ -126,6 +127,24 @@ class FirehoseRedshiftSecretIntegrationTest {
         String role = fixture.role(FIREHOSE, allow);
         fixture.secretPolicy(ACCOUNT, secret, principalStatement("Deny", role, GET_SECRET_VALUE));
         assertRefused(role, null, secret);
+    }
+
+    @Test
+    void theStreamsAccountIsTheExternalIdTheRolesTrustMayAskFor() {
+        String secret = fixture.secret(ACCOUNT, VALUE);
+        String role = fixture.role(FIREHOSE, statement("Allow", GET_SECRET_VALUE, secret));
+
+        trustWithExternalId(role, ACCOUNT);
+        assertSignsIn(role, null, secret);
+        trustWithExternalId(role, OTHER_ACCOUNT);
+        assertRefused(role, null, secret);
+    }
+
+    private void trustWithExternalId(String role, String externalId) {
+        RequestScopes.runAs(ACCOUNT, REGION, () -> iam.updateAssumeRolePolicy(role.substring(role.indexOf('/') + 1), """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+                  "Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":"%s"}}}]}"""
+                .formatted(FIREHOSE, externalId)));
     }
 
     @Test

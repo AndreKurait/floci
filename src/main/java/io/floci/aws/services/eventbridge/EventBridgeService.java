@@ -666,7 +666,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     Rule putRule(String name, String busName, String eventPattern,
                  String scheduleExpression, RuleState state, String description,
                  String roleArn, Map<String, String> tags, String region, String creatorAccount) {
-        validateRuleName("name", name);
+        requireRuleFields(name, scheduleExpression, eventPattern, description, roleArn);
         if ((eventPattern == null || eventPattern.isBlank())
                 && (scheduleExpression == null || scheduleExpression.isBlank())) {
             throw new AwsException("ValidationException",
@@ -795,6 +795,27 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         List<String> violations = nameViolations(member, name, 64, NON_PARTNER_NAME);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    /** The constraints of PutRule's members, all violations reported together before any other check. */
+    private static void requireRuleFields(String name, String scheduleExpression, String eventPattern,
+                                          String description, String roleArn) {
+        List<String> violations = new ArrayList<>(nameViolations("name", name, 64, NON_PARTNER_NAME));
+        addLengthViolation(violations, "scheduleExpression", scheduleExpression, 0, 256);
+        addLengthViolation(violations, "eventPattern", eventPattern, 0, 4096);
+        addLengthViolation(violations, "description", description, 0, 512);
+        addLengthViolation(violations, "roleArn", roleArn, 1, 1600);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    /** Adds the violation of a value outside its length bounds. A null value is absent and not checked. */
+    private static void addLengthViolation(List<String> violations, String path, String value, int min, int max) {
+        String violation = value == null ? null : SmithyValidationErrors.lengthOutOfRange(path, value, min, max);
+        if (violation != null) {
+            violations.add(violation);
         }
     }
 
@@ -2702,22 +2723,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             violations.add("Value '" + retentionDays + "' at 'retentionDays' failed to satisfy constraint: "
                     + "Member must have value greater than or equal to 0");
         }
-        String descriptionViolation = description == null ? null
-                : SmithyValidationErrors.lengthOutOfRange("description", description, 0, 512);
-        if (descriptionViolation != null) {
-            violations.add(descriptionViolation);
-        }
-        String eventPatternViolation = eventPattern == null ? null
-                : SmithyValidationErrors.lengthOutOfRange("eventPattern", eventPattern, 0, 4096);
-        if (eventPatternViolation != null) {
-            violations.add(eventPatternViolation);
-        }
+        addLengthViolation(violations, "description", description, 0, 512);
+        addLengthViolation(violations, "eventPattern", eventPattern, 0, 4096);
         if (kmsKeyIdentifier != null) {
-            String lengthViolation = SmithyValidationErrors.lengthOutOfRange("kmsKeyIdentifier", kmsKeyIdentifier, 0,
+            addLengthViolation(violations, "kmsKeyIdentifier", kmsKeyIdentifier, 0,
                     ARCHIVE_KMS_KEY_IDENTIFIER_MAX_LENGTH);
-            if (lengthViolation != null) {
-                violations.add(lengthViolation);
-            }
             if (!ARCHIVE_KMS_KEY_IDENTIFIER.matcher(kmsKeyIdentifier).matches()) {
                 violations.add(SmithyValidationErrors.pattern("kmsKeyIdentifier", kmsKeyIdentifier,
                         ARCHIVE_KMS_KEY_IDENTIFIER.pattern()));

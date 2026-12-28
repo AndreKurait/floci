@@ -11,6 +11,7 @@ import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -75,6 +76,11 @@ class CognitoCfnProvisionerTest {
     private final CognitoService cognito = mock(CognitoService.class);
     private final CognitoCfnProvisioner provisioner = new CognitoCfnProvisioner(cognito);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @BeforeEach
+    void theAccountHasThePoolThatIsUpdated() {
+        when(cognito.describeUserPool(POOL_ID)).thenReturn(pool(POOL_ID, "users"));
+    }
 
     private ProvisionContext ctx() {
         return ctx(null);

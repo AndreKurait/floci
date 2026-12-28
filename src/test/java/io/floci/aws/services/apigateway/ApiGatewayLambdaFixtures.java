@@ -37,6 +37,13 @@ final class ApiGatewayLambdaFixtures {
 
     static String createLambdaRestApi(String resourcePath, String httpMethod, String authorizationType, String type,
                                       String functionArn, String credentials) {
+        return createLambdaRestApi(resourcePath, httpMethod, authorizationType, type, functionArn, credentials,
+                Map.of());
+    }
+
+    /** As above, with {@code mappings} as the integration's request parameters, whose sources the method declares. */
+    static String createLambdaRestApi(String resourcePath, String httpMethod, String authorizationType, String type,
+                                      String functionArn, String credentials, Map<String, String> mappings) {
         String apiId = apiGateway()
                 .body("{\"name\":\"lambda-integration-" + UUID.randomUUID().toString().substring(0, 8) + "\"}")
                 .post("/restapis").then().statusCode(201).extract().path("id");
@@ -48,7 +55,11 @@ final class ApiGatewayLambdaFixtures {
                     .then().statusCode(201).extract().path("id");
         }
         String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/" + httpMethod;
-        apiGateway().body(Map.of("authorizationType", authorizationType)).put(methodPath).then().statusCode(201);
+        Map<String, Boolean> declared = new LinkedHashMap<>();
+        mappings.values().stream().filter(source -> source.startsWith("method.request."))
+                .forEach(source -> declared.put(source, false));
+        apiGateway().body(Map.of("authorizationType", authorizationType, "requestParameters", declared))
+                .put(methodPath).then().statusCode(201);
 
         Map<String, Object> integration = new LinkedHashMap<>();
         integration.put("type", type);
@@ -57,6 +68,9 @@ final class ApiGatewayLambdaFixtures {
                 + functionArn + "/invocations");
         if (credentials != null) {
             integration.put("credentials", credentials);
+        }
+        if (!mappings.isEmpty()) {
+            integration.put("requestParameters", mappings);
         }
         apiGateway().body(integration).put(methodPath + "/integration").then().statusCode(201);
         if ("AWS".equals(type)) {

@@ -106,13 +106,14 @@ taken from the local image cache. Images outside ECR are unaffected.
 
 ## Job logs under IAM enforcement
 
-With IAM enforcement on, a job's log stream in `/aws/batch/job` is created and written with the role that does it on
-AWS, where ECS runs the job: its `executionRoleArn` when it has one (each node range's own for a multi-node job), and
+With IAM enforcement on, a job's [log stream](#job-logs) is created and written with the role that does it on AWS,
+where ECS runs the job: its `executionRoleArn` when it has one (each node range's own for a multi-node job), and
 otherwise, for an EC2 job, the `instanceRole` of its compute environment. The role needs `logs:CreateLogStream` and
 `logs:PutLogEvents`, as
-[the execution role's policy](https://docs.aws.amazon.com/batch/latest/userguide/execution-IAM-role.html) has them;
-the log group is AWS Batch's own and needs no permission of the role. A job whose role may not create the stream fails
-before its container starts, with the refusal as its `statusReason`, and a line the role may not write is left out of
+[the execution role's policy](https://docs.aws.amazon.com/batch/latest/userguide/execution-IAM-role.html) has them.
+The log group `/aws/batch/job` is AWS Batch's own and needs no permission of the role. Another `awslogs-group` that
+does not exist needs `logs:CreateLogGroup`. A job whose role may not create the group or the stream fails before its
+container starts, with the refusal as its `statusReason`, and a line the role may not write is left out of
 CloudWatch Logs. An `UNMANAGED` compute environment names no `instanceRole`, so an EC2 job there needs an
 `executionRoleArn`: without one it fails, as Floci knows no role that could write its logs.
 
@@ -123,9 +124,71 @@ Batch uses `floci.services.batch.runner-mode`.
 | Value | Behavior |
 |---|---|
 | `immediate` | Default. `SubmitJob` persists the job, records lifecycle timestamps, creates one successful attempt, and returns after the job is `SUCCEEDED`. |
-| `docker` | Starts one Docker container per attempt from the job-definition image, passes resolved command and environment values, applies `MEMORY` resource requirements as Docker memory limits, captures a CloudWatch Logs stream name, and sets `SUCCEEDED` or `FAILED` from the container exit code. Timed-out jobs fail without retry, matching AWS Batch timeout behavior. |
+| `docker` | Starts one Docker container per attempt from the job-definition image, passes resolved command and environment values, applies the [container properties](#container-properties), captures a CloudWatch Logs stream name, and sets `SUCCEEDED` or `FAILED` from the container exit code. Timed-out jobs fail without retry, matching AWS Batch timeout behavior. |
 
 `process` mode is not implemented.
+
+### Container properties
+
+`DescribeJobDefinitions` returns the `containerProperties` that `RegisterJobDefinition` was given, also of a node range,
+and `DescribeJobs` those of the job. In `docker` mode the job's container (each node's, for a multi-node job) gets them
+as ECS gives them to a task's container:
+
+- `MEMORY` as the memory limit, and `VCPU` as 1,024 CPU shares each, or the deprecated `memory` and `vcpus` where no
+  resource requirement names them. `GPU` is not applied.
+- `user`, `readonlyRootFilesystem` and `ulimits`.
+- `linuxParameters`: `initProcessEnabled`, `sharedMemorySize`, `tmpfs`, `maxSwap`, `swappiness` and `devices`.
+- `volumes` at the `mountPoints`. A volume without a `host.sourcePath` is a Docker volume that is removed with the
+  attempt's container; it can be mounted at one path. EFS and S3 Files volumes are not mounted.
+- `privileged`.
+- [`secrets`](#job-secrets), as environment variables.
+- [`logConfiguration`](#job-logs) of the `awslogs` driver.
+
+`repositoryCredentials`, the options of other log drivers and `secretOptions` are returned but not applied.
+
+What reaches the Docker host fails the job, with the reason in its container's `reason`, unless you allow it:
+
+- A `host.sourcePath` or the `hostPath` of a device has to be under a directory of
+  `FLOCI_SERVICES_BATCH_HOST_VOLUME_ROOTS`, or `FLOCI_SERVICES_BATCH_ALLOW_UNSAFE_HOST_VOLUMES` has to be `true`. The
+  paths that [ECS always rejects](ecs.md#host-volume-safety), such as the Docker socket, are rejected here too.
+- `privileged` needs `FLOCI_SERVICES_BATCH_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container has access to all
+  devices of the host and can get around the restrictions above, so allow it only when those who register job
+  definitions are trusted.
+
+The settings of ECS with the same names do not apply to jobs. In `immediate` mode no container runs, and nothing is
+refused.
+
+### Job secrets
+
+In `docker` mode, each entry of a container's `secrets` becomes an environment variable, read when the attempt's
+container starts. `valueFrom` is one of:
+
+- The full ARN of a Secrets Manager secret, optionally followed by `:json-key:version-stage:version-id` as
+  [on AWS](https://docs.aws.amazon.com/batch/latest/userguide/specifying-sensitive-data-secrets.html).
+- The ARN of a Parameter Store parameter, or its name for one in the job's account and Region.
+
+A secret replaces a variable of the same name that Floci or the job definition sets, and an `environment` override of
+`SubmitJob` replaces a secret, as in an ECS task. `DescribeJobs` returns the references, never the values.
+
+With IAM enforcement on, the values are read as the `executionRoleArn` of the job (each node range's own for a
+multi-node job), on EC2 too. The role needs the permissions that [ECS container secrets](ecs.md#container-secrets) need.
+A job without an execution role, whose role may not read a value, or whose secret or parameter does not exist fails
+before its container is created, with a `ResourceInitializationError` in its `statusReason`.
+
+### Job logs
+
+In `docker` mode a job's output goes to the CloudWatch Logs group `/aws/batch/job`. The options of a container's
+`awslogs` driver change that,
+[as on AWS](https://docs.aws.amazon.com/batch/latest/userguide/using_awslogs.html):
+
+- `awslogs-group` names another log group. Floci creates it when it does not exist, even without
+  `awslogs-create-group`.
+- `awslogs-region` names another Region than the job's.
+- `awslogs-stream-prefix` makes the log stream `<prefix>/default/<job-id>`, with `/<node-index>` for a node of a
+  multi-node job.
+
+`awslogs-datetime-format` and `awslogs-multiline-pattern` are not applied: each line is an event of its own. A job with
+another log driver has no log stream; its output is in Floci's own log.
 
 ### VPC (`computeResources.subnets`)
 
@@ -141,14 +204,16 @@ Supported `SubmitJob` fields:
 - `parameters`
 - `containerOverrides.command`
 - `containerOverrides.environment`
+- `containerOverrides.resourceRequirements`, `containerOverrides.vcpus`, `containerOverrides.memory`,
+  `containerOverrides.instanceType`
 - `arrayProperties.size` (array jobs)
 - `nodeOverrides.numNodes`, `nodeOverrides.nodePropertyOverrides` (multi-node parallel jobs)
 - `timeout.attemptDurationSeconds`
-- `retryStrategy.attempts`
+- `retryStrategy.attempts`, [`retryStrategy.evaluateOnExit`](#retries)
 - `consumableResourcePropertiesOverride`
 - `tags`
 
-`containerOverrides.command` replaces the job-definition command. Command entries like `Ref::inputKey` are resolved from the merged parameter map before execution. Submit-time environment overrides merge over job-definition environment variables. `dependsOn` (job dependencies) is not supported.
+`containerOverrides.command` replaces the job-definition command. Command entries like `Ref::inputKey` are resolved from the merged parameter map before execution. Submit-time environment overrides merge over job-definition environment variables, and a resource requirement replaces the job definition's of the same type. `dependsOn` (job dependencies) is not supported.
 
 Jobs move through these local statuses:
 
@@ -157,6 +222,23 @@ SUBMITTED -> PENDING -> RUNNABLE -> STARTING -> RUNNING -> SUCCEEDED|FAILED
 ```
 
 Driving every immediate-mode job through `PENDING` is a local simplification for tests. AWS may skip that state when there are no dependency or capacity waits.
+
+### Retries
+
+A failed attempt is followed by another until `retryStrategy.attempts` is reached, except after a timeout or
+`TerminateJob`. With `evaluateOnExit`, the first condition that matches the attempt decides: `RETRY` or `EXIT`. When
+none matches, the job is retried,
+[as on AWS](https://docs.aws.amazon.com/batch/latest/userguide/job_retries.html). A pattern matches the whole value, or
+its start when it ends with `*`. In `docker` mode the conditions see:
+
+| The attempt | `onStatusReason` | `onReason` | `onExitCode` |
+|---|---|---|---|
+| Its container exited | `Essential container in task exited` | none, or `OutOfMemoryError: Container killed due to memory usage` | the exit code |
+| Its image could not be pulled | `Task failed to start` | `CannotPullContainerError: ...` | `1` |
+| Its container could not start for another reason | `Task failed to start` | the reason | `1` |
+| A secret could not be read, or its log stream could not be opened | `ResourceInitializationError: ...` | the same | `1` |
+
+`onReason` `*` also matches an attempt without a reason. `DescribeJobs` returns the same values for each attempt.
 
 ## Job Control
 
@@ -223,16 +305,25 @@ When the rule fires, Floci submits an equivalent Batch job to the target queue. 
 
 Floci provisions these resource types:
 
-- `AWS::Batch::ComputeEnvironment`
+- `AWS::Batch::ComputeEnvironment`. A change that has Batch replace the instances of an EC2 or Spot environment, as other
+  `Subnets` or another `ImageId` does, makes another environment and deletes the old one once the update is done, unless
+  [`ReplaceComputeEnvironment`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-batch-computeenvironment.html#cfn-batch-computeenvironment-replacecomputeenvironment)
+  is `false`. Such an update fails where the template keeps the `ComputeEnvironmentName`, as the new environment needs
+  another one. `MaxvCpus` and `MinvCpus`, every change of a Fargate environment and all that is changed with
+  `ReplaceComputeEnvironment: false` are updated in place.
+  A switch between Fargate and instances always makes another environment. With IAM enforcement on, giving the instances
+  other `CapacityTags` needs `batch:SetCapacityTags`, as a direct request does.
 - `AWS::Batch::JobQueue`. Another `JobQueueType` or name makes another queue, and the old one is deleted once the
   update is done.
-- `AWS::Batch::JobDefinition`
+- `AWS::Batch::JobDefinition`. An update registers a new revision and deregisters the one before, unless
+  [`SkipDeregisterOnUpdate`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-batch-jobdefinition-resourceretentionpolicy.html)
+  of its `ResourceRetentionPolicy` is `true`.
 - `AWS::Batch::SchedulingPolicy`, whose `Ref` is its ARN. A policy that the template no longer has stays, as its type
   "cannot be removed or changed"; deleting one that a job queue uses fails.
 - `AWS::Batch::ConsumableResource`, whose `Ref` is its ARN. An update sets the quantity only when the template changes
   it, so one that changes the tags alone does not bring back what jobs have used up.
 
-IAM roles, VPC fields, Fargate declarations, log configuration, storage, and resource requirements are accepted as metadata. Docker mode applies `MEMORY` requirements as container memory limits; local scheduling does not simulate AWS capacity, VCPU allocation, or VPC networking.
+Fargate declarations, log configuration and ephemeral storage are accepted as metadata. Local scheduling does not simulate AWS capacity.
 
 ## Configuration
 
@@ -241,12 +332,19 @@ IAM roles, VPC fields, Fargate declarations, log configuration, storage, and res
 | `FLOCI_SERVICES_BATCH_ENABLED` | `true` | Enable or disable Batch |
 | `FLOCI_SERVICES_BATCH_RUNNER_MODE` | `immediate` | `immediate` or `docker` |
 | `FLOCI_SERVICES_BATCH_DOCKER_NETWORK` | *(unset)* | Docker network for Batch containers |
+| `FLOCI_SERVICES_BATCH_HOST_VOLUME_ROOTS` | *(unset)* | Comma-separated parent directories for the host volumes and devices of jobs in `docker` mode. By default every host path is rejected |
+| `FLOCI_SERVICES_BATCH_ALLOW_UNSAFE_HOST_VOLUMES` | `false` | Allow jobs any host path but those that are always rejected, such as the bare root and the Docker socket |
+| `FLOCI_SERVICES_BATCH_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow jobs with `privileged: true` to run their container with Docker privilege on the host |
 | `FLOCI_STORAGE_SERVICES_BATCH_MODE` | *(inherits global)* | Optional storage mode override |
 | `FLOCI_STORAGE_SERVICES_BATCH_FLUSH_INTERVAL_MS` | `5000` | Persistent storage flush interval |
 
 ## Limitations
 
 - IAM coverage added here is limited to the five scheduling-policy operations and their tag routes; other Batch operations retain their existing coverage.
+- With IAM enforcement on, `RegisterJobDefinition` is checked with the condition keys of each of its containers
+  (`batch:Image`, `batch:Privileged`, `batch:User`, `batch:LogDriver`, the `batch:AWSLogs*` and the `batch:EKS*` keys)
+  and `SubmitJob` with `batch:ShareIdentifier` (see [IAM](iam.md)). A `privileged` that is no boolean is refused with
+  `SerializationException`.
 - A `SubmitJob` request is checked on the consumable resources it names itself, not on those of its job definition,
   which `RegisterJobDefinition` was checked on.
 - A job's `jobRoleArn` is not vended: with IAM enforcement on, a job's container gets no AWS credentials from Floci
@@ -268,9 +366,6 @@ correctness, deliberately deferred):
   `BatchParameters`, even though `ArrayProperties` is accepted and echoed back as target metadata
   (see EventBridge section above). An EventBridge-triggered Batch job cannot fan out as an array or
   run as MNP today; only a direct `SubmitJob` call can.
-- CloudFormation's `AWS::Batch::JobDefinition` provisioner only registers `container`-type job
-  definitions; there is no way to provision a `multinode` job definition via CloudFormation, only
-  via a direct `RegisterJobDefinition` call.
 - `ListJobs` with `arrayJobId` ignores the `filters` parameter (only `jobStatus` is honored for
   children). This matches AWS's own note that filters don't apply to child jobs, but it means array
   children can't be filtered by `JOB_NAME`/`JOB_DEFINITION`/etc.

@@ -139,6 +139,7 @@ class CloudWatchLogsServiceTest {
         Map<String, Executable> calls = new LinkedHashMap<>();
         calls.put("DeleteLogGroup", () -> service.deleteLogGroup(group, REGION));
         calls.put("PutLogGroupDeletionProtection", () -> service.putLogGroupDeletionProtection(group, true, REGION));
+        calls.put("PutBearerTokenAuthentication", () -> service.putBearerTokenAuthentication(group, true, REGION));
         calls.put("PutRetentionPolicy", () -> service.putRetentionPolicy(group, 1, REGION));
         calls.put("DeleteRetentionPolicy", () -> service.deleteRetentionPolicy(group, REGION));
         calls.put("TagLogGroup", () -> service.tagLogGroup(group, Map.of("a", "b"), REGION));

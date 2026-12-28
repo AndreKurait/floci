@@ -137,6 +137,7 @@ public class CloudWatchLogsHandler {
             case "PutRetentionPolicy" -> handlePutRetentionPolicy(request, region);
             case "DeleteRetentionPolicy" -> handleDeleteRetentionPolicy(request, region);
             case "PutLogGroupDeletionProtection" -> handlePutLogGroupDeletionProtection(request, region);
+            case "PutBearerTokenAuthentication" -> handlePutBearerTokenAuthentication(request, region);
             case "TagLogGroup" -> handleTagLogGroup(request, region);
             case "UntagLogGroup" -> handleUntagLogGroup(request, region);
             case "ListTagsLogGroup" -> handleListTagsLogGroup(request, region);
@@ -204,17 +205,34 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handlePutLogGroupDeletionProtection(JsonNode request, String region) {
+        String groupName = identifiedLogGroup(request);
+        boolean enabled = requiredFlag(request, "deletionProtectionEnabled");
+        logsService.putLogGroupDeletionProtection(groupName, enabled, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handlePutBearerTokenAuthentication(JsonNode request, String region) {
+        String groupName = identifiedLogGroup(request);
+        boolean enabled = requiredFlag(request, "bearerTokenAuthenticationEnabled");
+        logsService.putBearerTokenAuthentication(groupName, enabled, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** The name of the log group a required {@code logGroupIdentifier} gives, by its name or ARN. */
+    private static String identifiedLogGroup(JsonNode request) {
         String identifier = JsonNodes.asText(request.path("logGroupIdentifier"), null);
         if (identifier == null || identifier.isBlank()) {
             throw new AwsException("InvalidParameterException", "logGroupIdentifier is required.", 400);
         }
-        JsonNode enabled = request.get("deletionProtectionEnabled");
-        if (enabled == null || !enabled.isBoolean()) {
-            throw new AwsException("InvalidParameterException", "deletionProtectionEnabled is required.", 400);
+        return extractLogGroupNameFromArn(identifier);
+    }
+
+    private static boolean requiredFlag(JsonNode request, String member) {
+        JsonNode flag = request.get(member);
+        if (flag == null || !flag.isBoolean()) {
+            throw new AwsException("InvalidParameterException", member + " is required.", 400);
         }
-        String groupName = extractLogGroupNameFromArn(identifier);
-        logsService.putLogGroupDeletionProtection(groupName, enabled.booleanValue(false), region);
-        return Response.ok(objectMapper.createObjectNode()).build();
+        return flag.booleanValue(false);
     }
 
     static int describeLimit(JsonNode request, String operation, int defaultLimit) {
@@ -332,6 +350,7 @@ public class CloudWatchLogsHandler {
                     node.put("retentionInDays", g.getRetentionInDays());
                 }
                 node.put("deletionProtectionEnabled", g.isDeletionProtectionEnabled());
+                node.put("bearerTokenAuthenticationEnabled", g.isBearerTokenAuthenticationEnabled());
                 if (g.getKmsKeyId() != null) {
                     node.put("kmsKeyId", g.getKmsKeyId());
                 }

@@ -292,6 +292,12 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         return invoke(fn, payload, type, 0, null, null, requestId, null, traceId, logTail);
     }
 
+    /** As above, for the tenant {@code tenantId} of a function with tenant isolation, null for any other function. */
+    public InvokeResult invoke(LambdaFunction fn, byte[] payload, InvocationType type, String requestId,
+                               String traceId, boolean logTail, String tenantId) {
+        return invoke(fn, payload, type, 0, null, null, requestId, null, traceId, logTail, tenantId);
+    }
+
     /**
      * A synchronous invocation made on behalf of a traced caller that is not on this thread: it continues the trace
      * {@code traceId} names, as the invocation of the function version or alias {@code invokedQualifier} (null for
@@ -312,11 +318,17 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
      */
     public InvokeResult invokeForTask(LambdaFunction fn, byte[] payload, InvocationType type, String invokedQualifier,
                                       String encodedClientContext, String traceId, boolean logTail) {
+        return invokeForTask(fn, payload, type, invokedQualifier, encodedClientContext, traceId, logTail, null);
+    }
+
+    /** As above, for the tenant {@code tenantId} of a function with tenant isolation, null for any other function. */
+    public InvokeResult invokeForTask(LambdaFunction fn, byte[] payload, InvocationType type, String invokedQualifier,
+                                      String encodedClientContext, String traceId, boolean logTail, String tenantId) {
         boolean synchronous = type == InvocationType.RequestResponse;
         String clientContext = synchronous ? LambdaController.decodeClientContext(objectMapper, encodedClientContext)
                 : null;
         return invoke(fn, payload, type, 0, invokedQualifier, clientContext, UUID.randomUUID().toString(), null,
-                traceId, synchronous && logTail);
+                traceId, synchronous && logTail, tenantId);
     }
 
     /**
@@ -351,6 +363,13 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                 null, null, logTail);
     }
 
+    /** As above, for the tenant {@code tenantId} of a function with tenant isolation, null for any other function. */
+    InvokeResult invoke(LambdaFunction fn, byte[] payload, InvocationType type, int chainDepth,
+                        String invokedQualifier, String clientContext, boolean logTail, String tenantId) {
+        return invoke(fn, payload, type, chainDepth, invokedQualifier, clientContext, UUID.randomUUID().toString(),
+                null, null, logTail, tenantId);
+    }
+
     /**
      * A synchronous invocation whose response, if the runtime streams it, goes to {@code listener}
      * as it arrives rather than into the returned result.
@@ -368,6 +387,14 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                 UUID.randomUUID().toString(), listener, null, logTail);
     }
 
+    /** As above, for the tenant {@code tenantId} of a function with tenant isolation, null for any other function. */
+    InvokeResult invokeStreaming(LambdaFunction fn, byte[] payload, int chainDepth, String invokedQualifier,
+                                 String clientContext, boolean logTail, ResponseStreamListener listener,
+                                 String tenantId) {
+        return invoke(fn, payload, InvocationType.RequestResponse, chainDepth, invokedQualifier, clientContext,
+                UUID.randomUUID().toString(), listener, null, logTail, tenantId);
+    }
+
     private InvokeResult invoke(LambdaFunction fn, byte[] payload, InvocationType type, int chainDepth,
                                 String invokedQualifier, String clientContext, String requestId,
                                 ResponseStreamListener listener, String traceId) {
@@ -377,6 +404,14 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
     private InvokeResult invoke(LambdaFunction fn, byte[] payload, InvocationType type, int chainDepth,
                                 String invokedQualifier, String clientContext, String requestId,
                                 ResponseStreamListener listener, String traceId, boolean logTail) {
+        return invoke(fn, payload, type, chainDepth, invokedQualifier, clientContext, requestId, listener, traceId,
+                logTail, null);
+    }
+
+    private InvokeResult invoke(LambdaFunction fn, byte[] payload, InvocationType type, int chainDepth,
+                                String invokedQualifier, String clientContext, String requestId,
+                                ResponseStreamListener listener, String traceId, boolean logTail, String tenantId) {
+        LambdaTenancy.requireTenant(fn, tenantId);
         if (type == InvocationType.DryRun) {
             return new InvokeResult(204, null, new byte[0], null, requestId);
         }
@@ -392,7 +427,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         LambdaService lambdaService = resolveLambdaService();
 
         if (type == InvocationType.Event) {
-            AsyncEvent event = event(lambdaService, fn, payload, requestId, chainDepth, invokedQualifier);
+            AsyncEvent event = event(lambdaService, fn, payload, requestId, chainDepth, invokedQualifier, tenantId);
             if (lambdaService != null && !lambdaService.isLive(fn)) {
                 return new InvokeResult(202, null, new byte[0], null, requestId);
             }
@@ -415,7 +450,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         Capacity capacity = acquire(latest(lambdaService, fn), fn, invokedQualifier);
         try {
             return executeSync(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail,
-                    capacity.provisioned());
+                    capacity.provisioned(), tenantId);
         } finally {
             capacity.permit().close();
         }
@@ -427,8 +462,9 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
      * that runs for minutes keeps no other event from the pool.
      */
     CompletableFuture<InvokeResult> invokeEvent(LambdaFunction fn, byte[] payload, String invokedQualifier) {
+        LambdaTenancy.requireTenant(fn, null);
         LambdaService lambdaService = resolveLambdaService();
-        AsyncEvent event = event(lambdaService, fn, payload, UUID.randomUUID().toString(), 0, invokedQualifier);
+        AsyncEvent event = event(lambdaService, fn, payload, UUID.randomUUID().toString(), 0, invokedQualifier, null);
         if (lambdaService != null && !lambdaService.isLive(fn)) {
             event.ended().complete(deleted(event));
         } else {
@@ -443,7 +479,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
      * store. So either that check sees the function gone, or the count moves after this and stale() drops the event.
      */
     private AsyncEvent event(LambdaService lambdaService, LambdaFunction fn, byte[] payload, String requestId,
-                             int chainDepth, String invokedQualifier) {
+                             int chainDepth, String invokedQualifier, String tenantId) {
         FunctionEventInvokeConfig eventInvokeConfig = null;
         if (lambdaService != null) {
             try {
@@ -457,7 +493,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                 ? eventInvokeConfig.getMaximumRetryAttempts() : 2;
         int maxEventAgeSeconds = eventInvokeConfig != null && eventInvokeConfig.getMaximumEventAgeInSeconds() != null
                 ? eventInvokeConfig.getMaximumEventAgeInSeconds() : 21600;
-        return new AsyncEvent(fn, payload, requestId, chainDepth, invokedQualifier, maxRetries,
+        return new AsyncEvent(fn, payload, requestId, chainDepth, invokedQualifier, tenantId, maxRetries,
                 clock.millis() + maxEventAgeSeconds * 1000L, generation.get(),
                 deletions.getOrDefault(functionKey(fn), 0L), new CompletableFuture<>());
     }
@@ -565,7 +601,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         InvokeResult result;
         try (LambdaConcurrencyLimiter.Permit ignored = capacity.permit()) {
             result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(),
-                    null, null, false, capacity.provisioned());
+                    null, null, false, capacity.provisioned(), event.tenantId());
         } catch (EnvironmentKeyRefusedException refused) {
             // The key went unusable between the check above and the start of a cold environment.
             waitForKey(event, attempt, previous, throttledWaitMs, refused);
@@ -703,19 +739,19 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
     private InvokeResult executeSync(LambdaFunction fn, byte[] payload, String requestId,
                                      String clientContext, String invokedQualifier,
                                      ResponseStreamListener listener, String traceId, boolean logTail,
-                                     ContainerHandle provisioned) {
+                                     ContainerHandle provisioned, String tenantId) {
         LambdaInvocationActivity.Started started = activity == null ? null : activity.started(fn, invokedQualifier,
                 warmPool.configuredProvisionedConcurrency(fn, invokedQualifier), provisioned != null);
         try {
             Optional<XraySegmentRecorder.LambdaInvocation> traced = beginTrace(fn, traceId);
             String runtimeTraceId = traced.map(XraySegmentRecorder.LambdaInvocation::header).orElse(traceId);
             Run run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, runtimeTraceId,
-                    logTail, provisioned);
+                    logTail, provisioned, tenantId);
             if (run.notTaken() && provisioned == null) {
                 LOG.warnv("The environment of function {0} failed before it took the invocation; starting one more",
                         fn.getFunctionName());
                 run = runOnce(fn, payload, requestId, clientContext, invokedQualifier, listener, runtimeTraceId,
-                        logTail, null);
+                        logTail, null, tenantId);
             }
             InvokeResult result = run.result();
             if (started != null) {
@@ -769,10 +805,13 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
     }
 
     private Run runOnce(LambdaFunction fn, byte[] payload, String requestId, String clientContext, String invokedQualifier,
-                        ResponseStreamListener listener, String traceId, boolean logTail, ContainerHandle provisioned) {
+                        ResponseStreamListener listener, String traceId, boolean logTail, ContainerHandle provisioned,
+                        String tenantId) {
         ContainerHandle handle;
         try {
-            handle = provisioned != null ? provisioned : warmPool.acquire(fn, invokedQualifier);
+            handle = provisioned != null ? provisioned
+                    : tenantId == null ? warmPool.acquire(fn, invokedQualifier)
+                    : warmPool.acquire(fn, invokedQualifier, tenantId);
         } catch (Exception e) {
             DockerCapacityExceededException overBudget = DockerCapacityExceededException.findIn(e);
             if (overBudget != null) {
@@ -795,6 +834,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                 new CompletableFuture<>(), timer);
         invocation.setClientContext(clientContext);
         invocation.setTraceId(traceId);
+        invocation.setTenantId(tenantId);
         invocation.setResponseStreamListener(listener);
         RuntimeApiServer runtimeApiServer = handle.getRuntimeApiServer();
         boolean initializing = !runtimeApiServer.hasRuntimePolled();
@@ -956,8 +996,8 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
 
     /** {@code ended} gets the result of the last attempt, once no retry follows. */
     private record AsyncEvent(LambdaFunction fn, byte[] payload, String requestId, int chainDepth,
-                              String invokedQualifier, int maxRetries, long expiresAtMs, long generation,
-                              long deletions, CompletableFuture<InvokeResult> ended) {}
+                              String invokedQualifier, String tenantId, int maxRetries, long expiresAtMs,
+                              long generation, long deletions, CompletableFuture<InvokeResult> ended) {}
 
     private byte[] buildErrorPayload(String message, String errorType) {
         try {

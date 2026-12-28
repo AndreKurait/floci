@@ -405,7 +405,8 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         events("PutPermission", Map.of("EventBusName", busName(target.resourceArn()), "StatementId", "s",
                 "Action", "events:PutEvents", "Principal", ACCOUNT));
 
-        assertFailed(terminal(start(machine(jsonPathTask(target, null), role), "{}")), "EventBridge.AccessDeniedException");
+        assertFailed(terminal(start(machine(jsonPathTask(target, null), role), "{}")),
+                "EventBridge.AmazonEventBridgeException");
         assertNothingDelivered(target);
     }
 
@@ -427,7 +428,8 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         String role = role(STATES_TRUST, PUBLISH_ANY);
         putBusPolicy(target.resourceArn(), busStatement("Deny", role, target.resourceArn()));
 
-        assertFailed(terminal(start(machine(jsonPathTask(target, null), role), "{}")), "EventBridge.AccessDeniedException");
+        assertFailed(terminal(start(machine(jsonPathTask(target, null), role), "{}")),
+                "EventBridge.AmazonEventBridgeException");
         assertNothingDelivered(target);
     }
 
@@ -502,7 +504,8 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
 
         Map<String, Object> refusedTask = new LinkedHashMap<>(jsonPathTask(target, allowedOnItsOwn));
         refusedTask.put("Parameters", Map.of("Entries", List.of(byArn)));
-        assertFailed(terminal(start(machine(refusedTask, executionRole), "{}")), "EventBridge.AccessDeniedException");
+        assertFailed(terminal(start(machine(refusedTask, executionRole), "{}")),
+                "EventBridge.AmazonEventBridgeException");
         assertNothingDelivered(target);
 
         Map<String, Object> allowedTask = new LinkedHashMap<>(jsonPathTask(target, allowedHere));
@@ -522,7 +525,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(jsonPathTask(target, foreignRole), executionRole), "{}"));
 
-        assertFailed(completed, "EventBridge.AccessDeniedException");
+        assertFailed(completed, "EventBridge.AmazonEventBridgeException");
         assertNothingDelivered(target);
     }
 
@@ -535,7 +538,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
                 "Parameters", Map.of("Entries", List.of(entry(null, name))), "End", true);
 
         assertFailed(terminal(start(machine(task, role(STATES_TRUST, allow(defaultBus + "-other", "events:PutEvents"))),
-                "{}")), "EventBridge.AccessDeniedException");
+                "{}")), "EventBridge.AmazonEventBridgeException");
         assertEquals(0, sink.receive().size());
 
         Response allowed = terminal(start(machine(task, role(STATES_TRUST, allow(defaultBus, "events:PutEvents"))), "{}"));
@@ -560,7 +563,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
                 "Parameters", Map.of("Entries", List.of(entry(foreignBus, target.source()))), "End", true);
         String role = role(STATES_TRUST, allow(foreignBus, "events:PutEvents"));
 
-        assertFailed(terminal(start(machine(task, role), "{}")), "EventBridge.AccessDeniedException");
+        assertFailed(terminal(start(machine(task, role), "{}")), "EventBridge.AmazonEventBridgeException");
         assertEquals(0, foreignSink.receive().size());
 
         events(OTHER_ACCOUNT, "PutPermission", Map.of("EventBusName", name, "StatementId", "s",
@@ -581,7 +584,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
                 "Parameters", Map.of("Entries", List.of(entry(given, target.source()))), "End", true);
 
         assertFailed(terminal(start(machine(task, role(STATES_TRUST, allow(target.resourceArn() + "-other", "events:PutEvents"))), "{}")),
-                "EventBridge.AccessDeniedException");
+                "EventBridge.AmazonEventBridgeException");
         assertEquals(0, target.sink().receive().size());
 
         Response allowed = terminal(start(machine(task,
@@ -607,7 +610,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(task, role), "{}"));
 
-        assertFailed(completed, "EventBridge.AccessDeniedException");
+        assertFailed(completed, "EventBridge.AmazonEventBridgeException");
         assertTrue(completed.jsonPath().getString("cause").contains(deniedBus.resourceArn()), completed.asString());
         assertEquals(0, allowedBus.sink().receive().size());
         assertEquals(0, deniedBus.sink().receive().size());
@@ -626,7 +629,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
 
         Response completed = terminal(start(machine(task, role), "{}"));
 
-        assertFailed(completed, "EventBridge.AccessDeniedException");
+        assertFailed(completed, "EventBridge.AmazonEventBridgeException");
         assertTrue(completed.jsonPath().getString("cause").contains(deniedBus.resourceArn()), completed.asString());
         assertEquals(0, allowedBus.sink().receive().size());
     }
@@ -658,7 +661,8 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         Response completed = terminal(start(machine(task, role(STATES_TRUST, READ_ONLY)), "{}"));
 
         assertEquals("FAILED", completed.jsonPath().getString("status"), completed.asString());
-        assertNotEquals("EventBridge.AccessDeniedException", completed.jsonPath().getString("error"), completed.asString());
+        assertNotEquals("EventBridge.AmazonEventBridgeException", completed.jsonPath().getString("error"),
+                completed.asString());
     }
 
     @Test
@@ -785,7 +789,7 @@ class StepFunctionsMessagingTaskIamIntegrationTest {
         SqsTestQueue sink = eventSink(name, source);
         Map<String, Object> tokenEntry = new LinkedHashMap<>(entry(name, source));
         tokenEntry.put("Detail", Map.of("token.$", "$$.Task.Token"));
-        return new Target("EventBridge.AccessDeniedException", "events:PutEvents",
+        return new Target("EventBridge.AmazonEventBridgeException", "events:PutEvents",
                 created.jsonPath().getString("EventBusArn"), Map.of("Entries", List.of(entry(name, source))),
                 Map.of("Entries", List.of(tokenEntry)), sink, source);
     }

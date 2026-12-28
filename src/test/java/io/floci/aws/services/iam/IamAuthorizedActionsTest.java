@@ -3410,7 +3410,8 @@ class IamAuthorizedActionsTest {
     @Test
     void aBearerTokenNeedsAnActionAndConditionKeyOfItsOwnNamespaceAndTwoKinds() {
         String actions = """
-                {"authorizedActions": {}, "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
                  "bearerTokens": {"bedrock": {"action": "%s", "conditionKey": "%s",
                                               "shortTerm": "%s", "longTerm": "LONG_TERM"}}}""";
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
@@ -3419,6 +3420,26 @@ class IamAuthorizedActionsTest {
                 "bedrock:CallWithBearerToken", "bedrock:", "SHORT_TERM"))));
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
                 "bedrock:CallWithBearerToken", "bedrock:BearerTokenType", "LONG_TERM"))));
+    }
+
+    /** A service whose keys are of one kind has no condition key for it. */
+    @Test
+    void aBearerTokenOfOneKindNeedsItsActionAlone() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "bearerTokens": {"logs": %s}}""";
+        IamAuthorizedActions.BearerToken alone = new IamAuthorizedActions.BearerToken("logs:CallWithBearerToken",
+                null, null, null);
+        assertEquals(Map.of("logs", alone), IamAuthorizedActions.parse(json(actions.formatted(
+                "{\"action\": \"logs:CallWithBearerToken\"}"))).bearerTokens());
+        assertEquals(Optional.of(alone), IamAuthorizedActions.bearerToken("logs"));
+        for (String entry : List.of("{\"action\": \"iam:CallWithBearerToken\"}", "{\"action\": \"logs:\"}",
+                "{\"shortTerm\": \"SHORT_TERM\"}", "{}", "\"logs:CallWithBearerToken\"",
+                "{\"action\": \"logs:CallWithBearerToken\", \"longTerm\": \"LONG_TERM\"}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(entry))), entry);
+        }
     }
 
     @Test

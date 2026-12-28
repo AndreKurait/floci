@@ -173,13 +173,15 @@ request of a create for a property that the one making the resource does not tak
 
 `conditions` are the other members of a create that condition keys read (`Scheme`, by `elasticloadbalancing:Scheme`),
 and those naming the source a key's value is taken from where its member is left out (`SourceDbiResourceId`, of a
-restore), each a member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
+restore), and the one whose presence is a key's value (`kubeApiServerConfig`, by `eks:kubeApiServerConfig`), each a
+member of the SDK's input given by the property of its own name, a list as `AlarmActions[]`. One inside a
 structure is given where the property's schema has it by its own name, letter case aside, at its own place:
 `accessConfig.authenticationMode`, by `AccessConfig/AuthenticationMode`. A list of structures is given as a whole where
 its members are named as the request's, as `SubnetMappings`, each with its `SubnetId`, and else entry by entry:
-`containerDefinitions[].privileged`, by `ContainerDefinitions[]/Privileged`. A key of a field of a JSON document is
-given the document, which the request sends as text: `EventPattern#`, by `EventPattern`. Any other key is not given,
-since no source says what the handler sends.
+`containerDefinitions[].privileged`, by `ContainerDefinitions[]/Privileged`. An entry of a map is given by the one of its
+key: `logConfiguration.options.awslogs-group`, by `LogConfiguration/Options/awslogs-group`. A key of a field of a JSON
+document is given the document, which the request sends as text: `EventPattern#`, by `EventPattern`. Any other key is not
+given, since no source says what the handler sends.
 An update's are those a key on what its resource is associated with reads (`associatedKeys`), as they associate it with
 another: `FunctionName`, of the UpdateEventSourceMapping of an EventSourceMapping, by `lambda:FunctionArn`,
 and, as those of a create do, the ones that name what the request passes, which is in a structure it sends whole: the
@@ -700,6 +702,12 @@ REPLICA_PARTS = {"Replicas": ()} | {f"Replicas[Region]/{part}": actions for part
     "ContributorInsightsSpecification": ("dynamodb:UpdateContributorInsights",),
     "KinesisStreamSpecification": KINESIS_COPIES,
     "PointInTimeRecoverySpecification": ("dynamodb:UpdateContinuousBackups",)}.items()}
+# "Updates auto scaling settings on your global tables at once.", which of an index are those of its write capacity and of
+# its read capacity in each replica. UpdateTable makes, changes and deletes an index.
+INDEX_PARTS = {
+    "GlobalSecondaryIndexes": ("dynamodb:UpdateTable",),
+    "GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings": (
+        "dynamodb:UpdateTable", "dynamodb:UpdateTableReplicaAutoScaling")}
 # What CreateTable takes no member for, which a table and each of its replicas is then made with.
 NEW_TABLE = {"ContributorInsightsSpecification": ("dynamodb:UpdateContributorInsights",),
              "KinesisStreamSpecification": ("dynamodb:EnableKinesisStreamingDestination",),
@@ -776,13 +784,12 @@ REMOVED = {
     "AWS::Logs::LogGroup": published(
         "logs", "5cc1716174e6080698648523b8c5754175592b47", "aws-logs-loggroup/src/main/java/software/amazon/logs/"
         "loggroup/UpdateHandler.java#L49-L62", "KmsKeyId", "RetentionInDays"),
-    # Those the template no longer has are reset, and then those it has are modified.
+    # Those the template no longer has are reset, and then those it has are modified. A DB parameter group is not here: a
+    # template without Parameters leaves it as it is, "paramsToModify != null && ..." in getParametersToReset of
+    # aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/BaseHandlerStd.java#L393-L410.
     "AWS::RDS::DBClusterParameterGroup": published(
         "rds", RDS_HANDLERS, "aws-rds-dbclusterparametergroup/src/main/java/software/amazon/rds/"
         "dbclusterparametergroup/UpdateHandler.java#L83-L92", "Parameters"),
-    "AWS::RDS::DBParameterGroup": published(
-        "rds", RDS_HANDLERS, "aws-rds-dbparametergroup/src/main/java/software/amazon/rds/dbparametergroup/"
-        "BaseHandlerStd.java#L215-L220", "Parameters"),
     # "if (ResourceModelHelper.shouldStopAutomaticBackupReplication(...)) { ... stopAutomaticBackupReplicationInRegion"
     "AWS::RDS::DBInstance": published(
         "rds", RDS_HANDLERS, "aws-rds-dbinstance/src/main/java/software/amazon/rds/dbinstance/"
@@ -1142,9 +1149,12 @@ PAGES = {
     ("AWS::DSQL::Cluster", CREATE): {"page": TEMPLATE.format("dsql-cluster"), "needs": "dsql:CreateCluster", "own": {
         "PolicyDocument": ("dsql:PutClusterPolicy",), "Source": ("dsql:CreateClusterFromSource",),
         "MultiRegionProperties": ("dsql:PutMultiRegionProperties",)}, "elsewhere": {"Source": {}}},
+    # UpdateCluster's "Required permissions" are its own and dsql:PutMultiRegionProperties, "Permission to configure
+    # multi-Region properties for a cluster".
     ("AWS::DSQL::Cluster", UPDATE): {
-        "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_PutClusterPolicy.html",
-        "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy")}},
+        "page": "https://docs.aws.amazon.com/aurora-dsql/latest/APIReference/API_UpdateCluster.html",
+        "own": {"PolicyDocument": ("dsql:PutClusterPolicy", "dsql:DeleteClusterPolicy"),
+                "MultiRegionProperties": ("dsql:PutMultiRegionProperties",)}},
     # "To update a policy, create a new policy version."
     # "associate SBOM files to a package version", "update a domain configuration": a new one is enabled.
     ("AWS::IoT::SoftwarePackageVersion", CREATE): reference("iot", Sbom=("iot:AssociateSbomWithPackageVersion",)),
@@ -1301,9 +1311,10 @@ PAGES = {
     # CreateDBClusterEndpoint takes in its EndpointType.
     ("AWS::RDS::DBClusterEndpoint", CREATE): {
         "page": TEMPLATE.format("rds-dbclusterendpoint"), "reads": {"EndpointType": "CustomEndpointType"}},
+    # AWS's handler makes a ModifyDBInstance in every update, after the PromoteReadReplica of a replica it promotes.
     ("AWS::RDS::DBInstance", UPDATE): reference("rds", by(
-        "rds:ModifyDBInstance", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port") | BACKUP_COPIES,
-        **INSTANCE_ROLES),
+        "rds:ModifyDBInstance", "BackupRetentionPeriod", "EnableCloudwatchLogsExports", "MasterUserSecret", "Port",
+        "PreferredBackupWindow") | BACKUP_COPIES, **INSTANCE_ROLES),
     ("AWS::RDS::DBCluster", UPDATE): reference("rds", by(
         "rds:ModifyDBCluster", "EnableCloudwatchLogsExports", "MasterUserSecret", "PerformanceInsightsEnabled")
         | GLOBAL_CLUSTER, **CLUSTER_ROLES),
@@ -1415,7 +1426,8 @@ PAGES = {
     ("AWS::DynamoDB::GlobalTable", CREATE): reference("dynamodb", **REPLICA_POLICIES, **NEW_REPLICAS) | {
         "elsewhere": {part: {} for part in (*REPLICA_POLICIES, *NEW_REPLICAS)},
         "unless": dict.fromkeys(NEW_REPLICAS, "false")},
-    ("AWS::DynamoDB::GlobalTable", UPDATE): reference("dynamodb", REPLICA_PARTS, **REPLICA_POLICIES) | IN_REPLICAS,
+    ("AWS::DynamoDB::GlobalTable", UPDATE): reference(
+        "dynamodb", REPLICA_PARTS | INDEX_PARTS, **REPLICA_POLICIES) | IN_REPLICAS,
     ("AWS::MSK::Cluster", UPDATE): reference("kafka", BROKERS),
     # "register an AWS Batch job definition in your account": every change makes a revision, the other action ends one.
     ("AWS::Batch::JobDefinition", UPDATE): {
@@ -1467,11 +1479,20 @@ def given(members: dict[str, str], properties: list[str], single: bool) -> dict[
     return found if len(found) == len(members) else None
 
 
+# The path of a key read from the names of the request's own members.
+OWN_NAMES = "*()"
+
+
 def condition_reads(condition_keys: dict) -> dict[str, dict[str, list[str]]]:
     """The members each call's request gives each condition key: those read for it, and those naming the source whose
-    value it takes where they are left out (`sourceMembers`): `Engine`, and the `SourceDbiResourceId` of a restore."""
+    value it takes where they are left out (`sourceMembers`): `Engine`, and the `SourceDbiResourceId` of a restore. A
+    key read from the names the request itself has (`*()`) is given by the one that is its value (`memberValues`):
+    `eks:kubeApiServerConfig`, by `kubeApiServerConfig`."""
     sources = condition_keys.get("sourceMembers", {})
-    return {call: {key: [*paths, *sources.get(call, {}).get(key, {}).get("sources", ())] for key, paths in keys.items()}
+    values = condition_keys.get("memberValues", {})
+    return {call: {key: [*(name for path in paths
+                           for name in (values.get(call, {}).get(key, ()) if path == OWN_NAMES else (path,))),
+                         *sources.get(call, {}).get(key, {}).get("sources", ())] for key, paths in keys.items()}
             for call, keys in condition_keys["members"].items()}
 
 
@@ -1581,7 +1602,7 @@ def named_as(names: Collection[str], member: str, holder: str = "", alike: bool 
 def holding(shapes: dict[str, dict], resource_type: str,
             alike: bool = False) -> Callable[[str, list[str]], list[str] | None]:
     """The steps below a property of the type that the steps below a request's member are (`named_as`), `*` for each
-    entry of a list and `{}` for each of a map, or None where it has none of them."""
+    entry of a list, `{}` for each of a map and its key for one of them, or None where it has none of them."""
     def held(name: str, steps: list[str]) -> list[str] | None:
         shape = shapes.get(resource_type, {}).get("members", {}).get(name)
         place, holder = [], name or ""
@@ -1591,6 +1612,11 @@ def holding(shapes: dict[str, dict], resource_type: str,
                 kind, entry = ENTRIES[step]
                 place.append(step)
                 shape = shape.get(entry) if shape.get("type") == kind else None
+                continue
+            if shape.get("type") == "map":
+                # The key of the entry, which a template writes as the request does: `Options/awslogs-group`.
+                place.append(step)
+                shape = shape.get("value")
                 continue
             members = shape.get("members", {})
             own = named_as(members, step, thing(holder, KINDS), alike)

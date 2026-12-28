@@ -5975,6 +5975,64 @@
               "consumableResourceProperties.consumableResourceList[].consumableResource": "ConsumableResourceProperties/ConsumableResourceList[]/ConsumableResource",
               "nodeProperties.nodeRangeProperties[].consumableResourceProperties.consumableResourceList[].consumableResource": "NodeProperties/NodeRangeProperties[]/ConsumableResourceProperties/ConsumableResourceList[]/ConsumableResource"
             },
+            "conditions": {
+              "containerProperties.image": "ContainerProperties/Image",
+              "containerProperties.logConfiguration.logDriver": "ContainerProperties/LogConfiguration/LogDriver",
+              "containerProperties.logConfiguration.options.awslogs-create-group": "ContainerProperties/LogConfiguration/Options/awslogs-create-group",
+              "containerProperties.logConfiguration.options.awslogs-group": "ContainerProperties/LogConfiguration/Options/awslogs-group",
+              "containerProperties.logConfiguration.options.awslogs-region": "ContainerProperties/LogConfiguration/Options/awslogs-region",
+              "containerProperties.logConfiguration.options.awslogs-stream-prefix": "ContainerProperties/LogConfiguration/Options/awslogs-stream-prefix",
+              "containerProperties.privileged": "ContainerProperties/Privileged",
+              "containerProperties.user": "ContainerProperties/User",
+              "ecsProperties.taskProperties[].containers[].image": "EcsProperties/TaskProperties[]/Containers[]/Image",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.logDriver": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/LogDriver",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-create-group": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-create-group",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-group": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-group",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-region": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-region",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-stream-prefix": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-stream-prefix",
+              "ecsProperties.taskProperties[].containers[].privileged": "EcsProperties/TaskProperties[]/Containers[]/Privileged",
+              "ecsProperties.taskProperties[].containers[].user": "EcsProperties/TaskProperties[]/Containers[]/User",
+              "eksProperties.podProperties.containers[].image": "EksProperties/PodProperties/Containers[]/Image",
+              "eksProperties.podProperties.containers[].securityContext.privileged": "EksProperties/PodProperties/Containers[]/SecurityContext/Privileged",
+              "eksProperties.podProperties.containers[].securityContext.runAsGroup": "EksProperties/PodProperties/Containers[]/SecurityContext/RunAsGroup",
+              "eksProperties.podProperties.containers[].securityContext.runAsUser": "EksProperties/PodProperties/Containers[]/SecurityContext/RunAsUser",
+              "eksProperties.podProperties.initContainers[].image": "EksProperties/PodProperties/InitContainers[]/Image",
+              "eksProperties.podProperties.initContainers[].securityContext.privileged": "EksProperties/PodProperties/InitContainers[]/SecurityContext/Privileged",
+              "eksProperties.podProperties.initContainers[].securityContext.runAsGroup": "EksProperties/PodProperties/InitContainers[]/SecurityContext/RunAsGroup",
+              "eksProperties.podProperties.initContainers[].securityContext.runAsUser": "EksProperties/PodProperties/InitContainers[]/SecurityContext/RunAsUser",
+              "eksProperties.podProperties.metadata.namespace": "EksProperties/PodProperties/Metadata/Namespace",
+              "eksProperties.podProperties.securityContext.runAsGroup": "EksProperties/PodProperties/SecurityContext/RunAsGroup",
+              "eksProperties.podProperties.securityContext.runAsUser": "EksProperties/PodProperties/SecurityContext/RunAsUser",
+              "eksProperties.podProperties.serviceAccountName": "EksProperties/PodProperties/ServiceAccountName",
+              "nodeProperties.nodeRangeProperties[].container.image": "NodeProperties/NodeRangeProperties[]/Container/Image",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.logDriver": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/LogDriver",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.options.awslogs-create-group": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/Options/awslogs-create-group",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.options.awslogs-group": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/Options/awslogs-group",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.options.awslogs-region": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/Options/awslogs-region",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.options.awslogs-stream-prefix": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/Options/awslogs-stream-prefix",
+              "nodeProperties.nodeRangeProperties[].container.privileged": "NodeProperties/NodeRangeProperties[]/Container/Privileged",
+              "nodeProperties.nodeRangeProperties[].container.user": "NodeProperties/NodeRangeProperties[]/Container/User",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].image": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/Image",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.logDriver": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/LogDriver",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-create-group": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-create-group",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-group": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-group",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-region": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-region",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-stream-prefix": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-stream-prefix",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].privileged": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/Privileged",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].user": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/User",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.containers[].image": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Containers[]/Image",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.containers[].securityContext.privileged": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Containers[]/SecurityContext/Privileged",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.containers[].securityContext.runAsGroup": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Containers[]/SecurityContext/RunAsGroup",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.containers[].securityContext.runAsUser": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Containers[]/SecurityContext/RunAsUser",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.initContainers[].image": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/InitContainers[]/Image",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.initContainers[].securityContext.privileged": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/InitContainers[]/SecurityContext/Privileged",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.initContainers[].securityContext.runAsGroup": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/InitContainers[]/SecurityContext/RunAsGroup",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.initContainers[].securityContext.runAsUser": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/InitContainers[]/SecurityContext/RunAsUser",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.metadata.namespace": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Metadata/Namespace",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.securityContext.runAsGroup": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/SecurityContext/RunAsGroup",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.securityContext.runAsUser": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/SecurityContext/RunAsUser",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.serviceAccountName": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/ServiceAccountName"
+            },
             "requestTags": true
           }
         ],
@@ -5986,6 +6044,64 @@
               "jobDefinitionName": "JobDefinitionName",
               "consumableResourceProperties.consumableResourceList[].consumableResource": "ConsumableResourceProperties/ConsumableResourceList[]/ConsumableResource",
               "nodeProperties.nodeRangeProperties[].consumableResourceProperties.consumableResourceList[].consumableResource": "NodeProperties/NodeRangeProperties[]/ConsumableResourceProperties/ConsumableResourceList[]/ConsumableResource"
+            },
+            "changed": {
+              "containerProperties.image": "ContainerProperties/Image",
+              "containerProperties.logConfiguration.logDriver": "ContainerProperties/LogConfiguration/LogDriver",
+              "containerProperties.logConfiguration.options.awslogs-create-group": "ContainerProperties/LogConfiguration/Options/awslogs-create-group",
+              "containerProperties.logConfiguration.options.awslogs-group": "ContainerProperties/LogConfiguration/Options/awslogs-group",
+              "containerProperties.logConfiguration.options.awslogs-region": "ContainerProperties/LogConfiguration/Options/awslogs-region",
+              "containerProperties.logConfiguration.options.awslogs-stream-prefix": "ContainerProperties/LogConfiguration/Options/awslogs-stream-prefix",
+              "containerProperties.privileged": "ContainerProperties/Privileged",
+              "containerProperties.user": "ContainerProperties/User",
+              "ecsProperties.taskProperties[].containers[].image": "EcsProperties/TaskProperties[]/Containers[]/Image",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.logDriver": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/LogDriver",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-create-group": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-create-group",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-group": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-group",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-region": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-region",
+              "ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-stream-prefix": "EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-stream-prefix",
+              "ecsProperties.taskProperties[].containers[].privileged": "EcsProperties/TaskProperties[]/Containers[]/Privileged",
+              "ecsProperties.taskProperties[].containers[].user": "EcsProperties/TaskProperties[]/Containers[]/User",
+              "eksProperties.podProperties.containers[].image": "EksProperties/PodProperties/Containers[]/Image",
+              "eksProperties.podProperties.containers[].securityContext.privileged": "EksProperties/PodProperties/Containers[]/SecurityContext/Privileged",
+              "eksProperties.podProperties.containers[].securityContext.runAsGroup": "EksProperties/PodProperties/Containers[]/SecurityContext/RunAsGroup",
+              "eksProperties.podProperties.containers[].securityContext.runAsUser": "EksProperties/PodProperties/Containers[]/SecurityContext/RunAsUser",
+              "eksProperties.podProperties.initContainers[].image": "EksProperties/PodProperties/InitContainers[]/Image",
+              "eksProperties.podProperties.initContainers[].securityContext.privileged": "EksProperties/PodProperties/InitContainers[]/SecurityContext/Privileged",
+              "eksProperties.podProperties.initContainers[].securityContext.runAsGroup": "EksProperties/PodProperties/InitContainers[]/SecurityContext/RunAsGroup",
+              "eksProperties.podProperties.initContainers[].securityContext.runAsUser": "EksProperties/PodProperties/InitContainers[]/SecurityContext/RunAsUser",
+              "eksProperties.podProperties.metadata.namespace": "EksProperties/PodProperties/Metadata/Namespace",
+              "eksProperties.podProperties.securityContext.runAsGroup": "EksProperties/PodProperties/SecurityContext/RunAsGroup",
+              "eksProperties.podProperties.securityContext.runAsUser": "EksProperties/PodProperties/SecurityContext/RunAsUser",
+              "eksProperties.podProperties.serviceAccountName": "EksProperties/PodProperties/ServiceAccountName",
+              "nodeProperties.nodeRangeProperties[].container.image": "NodeProperties/NodeRangeProperties[]/Container/Image",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.logDriver": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/LogDriver",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.options.awslogs-create-group": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/Options/awslogs-create-group",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.options.awslogs-group": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/Options/awslogs-group",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.options.awslogs-region": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/Options/awslogs-region",
+              "nodeProperties.nodeRangeProperties[].container.logConfiguration.options.awslogs-stream-prefix": "NodeProperties/NodeRangeProperties[]/Container/LogConfiguration/Options/awslogs-stream-prefix",
+              "nodeProperties.nodeRangeProperties[].container.privileged": "NodeProperties/NodeRangeProperties[]/Container/Privileged",
+              "nodeProperties.nodeRangeProperties[].container.user": "NodeProperties/NodeRangeProperties[]/Container/User",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].image": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/Image",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.logDriver": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/LogDriver",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-create-group": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-create-group",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-group": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-group",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-region": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-region",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].logConfiguration.options.awslogs-stream-prefix": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/LogConfiguration/Options/awslogs-stream-prefix",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].privileged": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/Privileged",
+              "nodeProperties.nodeRangeProperties[].ecsProperties.taskProperties[].containers[].user": "NodeProperties/NodeRangeProperties[]/EcsProperties/TaskProperties[]/Containers[]/User",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.containers[].image": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Containers[]/Image",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.containers[].securityContext.privileged": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Containers[]/SecurityContext/Privileged",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.containers[].securityContext.runAsGroup": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Containers[]/SecurityContext/RunAsGroup",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.containers[].securityContext.runAsUser": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Containers[]/SecurityContext/RunAsUser",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.initContainers[].image": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/InitContainers[]/Image",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.initContainers[].securityContext.privileged": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/InitContainers[]/SecurityContext/Privileged",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.initContainers[].securityContext.runAsGroup": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/InitContainers[]/SecurityContext/RunAsGroup",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.initContainers[].securityContext.runAsUser": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/InitContainers[]/SecurityContext/RunAsUser",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.metadata.namespace": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/Metadata/Namespace",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.securityContext.runAsGroup": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/SecurityContext/RunAsGroup",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.securityContext.runAsUser": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/SecurityContext/RunAsUser",
+              "nodeProperties.nodeRangeProperties[].eksProperties.podProperties.serviceAccountName": "NodeProperties/NodeRangeProperties[]/EksProperties/PodProperties/ServiceAccountName"
             }
           }
         ],
@@ -11229,11 +11345,7 @@
           "DeletionProtectionEnabled",
           "KmsEncryptionKey",
           "MetricGroups",
-          "MultiRegionProperties",
           "RecoveryPeriodInDays"
-        ],
-        "dsql:PutMultiRegionProperties": [
-          "MultiRegionProperties"
         ]
       },
       "removed": [
@@ -11251,6 +11363,16 @@
         },
         "MultiRegionProperties": {
           "create": [
+            {
+              "action": "dsql:PutMultiRegionProperties"
+            }
+          ],
+          "give": [
+            {
+              "action": "dsql:PutMultiRegionProperties"
+            }
+          ],
+          "take": [
             {
               "action": "dsql:PutMultiRegionProperties"
             }
@@ -12428,7 +12550,8 @@
           "SSESpecification",
           "StreamSpecification",
           "VectorIndexes",
-          "WarmThroughput"
+          "WarmThroughput",
+          "GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings"
         ],
         "dynamodb:UpdateTimeToLive": [
           "TimeToLiveSpecification"
@@ -12443,7 +12566,7 @@
           "Replicas[Region]/KinesisStreamSpecification"
         ],
         "dynamodb:UpdateTableReplicaAutoScaling": [
-          "GlobalSecondaryIndexes"
+          "GlobalSecondaryIndexes[IndexName]/WriteProvisionedThroughputSettings"
         ],
         "dynamodb:UpdateKinesisStreamingDestination": [
           "Replicas[Region]/KinesisStreamSpecification"
@@ -18234,6 +18357,9 @@
               "accessConfig.bootstrapClusterCreatorAdminPermissions": "AccessConfig/BootstrapClusterCreatorAdminPermissions",
               "bootstrapSelfManagedAddons": "BootstrapSelfManagedAddons",
               "deletionProtection": "DeletionProtection",
+              "kubeApiServerConfig": "KubeApiServerConfig",
+              "kubeControllerManagerConfig": "KubeControllerManagerConfig",
+              "kubeSchedulerConfig": "KubeSchedulerConfig",
               "resourcesVpcConfig.controlPlaneEgressMode": "ResourcesVpcConfig/ControlPlaneEgressMode",
               "resourcesVpcConfig.endpointPrivateAccess": "ResourcesVpcConfig/EndpointPrivateAccess",
               "resourcesVpcConfig.endpointPublicAccess": "ResourcesVpcConfig/EndpointPublicAccess",
@@ -18252,6 +18378,9 @@
             "changed": {
               "accessConfig.authenticationMode": "AccessConfig/AuthenticationMode",
               "deletionProtection": "DeletionProtection",
+              "kubeApiServerConfig": "KubeApiServerConfig",
+              "kubeControllerManagerConfig": "KubeControllerManagerConfig",
+              "kubeSchedulerConfig": "KubeSchedulerConfig",
               "resourcesVpcConfig.controlPlaneEgressMode": "ResourcesVpcConfig/ControlPlaneEgressMode",
               "resourcesVpcConfig.endpointPrivateAccess": "ResourcesVpcConfig/EndpointPrivateAccess",
               "resourcesVpcConfig.endpointPublicAccess": "ResourcesVpcConfig/EndpointPublicAccess",
@@ -30876,10 +31005,6 @@
           "UseDefaultProcessorFeatures",
           "VPCSecurityGroups"
         ],
-        "rds:PromoteReadReplica": [
-          "BackupRetentionPeriod",
-          "PreferredBackupWindow"
-        ],
         "rds:StartDBInstanceAutomatedBackupsReplication": [
           "AutomaticBackupReplicationKmsKeyId",
           "AutomaticBackupReplicationRegion",
@@ -31006,9 +31131,6 @@
           "Parameters"
         ]
       },
-      "removed": [
-        "Parameters"
-      ],
       "granting": {
         "Parameters": {
           "create": [

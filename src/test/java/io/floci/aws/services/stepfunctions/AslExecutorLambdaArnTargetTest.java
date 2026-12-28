@@ -187,7 +187,7 @@ class AslExecutorLambdaArnTargetTest {
                 """.formatted(functionArn(OTHER_ACCOUNT, REGION)));
 
         assertEquals("FAILED", execution.getStatus());
-        assertEquals("Lambda.AccessDeniedException", execution.getError());
+        assertEquals("Lambda.AWSLambdaException", execution.getError());
         assertEquals("refused", execution.getCause());
         verify(lambdaExecutor, never()).invoke(any(), any(byte[].class), any());
     }
@@ -231,7 +231,7 @@ class AslExecutorLambdaArnTargetTest {
                 """.formatted(FUNCTION_NAME));
 
         assertEquals("FAILED", execution.getStatus());
-        assertEquals("Lambda.AccessDeniedException", execution.getError());
+        assertEquals("Lambda.AWSLambdaException", execution.getError());
         verify(lambdaExecutor, never()).invoke(any(), any(byte[].class), any());
     }
 
@@ -324,7 +324,7 @@ class AslExecutorLambdaArnTargetTest {
                 """.formatted(reference));
 
         assertEquals("FAILED", execution.getStatus());
-        assertEquals("Lambda.AccessDeniedException", execution.getError());
+        assertEquals("Lambda.AWSLambdaException", execution.getError());
         String account = reference.contains(OTHER_ACCOUNT) ? OTHER_ACCOUNT : ACCOUNT;
         verify(authorizer).refusal(ROLE_ARN, functionArn(account, REGION) + ":live");
         verifyNoInteractions(functionStore, lambdaExecutor);
@@ -342,7 +342,7 @@ class AslExecutorLambdaArnTargetTest {
                   "Parameters":{"FunctionName":"%s","Qualifier":"%s"},"End":true}}}
                 """.formatted(functionArn(ACCOUNT, REGION), qualifier));
 
-        assertEquals("Lambda.AccessDeniedException", execution.getError());
+        assertEquals("Lambda.AWSLambdaException", execution.getError());
         verify(authorizer).refusal(ROLE_ARN, functionArn(ACCOUNT, REGION) + ":" + qualifier);
         verifyNoInteractions(functionStore, lambdaExecutor);
     }

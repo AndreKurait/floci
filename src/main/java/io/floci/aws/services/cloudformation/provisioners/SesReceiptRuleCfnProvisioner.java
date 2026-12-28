@@ -48,7 +48,7 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
         // The dispatcher reconstructs resource metadata without its prior UPDATE_FAILED status.
-        if (resource.getAttributes().containsKey(UPDATE_ATTR)) {
+        if (resource.getAttributes().containsKey(UPDATE_ATTR) && ctx.owesUndo()) {
             ctx.finishUndo(resource, () -> rollbackUpdate(resource));
         }
         JsonNode props = ctx.engine().resolveNodeOmittingNoValue(properties);
@@ -178,6 +178,10 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        return CfnRollback.owedUntilDone(resource, () -> restoreUpdate(resource));
+    }
+
+    private boolean restoreUpdate(StackResource resource) {
         ObjectNode snapshot = read(resource, UPDATE_ATTR);
         if (snapshot == null) {
             return false;
@@ -235,6 +239,11 @@ public class SesReceiptRuleCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean retainsFailedUpdateState(StackResource resource) {
         return resource.getAttributes().containsKey(UPDATE_ATTR);
+    }
+
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return retainsFailedUpdateState(resource);
     }
 
     @Override

@@ -17,6 +17,13 @@ public interface DurableFunctionInvoker {
         return invoke(target, payload, requestId, traceId);
     }
 
+    /** As above, for the tenant {@code tenantId} of a function with tenant isolation, null for any other function. */
+    default DurableInvocationResult invoke(ResolvedDurableTarget target, byte[] payload, String requestId,
+                                           String traceId, boolean logTail, String tenantId) {
+        return logTail ? invoke(target, payload, requestId, traceId, true)
+                : invoke(target, payload, requestId, traceId);
+    }
+
     record ResolvedDurableTarget(String accountId,
                                  String region,
                                  String functionName,

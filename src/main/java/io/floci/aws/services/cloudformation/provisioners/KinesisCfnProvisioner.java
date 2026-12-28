@@ -41,6 +41,9 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
     private static final String TARGET_WARM_THROUGHPUT = "WarmThroughputObject.TargetMiBps";
     private static final String CURRENT_WARM_THROUGHPUT = "WarmThroughputObject.CurrentMiBps";
     private static final String RESOURCE_TYPE = "AWS::Kinesis::Stream";
+    private static final String KEEP_LONGER = "kinesis:IncreaseStreamRetentionPeriod";
+    private static final String KEEP_SHORTER = "kinesis:DecreaseStreamRetentionPeriod";
+    private static final String WARM_THROUGHPUT = "kinesis:UpdateStreamWarmThroughput";
 
     private final KinesisService kinesisService;
 
@@ -187,10 +190,18 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
         if (retention == null && ctx.previouslyDeclared("RetentionPeriodHours")) {
             retention = DEFAULT_RETENTION_HOURS;
         }
+        Integer warmThroughput = desired.onDemand().warmThroughputMiBps();
+        // A change of the mode may give the stream its warm throughput with it.
+        if (warmThroughput != null && !left.test("WarmThroughputMiBps") && desiredMode.equals(stream.getStreamMode())
+                && !warmThroughput.equals(stream.getWarmThroughputMiBps())) {
+            ctx.requireMove(r, WARM_THROUGHPUT, WARM_THROUGHPUT, streamNamed(name));
+        }
         if (retention != null && !left.test("RetentionPeriodHours")) {
             if (retention > stream.getRetentionPeriodHours()) {
+                ctx.requireMove(r, KEEP_LONGER, KEEP_SHORTER, streamNamed(name));
                 kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
             } else if (retention < stream.getRetentionPeriodHours()) {
+                ctx.requireMove(r, KEEP_SHORTER, KEEP_LONGER, streamNamed(name));
                 kinesisService.decreaseStreamRetentionPeriod(name, retention, ctx.region());
             }
         }
@@ -235,6 +246,10 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
                 && shardCount != stream.getShards().stream().filter(shard -> !shard.isClosed()).count()) {
             kinesisService.updateShardCount(name, shardCount, "UNIFORM_SCALING", ctx.region());
         }
+    }
+
+    private static JsonNode streamNamed(String name) {
+        return MAPPER.createObjectNode().put("StreamName", name);
     }
 
     private MovedTags.Calls tagCalls(String name, String region) {

@@ -317,7 +317,7 @@ public class RoleResourceAccessAuthorizer {
                 } else if (!anyResource && !conditionContext.holds(resource)) {
                     open.add(RESOURCE_TAG + "*");
                 } else if (!anyResource) {
-                    conditionContext.resourceTagPrefixes(resource)
+                    conditionContext.resourceTagPrefixes(action, resource)
                             .forEach(prefix -> open.add(IamPolicyEvaluator.NOT_OPEN + prefix + "*"));
                 }
                 for (Set<String> without : notTaken) {

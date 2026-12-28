@@ -428,11 +428,12 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
 
     /**
      * Has a write {@link #requirePut} let through encrypted with the task's key, which S3 asks AWS KMS for as the
-     * task's role too under IAM enforcement.
+     * task's role too under IAM enforcement. That role "must have encryption and decryption permissions to use this KMS
+     * key" (API reference, ExportTask), which a write in parts takes.
      */
     private PutObjectOptions exportOptions(ExportTask task) {
         PutObjectOptions options = new PutObjectOptions().withServerSideEncryption(KMS_ENCRYPTION)
-                .withSseKmsKeyId(task.getKmsKeyArn());
+                .withSseKmsKeyId(task.getKmsKeyArn()).withInParts(true);
         return enforcement.enforces() ? options.withCallerRole(task.getIamRoleArn()) : options;
     }
 

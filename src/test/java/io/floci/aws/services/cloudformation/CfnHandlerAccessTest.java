@@ -1414,6 +1414,9 @@ class CfnHandlerAccessTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:artifacts.encryptionDisabled | {"Name": "p", "Artifacts": {"EncryptionDisabled": %s}}
+            AWS::Batch::JobDefinition | batch:RegisterJobDefinition | batch:Privileged | {"Type": "container", "ContainerProperties": {"Image": "i", "Privileged": %s}}
+            AWS::Batch::JobDefinition | batch:RegisterJobDefinition | batch:Privileged | {"Type": "multinode", "NodeProperties": {"NumNodes": 2, "MainNode": 0, "NodeRangeProperties": [{"TargetNodes": "0", "Container": {"Image": "i"}}, {"TargetNodes": "1", "Container": {"Image": "i", "Privileged": %s}}]}}
+            AWS::Batch::JobDefinition | batch:RegisterJobDefinition | batch:EKSPrivileged | {"Type": "container", "EksProperties": {"PodProperties": {"Containers": [{"Image": "i"}], "InitContainers": [{"Image": "i", "SecurityContext": {"Privileged": %s}}]}}}
             AWS::CodeBuild::Project | codebuild:CreateProject | codebuild:environment.privilegedMode | {"Name": "p", "Environment": {"PrivilegedMode": %s}}
             AWS::CodeBuild::ReportGroup | codebuild:CreateReportGroup | codebuild:exportConfig.s3Destination.encryptionDisabled | {"ExportConfig": {"S3Destination": {"EncryptionDisabled": %s}}}
             AWS::ECS::TaskDefinition | ecs:RegisterTaskDefinition | ecs:privileged | {"Family": "f", "ContainerDefinitions": [{"Name": "a"}, {"Name": "b", "Privileged": %s}]}
@@ -1427,6 +1430,19 @@ class CfnHandlerAccessTest {
         assertRefused(() -> create(deny, type, properties.formatted("true")));
         assertRefused(() -> create(deny, type, properties.formatted("\"true\"")));
         assertDoesNotThrow(() -> create(deny, type, properties.formatted("false")));
+    }
+
+    /** The key of a control plane configuration says that the request has one, whatever it sets. */
+    @ParameterizedTest
+    @CsvSource({"kubeApiServerConfig, KubeApiServerConfig", "kubeSchedulerConfig, KubeSchedulerConfig",
+            "kubeControllerManagerConfig, KubeControllerManagerConfig"})
+    void aConfigurationIsCheckedAsPresentWhereTheTemplateHasOne(String key, String property) {
+        String deny = statement("Allow", "eks:CreateCluster") + """
+                ,{"Effect":"Deny","Action":"eks:CreateCluster","Resource":"*",
+                 "Condition":{"Bool":{"eks:%s":"true"}}}""".formatted(key);
+        assertRefused(() -> create(deny, "AWS::EKS::Cluster",
+                "{\"Name\": \"c\", \"" + property + "\": {\"A\": \"b\"}}"));
+        assertDoesNotThrow(() -> create(deny, "AWS::EKS::Cluster", "{\"Name\": \"c\"}"));
     }
 
     /** A schema does not say which of the actions a change makes, so a role that may make one is let through. */

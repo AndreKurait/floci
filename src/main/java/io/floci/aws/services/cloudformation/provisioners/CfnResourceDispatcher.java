@@ -517,15 +517,24 @@ public class CfnResourceDispatcher {
 
     /**
      * Whether a failed update is known to have written nothing: its provisioner did not run, or keeps a record of what
-     * it changes before it does, and has none but that of an earlier update.
+     * it changes before it does, and has none but that of an earlier update. One that leaves the undo to the stack may
+     * have dropped that one first.
      *
      * @param found what the provisioner found, or null where it did not run
      */
     private boolean wroteNothing(StackResource resource, String existingPhysicalId, Map<String, String> found) {
-        return found == null || existingPhysicalId.equals(resource.getPhysicalId())
+        if (found == null) {
+            return true;
+        }
+        StackResource before = new StackResource();
+        before.setResourceType(resource.getResourceType());
+        before.setAttributes(found);
+        return existingPhysicalId.equals(resource.getPhysicalId())
                 && registry.forType(resource.getResourceType())
-                        .filter(owner -> owner.retainsFailedUpdateState(resource)).isPresent()
-                && CfnHandlerWork.recordedNothing(resource, found);
+                        .filter(owner -> owner.retainsFailedUpdateState(resource)
+                                ? CfnHandlerWork.recordedNothing(resource, found)
+                                : owner.leavesUndoToTheStack(before) && CfnHandlerWork.addedNothing(resource, found))
+                        .isPresent();
     }
 
     private static void provision(CfnResourceProvisioner owner, StackResource resource, JsonNode properties,
@@ -557,8 +566,8 @@ public class CfnResourceDispatcher {
             // The record of an earlier update, which this one never came to replace, is no sign that this one wrote.
             if (!restores && keptItsPlace(resource, properties, ctx)) {
                 if (resource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)
-                        || owner.leavesUndoToTheStack(resource) && !(owner.retainsFailedUpdateState(resource)
-                                && CfnHandlerWork.recordedNothing(resource, before))) {
+                        || owner.leavesUndoToTheStack(resource)
+                                && !CfnHandlerWork.recordedNothing(resource, before)) {
                     CfnHandlerWork.oweUndo(resource);
                 } else if (CfnRollbackPolicy.replays(resource.getResourceType())
                         && !(e instanceof CfnRequestRefusedException)) {
@@ -1125,6 +1134,13 @@ public class CfnResourceDispatcher {
     public boolean retainsFailedUpdateState(StackResource resource) {
         return CfnHandlerWork.owesUndo(resource) || registry.forType(resource.getResourceType())
                 .map(owner -> owner.retainsFailedUpdateState(resource))
+                .orElse(false);
+    }
+
+    /** Whether the resource may have what undoes its last update, which failed or whose rollback was skipped. */
+    public boolean keepsUndo(StackResource resource) {
+        return retainsFailedUpdateState(resource) || registry.forType(resource.getResourceType())
+                .map(owner -> owner.leavesUndoToTheStack(resource))
                 .orElse(false);
     }
 

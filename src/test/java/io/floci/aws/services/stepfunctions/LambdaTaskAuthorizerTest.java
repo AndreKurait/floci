@@ -517,7 +517,8 @@ class LambdaTaskAuthorizerTest {
         roleWithPolicies(STATES_DESCRIBE_ANYTHING);
         executionRole(STATES_TRUST);
 
-        authorizer.authorize(machine(), null, "Ec2.AccessDeniedException", List.of(new Permission("states:DescribeRegions", "*")));
+        authorizer.authorize(machine(), null, "Ec2.Ec2Exception",
+                List.of(new Permission("states:DescribeRegions", "*")));
     }
 
     /** A state machine stored before CreateStateMachine refused another account's role cannot run a task as it. */
@@ -534,7 +535,7 @@ class LambdaTaskAuthorizerTest {
         machine.setRoleArn(foreignRole);
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine, null, "Ec2.AccessDeniedException",
+                () -> authorizer.authorize(machine, null, "Ec2.Ec2Exception",
                         List.of(new Permission("states:DescribeRegions", "*"))));
 
         assertEquals("States.Permissions", refused.error);
@@ -550,10 +551,10 @@ class LambdaTaskAuthorizerTest {
         executionRole(STATES_TRUST);
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), null, "Ec2.AccessDeniedException",
+                () -> authorizer.authorize(machine(), null, "Ec2.Ec2Exception",
                         List.of(new Permission("states:DescribeRegions", "*"))));
 
-        assertEquals("Ec2.AccessDeniedException", refused.error);
+        assertEquals("Ec2.Ec2Exception", refused.error);
         assertEquals("User: " + SESSION + " is not authorized to perform: states:DescribeRegions on resource: * "
                 + "because no identity-based policy allows the states:DescribeRegions action", refused.cause);
     }
@@ -569,9 +570,10 @@ class LambdaTaskAuthorizerTest {
         executionRole(STATES_TRUST);
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), null, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET))));
+                () -> authorizer.authorize(machine(), null, "S3.S3Exception",
+                        List.of(new Permission("s3:PutObject", BUCKET))));
 
-        assertEquals("S3.AccessDeniedException", refused.error);
+        assertEquals("S3.S3Exception", refused.error);
         assertTrue(refused.cause.contains(moved), refused.cause);
     }
 
@@ -643,7 +645,7 @@ class LambdaTaskAuthorizerTest {
 
         putEvents(entry("a", "created"));
         putEvents(entry("a", "created"), entry("a", "deleted"));
-        assertEquals("EventBridge.AccessDeniedException", assertThrows(AslExecutor.FailStateException.class,
+        assertEquals("EventBridge.AmazonEventBridgeException", assertThrows(AslExecutor.FailStateException.class,
                 () -> putEvents(entry("a", "created"), entry("b", "created"))).error);
         assertThrows(AslExecutor.FailStateException.class, () -> putEvents(entry("b", "created")));
     }
@@ -660,7 +662,7 @@ class LambdaTaskAuthorizerTest {
         putEvents(entry("a", "created"), entry("c", "created"));
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
                 () -> putEvents(entry("a", "created"), entry("b", "created")));
-        assertEquals("EventBridge.AccessDeniedException", refused.error);
+        assertEquals("EventBridge.AmazonEventBridgeException", refused.error);
         assertTrue(refused.cause.contains("explicit deny"), refused.cause);
     }
 
@@ -699,13 +701,13 @@ class LambdaTaskAuthorizerTest {
                   "Condition":{"StringEquals":{"aws:RequestedRegion":"us-east-1"}}}]}""");
         executionRole(STATES_TRUST);
 
-        authorizer.authorize(machine(), null, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET)));
+        authorizer.authorize(machine(), null, "S3.S3Exception", List.of(new Permission("s3:PutObject", BUCKET)));
     }
 
     @Test
     void anExecutionRoleThatDoesNotExistRefusesTheTask() {
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), null, "SQS.AccessDeniedException", List.of()));
+                () -> authorizer.authorize(machine(), null, "SQS.AmazonSQSException", List.of()));
 
         assertEquals("States.TaskFailed", refused.error);
         assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
@@ -718,7 +720,8 @@ class LambdaTaskAuthorizerTest {
         executionRole(trust("{\"Service\":\"lambda.amazonaws.com\"}"));
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), null, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET))));
+                () -> authorizer.authorize(machine(), null, "S3.S3Exception",
+                        List.of(new Permission("s3:PutObject", BUCKET))));
 
         assertEquals("States.TaskFailed", refused.error);
         assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
@@ -733,12 +736,13 @@ class LambdaTaskAuthorizerTest {
         when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(ASSUME_ANY_ROLE)));
         when(iamService.resolvePrincipalContext(OWN_TASK_ROLE)).thenReturn(CallerContext.of(List.of(PUT_OBJECTS)));
 
-        authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET)));
+        authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.S3Exception",
+                List.of(new Permission("s3:PutObject", BUCKET)));
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.AccessDeniedException", List.of(
+                () -> authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.S3Exception", List.of(
                         new Permission("s3:PutObject", BUCKET), new Permission("s3:GetObject", BUCKET))));
 
-        assertEquals("S3.AccessDeniedException", refused.error);
+        assertEquals("S3.S3Exception", refused.error);
         assertTrue(refused.cause.contains("assumed-role/LambdaRole"), refused.cause);
         assertTrue(refused.cause.contains("s3:GetObject"), refused.cause);
     }
@@ -750,7 +754,7 @@ class LambdaTaskAuthorizerTest {
         taskRole(OWN_TASK_ROLE, trust("{\"Service\":\"lambda.amazonaws.com\"}"));
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.AccessDeniedException", List.of()));
+                () -> authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.S3Exception", List.of()));
 
         assertEquals("States.TaskFailed", refused.error);
         assertEquals("The role " + ROLE + " is not authorized to assume the task state's role, " + OWN_TASK_ROLE + ".",
@@ -779,7 +783,7 @@ class LambdaTaskAuthorizerTest {
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
                 () -> held.authorize(machine(), null, read.madeAs("dynamodb:GetItem")));
 
-        assertEquals("DynamoDB.AccessDeniedException", refused.error);
+        assertEquals("DynamoDB.AmazonDynamoDBException", refused.error);
         assertEquals("User: " + SESSION + " is not authorized to perform: kms:Decrypt on resource: " + key
                 + " because no identity-based policy allows the kms:Decrypt action", refused.cause);
         roleWithPolicies(readTable, """
@@ -816,7 +820,7 @@ class LambdaTaskAuthorizerTest {
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
                 () -> authorizer.authorize(machine(), null, update));
 
-        assertEquals("DynamoDB.AccessDeniedException", refused.error);
+        assertEquals("DynamoDB.AmazonDynamoDBException", refused.error);
         assertEquals("User: " + SESSION + " is not authorized to perform: iam:CreateServiceLinkedRole on resource: "
                 + linkedRole + " because no identity-based policy allows the iam:CreateServiceLinkedRole action",
                 refused.cause);

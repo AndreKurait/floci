@@ -1529,6 +1529,27 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .orElseThrow(() -> CognitoErrors.userPoolClientNotFound(clientId));
     }
 
+    /**
+     * Refuses an API request about {@code username} that does not carry the hash its app client's secret makes of it,
+     * and one with a hash for a client that has no secret. AWS decides this before it looks at the user or a code.
+     */
+    void requireSecretHash(String clientId, String username, String secretHash) {
+        UserPoolClient client = describeUserPoolClient(clientId);
+        if (secretHash != null && !ClientSecrets.has(client)) {
+            throw new AwsException("InvalidParameterException", "App client " + clientId
+                    + " is not configured for secret but secret hash was received", 400);
+        }
+        ClientSecrets.requireHash(client, secretHash, username);
+    }
+
+    /** Refuses an API request without a secret of its app client, unless the client has none. */
+    void requireClientSecret(String clientId, String clientSecret) {
+        UserPoolClient client = describeUserPoolClient(clientId);
+        if (ClientSecrets.has(client) && !ClientSecrets.matches(client, clientSecret)) {
+            throw new AwsException("NotAuthorizedException", "Invalid client or secret", 400);
+        }
+    }
+
     public List<UserPoolClient> listUserPoolClients(String userPoolId) {
         describeUserPool(userPoolId);
         return clientStore.scan(k -> clientStore.get(k).map(c -> c.getUserPoolId().equals(userPoolId)).orElse(false));
@@ -1654,7 +1675,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateAuthSessionValidity(authSessionValidity);
         synchronized (poolLock(userPoolId)) {
             UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
-            requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, hasSecret(stored));
+            requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, ClientSecrets.has(stored));
             requireKnownClientAttributes(describeUserPool(userPoolId), readAttributes, writeAttributes, stored,
                     "updating");
             UserPoolClient settings = requestedClientSettings(
@@ -1793,10 +1814,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("InvalidParameterException",
                     "Client Secret is required to set EnablePropagateAdditionalUserContextData as true", 400);
         }
-    }
-
-    private static boolean hasSecret(UserPoolClient client) {
-        return client.getClientSecret() != null || !client.getUserPoolClientSecrets().isEmpty();
     }
 
     /** The name and every field {@link #updateUserPoolClient} sets. */
@@ -5742,10 +5759,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         try {
             user = adminGetUserForClient(client.getUserPoolId(), username);
         } catch (AwsException e) {
-            if (blankToNull(username) == null || !CognitoErrors.hidesUnknownUser(client, e)) {
+            if (blankToNull(username) == null || !"UserNotFoundException".equals(e.getErrorCode())) {
                 throw e;
             }
-            user = null;
+            user = migratedForPasswordReset(pool, client, username, clientMetadata, e);
         }
         if (user == null) {
             deliveryTarget = simulatedPasswordResetDeliveryTarget(pool, username);
@@ -5759,6 +5776,27 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         response.put("DeliveryMedium", deliveryTarget.deliveryMedium());
         response.put("Destination", deliveryTarget.destination());
         return response;
+    }
+
+    /**
+     * The user the pool's UserMigration trigger finds for a username the pool does not hold, or null when there
+     * is none and the client's PreventUserExistenceErrors hides that.
+     */
+    private CognitoUser migratedForPasswordReset(UserPool pool, UserPoolClient client, String username,
+            Map<String, String> clientMetadata, AwsException notInThePool) {
+        AwsException refusal = notInThePool;
+        try {
+            CognitoUser migrated = authFlowHandler.migrateUserForForgotPassword(pool, client, username, clientMetadata);
+            if (migrated != null) {
+                return migrated;
+            }
+        } catch (AwsException e) {
+            refusal = e;
+        }
+        if (CognitoErrors.hidesUnknownUser(client, refusal)) {
+            return null;
+        }
+        throw refusal;
     }
 
     /**
@@ -6498,8 +6536,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         // Authenticate the caller before disclosing configuration state: a confidential client must
         // present a valid secret first, matching AWS which validates identity ahead of feature checks.
-        String secret = client.getClientSecret();
-        if (secret != null && !secret.isBlank() && !secret.equals(clientSecret)) {
+        if (ClientSecrets.has(client) && !ClientSecrets.matches(client, clientSecret)) {
             throw new AwsException("UnauthorizedException", "Invalid client secret", 403);
         }
 
@@ -6960,16 +6997,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (clientSecret == null || clientSecret.isBlank()) {
             throw new AwsException("InvalidClientException", "Client secret is required", 400);
         }
-        for (UserPoolClientSecret userPoolClientSecret : client.getUserPoolClientSecrets()) {
-            if (clientSecret.equals(userPoolClientSecret.getClientSecretValue())) {
-                return;
-            }
+        if (!ClientSecrets.matches(client, clientSecret)) {
+            throw new AwsException("InvalidClientException", "Client secret is invalid", 400);
         }
-        // for "legacy" clients
-        if (expectedSecret != null && expectedSecret.equals(clientSecret)) {
-            return;
-        }
-        throw new AwsException("InvalidClientException", "Client secret is invalid", 400);
     }
 
     private void validateClientAllowsClientCredentials(UserPoolClient client) {

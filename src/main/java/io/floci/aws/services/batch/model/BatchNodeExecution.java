@@ -19,9 +19,11 @@ public class BatchNodeExecution {
     private String executionRoleArn;
     private List<String> resolvedCommand = new ArrayList<>();
     private List<BatchKeyValue> resolvedEnvironment = new ArrayList<>();
+    private List<BatchKeyValue> overriddenEnvironment = new ArrayList<>();
     private List<BatchResourceRequirement> resourceRequirements = new ArrayList<>();
     private BatchAttemptContainer container;
     private Map<String, Object> consumableResourceProperties;
+    private BatchContainerProperties containerProperties;
 
     public int getNodeIndex() {
         return nodeIndex;
@@ -71,6 +73,15 @@ public class BatchNodeExecution {
         this.resolvedEnvironment = resolvedEnvironment != null ? resolvedEnvironment : new ArrayList<>();
     }
 
+    /** The variables of {@link #getResolvedEnvironment} that the job gave the node. */
+    public List<BatchKeyValue> getOverriddenEnvironment() {
+        return overriddenEnvironment;
+    }
+
+    public void setOverriddenEnvironment(List<BatchKeyValue> overriddenEnvironment) {
+        this.overriddenEnvironment = overriddenEnvironment != null ? overriddenEnvironment : new ArrayList<>();
+    }
+
     public List<BatchResourceRequirement> getResourceRequirements() {
         return resourceRequirements;
     }
@@ -93,5 +104,13 @@ public class BatchNodeExecution {
 
     public void setConsumableResourceProperties(Map<String, Object> consumableResourceProperties) {
         this.consumableResourceProperties = consumableResourceProperties;
+    }
+
+    public BatchContainerProperties getContainerProperties() {
+        return containerProperties;
+    }
+
+    public void setContainerProperties(BatchContainerProperties containerProperties) {
+        this.containerProperties = containerProperties;
     }
 }

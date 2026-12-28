@@ -338,9 +338,11 @@ public class LambdaController {
                     .entity("{\"__type\":\"RequestTooLargeException\",\"message\":\"The request payload exceeded the Invoke request body JSON input quota.\"}")
                     .build();
         }
-        List<String> qualifierViolations = LambdaService.invokeQualifierViolations(qualifier);
-        if (!qualifierViolations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(qualifierViolations);
+        String tenantId = headers.getHeaderString(LambdaTenancy.TENANT_HEADER);
+        List<String> violations = LambdaService.invokeQualifierViolations(qualifier);
+        violations.addAll(LambdaTenancy.violations(tenantId));
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
         }
         LambdaPayloads.requireJson(payload);
 
@@ -350,7 +352,10 @@ public class LambdaController {
 
         boolean logTail = type == InvocationType.RequestResponse
                 && "Tail".equals(headers.getHeaderString("X-Amz-Log-Type"));
-        InvokeResult result = logTail
+        InvokeResult result = tenantId != null
+                ? lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
+                        durableExecutionName, headers.getHeaderString("X-Amzn-Trace-Id"), logTail, tenantId)
+                : logTail
                 ? lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
                         durableExecutionName, headers.getHeaderString("X-Amzn-Trace-Id"), true)
                 : lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
@@ -1036,6 +1041,9 @@ public class LambdaController {
         putLoggingConfig(node, fn);
         putRuntimeVersionConfig(node, fn);
         putDurableConfig(node, fn);
+        if (fn.getTenantIsolationMode() != null) {
+            node.putObject("TenancyConfig").put("TenantIsolationMode", fn.getTenantIsolationMode());
+        }
 
         @SuppressWarnings("unchecked")
         Map<String, Object> result = objectMapper.convertValue(node, Map.class);

@@ -175,6 +175,25 @@ class LambdaVersionAliasCfnProvisionerTest {
         assertNull(r.getPhysicalId());
     }
 
+    /** A name and an ARN of one function are the same FunctionName, so nothing is published again. */
+    @Test
+    void anUpdateThatOnlyNamesTheFunctionAnotherWayKeepsTheVersion() throws Exception {
+        String function = "arn:aws:lambda:us-east-1:000000000000:function:my-fn";
+        LambdaFunction current = new LambdaFunction();
+        current.setFunctionArn(function);
+        when(lambda.getFunction("us-east-1", function)).thenReturn(current);
+        when(lambda.listVersionsByFunction("us-east-1", function)).thenReturn(List.of(versionNumbered("3")));
+        StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");
+        r.setPhysicalId(function + ":3");
+
+        provisioner.provision(r, mapper.createObjectNode().put("FunctionName", function), ProvisionContexts.update(
+                "us-east-1", "000000000000", "my-stack", function + ":3", "{\"FunctionName\": \"my-fn\"}"));
+
+        assertEquals(function + ":3", r.getPhysicalId());
+        verify(lambda, never()).publishVersionOrLast(any(), any(), any(), any());
+        verify(lambda, never()).publishChangedVersionOrLast(any(), any(), any(), any());
+    }
+
     @Test
     void versionWithoutFunctionNameFails() {
         StackResource r = resource("AWS::Lambda::Version", "MyFuncVersion");

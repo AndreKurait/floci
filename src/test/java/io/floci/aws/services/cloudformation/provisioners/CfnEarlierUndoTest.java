@@ -8,8 +8,10 @@ import io.floci.aws.services.cloudformation.CloudFormationService;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.StackSetService;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.model.StackSet;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.ses.SesConfigurationSetService;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
@@ -28,15 +30,22 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** The types that finish the undo of an earlier update before they go on with the next do so only for who may. */
@@ -70,15 +79,9 @@ class CfnEarlierUndoTest {
             AWS::CloudFormation::StackSet | __FlociStackSetUpdateSnapshot | cloudformation:DeleteStackSet | {"StackSetName": "one", "PermissionModel": "SELF_MANAGED"}
             """)
     void anEarlierUndoThatIsRefusedChangesNothing(String type, String record, String undo, String properties) {
-        StackResource earlier = new StackResource();
-        earlier.setAttributes(new HashMap<>(Map.of("Arn", "one", record, "{}", CfnHandlerWork.WORK_ATTR, "DELETE",
-                "__FlociResourceServerPoolId", "us-east-1_one", "__FlociIdentityProviderPoolId", "us-east-1_one")));
-        CfnHandlerWork.oweUndo(earlier);
-        Map<String, String> before = Map.copyOf(earlier.getAttributes());
+        Map<String, String> before = left(record, true);
 
-        StackResource resource = dispatcher(provisioner(type), undo).provision("One", type, mapper.readTree(properties),
-                CloudFormationTemplateEngine.standalone(ACCOUNT, REGION, "stack", mapper, value -> value), REGION,
-                ACCOUNT, "stack", "one", before, event -> { }, mapper.readTree(properties));
+        StackResource resource = update(type, properties, properties, before, undo);
 
         assertEquals("CREATE_FAILED", resource.getStatus());
         assertThat(resource.getStatusReason(), containsString("not authorized to perform: " + undo));
@@ -87,6 +90,108 @@ class CfnEarlierUndoTest {
         assertEquals(before, resource.getAttributes());
         List.of(ses, identities, configurationSets, receiptRules, schedules, cognito, baselines, stackSets)
                 .forEach(Mockito::verifyNoInteractions);
+    }
+
+    /** What an update gave whose rollback was skipped stays, and the next one asks for no right to undo it. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::SES::EmailIdentity | __FlociSesUpdateSnapshot | ses:DeleteEmailIdentity | "EmailIdentity": "example.com" | "FeedbackAttributes": {"EmailForwardingEnabled": false}
+            AWS::SES::ConfigurationSet | __FlociSesUpdateSnapshot | ses:DeleteConfigurationSet | "Name": "one" | "SendingOptions": {"SendingEnabled": false}
+            AWS::SES::ConfigurationSetEventDestination | __FlociSesEventDestinationUpdate | ses:DeleteConfigurationSetEventDestination | "ConfigurationSetName": "one" | "EventDestination": {"Name": "one"}
+            AWS::SES::ReceiptRule | __FlociSesReceiptRuleUpdate | ses:DeleteReceiptRule | "RuleSetName": "one" | "Rule": {"Enabled": true}
+            AWS::Scheduler::Schedule | __FlociSchedulerUpdateSnapshot | scheduler:DeleteSchedule | "Name": "one" | "State": "DISABLED"
+            AWS::Cognito::UserPoolResourceServer | __FlociResourceServerUpdate | cognito-idp:DeleteResourceServer | "UserPoolId": "us-east-1_one", "Identifier": "one", "Name": "one" | "Scopes": []
+            AWS::Cognito::UserPoolIdentityProvider | __FlociIdentityProviderUpdate | cognito-idp:DeleteIdentityProvider | "UserPoolId": "us-east-1_one", "ProviderName": "one", "ProviderType": "OIDC", "ProviderDetails": {"client_id": "one"} | "IdpIdentifiers": ["two"]
+            AWS::SSM::PatchBaseline | __FlociSsmPatchBaselineUpdate | ssm:DeletePatchBaseline | "Name": "one" | "Description": "two"
+            AWS::CloudFormation::StackSet | __FlociStackSetUpdateSnapshot | cloudformation:DeleteStackSet | "StackSetName": "one", "PermissionModel": "SELF_MANAGED" | "Description": "two"
+            """)
+    void anEarlierUndoThatWasSkippedIsNotMadeUpFor(String type, String record, String undo, String properties,
+                                                   String more) {
+        StackResource resource = update(type, "{" + properties + "}", "{" + properties + ", " + more + "}",
+                left(record, false), undo);
+
+        assertThat(String.valueOf(resource.getStatusReason()), not(containsString(undo)));
+    }
+
+    /** The rollback of what an update made in place of another deletes it, and leaves the other as it was. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::Scheduler::Schedule | __FlociSchedulerUpdateSnapshot | {"Name": "%s", "ScheduleExpression": "rate(5 minutes)", "FlexibleTimeWindow": {"Mode": "OFF"}, "Target": {"Arn": "one", "RoleArn": "one"}}
+            AWS::CloudFormation::StackSet | __FlociStackSetUpdateSnapshot | {"StackSetName": "%s", "PermissionModel": "SELF_MANAGED"}
+            """)
+    void theRollbackOfAReplacementUndoesNoEarlierUpdate(String type, String record, String properties) {
+        Schedule schedule = new Schedule();
+        schedule.setName("two");
+        schedule.setGroupName("default");
+        when(schedules.createSchedule(any(), eq(REGION))).thenReturn(schedule);
+        when(stackSets.createStackSet(eq("two"), any(), any(), any(), any(), any(), any(), anyBoolean(), anyBoolean(),
+                anyBoolean(), any(), any())).thenReturn(stackSet("two"));
+        when(stackSets.mutateStackSetResource(any(), any())).thenAnswer(invocation -> {
+            Consumer<StackSet> change = invocation.getArgument(1);
+            change.accept(stackSet(invocation.getArgument(0)));
+            return true;
+        });
+
+        StackResource next = update(type, properties.formatted("one"), properties.formatted("two"),
+                left(record, false), "sns:Publish");
+        assertEquals("CREATE_COMPLETE", next.getStatus(), next.getStatusReason());
+        assertEquals("two", next.getPhysicalId());
+
+        assertTrue(dispatcher(provisioner(type), "sns:Publish").rollbackUpdate(next, REGION, event -> { }));
+        assertEquals("one", next.getPhysicalId());
+        verify(schedules, never()).updateScheduleWithoutRoleCheck(any(), any());
+        verify(stackSets, never()).updateStackSetResource(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any());
+    }
+
+    private static StackSet stackSet(String name) {
+        StackSet stackSet = new StackSet();
+        stackSet.setStackSetId(name);
+        stackSet.setStackSetName(name);
+        stackSet.setPermissionModel("SELF_MANAGED");
+        return stackSet;
+    }
+
+    /** Part of it may be put back, so the update after a rollback that is skipped then finishes it. */
+    @ParameterizedTest
+    @CsvSource({"AWS::SES::EmailIdentity, __FlociSesUpdateSnapshot",
+            "AWS::SES::ConfigurationSet, __FlociSesUpdateSnapshot",
+            "AWS::SES::ConfigurationSetEventDestination, __FlociSesEventDestinationUpdate",
+            "AWS::SES::ReceiptRule, __FlociSesReceiptRuleUpdate",
+            "AWS::Scheduler::Schedule, __FlociSchedulerUpdateSnapshot",
+            "AWS::Cognito::UserPoolResourceServer, __FlociResourceServerUpdate",
+            "AWS::Cognito::UserPoolIdentityProvider, __FlociIdentityProviderUpdate",
+            "AWS::SSM::PatchBaseline, __FlociSsmPatchBaselineUpdate",
+            "AWS::CloudFormation::StackSet, __FlociStackSetUpdateSnapshot"})
+    void anUndoThatFailsIsStillOwed(String type, String record) {
+        StackResource resource = new StackResource();
+        resource.setLogicalId("One");
+        resource.setResourceType(type);
+        resource.setPhysicalId("one");
+        resource.setAttributes(new HashMap<>(left(record, false)));
+        resource.getAttributes().put(record, "unreadable");
+
+        assertThrows(RuntimeException.class, () -> provisioner(type).rollbackUpdate(resource));
+
+        assertTrue(CfnHandlerWork.owesUndo(resource));
+    }
+
+    /** What the update before left on the resource, with whether it is still to be undone. */
+    private static Map<String, String> left(String record, boolean owed) {
+        StackResource earlier = new StackResource();
+        earlier.setAttributes(new HashMap<>(Map.of("Arn", "one", record, "{}", CfnHandlerWork.WORK_ATTR, "DELETE",
+                "__FlociResourceServerPoolId", "us-east-1_one", "__FlociIdentityProviderPoolId", "us-east-1_one")));
+        if (owed) {
+            CfnHandlerWork.oweUndo(earlier);
+        }
+        return Map.copyOf(earlier.getAttributes());
+    }
+
+    private StackResource update(String type, String prior, String properties, Map<String, String> before,
+                                 String denied) {
+        return dispatcher(provisioner(type), denied).provision("One", type, mapper.readTree(properties),
+                CloudFormationTemplateEngine.standalone(ACCOUNT, REGION, "stack", mapper, value -> value), REGION,
+                ACCOUNT, "stack", "one", before, event -> { }, mapper.readTree(prior));
     }
 
     /**
