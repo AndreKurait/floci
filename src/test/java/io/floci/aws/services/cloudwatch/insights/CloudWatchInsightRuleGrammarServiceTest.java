@@ -9,6 +9,8 @@ import io.floci.aws.services.cloudwatch.insights.model.InsightRule;
 import io.floci.aws.services.cloudwatch.logs.LogEventsIngested;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -18,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -133,7 +136,6 @@ class CloudWatchInsightRuleGrammarServiceTest {
         List<String> unsupported = new ArrayList<>();
         unsupported.add(SIMPLE.replace("\"Count\"", "\"Sum\"").replace("\"Filters\"", "\"ValueOf\":\"$.bytes\",\"Filters\""));
         unsupported.add(SIMPLE.replace("\"JSON\"", "\"CLF\""));
-        unsupported.add(MULTI.replace("\"StartsWith\"", "\"In\""));
         unsupported.add(SIMPLE.replace("\"LogGroupNames\"", "\"LogGroupARNs\""));
         unsupported.add(SIMPLE.replace("$.client", "$.client_name"));
         for (String definition : unsupported) {
@@ -165,6 +167,33 @@ class CloudWatchInsightRuleGrammarServiceTest {
                 snapshot(backend).get(OTHER_ACCOUNT + "/" + REGION + "::rule"));
         assertEquals(before.get(ACCOUNT + "/" + OTHER_REGION + "::rule"),
                 snapshot(backend).get(ACCOUNT + "/" + OTHER_REGION + "::rule"));
+    }
+
+    /** One event of each kind of status: the filter decides which of them count. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"In\":[\"500\",\"text\"]     | number text",
+            "\"NotIn\":[\"500\",\" \"]      | text small",
+            "\"StartsWith\":[\"5\",\"te\"]  | number text",
+            "\"GreaterThan\":499          | number",
+            "\"GreaterThan\":500          | ''",
+            "\"LessThan\":500             | small",
+            "\"EqualTo\":500.0            | number",
+            "\"NotEqualTo\":500           | small",
+            "\"IsPresent\":true           | number text small flag",
+            "\"IsPresent\":false          | none null"})
+    void aFilterSelectsEventsByItsOperator(String operator, String expected) {
+        CloudWatchInsightRulesService service = service(new InMemoryStorage<>(), ACCOUNT);
+        service.put("rule", SIMPLE.replace("\"Filters\":[]", "\"Filters\":[{\"Match\":\"$.http.status\"," + operator + "}]"),
+                "ENABLED", false, Map.of(), REGION);
+
+        ingest(service, GROUP, List.of(
+                "{\"client\":\"number\",\"http\":{\"status\":500}}", "{\"client\":\"text\",\"http\":{\"status\":\"text\"}}",
+                "{\"client\":\"small\",\"http\":{\"status\":-0.5}}", "{\"client\":\"flag\",\"http\":{\"status\":true}}",
+                "{\"client\":\"null\",\"http\":{\"status\":null}}", "{\"client\":\"none\"}"));
+
+        assertEquals(expected.isEmpty() ? Set.of() : Set.of(expected.split(" ")), report(service).contributors().stream()
+                .map(contributor -> contributor.keys().getFirst()).collect(Collectors.toSet()));
     }
 
     private static void assertRefused(CloudWatchInsightRulesService service,
