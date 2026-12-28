@@ -66,10 +66,7 @@ class AthenaBatchQueryIntegrationTest {
         String alias = account + "/" + known;
         try (AthenaClient defaultOwner = AwsTestClients.create(AthenaClient.builder(),
                 regionResolver.getDefaultAccountId(), Region.US_EAST_1)) {
-            BatchGetQueryExecutionResponse response = defaultOwner.batchGetQueryExecution(
-                    request -> request.queryExecutionIds(alias));
-            assertTrue(response.queryExecutions().isEmpty());
-            assertEquals(alias, response.unprocessedQueryExecutionIds().getFirst().queryExecutionId());
+            assertFindsNone(defaultOwner, alias);
             assertEquals(before, get(client, known));
             assertEquals(List.of(before), client.batchGetQueryExecution(
                     request -> request.queryExecutionIds(known)).queryExecutions());
@@ -92,7 +89,7 @@ class AthenaBatchQueryIntegrationTest {
         assertEquals("QUERY_EXECUTION_NOT_FOUND", mixed.unprocessedQueryExecutionIds().getFirst().errorCode());
         assertEquals(List.of(one, two), client.batchGetQueryExecution(r -> r.queryExecutionIds(first, second)).queryExecutions());
         assertTrue(client.batchGetQueryExecution(r -> r.queryExecutionIds(first, second)).unprocessedQueryExecutionIds().isEmpty());
-        assertTrue(client.batchGetQueryExecution(r -> r.queryExecutionIds(missing)).queryExecutions().isEmpty());
+        assertFindsNone(client, missing);
         assertEquals(one, get(client, first));
         assertEquals(two, get(client, second));
         JsonNode rawGet = raw("GetQueryExecution", Map.of("QueryExecutionId", first));
@@ -139,10 +136,11 @@ class AthenaBatchQueryIntegrationTest {
 
     @Test
     void identifierLengthBoundaryUsesThePublishedStringContractRatherThanUuidParsing() {
-        assertEquals(1, client.batchGetQueryExecution(r -> r.queryExecutionIds("x".repeat(128)))
+        String known = start(client, "SELECT 1");
+        assertEquals(1, client.batchGetQueryExecution(r -> r.queryExecutionIds(known, "x".repeat(128)))
                 .unprocessedQueryExecutionIds().size());
         assertThrows(InvalidRequestException.class,
-                () -> client.batchGetQueryExecution(r -> r.queryExecutionIds("x".repeat(129))));
+                () -> client.batchGetQueryExecution(r -> r.queryExecutionIds(known, "x".repeat(129))));
     }
 
     @ParameterizedTest
@@ -155,8 +153,7 @@ class AthenaBatchQueryIntegrationTest {
                     .queryExecutions());
             assertEquals(List.of(get(client, original)), client.batchGetQueryExecution(r -> r.queryExecutionIds(original, foreign))
                     .queryExecutions());
-            assertEquals(original, other.batchGetQueryExecution(r -> r.queryExecutionIds(original))
-                    .unprocessedQueryExecutionIds().getFirst().queryExecutionId());
+            assertFindsNone(other, original);
         }
     }
 
@@ -164,10 +161,14 @@ class AthenaBatchQueryIntegrationTest {
     void anotherAccountCannotRetrieveAStoredExecution() {
         String original = start(client, "SELECT 11");
         try (AthenaClient other = AwsTestClients.create(AthenaClient.builder(), "742441999999", Region.US_EAST_1)) {
-            assertTrue(other.batchGetQueryExecution(r -> r.queryExecutionIds(original)).queryExecutions().isEmpty());
-            assertEquals("QUERY_EXECUTION_NOT_FOUND", other.batchGetQueryExecution(r -> r.queryExecutionIds(original))
-                    .unprocessedQueryExecutionIds().getFirst().errorCode());
+            assertFindsNone(other, original);
         }
+    }
+
+    private static void assertFindsNone(AthenaClient client, String id) {
+        InvalidRequestException refused = assertThrows(InvalidRequestException.class,
+                () -> client.batchGetQueryExecution(r -> r.queryExecutionIds(id)));
+        assertEquals("At least one valid query execution Id is required.", refused.awsErrorDetails().errorMessage());
     }
 
     private JsonNode raw(String action, Map<String, Object> body) throws Exception {

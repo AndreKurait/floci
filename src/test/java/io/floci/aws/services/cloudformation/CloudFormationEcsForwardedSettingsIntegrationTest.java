@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -132,6 +133,8 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             + "\"PropagateTags\": \"SERVICE\", \"HealthCheckGracePeriodSeconds\": \"30\"";
     private static final String TEAM_AND_ENV_TAGS =
             "\"Tags\": [{\"Key\": \"team\", \"Value\": \"core\"}, {\"Key\": \"env\", \"Value\": \"dev\"}]";
+    /** A task definition also has the tags CloudFormation gives it. */
+    private static final String OWN_TAGS = "tags.findAll { !it.key.startsWith('aws:') }";
     private static final String TEAM_TAG = "\"Tags\": [{\"Key\": \"team\", \"Value\": \"platform\"}]";
     private static final String OUTSIDE_REGISTRY_ARN = "arn:aws:servicediscovery:us-east-1:000000000000:service/srv-9";
 
@@ -590,13 +593,60 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
                 """.formatted(arn));
 
         updateServiceStack(name, 1, TEAM_TAG);
-        serviceTags(arn).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+        tagsOf(arn).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
 
         updateServiceStack(name, 1);
-        serviceTags(arn).body("tags", contains(tag("owner", "ops")));
+        tagsOf(arn).body("tags", contains(tag("owner", "ops")));
     }
 
-    private static ValidatableResponse serviceTags(String arn) {
+    @Test
+    void updateStack_taskDefinitionTags_changeInPlaceAndAnyOtherChangeRegistersATaggedRevision() {
+        String name = stackName();
+        submitTaskDefinition("CreateStack", name, "256", TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+        String first = taskDefinitionArn(name);
+        tagsOf(first).body(OWN_TAGS, containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+        ecs("TagResource", """
+                {"resourceArn": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(first));
+
+        submitTaskDefinition("UpdateStack", name, "256", TEAM_TAG, "", "UPDATE_COMPLETE");
+        assertEquals(first, taskDefinitionArn(name));
+        tagsOf(first).body(OWN_TAGS, containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+
+        submitTaskDefinition("UpdateStack", name, "512", TEAM_TAG, "", "UPDATE_COMPLETE");
+        String second = taskDefinitionArn(name);
+        assertEquals(first.replaceAll(":1$", ":2"), second);
+        tagsOf(second).body(OWN_TAGS, contains(tag("team", "platform")));
+    }
+
+    @Test
+    void updateStack_thatFailsLater_putsTheTaskDefinitionTagsBack() {
+        String name = stackName();
+        submitTaskDefinition("CreateStack", name, "256", TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+
+        submitTaskDefinition("UpdateStack", name, "256", TEAM_TAG, CfnStackWaits.failingResourceAfter("TaskDef"),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        tagsOf(taskDefinitionArn(name))
+            .body(OWN_TAGS, containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+    }
+
+    private static void submitTaskDefinition(String action, String stackName, String cpu, String tags, String later,
+                                             String status) {
+        submitTemplate(action, stackName, """
+                {"Resources": {"TaskDef": {"Type": "AWS::ECS::TaskDefinition", "Properties": {
+                  "Family": "%s-td", "Cpu": "%s", "Memory": "1024", %s,
+                  "ContainerDefinitions": [{"Name": "app", "Image": "app:v1"}]
+                }}%s}}
+                """.formatted(stackName, cpu, tags, later));
+        assertEquals(status, CfnStackWaits.awaitTerminal(stackName).status());
+    }
+
+    private static String taskDefinitionArn(String stackName) {
+        return CfnRequests.physicalIdUnauthenticated(stackName, "TaskDef");
+    }
+
+    private static ValidatableResponse tagsOf(String arn) {
         return ecs("ListTagsForResource", "{\"resourceArn\": \"%s\"}".formatted(arn));
     }
 

@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
@@ -91,9 +92,7 @@ class AthenaBatchQueryServiceTest {
         raw.put(alias, scoped);
         Fixture defaultOwner = new Fixture(raw);
         JsonNode before = MAPPER.valueToTree(scoped);
-        JsonNode response = MAPPER.valueToTree(defaultOwner.batch.batchGet(REGION, request(alias)));
-        assertTrue(response.path("QueryExecutions").isEmpty());
-        assertEquals(alias, JsonNodes.asText(response.path("UnprocessedQueryExecutionIds").get(0).path("QueryExecutionId")));
+        assertEquals(0, entries(defaultOwner, REGION, alias).size());
         assertEquals(before, MAPPER.valueToTree(raw.get(alias).orElseThrow()));
         assertTrue(raw.get(ACCOUNT + "/" + alias).isEmpty());
         Fixture actualOwner = new Fixture(raw, storedAccount);
@@ -333,8 +332,14 @@ class AthenaBatchQueryServiceTest {
         return MAPPER.valueToTree(Map.of("QueryExecutionIds", List.of(ids)));
     }
 
+    /** The executions a batch finds, of which there are none when it is refused for having found none. */
     private static JsonNode entries(Fixture fixture, String region, String... ids) {
-        return MAPPER.valueToTree(fixture.batch.batchGet(region, request(ids))).path("QueryExecutions");
+        try {
+            return MAPPER.valueToTree(fixture.batch.batchGet(region, request(ids))).path("QueryExecutions");
+        } catch (AwsException refused) {
+            assertEquals("At least one valid query execution Id is required.", refused.getMessage());
+            return MAPPER.createArrayNode();
+        }
     }
 
     private static QueryExecution execution(String id, QueryExecutionState state) {

@@ -63,6 +63,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -1254,6 +1257,18 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void aTaskDefinitionTagWithAReservedKeyIsRefusedBeforeTheRevisionIsRegistered() {
+        ObjectNode props = mapper.createObjectNode().put("Family", "web");
+        props.putArray("Tags").addObject().put("Key", "aws:team").put("Value", "core");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
+
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString());
+    }
+
+    @Test
     void aTaskDefinitionUpdateDeregistersTheDisplacedRevisionAfterCommit() {
         TaskDefinition next = new TaskDefinition();
         next.setTaskDefinitionArn(TASK_DEF_ARN.replace(":3", ":4"));
@@ -1592,6 +1607,53 @@ class EcsCfnProvisionerTest {
 
         verify(ecs, times(2)).updateClusterSettings("web", priorSettings, REGION);
         assertFalse(previous.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aFailedTaskDefinitionTagUpdatePutsBackTheTagsItRemoved() {
+        doThrow(new AwsException("ServerException", "write failed", 500))
+                .when(ecs).tagResource(TASK_DEF_ARN, Map.of("env", "prod"));
+
+        StackResource attempted = replaceTeamTagWithEnvTag();
+
+        InOrder calls = inOrder(ecs);
+        calls.verify(ecs).untagResource(TASK_DEF_ARN, List.of("team"));
+        calls.verify(ecs).tagResource(TASK_DEF_ARN, Map.of("team", "core"));
+        assertFalse(attempted.getAttributes().containsKey(MovedTags.SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aTaskDefinitionTagRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        doThrow(new AwsException("ServerException", "write failed", 500)).when(ecs).tagResource(any(), any());
+        StackResource attempted = replaceTeamTagWithEnvTag();
+        assertTrue(attempted.getAttributes().containsKey(MovedTags.SNAPSHOT_ATTR));
+        clearInvocations(ecs);
+        doNothing().when(ecs).tagResource(any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(attempted));
+
+        verify(ecs).tagResource(TASK_DEF_ARN, Map.of("team", "core"));
+        assertFalse(attempted.getAttributes().containsKey(MovedTags.SNAPSHOT_ATTR));
+    }
+
+    /** A tag-only update, expected to fail, from {@code team=core} to {@code env=prod}. */
+    private StackResource replaceTeamTagWithEnvTag() {
+        Map<String, String> held = new LinkedHashMap<>(Map.of("team", "core"));
+        when(ecs.storedTags(TASK_DEF_ARN)).thenAnswer(call -> Map.copyOf(held));
+        doAnswer(call -> held.keySet().removeAll(call.<List<String>>getArgument(1)))
+                .when(ecs).untagResource(eq(TASK_DEF_ARN), any());
+        StackResource attempted = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        attempted.setPhysicalId(TASK_DEF_ARN);
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, taskDefinitionTagged("env", "prod"),
+                ProvisionContexts.changing("AWS::ECS::TaskDefinition", TASK_DEF_ARN,
+                        taskDefinitionTagged("team", "core"), taskDefinitionTagged("env", "prod"))));
+        return attempted;
+    }
+
+    private ObjectNode taskDefinitionTagged(String key, String value) {
+        ObjectNode props = mapper.createObjectNode().put("Family", "web");
+        props.putArray("Tags").addObject().put("Key", key).put("Value", value);
+        return props;
     }
 
     @Test

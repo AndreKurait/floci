@@ -47,7 +47,7 @@ class CostCategoryServiceTest {
         JsonNode changed = service.update(update(arn, twice));
         assertEquals("2026-01-01T00:00:00Z", text(changed, "EffectiveStart"));
         JsonNode before = describe(arn, "2025-12-31T23:59:59Z");
-        assertEquals(List.of("2025-10-01T00:00:00Z", "2026-01-01T00:00:00Z", "rest", "Team",
+        assertEquals(List.of("2025-10-01T00:00:00Z", "2025-12-31T23:59:59Z", "rest", "Team",
                         "CostCategoryExpression.v1"),
                 List.of(text(before, "EffectiveStart"), text(before, "EffectiveEnd"), text(before, "DefaultValue"),
                         text(before, "Name"), text(before, "RuleVersion")));
@@ -64,21 +64,21 @@ class CostCategoryServiceTest {
         service.update(update(arn, ALL).put("EffectiveStart", "2025-11-01T01:00:00+01:00"));
         assertEquals("2025-11-01T00:00:00Z", text(describe(arn, "2025-12-31T00:00:00Z"), "EffectiveStart"));
         assertEquals("2025-11-01T00:00:00Z", text(describe(arn, null), "EffectiveStart"));
-        assertEquals("2025-11-01T00:00:00Z", text(describe(arn, "2025-10-31T00:00:00Z"), "EffectiveEnd"));
+        assertEquals("2025-10-31T23:59:59Z", text(describe(arn, "2025-10-31T00:00:00Z"), "EffectiveEnd"));
     }
 
     @Test
     void aDeletedCategoryKeepsTheMonthsBeforeThisOne() {
         String arn = text(service.create(request("Team", ALL, "2025-12-01T00:00:00Z")), "CostCategoryArn");
         ObjectNode named = mapper.createObjectNode().put("CostCategoryArn", arn);
-        assertEquals("2026-01-01T00:00:00Z", text(service.delete(named), "EffectiveEnd"));
+        assertEquals("2025-12-31T23:59:59Z", text(service.delete(named), "EffectiveEnd"));
 
         for (Executable refused : List.<Executable>of(() -> describe(arn, null), () -> service.delete(named),
                 () -> service.update(update(arn, ALL)), () -> service.listResourceAssociations(named),
                 () -> service.listTags(mapper.createObjectNode().put("ResourceArn", arn)))) {
             assertError("ResourceNotFoundException", refused);
         }
-        assertEquals("2026-01-01T00:00:00Z", text(describe(arn, "2025-12-05T00:00:00Z"), "EffectiveEnd"));
+        assertEquals("2025-12-31T23:59:59Z", text(describe(arn, "2025-12-05T00:00:00Z"), "EffectiveEnd"));
         assertEquals(0, list(null).path("CostCategoryReferences").size());
         assertEquals(arn, text(list("2025-12-05T00:00:00Z").path("CostCategoryReferences").path(0), "CostCategoryArn"));
 
@@ -211,7 +211,7 @@ class CostCategoryServiceTest {
         service.update(update(arn, ALL).put("DefaultValue", "rest"));
 
         assertEquals("2026-02-01T00:00:00Z", text(describe(arn, null), "EffectiveStart"));
-        assertEquals("2026-02-01T00:00:00Z", text(describe(arn, "2026-01-31T00:00:00Z"), "EffectiveEnd"));
+        assertEquals("2026-01-31T23:59:59Z", text(describe(arn, "2026-01-31T00:00:00Z"), "EffectiveEnd"));
     }
 
     private ObjectNode request(String name, String rules, String start) {

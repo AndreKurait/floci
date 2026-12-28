@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -145,21 +146,41 @@ class CloudWatchInsightRuleSdkIntegrationTest {
         put(client, name, definition, Map.of("team", "keep"));
         Map<String, InsightRule> before = all(client, 500);
         Map<String, String> beforeTags = tags(client, arn("aws", REGION, ACCOUNT, name));
-        for (String invalid : List.of("{", definition + "{}",
-                definition.replace("\"Count\"", "\"Sum\""),
-                definition.replace("\"JSON\"", "\"CLF\""),
-                definition.replace("\"StartsWith\"", "\"NotIn\""))) {
+        for (String invalid : List.of("{", definition + "{}", definition.replace("\"Count\"", "\"Sum\""))) {
             assertThrows(CloudWatchException.class, () -> client.putInsightRule(request ->
                     request.ruleName(name).ruleDefinition(invalid).ruleState("DISABLED")));
             assertEquals(before, all(client, 500));
             assertEquals(beforeTags, tags(client, arn("aws", REGION, ACCOUNT, name)));
         }
         assertThrows(CloudWatchException.class, () -> client.putInsightRule(request -> request.ruleName(name)
-                .ruleDefinition(definition).ruleState("DISABLED").applyOnTransformedLogs(true)));
-        assertThrows(CloudWatchException.class, () -> client.putInsightRule(request -> request.ruleName(name)
                 .ruleDefinition(definition).ruleState("PAUSED")));
         assertEquals(before, all(client, 500));
         assertEquals(beforeTags, tags(client, arn("aws", REGION, ACCOUNT, name)));
+    }
+
+    /** Floci stores a rule it does not evaluate, and its report is what it refuses. */
+    @Test
+    void aRuleFlociDoesNotEvaluateIsStoredAndHasNoReport() {
+        CloudWatchClient client = client(ACCOUNT, REGION);
+        String name = name("stored");
+        String definition = definition("/example/stored", "5");
+        for (String stored : List.of(definition.replace("\"JSON\"", "\"CLF\""),
+                definition.replace("\"StartsWith\"", "\"NotIn\""))) {
+            put(client, name, stored, Map.of());
+            assertEquals(stored, rule(client, name).definition());
+            assertNoReport(client, name);
+        }
+        client.putInsightRule(request -> request.ruleName(name).ruleDefinition(definition).ruleState("ENABLED")
+                .applyOnTransformedLogs(true));
+        assertTrue(rule(client, name).applyOnTransformedLogs());
+        assertNoReport(client, name);
+    }
+
+    private static void assertNoReport(CloudWatchClient client, String name) {
+        Instant end = Instant.now();
+        CloudWatchException refused = assertThrows(CloudWatchException.class, () -> client.getInsightRuleReport(
+                request -> request.ruleName(name).startTime(end.minusSeconds(600)).endTime(end).period(60)));
+        assertEquals("UnsupportedOperation", refused.awsErrorDetails().errorCode());
     }
 
     @Test

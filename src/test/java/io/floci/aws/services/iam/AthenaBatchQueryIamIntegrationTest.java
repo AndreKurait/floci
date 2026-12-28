@@ -19,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.AthenaException;
+import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.QueryExecution;
 
 import java.net.URI;
@@ -48,13 +49,18 @@ class AthenaBatchQueryIamIntegrationTest {
             String id = foreign.startQueryExecution(request -> request.queryString("SELECT 37")).queryExecutionId();
             QueryExecution before = foreign.getQueryExecution(request -> request.queryExecutionId(id)).queryExecution();
             String alias = foreignAccount + "/" + id;
-            assertTrue(caller.batchGetQueryExecution(request -> request.queryExecutionIds(alias)).queryExecutions().isEmpty());
-            assertEquals(alias, caller.batchGetQueryExecution(request -> request.queryExecutionIds(alias))
-                    .unprocessedQueryExecutionIds().getFirst().queryExecutionId());
+            assertFindsNone(caller, alias);
             assertEquals(before, foreign.getQueryExecution(request -> request.queryExecutionId(id)).queryExecution());
             assertEquals(List.of(before), foreign.batchGetQueryExecution(
                     request -> request.queryExecutionIds(id)).queryExecutions());
         }
+    }
+
+    /** The caller may ask, and is told that the batch finds no execution. */
+    private static void assertFindsNone(AthenaClient caller, String id) {
+        InvalidRequestException refused = assertThrows(InvalidRequestException.class,
+                () -> caller.batchGetQueryExecution(request -> request.queryExecutionIds(id)));
+        assertEquals("At least one valid query execution Id is required.", refused.awsErrorDetails().errorMessage());
     }
 
     @Test
@@ -117,9 +123,7 @@ class AthenaBatchQueryIamIntegrationTest {
                 denied(() -> scoped.batchGetQueryExecution(r -> r.queryExecutionIds(fixture.secondId, missing)));
             }
             try (AthenaClient wildcard = caller(statement("Allow", "athena:BatchGetQueryExecution", "*"))) {
-                assertTrue(wildcard.batchGetQueryExecution(r -> r.queryExecutionIds(missing)).queryExecutions().isEmpty());
-                assertEquals(missing, wildcard.batchGetQueryExecution(r -> r.queryExecutionIds(missing))
-                        .unprocessedQueryExecutionIds().getFirst().queryExecutionId());
+                assertFindsNone(wildcard, missing);
             }
         }
     }

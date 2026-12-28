@@ -34,7 +34,7 @@ class CloudWatchInsightRuleGrammarServiceTest {
     private static final String SIMPLE = """
             {"Schema":{"Name":"CloudWatchLogRule","Version":1},
              "LogGroupNames":["/example/service"],"LogFormat":"JSON",
-             "Contribution":{"Keys":["$.client"]},"AggregateOn":"Count"}
+             "Contribution":{"Keys":["$.client"],"Filters":[]},"AggregateOn":"Count"}
             """;
     private static final String MULTI = """
             {"Schema":{"Name":"CloudWatchLogRule","Version":1},
@@ -120,7 +120,7 @@ class CloudWatchInsightRuleGrammarServiceTest {
     }
 
     @Test
-    void unsupportedAndOverLimitRulesPreserveEveryStoredRuleTagAndContribution() throws Exception {
+    void unevaluatedAndOverLimitRulesPreserveEveryStoredRuleTagAndContribution() throws Exception {
         InMemoryStorage<String, InsightRule> backend = new InMemoryStorage<>();
         CloudWatchInsightRulesService service = service(backend, ACCOUNT);
         CloudWatchInsightRulesService other = service(backend, OTHER_ACCOUNT);
@@ -131,7 +131,7 @@ class CloudWatchInsightRuleGrammarServiceTest {
         Map<String, InsightRule> before = snapshot(backend);
         InsightRuleReport original = report(service);
         List<String> unsupported = new ArrayList<>();
-        unsupported.add(SIMPLE.replace("\"Count\"", "\"Sum\""));
+        unsupported.add(SIMPLE.replace("\"Count\"", "\"Sum\"").replace("\"Filters\"", "\"ValueOf\":\"$.bytes\",\"Filters\""));
         unsupported.add(SIMPLE.replace("\"JSON\"", "\"CLF\""));
         unsupported.add(MULTI.replace("\"StartsWith\"", "\"In\""));
         unsupported.add(SIMPLE.replace("\"LogGroupNames\"", "\"LogGroupARNs\""));
@@ -141,7 +141,8 @@ class CloudWatchInsightRuleGrammarServiceTest {
         }
         List<String> invalid = new ArrayList<>(List.of(
                 "{", SIMPLE + "{}", SIMPLE.replace("\"Version\":1", "\"Version\":2"),
-                SIMPLE.replace("/example/service", "/example/*/service")));
+                SIMPLE.replace("/example/service", "/example/*/service"), SIMPLE.replace("\"Count\"", "\"Sum\""),
+                SIMPLE.replace(",\"Filters\":[]", "")));
         ObjectNode tooManyKeys = (ObjectNode) MAPPER.readTree(SIMPLE);
         ((ObjectNode) tooManyKeys.path("Contribution")).putArray("Keys")
                 .add("$.one").add("$.two").add("$.three").add("$.four").add("$.five");

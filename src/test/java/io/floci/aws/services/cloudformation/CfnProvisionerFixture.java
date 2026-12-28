@@ -380,7 +380,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionAdmissionService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsSubscriptionFilterService;
 import io.floci.aws.services.cloudwatch.logs.LogGroupKeyAuthorizer;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchAnomalyDetectorsService;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchDetectorsAndRulesHandler;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.OTelEnrichmentService;
 import io.floci.aws.services.cloudwatch.metrics.ResourceMetricsConfigurationService;
@@ -1016,7 +1016,7 @@ final class CfnProvisionerFixture {
                 discovered.add(new CloudWatchMetricStreamCfnProvisioner(mock(CloudWatchMetricStreamsService.class)));
                 discovered.add(new CloudWatchDashboardCfnProvisioner(cloudWatchDashboardsService));
                 discovered.add(new CloudWatchAnomalyDetectorCfnProvisioner(
-                        mock(CloudWatchAnomalyDetectorsService.class)));
+                        mock(CloudWatchDetectorsAndRulesHandler.class)));
             }
             if (cloudWatchInsightRulesService != null) {
                 discovered.add(new CloudWatchInsightRuleCfnProvisioner(cloudWatchInsightRulesService));

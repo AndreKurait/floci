@@ -4,6 +4,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
+import io.floci.aws.services.cloudwatch.insights.CloudWatchInsightRulesService;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
@@ -66,7 +67,8 @@ class CloudWatchTagCommitTest {
         metrics = new CloudWatchMetricsService(new InMemoryStorage<>(), alarms, regions);
         dashboardService = new CloudWatchDashboardsService(dashboards, regions);
         streamService = new CloudWatchMetricStreamsService(streams, regions);
-        iam = new CloudWatchStoredResourceArns(metrics, dashboardService, streamService);
+        iam = new CloudWatchStoredResourceArns(metrics, dashboardService, streamService,
+                new CloudWatchInsightRulesService(new InMemoryStorage<>(), regions));
 
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName("tagged");
@@ -152,8 +154,9 @@ class CloudWatchTagCommitTest {
                 arn.replace(":cloudwatch:", ":logs:"))) {
             assertEquals(Optional.empty(), iam.holds(unknown), unknown);
         }
-        assertEquals(Optional.empty(), iam.holds("arn:aws:cloudwatch:" + REGION + ":" + ACCOUNT
-                + ":insight-rule/tagged"));
+        String prefix = "arn:aws:cloudwatch:" + REGION + ":" + ACCOUNT;
+        assertEquals(Optional.of(false), iam.holds(prefix + ":insight-rule/tagged"));
+        assertEquals(Optional.empty(), iam.holds(prefix + ":slo/tagged"));
     }
 
     @ParameterizedTest

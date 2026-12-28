@@ -22,6 +22,16 @@
       "domains": {"tag": ["amplify:TagResource"], "untag": ["amplify:UntagResource"], "requestKeys": {"amplify:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplify:UntagResource": ["aws:TagKeys"]}},
       "webhooks": {"tag": ["amplify:TagResource"], "untag": ["amplify:UntagResource"], "requestKeys": {"amplify:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplify:UntagResource": ["aws:TagKeys"]}}
     },
+    "amplifygen3": {
+      "Alias": {"tag": ["amplifygen3:TagResource"], "untag": ["amplifygen3:UntagResource"], "requestKeys": {"amplifygen3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifygen3:UntagResource": ["aws:TagKeys"]}},
+      "App": {"tag": ["amplifygen3:TagResource"], "untag": ["amplifygen3:UntagResource"], "requestKeys": {"amplifygen3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifygen3:UntagResource": ["aws:TagKeys"]}},
+      "Branch": {"tag": ["amplifygen3:TagResource"], "untag": ["amplifygen3:UntagResource"], "requestKeys": {"amplifygen3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifygen3:UntagResource": ["aws:TagKeys"]}},
+      "Deployment": {"tag": ["amplifygen3:TagResource"], "untag": ["amplifygen3:UntagResource"], "requestKeys": {"amplifygen3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifygen3:UntagResource": ["aws:TagKeys"]}},
+      "DomainAssociation": {"tag": ["amplifygen3:TagResource"], "untag": ["amplifygen3:UntagResource"], "requestKeys": {"amplifygen3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifygen3:UntagResource": ["aws:TagKeys"]}},
+      "Environment": {"tag": ["amplifygen3:TagResource"], "untag": ["amplifygen3:UntagResource"], "requestKeys": {"amplifygen3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifygen3:UntagResource": ["aws:TagKeys"]}},
+      "IntegrationConfiguration": {"tag": ["amplifygen3:TagResource"], "untag": ["amplifygen3:UntagResource"], "requestKeys": {"amplifygen3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifygen3:UntagResource": ["aws:TagKeys"]}},
+      "NetworkConnector": {"tag": ["amplifygen3:TagResource"], "untag": ["amplifygen3:UntagResource"], "requestKeys": {"amplifygen3:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifygen3:UntagResource": ["aws:TagKeys"]}}
+    },
     "amplifyuibuilder": {
       "CodegenJobResource": {"tag": ["amplifyuibuilder:TagResource"], "untag": ["amplifyuibuilder:UntagResource"], "requestKeys": {"amplifyuibuilder:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifyuibuilder:UntagResource": ["aws:TagKeys"]}},
       "ComponentResource": {"tag": ["amplifyuibuilder:TagResource"], "untag": ["amplifyuibuilder:UntagResource"], "requestKeys": {"amplifyuibuilder:TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"], "amplifyuibuilder:UntagResource": ["aws:TagKeys"]}},

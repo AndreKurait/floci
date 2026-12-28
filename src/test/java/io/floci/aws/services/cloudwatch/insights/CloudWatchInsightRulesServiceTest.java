@@ -99,7 +99,7 @@ class CloudWatchInsightRulesServiceTest {
         Files.writeString(sentinel, "unchanged");
         assertThrows(UncheckedIOException.class, () -> {
             if (deleting) {
-                service.change(List.of("rule"), "DeleteInsightRules", REGION);
+                service.delete(List.of("rule"), REGION);
             } else {
                 service.put("rule", BODY.replace("\"5\"", "\"4\""), "DISABLED", false, Map.of(), REGION);
             }
@@ -151,7 +151,7 @@ class CloudWatchInsightRulesServiceTest {
         CloudWatchInsightRulesService service = service(backend, ACCOUNT);
         InsightRule original = service.putOwned("rule", BODY, "DISABLED", false, Map.of("owner", "stack"),
                 Set.of(), "stack-token", false, ignored -> {}, REGION);
-        service.change(List.of("rule"), "DeleteInsightRules", REGION);
+        service.delete(List.of("rule"), REGION);
         InsightRule nativeRule = service.put("rule", BODY.replace("\"5\"", "\"4\""), "DISABLED", false,
                 Map.of("owner", "native"), REGION);
         Map<String, InsightRule> before = snapshot(backend);

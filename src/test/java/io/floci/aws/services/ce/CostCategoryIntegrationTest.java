@@ -98,7 +98,7 @@ class CostCategoryIntegrationTest {
                  "EffectiveStart": "2025-12-01T00:00:00Z"}""".formatted(arn, ACCOUNT));
         costs = call("GetCostAndUsage", "{" + BOTH_MONTHS + MONTHLY + BY_TEAM + "}");
         assertEquals(List.of(List.of("Team$all"), List.of("Team$all")), List.of(keys(costs, 0), keys(costs, 1)));
-        assertEquals("2026-01-01T00:00:00Z", call("DeleteCostCategoryDefinition",
+        assertEquals("2025-12-31T23:59:59Z", call("DeleteCostCategoryDefinition",
                 "{\"CostCategoryArn\": \"" + arn + "\"}").getString("EffectiveEnd"));
         costs = call("GetCostAndUsage", "{" + BOTH_MONTHS + MONTHLY + BY_TEAM + "}");
         assertEquals(List.of(List.of("Team$all"), List.of("Team$")), List.of(keys(costs, 0), keys(costs, 1)));

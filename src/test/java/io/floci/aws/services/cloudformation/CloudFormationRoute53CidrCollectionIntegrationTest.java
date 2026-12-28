@@ -81,6 +81,52 @@ class CloudFormationRoute53CidrCollectionIntegrationTest {
         }
     }
 
+    /** The rollback writes the records first, to a location the collection gets back only after them. */
+    @Test
+    void recordsMovedToARenamedLocationRollBack() {
+        String name = NAME + "-moved";
+        try (CloudFormationClient stacks =
+                        AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_EAST_1);
+                Route53Client route53 = AwsTestClients.create(Route53Client.builder(), ACCOUNT, Region.US_EAST_1)) {
+            Stack created = CfnStackWaits.createStack(stacks, name, moved("office", ""), "CREATE_COMPLETE");
+            List<String> before = List.of("one.cidr-stack.example. office", "www.cidr-stack.example. office");
+            assertEquals(before, routes(route53, created));
+
+            CfnStackWaits.updateStack(stacks, name, moved("branch", CfnStackWaits.failingResourceAfter("One")),
+                    "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(before, routes(route53, created));
+            assertEquals(List.of("office 10.0.0.0/8"), blocks(route53, output(created, "Id")));
+
+            CfnStackWaits.updateStack(stacks, name, moved("branch", ""), "UPDATE_COMPLETE");
+            assertEquals(List.of("one.cidr-stack.example. branch", "www.cidr-stack.example. branch"),
+                    routes(route53, created));
+            CfnStackWaits.deleteStack(stacks, name);
+        }
+    }
+
+    private static List<String> routes(Route53Client route53, Stack stack) {
+        return route53.listResourceRecordSets(request -> request.hostedZoneId(output(stack, "Zone")))
+                .resourceRecordSets().stream().filter(record -> record.cidrRoutingConfig() != null)
+                .map(record -> record.name() + " " + record.cidrRoutingConfig().locationName()).toList();
+    }
+
+    /** A group's record and one of its own, both answering for {@code location}, the only one of the collection. */
+    private static String moved(String location, String more) {
+        return """
+                {"Resources": {
+                  "Collection": {"Type": "AWS::Route53::CidrCollection", "Properties": {
+                    "Name": "moved", "Locations": [{"LocationName": "%1$s", "CidrList": ["10.0.0.0/8"]}]}},
+                  "Zone": {"Type": "AWS::Route53::HostedZone", "Properties": {"Name": "cidr-stack.example."}},
+                  "Records": {"Type": "AWS::Route53::RecordSetGroup", "Properties": {
+                    "HostedZoneId": {"Ref": "Zone"}, "RecordSets": [%2$s]}},
+                  "One": {"Type": "AWS::Route53::RecordSet", "DependsOn": "Records", "Properties": {
+                    "HostedZoneId": {"Ref": "Zone"}, "Name": "one.cidr-stack.example.", "Type": "A", "TTL": "60",
+                    "SetIdentifier": "one", "ResourceRecords": ["198.51.100.3"],
+                    "CidrRoutingConfig": {"CollectionId": {"Ref": "Collection"}, "LocationName": "%1$s"}}}%3$s},
+                 "Outputs": {"Id": {"Value": {"Ref": "Collection"}}, "Zone": {"Value": {"Ref": "Zone"}}}}"""
+                .formatted(location, record(location, "198.51.100.1"), more);
+    }
+
     private static List<String> collections(Route53Client route53) {
         return route53.listCidrCollections(all -> { }).cidrCollections().stream().map(CollectionSummary::id).toList();
     }

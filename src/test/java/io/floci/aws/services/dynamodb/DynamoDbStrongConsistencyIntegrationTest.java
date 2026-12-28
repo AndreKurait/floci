@@ -169,6 +169,20 @@ class DynamoDbStrongConsistencyIntegrationTest {
             .body("Item.pk.S", is("a"));
     }
 
+    /** Only a replica of a global table with multi-Region eventual consistency leaves it as a table of its own. */
+    @Test
+    void aReplicaIsNotDisassociated() {
+        String table = strongTable("apart");
+
+        refused(update(table, ",\"DisassociationProtectionEnabled\":false"),
+                "Disassociation protection is not supported");
+        refused(update(table, ",\"ReplicaUpdates\":[{\"Disassociate\":{\"RegionName\":\"us-east-1\","
+                + "\"DisassociationMode\":\"WAIT_FOR_REPLICATION\"}}]"), "Disassociating a replica is not supported");
+        describe(table).then().statusCode(200)
+            .body("Table.MultiRegionConsistency", is("STRONG"))
+            .body("Table.Replicas.RegionName", containsInAnyOrder("us-east-1", "us-east-2", "us-west-2"));
+    }
+
     private static String strongTable(String prefix) {
         String table = createTable(prefix, "");
         update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG).then().statusCode(200);
