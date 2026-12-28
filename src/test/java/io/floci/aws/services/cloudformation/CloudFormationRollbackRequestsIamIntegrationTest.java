@@ -438,6 +438,35 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     }
 
     /** The first declared rule replaces the default one, which the group asks for before it writes anything. */
+    /** Its rollback has nothing to undo, and not the update before it, whose undo was refused and skipped. */
+    @ParameterizedTest
+    @ValueSource(strings = {"team", "aws:team"})
+    void anUpdateRefusedBeforeItWritesUndoesNothingOfTheOneBefore(String tag) {
+        String name = "\"RepositoryName\": \"" + stack + "\"";
+        String repository = resource("AWS::ECR::Repository", name);
+        String keep = statement("Deny", "ecr:DeleteRepositoryPolicy", "*");
+        deploy("CreateStack", root, repository, "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, keep), resource("AWS::ECR::Repository", name + """
+                , "RepositoryPolicyText": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+                    "Principal": "*", "Action": "ecr:BatchGetImage"}]}"""), "ecr:DeleteRepositoryPolicy");
+        CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        String left = repositoryPolicy();
+
+        deploy("UpdateStack", caller(ALL, keep, statement("Deny", "ecr:TagResource", "*")),
+                resource("AWS::ECR::Repository", name + ", \"Tags\": [{\"Key\": \"" + tag
+                        + "\", \"Value\": \"red\"}]"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(left, repositoryPolicy());
+    }
+
+    private String repositoryPolicy() {
+        return given().header("Authorization", auth(account, "ecr"))
+                .header("X-Amz-Target", "AmazonEC2ContainerRegistry_V20150921.GetRepositoryPolicy")
+                .contentType("application/x-amz-json-1.1").body("{\"repositoryName\": \"" + stack + "\"}")
+                .post("/").then().statusCode(200).extract().path("policyText");
+    }
+
     @Test
     void anUpdateOfASecurityGroupThatIsRefusedARuleIsRolledBackByWhoMayNotUndoIt() {
         String type = "AWS::EC2::SecurityGroup";

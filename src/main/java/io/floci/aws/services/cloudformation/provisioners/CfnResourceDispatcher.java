@@ -35,6 +35,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -352,6 +353,7 @@ public class CfnResourceDispatcher {
         resource.setAttributes(new HashMap<>(existingAttributes));
         resource.getAttributes().remove(CfnRollback.ROLLBACK_DELETED_ATTR);
         boolean unfinished = CfnHandlerWork.begin(resource);
+        AtomicBoolean begun = new AtomicBoolean();
 
         try {
             // First, as a provisioner takes back what the resource still owes a delete.
@@ -383,8 +385,10 @@ public class CfnResourceDispatcher {
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
                 String chosenId = ctx.isUpdate() ? null
                         : chosenIds.of(resourceType, accountId, region, stackName, logicalId);
-                Runnable provision = () -> ChosenResourceId.during(chosenId,
-                        () -> provision(owner, resource, properties, ctx, restores));
+                Runnable provision = () -> {
+                    begun.set(true);
+                    ChosenResourceId.during(chosenId, () -> provision(owner, resource, properties, ctx, restores));
+                };
                 boolean asksForWork = handlerWork.asks(resourceType);
                 boolean asksItself = access.enforces() && owner.requiresItsRequests(resourceType);
                 boolean owed = owner.requiresUpdateRecovery(resource) || CfnHandlerWork.owesUndo(resource);
@@ -490,6 +494,11 @@ public class CfnResourceDispatcher {
             resource.setStatus("CREATE_FAILED");
             resource.setStatusReason(e.getMessage());
             resource.setErrorCode(e instanceof AwsException failure ? failure.getErrorCode() : null);
+            if (!begun.get() && !restores && ProvisionContext.isUpdate(existingPhysicalId)) {
+                // This update wrote nothing. What an earlier one left, and undoing that needs, is not for its rollback.
+                resource.setAttributes(new HashMap<>(existingAttributes));
+                resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+            }
             CfnHandlerWork.failed(resource, existingPhysicalId);
         }
         ReplacementCleanup.keepIdentities(resource, accountId, identities);

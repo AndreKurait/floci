@@ -548,6 +548,22 @@ class CfnResourceDispatcherTest {
     }
 
     @Test
+    void anUpdateThatFailsBeforeItsProvisionerRunsLeavesTheResourceAsItWas() {
+        CfnResourceDispatcher routed = disabledDispatcher(new DisabledServiceProvisioner(TYPE));
+        StackResource kept = new StackResource();
+        kept.setAttributes(new HashMap<>(Map.of("Arn", "arn:aws:ecr:us-east-1:000000000000:repository/real-repo",
+                CfnHandlerWork.WORK_ATTR, "DELETE")));
+        CfnHandlerWork.oweUndo(kept);
+
+        StackResource resource = routed.provision("Thing", TYPE, mapper.createObjectNode(), templates,
+                "us-east-1", "000000000000", "my-stack", "real-repo", kept.getAttributes());
+
+        assertEquals("CREATE_FAILED", resource.getStatus());
+        assertEquals("true", resource.getAttributes().remove(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR));
+        assertEquals(kept.getAttributes(), resource.getAttributes());
+    }
+
+    @Test
     void updatingARealResourceWhileItsServiceIsDisabledFailsAndKeepsItsPhysicalId() {
         DisabledServiceProvisioner disabled = new DisabledServiceProvisioner(TYPE);
         CfnResourceDispatcher routed = disabledDispatcher(disabled);
