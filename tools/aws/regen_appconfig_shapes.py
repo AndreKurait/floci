@@ -38,15 +38,18 @@ ENUM_ORDER = {
 }
 # The enum no answer is recorded for, whose values keep the model's order.
 UNRECORDED = frozenset({"ValidatorType"})
+# The identifiers AWS names before the application's when both are wrong, in every answer recorded there that has two:
+# GetDeployment, ListDeployments, StartDeployment and UpdateConfigurationProfile. The model lists the application first.
+BEFORE_THE_APPLICATION = frozenset({"EnvironmentId", "ConfigurationProfileId"})
 
 
 def prepare(model: dict) -> dict:
     names = [name for name in request_shapes.reachable(model, OPERATIONS) if name not in UNRECORDED]
     request_shapes.order_enum_values(model, ENUM_ORDER, names)
-    # AWS answers a wrong profile identifier before a wrong application identifier.
-    members = model["shapes"]["UpdateConfigurationProfileRequest"]["members"]
-    model["shapes"]["UpdateConfigurationProfileRequest"]["members"] = {
-        "ConfigurationProfileId": members["ConfigurationProfileId"], **members}
+    for operation in OPERATIONS:
+        shape = model["shapes"][model["operations"][operation]["input"]["shape"]]
+        first = {name: member for name, member in shape["members"].items() if name in BEFORE_THE_APPLICATION}
+        shape["members"] = {**first, **shape["members"]}
     return model
 
 
