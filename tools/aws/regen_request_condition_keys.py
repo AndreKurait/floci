@@ -62,7 +62,11 @@ it. Two readings say which, and where:
     `detail-type`, `detail.service`, `detail.eventTypeCode` and `detail.userIdentity.principalId` fields, and a
     PutTargets request with the ARN of each target it adds as `events:TargetArn`; a pattern leaving a field out names
     nothing.
-  - `sts`: an AssumeRole request is checked with the source identity it passes as `sts:SourceIdentity`.
+  - `sts`: an AssumeRole request is checked with the source identity it passes as `sts:SourceIdentity`, a
+    GetWebIdentityToken request with each audience as `sts:IdentityTokenAudience`, each of the values its `Scope`
+    separates by a space as `sts:IdentityTokenScope`, and `AWSIdentity` as `sts:SubjectMode` where it gives neither a
+    SubjectMode nor the `TokenType` JWT_SVID (`defaultExceptions`), and an AssumeRoot request with the ARN of the
+    policy it names as `sts:TaskPolicyArn`.
   - `s3tables`: a table operation's request is checked with the name of the table it names as `s3tables:tableName`,
     read from its path where it carries it there (`PATH_MEMBER_NAMESPACES`).
   - `bedrock`: an InvokeModel, InvokeModelWithResponseStream, Converse or ConverseStream request is checked with the
@@ -320,6 +324,7 @@ import fetch_ses_endpoint_conditions
 import fetch_ses_mail_manager_conditions
 import fetch_ses_sending_conditions
 import fetch_stepfunctions_version_permissions
+import fetch_sts_conditions
 import fetch_sts_source_identity
 import http_fetch
 from regen_dynamodb_condition_keys import member_paths
@@ -379,7 +384,10 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # function associated with the mapping an action is on (`associated`, `associated_reading`). And granted for STS: the IAM user guide's page on source identity says "to pass source identity while
 # assuming a role, use the -–source-identity AWS CLI option or the SourceIdentity AWS API parameter", and "when an
 # identity sets a source identity, the sts:SourceIdentity key is present in the request";
-# tools/aws/fetch_sts_source_identity.py vendors that page and `vendored_service` reads it. And granted for S3 Tables:
+# tools/aws/fetch_sts_source_identity.py vendors that page and `vendored_service` reads it. Its page on the condition
+# keys gives the keys of a web identity token's audiences, scopes and subject mode and of AssumeRoot's policy, and
+# tools/aws/fetch_sts_conditions.py vendors what it and the AWS STS API reference say each is read from. And granted
+# for S3 Tables:
 # the Service Authorization Reference's table of the keys S3 Tables defines gives `s3tables:tableName` as "the name of
 # the tables in the table bucket", which botocore's table operations name as their `name` ("The name of the table.");
 # tools/aws/fetch_s3tables_conditions.py vendors that page and `vendored_service` reads it. And granted for Bedrock:
@@ -525,7 +533,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "route53": [{"model": "route53", "source": REPO_ROOT / "tools/aws/sources/route53-condition-keys.json",
                  "fetcher": fetch_route53_conditions}],
     "sts": [{"model": "sts", "source": REPO_ROOT / "tools/aws/sources/sts-source-identity.json",
-             "fetcher": fetch_sts_source_identity}],
+             "fetcher": fetch_sts_source_identity},
+            {"model": "sts", "source": fetch_sts_conditions.OUTPUT, "fetcher": fetch_sts_conditions}],
     "s3tables": [{"model": "s3tables", "source": REPO_ROOT / "tools/aws/sources/s3tables-condition-keys.json",
                   "fetcher": fetch_s3tables_conditions}],
     "batch": [{"model": "batch", "source": fetch_batch_conditions.OUTPUT, "fetcher": fetch_batch_conditions}],
@@ -925,6 +934,7 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             readings["defaults"][entry["key"]] = {"value": entry.get("default"), "operations": entry["operations"],
                                                   "always": entry.get("always", []),
                                                   "alwaysValue": entry.get("alwaysValue"),
+                                                  "unless": entry.get("defaultUnless"),
                                                    "defaultOperations": entry.get("defaultOperations")}
         if "describes" in entry:
             readings["described"][entry["key"]] = entry["describes"]
@@ -3726,16 +3736,29 @@ def member_separators(members: dict[str, dict[str, list[str]]]) -> dict[str, dic
     return {action: dict(sorted(read.items())) for action, read in sorted(found.items())}
 
 
+def default_exception(action: str, key: str, model: dict, unless: dict[str, str]) -> dict[str, str]:
+    """The member, and the value of it, with which a request for `action` leaves `key` without the value a page gives it
+    where the request has none for it: a GetWebIdentityToken of the `TokenType` JWT_SVID has no `sts:SubjectMode`. The
+    request must have the member, and its enumeration the value."""
+    shapes = model["shapes"]
+    held = shapes[model["operations"][action.split(":", 1)[1]]["input"]["shape"]]["members"].get(unless["member"])
+    if held is None or unless["value"] not in shapes[held["shape"]].get("enum", ()):
+        raise ValueError(f"a vendored page leaves {key} out of a request whose {unless['member']} is "
+                         f"{unless['value']}, which a request for {action} cannot give")
+    return {unless["member"]: unless["value"]}
+
+
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
-    `memberDefaults`, `memberValues`, `apiValues`, `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`,
-    `presentMembers`, `associatedKeys`, `recordKeys`, `storedMembers`, `elapsedKeys`, `uploadKeys` and `sourceMembers`
-    sections botocore and the vendored pages give, and botocore's provenance. `memberApis` gives the APIs a member is read for where
+    `memberDefaults`, `defaultExceptions`, `memberValues`, `apiValues`, `memberNames`, `namePrefixes`, `qualifiers`,
+    `sameResourceKeys`, `presentMembers`, `associatedKeys`, `recordKeys`, `storedMembers`, `elapsedKeys`, `uploadKeys`
+    and `sourceMembers` sections botocore and the vendored pages give, and botocore's provenance. `memberApis` gives the APIs a member is read for where
     another API serves the operation too (`available_keys`) or has a member another has not (`apis_carrying`), each its
     protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
-    members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
+    members. `memberDefaults` gives the value an action's key takes where its request has none for it,
+    `defaultExceptions` the member and its value with which a request gives the key none even then, `memberValues`
     the value it takes where its member holds the one given, as the reader reads the member (`member_value`),
     `apiValues` the value it takes on a request of one API, its protocol and API version, whatever its members hold,
     `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the name a key
@@ -3906,7 +3929,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             member_apis.setdefault(action, {}).update(limited)
     caller = sorted({key for keys in actions.values() for key in keys
                      if key in SERVICES.get(key.split(":", 1)[0], NO_SERVICE)["caller"]})
-    defaults, taken = {}, {}
+    defaults, exceptions, taken = {}, {}, {}
     for action, keys in actions.items():
         namespace, operation = action.split(":", 1)
         service = SERVICES.get(namespace, NO_SERVICE)
@@ -3943,6 +3966,9 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                 # page names, takes none, nor one the page gives the value on other operations than
                 # (`defaultOperations`: a CreateDBInstance's `rds:Piops`, and no restore's).
                 defaults.setdefault(action, {})[key] = given["value"]
+                if given["unless"] is not None:
+                    exceptions.setdefault(action, {})[key] = default_exception(
+                        action, key, _model(data, service["models"][key]), given["unless"])
     for namespace, service in sorted(SERVICES.items()):
         for key, valued in sorted(service["operationValues"].items()):
             unread = sorted(operation for operation in valued
@@ -3972,6 +3998,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "protocols": {action: protocol for action, protocol in sorted(protocols.items()) if protocol},
             "callerAccountKeys": caller,
             "memberDefaults": {action: dict(sorted(read.items())) for action, read in sorted(defaults.items())},
+            "defaultExceptions": {action: dict(sorted(read.items())) for action, read in sorted(exceptions.items())},
             "memberValues": {action: dict(sorted(read.items())) for action, read in sorted(taken.items())},
             "apiValues": {action: dict(sorted(read.items())) for action, read in sorted(api_values.items())},
             "memberNames": {key: names for namespace in sorted(SERVICES)

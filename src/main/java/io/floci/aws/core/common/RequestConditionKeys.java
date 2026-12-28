@@ -102,7 +102,8 @@ final class RequestConditionKeys {
 
     /**
      * The separator a request's string value of {@code member} of {@code action} is split on, where AWS documents the
-     * member as a comma-separated list in one string (the table's {@code memberSeparators}); null for none.
+     * member as a list in one string, its values separated by a comma or a space (the table's
+     * {@code memberSeparators}); null for none.
      */
     static String memberSeparator(String action, String member) {
         JsonNode separator = TABLE.path("memberSeparators").path(action).path(member);
@@ -209,6 +210,19 @@ final class RequestConditionKeys {
         TABLE.path("memberDefaults").path(action).properties()
                 .forEach(entry -> defaults.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return defaults;
+    }
+
+    /**
+     * The member of a request for {@code action} at whose value {@code key} has no value even where the table gives it
+     * one of its own ({@link #defaults}): the IAM user guide gives {@code sts:SubjectMode} {@code AWSIdentity} on a
+     * GetWebIdentityToken without a SubjectMode, and none on one of the {@code TokenType} {@code JWT_SVID}. Empty when
+     * none.
+     */
+    static Map<String, String> defaultExceptions(String action, String key) {
+        Map<String, String> exceptions = new LinkedHashMap<>();
+        TABLE.path("defaultExceptions").path(action).path(key).properties()
+                .forEach(entry -> exceptions.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return exceptions;
     }
 
     /**

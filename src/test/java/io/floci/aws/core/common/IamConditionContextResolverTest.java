@@ -1249,6 +1249,32 @@ class IamConditionContextResolverTest {
     }
 
     @Test
+    void aWebIdentityTokenRequestCarriesItsAudiencesEachOfItsScopesAndItsSubjectMode() {
+        assertEquals(Map.of("sts:IdentityTokenAudience", List.of("one", "two"),
+                        "sts:IdentityTokenScope", List.of("read", "write"), "sts:SubjectMode", List.of("OriginIdentity")),
+                resolver.resolve("sts", "sts:GetWebIdentityToken", formRequest("Action=GetWebIdentityToken"
+                        + "&Audience.member.1=one&Audience.member.2=two&Scope=read+write"
+                        + "&SubjectMode=OriginIdentity")));
+        assertEquals(Map.of("sts:IdentityTokenAudience", List.of("one"), "sts:SubjectMode", List.of("AWSIdentity")),
+                resolver.resolve("sts", "sts:GetWebIdentityToken",
+                        formRequest("Action=GetWebIdentityToken&Audience.member.1=one")),
+                "no Scope, no sts:IdentityTokenScope, and the subject mode STS sets where none is given");
+        assertEquals(Map.of("sts:TokenType", List.of("JWT_SVID")), resolver.resolve("sts", "sts:GetWebIdentityToken",
+                formRequest("Action=GetWebIdentityToken&TokenType=JWT_SVID")), "a JWT-SVID has no subject mode");
+        assertEquals(Map.of("sts:TokenType", List.of("JWT_SVID"), "sts:SubjectMode", List.of("OriginIdentity")),
+                resolver.resolve("sts", "sts:GetWebIdentityToken",
+                        formRequest("Action=GetWebIdentityToken&TokenType=JWT_SVID&SubjectMode=OriginIdentity")));
+    }
+
+    @Test
+    void anAssumeRootRequestCarriesTheArnOfItsTaskPolicy() {
+        String policy = "arn:aws:iam::aws:policy/root-task/IAMAuditRootUserCredentials";
+        assertEquals(Map.of("sts:TaskPolicyArn", List.of(policy)), resolver.resolve("sts", "sts:AssumeRoot",
+                formRequest("Action=AssumeRoot&TargetPrincipal=111111111111&TaskPolicyArn.arn="
+                        + URLEncoder.encode(policy, StandardCharsets.UTF_8))));
+    }
+
+    @Test
     void aPatchStepReadsTheOperationsOnThePathItNamesOrUnderIt() throws Exception {
         JsonNode body = mapper.readTree("{\"patchOperations\":["
                 + "{\"op\":\"replace\",\"path\":\"/policy\",\"value\":\"{}\"},"

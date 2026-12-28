@@ -1658,6 +1658,9 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/sts-source-identity.json",
     "tools/aws/fetch_sts_source_identity.py",
     "tools/aws/test_fetch_sts_source_identity.py",
+    "tools/aws/sources/sts-condition-keys.json",
+    "tools/aws/fetch_sts_conditions.py",
+    "tools/aws/test_fetch_sts_conditions.py",
     "tools/aws/sources/lambda-condition-keys.json",
     "tools/aws/fetch_lambda_conditions.py",
     "tools/aws/test_fetch_lambda_conditions.py",
@@ -1767,6 +1770,34 @@ def test_assume_role_reads_its_session_name_external_id_source_identity_and_tran
     assert "sts:AssumeRoleWithSAML" not in document["members"]
     assert "sts:AssumeRoleWithWebIdentity" not in document["members"]
     assert "sts:GetCallerIdentity" not in document["actions"]
+
+
+def test_a_web_identity_token_reads_its_audiences_each_scope_and_the_subject_mode_it_gets():
+    document = json.loads(OUTPUT.read_text())
+    token = "sts:GetWebIdentityToken"
+    assert document["members"][token] == {
+        "sts:DurationSeconds": ["DurationSeconds"], "sts:IdentityTokenAudience": ["Audience.*"],
+        "sts:IdentityTokenScope": ["Scope"], "sts:SigningAlgorithm": ["SigningAlgorithm"],
+        "sts:SubjectMode": ["SubjectMode"], "sts:TokenType": ["TokenType"]}
+    assert document["memberSeparators"][token] == {"Scope": " "}
+    # "If you omit the SubjectMode parameter, AWS STS sets the sts:SubjectMode condition key to AWSIdentity", on "every
+    # GetWebIdentityToken request except a request that sets the TokenType parameter to JWT_SVID".
+    assert document["memberDefaults"][token] == {"sts:SubjectMode": "AWSIdentity"}
+    assert document["defaultExceptions"] == {token: {"sts:SubjectMode": {"TokenType": "JWT_SVID"}}}
+    assert document["members"]["sts:AssumeRoot"] == {"sts:TaskPolicyArn": ["TaskPolicyArn.arn"]}
+
+
+def test_an_exception_to_a_default_that_the_request_cannot_give_is_refused():
+    model = {"operations": {"GetWebIdentityToken": {"input": {"shape": "Request"}}}, "shapes": {
+        "Request": {"type": "structure", "members": {"TokenType": {"shape": "Kind"}, "Scope": {"shape": "Text"}}},
+        "Kind": {"type": "string", "enum": ["JWT", "JWT_SVID"]}, "Text": {"type": "string"}}}
+    read = ("sts:GetWebIdentityToken", "sts:SubjectMode", model)
+    assert m.default_exception(*read, {"member": "TokenType", "value": "JWT_SVID"}) == {"TokenType": "JWT_SVID"}
+    for unless in ({"member": "TokenType", "value": "SVID"}, {"member": "Scope", "value": "JWT_SVID"},
+                   {"member": "Kind", "value": "JWT_SVID"}):
+        with pytest.raises(ValueError, match="which a request for sts:GetWebIdentityToken cannot give"):
+            m.default_exception(*read, unless)
+
 
 def test_account_region_conditions_match_all_three_named_operations_only():
     document = json.loads(OUTPUT.read_text())

@@ -7015,6 +7015,18 @@ floci populates:
   table by its ARN gives neither key from the other members it sends: a `GetTable` with a `tableArn` is checked on
   that table, as the table of request resources reads it, whatever `namespace` and `name` it adds, so it carries
   neither.
+- `sts:IdentityTokenAudience`, `sts:IdentityTokenScope` and `sts:SubjectMode`: a `GetWebIdentityToken` request's
+  audiences, each of the values its `Scope` separates by a space, and its `SubjectMode`, for `ForAnyValue` and
+  `ForAllValues` where there can be several, and for `sts:SetWebIdentityTokenScope`, which a `Scope` needs as well, as
+  for `sts:GetWebIdentityToken`. A request without a `SubjectMode` carries `AWSIdentity`, and one without a `Scope` no
+  `sts:IdentityTokenScope`. One of the `TokenType` `JWT_SVID` that gives no `SubjectMode` carries no
+  `sts:SubjectMode`. `sts:TaskPolicyArn` is the ARN of the task policy an `AssumeRoot` names. A vendored source,
+  `tools/aws/sources/sts-condition-keys.json`, written by `tools/aws/fetch_sts_conditions.py` from the IAM User
+  Guide's pages on the [condition keys of
+  STS](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) and on [outbound
+  federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_outbound_policies.html) and the STS
+  API reference, gives them. `sts:DurationSeconds`, `sts:SigningAlgorithm` and `sts:TokenType` are read by name; a
+  request leaving a member out carries no key for it, as no AWS page gives its value then.
 - `sts:RoleSessionName` and `sts:ExternalId`: the `RoleSessionName` and `ExternalId` an `AssumeRole` request
   passes, as given, for the caller's identity-based policies, permissions boundary, session policy and SCPs, as
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.

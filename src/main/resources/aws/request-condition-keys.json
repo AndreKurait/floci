@@ -4980,17 +4980,27 @@
     "sts:AssumeRoleWithWebIdentity": [
       "sts:SourceIdentity"
     ],
+    "sts:AssumeRoot": [
+      "sts:TaskPolicyArn"
+    ],
     "sts:GetScopedCredentials": [
       "sts:DurationSeconds"
     ],
     "sts:GetWebIdentityToken": [
       "sts:DurationSeconds",
+      "sts:IdentityTokenAudience",
+      "sts:IdentityTokenScope",
       "sts:SigningAlgorithm",
       "sts:SubjectMode",
       "sts:TokenType"
     ],
     "sts:SetSourceIdentity": [
       "sts:SourceIdentity"
+    ],
+    "sts:SetWebIdentityTokenScope": [
+      "sts:IdentityTokenAudience",
+      "sts:IdentityTokenScope",
+      "sts:SubjectMode"
     ],
     "swf:RegisterActivityType": [
       "swf:version"
@@ -7495,6 +7505,12 @@
     "sts:ExternalId": [
       "String"
     ],
+    "sts:IdentityTokenAudience": [
+      "ArrayOfString"
+    ],
+    "sts:IdentityTokenScope": [
+      "ArrayOfString"
+    ],
     "sts:RoleSessionName": [
       "String"
     ],
@@ -7506,6 +7522,9 @@
     ],
     "sts:SubjectMode": [
       "String"
+    ],
+    "sts:TaskPolicyArn": [
+      "ARN"
     ],
     "sts:TokenType": [
       "String"
@@ -17264,6 +17283,11 @@
         "TransitiveTagKeys.member.*"
       ]
     },
+    "sts:AssumeRoot": {
+      "sts:TaskPolicyArn": [
+        "TaskPolicyArn.arn"
+      ]
+    },
     "sts:GetScopedCredentials": {
       "sts:DurationSeconds": [
         "DurationSeconds"
@@ -17272,6 +17296,12 @@
     "sts:GetWebIdentityToken": {
       "sts:DurationSeconds": [
         "DurationSeconds"
+      ],
+      "sts:IdentityTokenAudience": [
+        "Audience.*"
+      ],
+      "sts:IdentityTokenScope": [
+        "Scope"
       ],
       "sts:SigningAlgorithm": [
         "SigningAlgorithm"
@@ -17468,6 +17498,9 @@
     },
     "autoscaling:UpdateAutoScalingGroup": {
       "VPCZoneIdentifier": ","
+    },
+    "sts:GetWebIdentityToken": {
+      "Scope": " "
     }
   },
   "memberShapes": {
@@ -21682,11 +21715,16 @@
       "SourceIdentity": "sourceIdentityType",
       "TransitiveTagKeys.member.*": "tagKeyType"
     },
+    "sts:AssumeRoot": {
+      "TaskPolicyArn.arn": "arnType"
+    },
     "sts:GetScopedCredentials": {
       "DurationSeconds": "scopedCredentialDurationSecondsType"
     },
     "sts:GetWebIdentityToken": {
+      "Audience.*": "webIdentityTokenAudienceStringType",
       "DurationSeconds": "webIdentityTokenDurationSecondsType",
+      "Scope": "webIdentityTokenScopeType",
       "SigningAlgorithm": "jwtAlgorithmType",
       "SubjectMode": "webIdentityTokenSubjectModeType",
       "TokenType": "webIdentityTokenTypeType"
@@ -26002,11 +26040,16 @@
       "SourceIdentity": "string",
       "TransitiveTagKeys.member.*": "string"
     },
+    "sts:AssumeRoot": {
+      "TaskPolicyArn.arn": "string"
+    },
     "sts:GetScopedCredentials": {
       "DurationSeconds": "integer"
     },
     "sts:GetWebIdentityToken": {
+      "Audience.*": "string",
       "DurationSeconds": "integer",
+      "Scope": "string",
       "SigningAlgorithm": "string",
       "SubjectMode": "string",
       "TokenType": "string"
@@ -27593,6 +27636,7 @@
     "states:StartSyncExecution": "json",
     "states:UpdateStateMachineAlias": "json",
     "sts:AssumeRole": "query",
+    "sts:AssumeRoot": "query",
     "sts:GetScopedCredentials": "query",
     "sts:GetWebIdentityToken": "query",
     "swf:RegisterActivityType": "json",
@@ -27857,6 +27901,16 @@
     },
     "s3:UploadPartCopy": {
       "s3:ObjectCreationOperation": "false"
+    },
+    "sts:GetWebIdentityToken": {
+      "sts:SubjectMode": "AWSIdentity"
+    }
+  },
+  "defaultExceptions": {
+    "sts:GetWebIdentityToken": {
+      "sts:SubjectMode": {
+        "TokenType": "JWT_SVID"
+      }
     }
   },
   "memberValues": {
