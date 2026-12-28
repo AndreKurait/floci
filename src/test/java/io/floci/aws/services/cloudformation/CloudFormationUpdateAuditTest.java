@@ -61,6 +61,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -430,6 +431,7 @@ class CloudFormationUpdateAuditTest {
         String updated = "u" + stack;
         Map<String, String> before = stored();
         CfnStackWaits.createStack(cloudFormation, created, template(one, second, created), "CREATE_COMPLETE");
+        awaitScaling(one, second, created);
         Map<String, String> between = stored();
         Map<String, List<Held>> wanted = held(before, between, created);
         if (one.has("single")) {
@@ -437,7 +439,9 @@ class CloudFormationUpdateAuditTest {
             between = stored();
         }
         CfnStackWaits.createStack(cloudFormation, updated, template(one, first, updated), "CREATE_COMPLETE");
+        awaitScaling(one, first, updated);
         CfnStackWaits.updateStack(cloudFormation, updated, template(one, second, updated), "UPDATE_COMPLETE");
+        awaitScaling(one, second, updated);
         Map<String, List<Held>> has = held(between, stored(), updated);
         if (one.has("single")) {
             CfnStackWaits.deleteStack(cloudFormation, updated);
@@ -452,11 +456,13 @@ class CloudFormationUpdateAuditTest {
         String id = CfnStackWaits.createStack(cloudFormation, stack, template(one, first, stack), "CREATE_COMPLETE")
                 .stackId();
         try {
+            awaitScaling(one, first, stack);
             Map<String, String> before = stored();
             ObjectNode failing = (ObjectNode) MAPPER.readTree(template(one, second, stack));
             ((ObjectNode) failing.get("Resources")).setAll((ObjectNode) MAPPER.readTree(
                     "{" + CfnStackWaits.failingResourceAfter("R").strip().substring(1) + "}"));
             CfnStackWaits.updateStack(cloudFormation, stack, failing.toString(), "UPDATE_ROLLBACK_COMPLETE");
+            awaitScaling(one, first, stack);
             Map<String, String> after = stored();
             return differences(held(after, before, stack), held(before, after, stack));
         } finally {
@@ -464,6 +470,21 @@ class CloudFormationUpdateAuditTest {
             cloudFormation.deleteStack(request -> request.stackName(id));
             CfnStackWaits.awaitTerminal(cloudFormation, id);
         }
+    }
+
+    /** EMR attaches the scaling policy of an instance group, or takes it down, after it has answered. */
+    private void awaitScaling(JsonNode one, JsonNode properties, String stack) {
+        if (!"AWS::EMR::InstanceGroupConfig".equals(one.get("type").asString())) {
+            return;
+        }
+        String group = cloudFormation.describeStackResource(request -> request.stackName(stack).logicalResourceId("R"))
+                .stackResourceDetail().physicalResourceId();
+        boolean scales = properties.has("AutoScalingPolicy");
+        // The policy comes after its target, and neither may be left.
+        String records = scales ? "application-autoscaling-policies " : "application-autoscaling-";
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(20)).until(() ->
+                stored().entrySet().stream().anyMatch(record -> record.getKey().startsWith(records)
+                        && record.getValue().contains(group)) == scales);
     }
 
     private static void compare(Audit audit, String name, JsonNode one, String direction, JsonNode first,
