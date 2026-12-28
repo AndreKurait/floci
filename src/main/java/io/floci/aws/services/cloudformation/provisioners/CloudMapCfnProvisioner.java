@@ -91,14 +91,12 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             // The zone's own record is put back only after an update that writes it.
             Long zoneSoaTtl = soaTtl == null || tagsAlone ? null
                     : cloudMapService.zoneSoaTtl(ctx.priorPhysicalId(), ctx.region()).orElse(null);
-            snapshot(r, current.getDescription(), null, null, current.getTags(), dns ? current.getSoaTtl() : null,
-                    zoneSoaTtl, null, ctx.region());
+            snapshot(r, current.getDescription(), null, null, dns ? current.getSoaTtl() : null, zoneSoaTtl, null,
+                    ctx.region());
             if (!tagsAlone) {
                 cloudMapService.updateNamespace(ctx.priorPhysicalId(), description, soaTtl, ctx.region());
             }
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(r.getAttributes().get("Arn"), tags, ctx.region());
-            }
+            MovedTags.move(r, props, ctx, r.getAttributes().get("Arn"), this::tagCalls);
             return;
         }
 
@@ -143,8 +141,8 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
         if (ctx.isUpdate() && createOnly.equals(r.getAttributes().get(CREATE_ONLY_ATTR))) {
             Service current = cloudMapService.getService(ctx.priorPhysicalId(), ctx.region());
-            snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(),
-                    current.getTags(), null, null, attributes == null ? null : current.getAttributes(), ctx.region());
+            snapshot(r, current.getDescription(), current.getDnsConfig(), current.getHealthCheckConfig(), null, null,
+                    attributes == null ? null : current.getAttributes(), ctx.region());
             // The attributes and the tags have actions of their own, so each is written only where it changes.
             if (!ctx.leavesAllBut(SERVICE, props, "ServiceAttributes", "Tags")) {
                 cloudMapService.updateService(ctx.priorPhysicalId(), description, json(dnsConfig),
@@ -153,9 +151,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             if (attributes != null && !ctx.leaves(SERVICE, props, "ServiceAttributes")) {
                 replaceAttributes(current, attributes);
             }
-            if (!ctx.leavesTags(r)) {
-                reconcileTags(r.getAttributes().get("Arn"), tags, ctx.region());
-            }
+            MovedTags.move(r, props, ctx, r.getAttributes().get("Arn"), this::tagCalls);
             return;
         }
 
@@ -195,7 +191,7 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
 
     /** Keeps what an in-place update overwrites, for {@link #rollbackUpdate} to put back. */
     private static void snapshot(StackResource r, String description, String dnsConfig,
-                                 String healthCheckConfig, Map<String, String> tags, Long soaTtl, Long zoneSoaTtl,
+                                 String healthCheckConfig, Long soaTtl, Long zoneSoaTtl,
                                  Map<String, String> attributes, String region) {
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("Region", region);
@@ -204,7 +200,6 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("ZoneSoaTtl", zoneSoaTtl);
         snapshot.put("DnsConfig", dnsConfig);
         snapshot.put("HealthCheckConfig", healthCheckConfig);
-        snapshot.set("Tags", MAPPER.valueToTree(tags));
         if (attributes != null) {
             snapshot.set("Attributes", MAPPER.valueToTree(attributes));
         }
@@ -264,10 +259,10 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
         return prefix + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
-    private void reconcileTags(String arn, Map<String, String> desired, String region) {
-        cloudMapService.untagResource(arn,
-                ProvisionContext.staleTagKeys(cloudMapService.listTagsForResource(arn, region), desired), region);
-        cloudMapService.tagResource(arn, desired, region);
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> cloudMapService.listTagsForResource(arn, region),
+                keys -> cloudMapService.untagResource(arn, keys, region),
+                tags -> cloudMapService.tagResource(arn, tags, region));
     }
 
     @Override
@@ -367,8 +362,6 @@ public class CloudMapCfnProvisioner implements CfnResourceProvisioner {
             cloudMapService.restoreNamespace(resource.getPhysicalId(), description, number(snapshot.path("SoaTtl")),
                     number(snapshot.path("ZoneSoaTtl")), region);
         }
-        Map<String, String> tags = new HashMap<>();
-        snapshot.path("Tags").properties().iterator().forEachRemaining(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        reconcileTags(resource.getAttributes().get("Arn"), tags, region);
+        MovedTags.restore(resource, this::tagCalls);
     }
 }
