@@ -327,7 +327,9 @@ public interface CfnResourceProvisioner {
 
     /**
      * True when this provisioner keeps the failed update attempt's own identity and tracking for
-     * its {@code rollbackUpdate}, so the engine must not restore the previous resource over it.
+     * its {@code rollbackUpdate}, so the engine must not restore the previous resource over it. An update that
+     * writes keeps a record of its own first, never a constant: one is told from that of the update before by being
+     * another string ({@link CfnHandlerWork#recordedNothing}).
      */
     default boolean retainsFailedUpdateState(StackResource resource) {
         return false;

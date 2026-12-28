@@ -98,7 +98,7 @@ public class BedrockGuardrailCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)
                 .put("ownedTagKeys", r.getAttributes().get(TAG_KEYS_ATTR));
         snapshot.set("guardrail", MAPPER.valueToTree(current));
-        CfnRollback.putTagSnapshot(snapshot, leavesTags ? Set.of() : Ec2Tags.touched(owned, tags),
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, Ec2Tags.touched(owned, tags),
                 bedrock.listTags(current.getGuardrailArn(), region));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(r), () -> {

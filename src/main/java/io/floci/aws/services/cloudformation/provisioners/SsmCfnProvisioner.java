@@ -167,7 +167,8 @@ public class SsmCfnProvisioner implements CfnResourceProvisioner {
         }
         Set<String> managedKeys = new TreeSet<>(templateTagKeys(attributesBefore));
         managedKeys.addAll(desiredTagKeys);
-        CfnRollback.putTagSnapshot(snapshot, managedKeys, current.getTags() == null ? Map.of() : current.getTags());
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, managedKeys,
+                current.getTags() == null ? Map.of() : current.getTags());
         r.getAttributes().put(CfnRollback.SSM_PARAMETER_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
     }
 

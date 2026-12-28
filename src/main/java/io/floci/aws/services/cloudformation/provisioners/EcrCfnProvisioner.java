@@ -289,7 +289,7 @@ public class EcrCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("emptyOnDelete", Boolean.parseBoolean(r.getAttributes().get(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR)));
         Set<String> touchedKeys = new HashSet<>(currentTags.keySet());
         touchedKeys.addAll(tags.keySet());
-        CfnRollback.putTagSnapshot(snapshot, touchedKeys, currentTags);
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, touchedKeys, currentTags);
         r.getAttributes().put(CfnRollback.ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         if (!ctx.leaves(REPOSITORY, props, "Tags")) {
             List<String> stale = ProvisionContext.staleTagKeys(currentTags, tags);

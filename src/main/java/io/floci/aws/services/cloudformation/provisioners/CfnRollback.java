@@ -1032,6 +1032,12 @@ public final class CfnRollback {
         valuesOf(current, keys).forEach(tags::put);
     }
 
+    /** As above, with no key where the update leaves the tags of {@code resource}: its rollback leaves them, too. */
+    static void putTagSnapshot(ObjectNode snapshot, StackResource resource, ProvisionContext ctx,
+                               Collection<String> managedKeys, Map<String, String> current) {
+        putTagSnapshot(snapshot, ctx.leavesTags(resource) ? List.of() : managedKeys, current);
+    }
+
     /** The tag keys {@link #putTagSnapshot} recorded as managed by the update. */
     public static List<String> snapshotTagKeys(JsonNode snapshot) {
         List<String> keys = new ArrayList<>();

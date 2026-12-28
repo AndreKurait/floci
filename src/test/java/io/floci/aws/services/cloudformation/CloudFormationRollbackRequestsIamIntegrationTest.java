@@ -7,6 +7,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.xml.XmlPath;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -568,7 +569,10 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
                 : named;
     }
 
-    /** @param request the service, and the action of a query, the path of a GET or the target and the body */
+    /**
+     * @param request the service, and the action of a query, the path of a GET, or of a POST with its body, or the
+     *                target and the body
+     */
     private String read(String request) {
         String[] parts = request.split(" ", 3);
         String token = auth(account, parts[0]);
@@ -576,8 +580,33 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
             return given().header("Authorization", token).contentType("application/x-www-form-urlencoded")
                     .body(parts[1]).post("/").asString();
         }
-        return parts[1].startsWith("/") ? given().header("Authorization", token).get(parts[1]).asString()
-                : answer(parts);
+        if (parts[1].startsWith("/")) {
+            RequestSpecification call = given().header("Authorization", token);
+            return parts.length == 2 ? call.get(parts[1]).asString()
+                    : call.contentType("application/json").body(parts[2]).post(parts[1]).asString();
+        }
+        return answer(parts);
+    }
+
+    /** The rollback of an update that leaves the tags leaves them too, as nobody asks for the right to change them. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            AWS::ECR::Repository | "RepositoryName": "NAME" | "LifecyclePolicy": {"LifecyclePolicyText": "{\\"rules\\":[{\\"rulePriority\\":1,\\"selection\\":{\\"tagStatus\\":\\"any\\",\\"countType\\":\\"imageCountMoreThan\\",\\"countNumber\\":5},\\"action\\":{\\"type\\":\\"expire\\"}}]}"} | ecr:DeleteLifecyclePolicy | ecr AmazonEC2ContainerRegistry_V20150921.TagResource {"resourceArn": "arn:aws:ecr:us-east-1:ACCOUNT:repository/NAME", "tags": [{"Key": "team", "Value": "outside"}]} | ecr AmazonEC2ContainerRegistry_V20150921.ListTagsForResource {"resourceArn": "arn:aws:ecr:us-east-1:ACCOUNT:repository/NAME"}
+            AWS::CodeArtifact::Domain | "DomainName": "NAME" | "PermissionsPolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "ACCOUNT"}, "Action": "codeartifact:ReadFromRepository", "Resource": "*"}]} | codeartifact:DeleteDomainPermissionsPolicy | codeartifact /v1/tag?resourceArn=PHYSICAL {"tags": [{"key": "team", "value": "outside"}]} | codeartifact /v1/tags?resourceArn=PHYSICAL {}
+            """)
+    void theContinuedRollbackLeavesTheTagsThatTheUpdateLeft(String type, String properties, String given, String undo,
+                                                            String tag, String read) {
+        String before = named(properties) + ", \"Tags\": [{\"Key\": \"team\", \"Value\": \"stack\"}]";
+        deploy("CreateStack", root, resource(type, before), "CREATE_COMPLETE");
+        assertUndoRefused(caller(ALL, NO_TOPIC, statement("Deny", undo, "*")),
+                resource(type, before + ", " + named(given)), undo);
+        String physicalId = CfnRequests.physicalId(stack, "Resource", root.get("Authorization"));
+        read(named(tag).replace("PHYSICAL", physicalId));
+
+        continueRollback(root, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(read(named(read).replace("PHYSICAL", physicalId)), containsString("outside"));
+        deleteStack(root);
     }
 
     /** What was changed outside the stack since the skipped undo is left, as in any other update. */

@@ -112,7 +112,7 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
                 }
                 requireLock(r, name, settings, ctx);
                 Set<String> dropped = changes.dropped();
-                ObjectNode held = snapshot(existing, settings, tags, dropped, ctx.region());
+                ObjectNode held = snapshot(r, existing, settings, tags, dropped, ctx);
                 r.getAttributes().put(SNAPSHOT, held.toString());
                 if (held.has(NOTIFICATIONS)) {
                     ctx.undoneBy(r, held.get(NOTIFICATIONS).isNull() ? "backup:DeleteBackupVaultNotifications"
@@ -204,15 +204,16 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
      * and, only when the update writes them, the access policy, the notification target and the lock the
      * vault holds (JSON null for none), so a setting the update never touches is not put back.
      */
-    private ObjectNode snapshot(BackupVault vault, Settings settings, Map<String, String> desired,
-                                Set<String> dropped, String region) {
+    private ObjectNode snapshot(StackResource r, BackupVault vault, Settings settings, Map<String, String> desired,
+                                Set<String> dropped, ProvisionContext ctx) {
         String name = vault.getBackupVaultName();
+        String region = ctx.region();
         ObjectNode snapshot = MAPPER.createObjectNode().put("region", region).put("vaultName", name)
                 .put("vaultArn", vault.getBackupVaultArn());
         Map<String, String> current = vault.getTags() == null ? Map.of() : new LinkedHashMap<>(vault.getTags());
         Set<String> managed = new HashSet<>(current.keySet());
         managed.addAll(desired.keySet());
-        CfnRollback.putTagSnapshot(snapshot, managed, current);
+        CfnRollback.putTagSnapshot(snapshot, r, ctx, managed, current);
         if (settings.accessPolicy() != null || dropped.contains(ACCESS_POLICY)) {
             String policy = heldPolicy(name, region);
             if (policy == null) {
