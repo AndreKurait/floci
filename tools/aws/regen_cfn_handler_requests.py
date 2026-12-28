@@ -301,6 +301,7 @@ EITHER = {("AWS::Lambda::ResourcePolicy", DELETE): ("lambda:RemovePermission",),
 # which any one writes a property where no request says so, none where a part of it decides or the stack asks for the
 # one it makes. `reads`: the property giving a member of the request that a condition key reads, where the two are
 # named apart, for `Subscription[]/Protocol` in the request of each entry and for `VPCs[0]/VPCId` of the first alone.
+# `call`: the request of the `own` actions, where these are the method of a request on another type of the API.
 STORED_QUERY = {
     # "QueryName": "The name of the query."
     "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-config-storedquery.html",
@@ -1132,6 +1133,12 @@ PAGES = {
         "writes": by("apigateway:PATCH", "ApiKeySourceType", "BinaryMediaTypes", "Description",
                      "DisableExecuteApiEndpoint", "EndpointAccessMode", "EndpointConfiguration",
                      "MinimumCompressionSize", "Name", "Policy", "SecurityPolicy")},
+    # "The identifier of the client certificate that API Gateway uses to call your integration endpoints in the stage":
+    # of the stage a deployment makes, which CreateDeployment has no member for either.
+    ("AWS::ApiGateway::Deployment", CREATE): {
+        "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/"
+                "aws-properties-apigateway-deployment-stagedescription.html",
+        "own": by("apigateway:PATCH", "StageDescription/ClientCertificateId"), "call": "apigateway:UpdateStage"},
     # "A map that defines the method settings for a Stage resource" and "The identifier of a client certificate for a
     # Stage", which are UpdateStage's too.
     ("AWS::ApiGateway::Stage", CREATE): STAGE_LOGS | {
@@ -2006,7 +2013,8 @@ class Needs:
                 calls = self.calls_of(resource_type, action)
                 if self.api(resource_type):
                     # An HTTP method authorizes calls on every type of the API: the one meant is on this.
-                    calls = [call for call in calls if without_verb(call.split(":")[1]) in nouns(resource_type)]
+                    calls = [page["call"]] if action in own and "call" in page else [
+                        call for call in calls if without_verb(call.split(":")[1]) in nouns(resource_type)]
                 for call in calls or [action]:
                     name = call.split(":")[1]
                     verb = next((verb for verb in giving + taking if name.startswith(verb)), "")

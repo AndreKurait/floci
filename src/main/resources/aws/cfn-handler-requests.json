@@ -2244,6 +2244,21 @@
             }
           }
         ]
+      },
+      "granting": {
+        "StageDescription/ClientCertificateId": {
+          "create": [
+            {
+              "action": "apigateway:PATCH",
+              "call": "apigateway:UpdateStage",
+              "members": {
+                "restApiId": "RestApiId",
+                "stageName": "StageName"
+              },
+              "apart": true
+            }
+          ]
+        }
       }
     },
     "AWS::ApiGateway::DocumentationPart": {
