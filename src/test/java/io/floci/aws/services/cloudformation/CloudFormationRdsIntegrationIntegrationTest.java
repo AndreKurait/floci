@@ -110,6 +110,7 @@ class CloudFormationRdsIntegrationIntegrationTest {
 
     private Map<String, String> tags(String arn) {
         return rds().listTagsForResource(request -> request.resourceName(arn)).tagList().stream()
+                .filter(tag -> !tag.key().startsWith("aws:"))
                 .collect(Collectors.toMap(Tag::key, Tag::value));
     }
 

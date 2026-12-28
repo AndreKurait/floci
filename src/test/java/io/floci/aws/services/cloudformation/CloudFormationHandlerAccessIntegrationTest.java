@@ -262,7 +262,9 @@ class CloudFormationHandlerAccessIntegrationTest {
             updateStackTag(changed, "cost", "1", "UPDATE_COMPLETE");
             assertEquals("1", costOf(set));
             assertEquals(Map.of(), sqs.listQueueTags(request -> request.queueUrl(queue)).tags());
-            assertEquals(List.of("Set"), events("UPDATE_COMPLETE").map(StackEvent::logicalResourceId).toList());
+            // The rollback of the refused update reports the set as well.
+            assertEquals(List.of("Set"),
+                    events("UPDATE_COMPLETE").map(StackEvent::logicalResourceId).distinct().toList());
 
             grant("wafv2:TagResource", "sqs:TagQueue");
             updateStackTag(changed, "cost", "2", "UPDATE_COMPLETE");

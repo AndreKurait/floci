@@ -295,8 +295,8 @@ class CloudFormationSchedulerScheduleIntegrationTest {
             assertAll(
                     () -> assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason()),
                     () -> given().urlEncodingEnabled(false).get(tagsPath).then().statusCode(200)
-                            .body("Tags", containsInAnyOrder(Map.of("Key", "a", "Value", "1"),
-                                    Map.of("Key", "b", "Value", "2"))));
+                            .body("Tags.findAll { !it.Key.startsWith('aws:') }", containsInAnyOrder(
+                                    Map.of("Key", "a", "Value", "1"), Map.of("Key", "b", "Value", "2"))));
         } finally {
             deleteStack(stack);
         }

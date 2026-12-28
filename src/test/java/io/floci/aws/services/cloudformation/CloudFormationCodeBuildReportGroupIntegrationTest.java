@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
@@ -77,7 +78,8 @@ class CloudFormationCodeBuildReportGroupIntegrationTest {
         assertEquals("TEST", reports.getString("type"));
         assertEquals("S3", reports.getString("exportConfig.exportConfigType"));
         assertEquals("reports-" + stage, reports.getString("exportConfig.s3Destination.bucket"));
-        assertEquals(List.of(Map.of("key", "stage", "value", stage)), reports.getList("tags"));
+        assertEquals(List.of(Map.of("key", "stage", "value", stage)),
+                StackTags.others(reports.getList("tags"), (Map<String, String> tag) -> tag.get("key")));
     }
 
     private static JsonPath reportGroups(String arn) {

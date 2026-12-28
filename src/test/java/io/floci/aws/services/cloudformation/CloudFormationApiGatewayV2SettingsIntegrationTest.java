@@ -164,7 +164,7 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
         get(created, "/stages/prod")
                 .body("defaultRouteSettings", equalTo(Map.of("throttlingBurstLimit", 20)))
-                .body("tags", equalTo(Map.of("owner", "two")))
+                .body("tags.findAll { !it.key.startsWith('aws:') }", equalTo(Map.of("owner", "two")))
                 .body("accessLogSettings.destinationArn", equalTo(LOG_GROUP));
     }
 
@@ -227,7 +227,7 @@ class CloudFormationApiGatewayV2SettingsIntegrationTest {
                 .body("defaultRouteSettings.loggingLevel", nullValue())
                 .body("routeSettings.'$connect'.loggingLevel", equalTo("INFO"))
                 .body("routeSettings.'$connect'.dataTraceEnabled", equalTo(false))
-                .body("tags", equalTo(Map.of("team", "one")));
+                .body("tags.findAll { !it.key.startsWith('aws:') }", equalTo(Map.of("team", "one")));
     }
 
     private static ValidatableResponse get(Stack stack, String path) {

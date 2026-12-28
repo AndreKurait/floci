@@ -120,7 +120,8 @@ class CloudFormationDsqlIntegrationTest {
                 {"DeletionProtectionEnabled": false, "Tags": [{"Key": "a", "Value": "3"}], "PolicyDocument": %s}"""
                 .formatted(policy("One")), true));
         assertEquals(first, outputs(stack).get("PolicyVersion"));
-        dsql().get("/cluster/" + identifier).then().statusCode(200).body("tags", equalTo(Map.of("a", "3")));
+        dsql().get("/cluster/" + identifier).then().statusCode(200)
+                .body("tags.findAll { !it.key.startsWith('aws:') }", equalTo(Map.of("a", "3")));
 
         updateStack(stack, updatable("""
                 {"DeletionProtectionEnabled": false, "Tags": [{"Key": "a", "Value": "3"}], "PolicyDocument": %s}"""

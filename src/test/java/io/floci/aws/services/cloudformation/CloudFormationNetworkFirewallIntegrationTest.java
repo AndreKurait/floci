@@ -69,7 +69,8 @@ class CloudFormationNetworkFirewallIntegrationTest {
         assertNull(firewall.getString("Firewall.Description"));
         assertEquals(List.of("TLS_SNI"), firewall.getList("Firewall.EnabledAnalysisTypes"));
         assertEquals(true, firewall.getBoolean("Firewall.SubnetChangeProtection"));
-        assertEquals(List.of(Map.of("Key", "Step", "Value", "two")), firewall.getList("Firewall.Tags"));
+        assertEquals(List.of(Map.of("Key", "Step", "Value", "two")),
+                firewall.getList("Firewall.Tags.findAll { !it.Key.startsWith('aws:') }"));
         assertEquals(List.of("aws:drop"), describe("FirewallPolicy", output(updated, "Policy"))
                 .getList("FirewallPolicy.StatelessDefaultActions"));
         JsonPath rules = describe("RuleGroup", output(updated, "Rules"));
@@ -116,7 +117,8 @@ class CloudFormationNetworkFirewallIntegrationTest {
         assertEquals("one", firewall.getString("Firewall.Description"));
         assertNull(firewall.getList("Firewall.EnabledAnalysisTypes"));
         assertEquals(false, firewall.getBoolean("Firewall.SubnetChangeProtection"));
-        assertEquals(List.of(Map.of("Key", "Step", "Value", "one")), firewall.getList("Firewall.Tags"));
+        assertEquals(List.of(Map.of("Key", "Step", "Value", "one")),
+                firewall.getList("Firewall.Tags.findAll { !it.Key.startsWith('aws:') }"));
         assertEquals(List.of("aws:pass"), describe("FirewallPolicy", output(from, "Policy"))
                 .getList("FirewallPolicy.StatelessDefaultActions"));
         JsonPath rules = describe("RuleGroup", output(from, "Rules"));

@@ -132,7 +132,8 @@ class CloudFormationOwedReplacementIntegrationTest {
     }
 
     private static List<String> tagKeys(EventBridgeClient events, String arn) {
-        return events.listTagsForResource(r -> r.resourceARN(arn)).tags().stream().map(Tag::key).toList();
+        return events.listTagsForResource(r -> r.resourceARN(arn)).tags().stream().map(Tag::key)
+                .filter(key -> !key.startsWith("aws:")).toList();
     }
 
     private List<String> topics(SnsClient sns) {

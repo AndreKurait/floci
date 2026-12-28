@@ -155,7 +155,7 @@ class CloudFormationSesConfigurationSetIntegrationTest {
                 .body("VdmOptions.DashboardOptions.EngagementMetrics", equalTo("ENABLED"))
                 .body("VdmOptions.GuardianOptions.OptimizedSharedDelivery", equalTo("DISABLED"))
                 .body("ArchivingOptions.ArchiveArn", equalTo(ARCHIVE_ARN));
-        listTags(setName).body("Tags", containsInAnyOrder(
+        listTags(setName).body("Tags.findAll { !it.Key.startsWith('aws:') }", containsInAnyOrder(
                 Map.of("Key", "team", "Value", "mail"), Map.of("Key", "env", "Value", "dev")));
     }
 
@@ -196,7 +196,7 @@ class CloudFormationSesConfigurationSetIntegrationTest {
                 .body("DeliveryOptions.MaxDeliverySeconds", nullValue())
                 .body("VdmOptions", nullValue())
                 .body("ArchivingOptions", nullValue());
-        listTags(setName).body("Tags", containsInAnyOrder(
+        listTags(setName).body("Tags.findAll { !it.Key.startsWith('aws:') }", containsInAnyOrder(
                 Map.of("Key", "team", "Value", "email"), Map.of("Key", "outside", "Value", "kept")));
     }
 
@@ -212,7 +212,7 @@ class CloudFormationSesConfigurationSetIntegrationTest {
         getConfigurationSet(setName)
                 .body("SuppressionOptions", nullValue())
                 .body("DeliveryOptions", nullValue());
-        listTags(setName).body("Tags", equalTo(List.of()));
+        listTags(setName).body("Tags.findAll { !it.Key.startsWith('aws:') }", equalTo(List.of()));
     }
 
     @Test
@@ -243,7 +243,7 @@ class CloudFormationSesConfigurationSetIntegrationTest {
                 .body("SendingOptions.SendingEnabled", equalTo(false))
                 .body("SuppressionOptions.SuppressedReasons", containsInAnyOrder("BOUNCE"))
                 .body("DeliveryOptions.TlsPolicy", equalTo("REQUIRE"));
-        listTags(setName).body("Tags", containsInAnyOrder(
+        listTags(setName).body("Tags.findAll { !it.Key.startsWith('aws:') }", containsInAnyOrder(
                 Map.of("Key", "team", "Value", "mail"), Map.of("Key", "env", "Value", "dev")));
     }
 
@@ -273,7 +273,7 @@ class CloudFormationSesConfigurationSetIntegrationTest {
             CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
 
             getConfigurationSet(setName).body("SendingOptions.SendingEnabled", equalTo(false));
-            listTags(setName).body("Tags", containsInAnyOrder(
+            listTags(setName).body("Tags.findAll { !it.Key.startsWith('aws:') }", containsInAnyOrder(
                     Map.of("Key", "team", "Value", "mail"), Map.of("Key", "env", "Value", "dev")));
         }
 
@@ -308,7 +308,7 @@ class CloudFormationSesConfigurationSetIntegrationTest {
                 .templateBody(fiftyTagTemplate(setName, "replacement", false)));
         CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
 
-        listTags(setName).body("Tags.size()", equalTo(50))
+        listTags(setName).body("Tags.findAll { !it.Key.startsWith('aws:') }.size()", equalTo(50))
                 .body("Tags.Key", hasItem("replacement"))
                 .body("Tags.Key", not(hasItem("k0")));
     }
@@ -324,7 +324,7 @@ class CloudFormationSesConfigurationSetIntegrationTest {
                 .templateBody(fiftyTagTemplate(setName, "replacement", true)));
         CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
 
-        listTags(setName).body("Tags.size()", equalTo(50))
+        listTags(setName).body("Tags.findAll { !it.Key.startsWith('aws:') }.size()", equalTo(50))
                 .body("Tags.Key", hasItem("k0"))
                 .body("Tags.Key", not(hasItem("replacement")));
     }
@@ -415,7 +415,8 @@ class CloudFormationSesConfigurationSetIntegrationTest {
         getConfigurationSet(setName)
                 .body("SuppressionOptions.SuppressedReasons", containsInAnyOrder("BOUNCE", "COMPLAINT"))
                 .body("SuppressionOptions.ValidationOptions", nullValue());
-        listTags(setName).body("Tags", containsInAnyOrder(Map.of("Key", "app", "Value", "cdk")));
+        listTags(setName).body("Tags.findAll { !it.Key.startsWith('aws:') }",
+                containsInAnyOrder(Map.of("Key", "app", "Value", "cdk")));
     }
 
     private String optionsTemplate(String setName) {

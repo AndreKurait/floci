@@ -7,6 +7,7 @@ import io.floci.aws.services.apigatewayv2.model.VpcLink;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -60,7 +61,7 @@ class CloudFormationApiGatewayV2VpcLinkIntegrationTest {
         VpcLink link = apiGatewayV2Service.getVpcLink(REGION, vpcLinkId);
         assertEquals("first-name", link.getName());
         assertEquals(List.of("subnet-aaaa1111"), link.getSubnetIds());
-        assertEquals(Map.of("Env", "test"), link.getTags());
+        assertEquals(Map.of("Env", "test"), StackTags.others(link.getTags()));
         Integration integration = integration(apiGatewayV2Service, created);
         assertEquals("VPC_LINK", integration.getConnectionType());
         assertEquals(vpcLinkId, integration.getConnectionId());
@@ -136,7 +137,7 @@ class CloudFormationApiGatewayV2VpcLinkIntegrationTest {
 
         VpcLink link = apiGatewayV2Service.getVpcLink(REGION, vpcLinkId);
         assertEquals("reserved-v2", link.getName());
-        assertEquals(Map.of("floci:note", "kept", "Env", "test"), link.getTags());
+        assertEquals(Map.of("floci:note", "kept", "Env", "test"), StackTags.others(link.getTags()));
     }
 
     private void assertNotFound(String vpcLinkId) {

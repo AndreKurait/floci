@@ -64,7 +64,7 @@ class RedshiftClusterResourceActionCfnIntegrationTest {
 
         stack.update(template("resume-cluster", "green"), "UPDATE_COMPLETE");
         assertEquals("available", described().clusterStatus());
-        assertEquals(List.of("green"), described().tags().stream().map(Tag::value).toList());
+        assertEquals(List.of("green"), tagValues());
     }
 
     // Catches: a new cluster paused by the create, which is not among the calls AWS lists for a create.
@@ -87,7 +87,7 @@ class RedshiftClusterResourceActionCfnIntegrationTest {
         stack.update(template("pause-cluster", "green"), "UPDATE_COMPLETE");
 
         assertEquals("available", described().clusterStatus());
-        assertEquals(List.of("green"), described().tags().stream().map(Tag::value).toList());
+        assertEquals(List.of("green"), tagValues());
     }
 
     // Catches: a resume-cluster that stays in the template resuming a cluster that runs, which fails every later
@@ -102,7 +102,7 @@ class RedshiftClusterResourceActionCfnIntegrationTest {
         stack.update(template("resume-cluster", "red"), "UPDATE_COMPLETE");
 
         assertEquals("available", described().clusterStatus());
-        assertEquals(List.of("red"), described().tags().stream().map(Tag::value).toList());
+        assertEquals(List.of("red"), tagValues());
     }
 
     // Catches: a resume-cluster of a template whose predecessor did not say pause-cluster failing the update, as
@@ -162,6 +162,11 @@ class RedshiftClusterResourceActionCfnIntegrationTest {
 
     private Cluster described() {
         return redshift().describeClusters(request -> request.clusterIdentifier(cluster)).clusters().getFirst();
+    }
+
+    /** The values of the tags of the cluster but for those CloudFormation gives it. */
+    private List<String> tagValues() {
+        return described().tags().stream().filter(tag -> !tag.key().startsWith("aws:")).map(Tag::value).toList();
     }
 
     private String template(String resourceAction, String env) {

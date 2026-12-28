@@ -5,6 +5,7 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
@@ -485,6 +486,6 @@ class CloudFormationAppConfigIntegrationTest {
         JsonPath body = appconfig().urlEncodingEnabled(false)
                 .get("/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8))
                 .then().statusCode(200).extract().jsonPath();
-        return body.getMap("Tags", String.class, String.class);
+        return StackTags.others(body.getMap("Tags", String.class, String.class));
     }
 }

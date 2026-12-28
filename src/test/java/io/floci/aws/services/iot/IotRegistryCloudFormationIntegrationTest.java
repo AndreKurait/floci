@@ -10,6 +10,7 @@ import io.floci.aws.services.iot.model.IotThingGroup;
 import io.floci.aws.services.iot.model.IotThingType;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -102,7 +103,8 @@ class IotRegistryCloudFormationIntegrationTest {
             stack.update(dynamicGroup("thingName:two*", ""), "UPDATE_COMPLETE");
             assertEquals("thingName:two*", iot.describeThingGroup(group, REGION).getQueryString());
             assertEquals(Map.of("Owner", "one"),
-                    iot.listTagsForResource(iot.describeThingGroup(group, REGION).getThingGroupArn()));
+                    StackTags.others(
+                            iot.listTagsForResource(iot.describeThingGroup(group, REGION).getThingGroupArn())));
             CfnStackWaits.deleteStack(stack.name());
             assertThrows(AwsException.class, () -> iot.describeThingGroup(group, REGION));
         } finally {
@@ -207,10 +209,10 @@ class IotRegistryCloudFormationIntegrationTest {
         IotThingGroup group = iot.describeThingGroup(groupName, REGION);
         assertEquals("about " + value, group.getDescription());
         assertEquals(Map.of("stage", value), group.getAttributes());
-        assertEquals(Map.of("Owner", value), iot.listTagsForResource(group.getThingGroupArn()));
+        assertEquals(Map.of("Owner", value), StackTags.others(iot.listTagsForResource(group.getThingGroupArn())));
         IotThingType type = iot.describeThingType(typeName, REGION);
         assertEquals(deprecated, type.isDeprecated());
-        assertEquals(Map.of("Owner", value), iot.listTagsForResource(type.getThingTypeArn()));
+        assertEquals(Map.of("Owner", value), StackTags.others(iot.listTagsForResource(type.getThingTypeArn())));
     }
 
     private void assertJobs(String value, String level) {
@@ -218,11 +220,11 @@ class IotRegistryCloudFormationIntegrationTest {
         assertEquals("{}", template.document());
         assertEquals(5, template.settings().path("timeoutConfig").path("inProgressTimeoutInMinutes").asInt());
         assertEquals(20, template.settings().path("jobExecutionsRolloutConfig").path("maximumPerMinute").asInt());
-        assertEquals(Map.of("Owner", value), template.tags());
+        assertEquals(Map.of("Owner", value), StackTags.others(template.tags()));
         IotCommand command = commands.getCommand(stack.name(), REGION);
         assertEquals("about " + value, command.getDescription());
         assertEquals("two".equals(value), command.isDeprecated());
-        assertEquals(Map.of("Owner", value), command.getTags());
+        assertEquals(Map.of("Owner", value), StackTags.others(command.getTags()));
         assertEquals(level, logging.getV2LoggingOptions(REGION).defaultLogLevel());
         assertFalse(logging.getV2LoggingOptions(REGION).disableAllLogs());
     }

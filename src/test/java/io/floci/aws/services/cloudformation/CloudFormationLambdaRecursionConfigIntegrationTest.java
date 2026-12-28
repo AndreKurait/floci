@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.StackTags;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -145,7 +146,8 @@ class CloudFormationLambdaRecursionConfigIntegrationTest {
                 assertEquals(before.functionArn(), after.functionArn());
                 assertEquals(before.codeSha256(), after.codeSha256());
                 assertEquals("original", after.description());
-                assertEquals(Map.of("Owner", "original"), lambda.listTags(r -> r.resource(after.functionArn())).tags());
+                assertEquals(Map.of("Owner", "original"),
+                        StackTags.others(lambda.listTags(r -> r.resource(after.functionArn())).tags()));
                 assertSetting(lambda, function, "Allow");
             } finally {
                 cfn.deleteStack(r -> r.stackName(stackName));
