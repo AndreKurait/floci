@@ -5,6 +5,7 @@ import io.floci.aws.services.elbv2.ElbV2DnsRecordSource;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.route53.Route53DnsRecordSource;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.core.dns.DnsPackets;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
@@ -258,7 +259,7 @@ class ElbV2NativeAliasDnsIntegrationTest {
     }
 
     private static byte[] query(DatagramSocket listener, String name, int type) throws Exception {
-        byte[] encoded = DnsRecord.encodeName(name);
+        byte[] encoded = DnsPackets.encodeName(name);
         byte[] request = ByteBuffer.allocate(16 + encoded.length)
                 .putShort((short) 1234).putShort((short) 256).putShort((short) 1)
                 .putShort((short) 0).putShort((short) 0).putShort((short) 0)
@@ -280,9 +281,9 @@ class ElbV2NativeAliasDnsIntegrationTest {
     private static byte[] address(byte[] answer) {
         ByteBuffer packet = ByteBuffer.wrap(answer);
         packet.position(12);
-        EmbeddedDnsServer.readName(packet, answer);
+        DnsPackets.readName(packet, answer);
         packet.getInt();
-        EmbeddedDnsServer.readName(packet, answer);
+        DnsPackets.readName(packet, answer);
         assertEquals(1, packet.getShort());
         packet.getShort();
         assertEquals(60, packet.getInt());

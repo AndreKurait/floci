@@ -1,3 +1,10 @@
+AWS::Amplify::App	own
+AWS::Amplify::Branch	own
+AWS::Amplify::Domain	own
+AWS::Amplify::Webhook	own
+AWS::AmplifyUIBuilder::Component	own
+AWS::AmplifyUIBuilder::Form	own
+AWS::AmplifyUIBuilder::Theme	own
 AWS::ACMPCA::Certificate	own
 AWS::ACMPCA::CertificateAuthority	own
 AWS::ACMPCA::CertificateAuthorityActivation	own

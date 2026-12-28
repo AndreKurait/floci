@@ -9,9 +9,13 @@ import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
 import io.floci.aws.services.account.model.PhoneVerification;
+import io.floci.aws.services.account.model.PrimaryEmailUpdate;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.services.ses.SesService;
+import io.floci.aws.services.ses.model.EmailContent;
+import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,10 +56,13 @@ import static org.mockito.Mockito.when;
 class AccountServiceTest {
     private static final String ACCOUNT_ID = "123456789012";
     private static final String MANAGEMENT_ACCOUNT_ID = "444455556666";
+    private static final String MEMBER = "111122223333";
+    private static final String NEW_EMAIL = "new@example.com";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountService service;
     private OrganizationsService organizations;
     private SnsService sns;
+    private SesService ses;
     private ManualClock clock;
 
     @BeforeEach
@@ -75,10 +82,59 @@ class AccountServiceTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         when(storageFactory.create(eq("account"), eq("account-phone-verifications.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) verificationStore);
+        AccountAwareStorageBackend<PrimaryEmailUpdate> emailStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-primary-email-updates.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) emailStore);
         organizations = mock(OrganizationsService.class);
         sns = mock(SnsService.class);
         clock = new ManualClock(Instant.parse("2026-12-01T12:00:00Z"));
-        service = new AccountService(storageFactory, organizations, sns, clock);
+        ses = mock(SesService.class);
+        service = new AccountService(storageFactory, organizations, sns, ses, clock);
+    }
+
+    @Test
+    void aPrimaryEmailPasscodeIsAcceptedForADay() {
+        when(organizations.changeAccountEmail(MEMBER, NEW_EMAIL)).thenReturn(true);
+        String passcode = startPrimaryEmailUpdate();
+        clock.advance(Duration.ofHours(24).minusSeconds(1));
+
+        assertEquals("ACCEPTED", service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode)));
+    }
+
+    @Test
+    void aPrimaryEmailPasscodeIsRefusedAfterADay() {
+        String passcode = startPrimaryEmailUpdate();
+        clock.advance(Duration.ofHours(24));
+
+        assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.acceptPrimaryEmailUpdate(
+                ACCOUNT_ID, primaryEmail().put("Otp", passcode))).getErrorCode());
+        verify(organizations, never()).changeAccountEmail(any(), any());
+    }
+
+    @Test
+    void aPrimaryEmailUpdateIsNotCompletedForAnAccountThatLeftItsOrganization() {
+        String passcode = startPrimaryEmailUpdate();
+        when(organizations.changeAccountEmail(MEMBER, NEW_EMAIL)).thenReturn(false);
+
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode))).getErrorCode());
+        assertEquals("PENDING", service.getPrimaryEmailUpdateStatus(ACCOUNT_ID,
+                mapper.createObjectNode().put("AccountId", MEMBER)).status());
+    }
+
+    private String startPrimaryEmailUpdate() {
+        callerIsInAnOrganizationManagedBy(ACCOUNT_ID, new OrganizationAccount());
+        OrganizationAccount member = new OrganizationAccount();
+        member.setId(MEMBER);
+        when(organizations.findAccount(MEMBER)).thenReturn(Optional.of(member));
+        service.startPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail(), "us-east-1");
+        ArgumentCaptor<SendEmailRequest> mail = ArgumentCaptor.forClass(SendEmailRequest.class);
+        verify(ses).sendServiceEmail(mail.capture());
+        return passcodeOf(((EmailContent.Simple) mail.getValue().content()).bodyText());
+    }
+
+    private ObjectNode primaryEmail() {
+        return mapper.createObjectNode().put("AccountId", MEMBER).put("PrimaryEmail", NEW_EMAIL);
     }
 
     @Test

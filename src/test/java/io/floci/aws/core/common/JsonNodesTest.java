@@ -8,6 +8,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
+import java.util.List;
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -66,5 +69,18 @@ class JsonNodesTest {
 
         assertEquals(mapper.readValue(kept, Map.class), JsonNodes.members(mapper, request));
         assertEquals(mapper.readValue(kept, Map.class), JsonNodes.members(mapper, mapper.readTree(request)));
+    }
+
+    @Test
+    void textsOfAListAndAnObjectKeepTheirOrderAndAreNoneForAnyOtherNode() {
+        JsonNode node = JacksonConfig.jsonMapper()
+                .readTree("{\"list\":[\"b\",1,true],\"object\":{\"z\":1,\"a\":\"x\"},\"text\":\"t\",\"none\":null}");
+
+        assertEquals(List.of("b", "1", "true"), JsonNodes.asTexts(node.path("list")));
+        assertEquals("{z=1, a=x}", JsonNodes.asTextMap(node.path("object")).toString());
+        for (String other : List.of("text", "none", "missing")) {
+            assertEquals(List.of(), JsonNodes.asTexts(node.path(other)));
+            assertEquals(Map.of(), JsonNodes.asTextMap(node.path(other)));
+        }
     }
 }

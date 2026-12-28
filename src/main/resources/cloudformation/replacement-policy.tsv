@@ -1,3 +1,10 @@
+AWS::Amplify::App	engine
+AWS::Amplify::Branch	engine
+AWS::Amplify::Domain	engine
+AWS::Amplify::Webhook	engine
+AWS::AmplifyUIBuilder::Component	engine
+AWS::AmplifyUIBuilder::Form	engine
+AWS::AmplifyUIBuilder::Theme	engine
 AWS::ACMPCA::Certificate	engine
 AWS::ACMPCA::CertificateAuthority	provisioner
 AWS::ACMPCA::CertificateAuthorityActivation	engine
@@ -92,11 +99,11 @@ AWS::BedrockAgentCore::Gateway	engine
 AWS::BedrockAgentCore::GatewayRule	engine
 AWS::BedrockAgentCore::GatewayTarget	engine
 AWS::BedrockAgentCore::Harness	engine
-AWS::BedrockAgentCore::Memory	provisioner
+AWS::BedrockAgentCore::Memory	engine
 AWS::BedrockAgentCore::OAuth2CredentialProvider	engine
 AWS::BedrockAgentCore::ResourcePolicy	engine
-AWS::BedrockAgentCore::Runtime	provisioner
-AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
+AWS::BedrockAgentCore::Runtime	engine
+AWS::BedrockAgentCore::RuntimeEndpoint	engine
 AWS::Budgets::Budget	engine
 AWS::Budgets::BudgetsAction	engine
 AWS::CDK::Metadata	unchecked:not read yet
@@ -626,10 +633,10 @@ AWS::StepFunctions::StateMachineVersion	provisioner
 AWS::Transfer::Server	own:Another Domain makes another server. One held by its ID gets its ARN in place.
 AWS::Transfer::User	provisioner
 AWS::VerifiedPermissions::IdentitySource	engine
-AWS::VerifiedPermissions::Policy	provisioner
+AWS::VerifiedPermissions::Policy	engine
 AWS::VerifiedPermissions::PolicyStore	unchecked:not read yet
 AWS::VerifiedPermissions::PolicyStoreAlias	engine
-AWS::VerifiedPermissions::PolicyTemplate	provisioner
+AWS::VerifiedPermissions::PolicyTemplate	engine
 AWS::WAFv2::IPSet	own:An in-place update returns before recording and preserves any pending rollback delete retry.
 AWS::WAFv2::LoggingConfiguration	provisioner
 AWS::WAFv2::RegexPatternSet	engine

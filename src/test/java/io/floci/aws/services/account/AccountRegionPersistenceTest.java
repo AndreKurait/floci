@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountRegionTransition;
 import io.floci.aws.services.organizations.OrganizationsService;
+import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -168,8 +169,9 @@ class AccountRegionPersistenceTest {
     }
 
     private AccountRegionService service(StorageFactory factory) {
-        return new AccountRegionService(factory, new AccountService(factory, mock(OrganizationsService.class), mock(SnsService.class), clock),
-                regions, clock);
+        return new AccountRegionService(new AccountRegions(factory, clock), new AccountService(factory,
+                mock(OrganizationsService.class), mock(SnsService.class), mock(SesService.class), clock), regions,
+                mock(AccountEventPublisher.class), clock, (task, delayMillis) -> { });
     }
 
     private Map<String, AccountRegionTransition> snapshot(StorageFactory factory) {

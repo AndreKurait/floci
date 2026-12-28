@@ -127,7 +127,8 @@ class CredentialScopeAliasTest {
                 assertTrue(catalog.byCredentialScope(name).isPresent(), service.externalKey() + " signs as " + name);
             }
         }
-        assertEquals(Set.of("appconfig"), catalog.signingNames(catalog.byExternalKey("appconfigdata").orElseThrow()));
+        assertEquals(Set.of("appconfig", "appconfigdata"),
+                catalog.signingNames(catalog.byExternalKey("appconfigdata").orElseThrow()));
     }
 
     @Test

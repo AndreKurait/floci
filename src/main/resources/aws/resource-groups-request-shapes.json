@@ -19,7 +19,8 @@
     "SearchResources": "SearchResourcesInput",
     "GetTags": "GetTagsInput",
     "Tag": "TagInput",
-    "Untag": "UntagInput"
+    "Untag": "UntagInput",
+    "UpdateAccountSettings": "UpdateAccountSettingsInput"
   },
   "shapes": {
     "CreateGroupInput": {
@@ -184,6 +185,13 @@
       "min": 1,
       "max": 5,
       "member": "GroupFilterValue"
+    },
+    "GroupLifecycleEventsDesiredStatus": {
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "INACTIVE"
+      ]
     },
     "GroupName": {
       "type": "string",
@@ -392,6 +400,12 @@
       "members": {
         "Arn": "GroupArnV2",
         "Keys": "TagKeyList"
+      }
+    },
+    "UpdateAccountSettingsInput": {
+      "type": "structure",
+      "members": {
+        "GroupLifecycleEventsDesiredStatus": "GroupLifecycleEventsDesiredStatus"
       }
     },
     "UpdateGroupInput": {
