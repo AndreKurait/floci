@@ -685,6 +685,76 @@ class CloudFormationHandlerAccessIntegrationTest {
         CfnStackWaits.updateStack(deployer, stack, template.formatted(stack, "ALL_AT_ONCE", "2"),
                 "UPDATE_ROLLBACK_COMPLETE");
         assertReason("UPDATE_FAILED", "amplifygen3:UpdateEnvironment");
+
+        String without = template.formatted(stack, "CANARY_10_PERCENT_5_MINUTES", "2")
+                .replaceFirst(",\\s*\"EnvironmentVariables\": \\[.*?]", "");
+        CfnStackWaits.updateStack(deployer, stack, without, "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+    }
+
+    /** CreateApp takes no more of an app's environments than role, network and backend: the rest needs its own right. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            amplifygen3:PutEnvironmentVariables | "EnvironmentVariables": [{"Key": "A", "Value": "1", "Type": "PLAINTEXT"}]
+            amplifygen3:UpdateEnvironment | "GradualRolloutConfig": {"PresetConfig": {"Preset": "ALL_AT_ONCE"}}
+            """)
+    void anAppIsMadeWithSettingsOfItsEnvironmentsOnlyByWhoMayWriteThem(String action, String settings) {
+        grantStatements(statement("Allow", "*", "*") + "," + statement("Deny", action, "*"));
+
+        CfnStackWaits.createStack(deployer, stack, app(settings, ""), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", action);
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, app("", ""), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, app("", settings), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", action);
+    }
+
+    /** Each of an app's two environments is a resource of its own, which the right to change the app is not for. */
+    @Test
+    void anAppsEnvironmentIsChangedOnlyByWhoMayChangeThatOne() {
+        String variable = """
+                "EnvironmentVariables": [{"Key": "A", "Value": "%s", "Type": "PLAINTEXT"}]""";
+        CfnStackWaits.createStack(root, stack, app(variable.formatted("1"), variable.formatted("1")),
+                "CREATE_COMPLETE");
+        grant("amplifygen3:UpdateApp", "amplifygen3:UpdateEnvironment", "iam:PassRole");
+        CfnStackWaits.updateStack(deployer, stack, app(variable.formatted("2"), variable.formatted("1")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:PutEnvironmentVariables");
+
+        grantStatements(statement("Allow", List.of("cloudformation:*", "iam:PassRole"), "*") + ","
+                + statement("Allow", "amplifygen3:PutEnvironmentVariables", "arn:aws:amplifygen3:us-east-1:" + ACCOUNT
+                        + ":app/" + stack + "/environment/production"));
+        CfnStackWaits.updateStack(deployer, stack, app(variable.formatted("2"), variable.formatted("1")),
+                "UPDATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, app(variable.formatted("2"), variable.formatted("2")),
+                "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "/environment/preview");
+        CfnStackWaits.updateStack(deployer, stack, app("", variable.formatted("1")), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "amplifygen3:DeleteEnvironmentVariables");
+    }
+
+    private String app(String production, String preview) {
+        String environment = "{\"EnvironmentRoleArn\": \"arn:aws:iam::000000000000:role/site\"%s}";
+        return """
+                {"Resources": {"App": {"Type": "AWS::AmplifyGen3::App", "Properties": {"AppName": "%s",
+                  "ProductionEnvironment": %s, "PreviewEnvironment": %s}}}}""".formatted(stack,
+                environment.formatted(production.isEmpty() ? "" : ", " + production),
+                environment.formatted(preview.isEmpty() ? "" : ", " + preview));
+    }
+
+    /** No other request than the one for its visibility gives a project the role that reads for its viewers. */
+    @Test
+    void aProjectGetsARoleForItsViewersOnlyFromWhoMayChangeItsVisibility() {
+        String role = ", \"ResourceAccessRole\": \"arn:aws:iam::000000000000:role/viewers\"";
+        grantStatements(statement("Allow", "*", "*") + ","
+                + statement("Deny", "codebuild:UpdateProjectVisibility", "*"));
+
+        CfnStackWaits.createStack(deployer, stack, project(role), "ROLLBACK_COMPLETE");
+        assertReason("CREATE_FAILED", "codebuild:UpdateProjectVisibility");
+        CfnStackWaits.deleteStack(root, stack);
+        CfnStackWaits.createStack(deployer, stack, project(", \"Visibility\": \"PRIVATE\""), "CREATE_COMPLETE");
+        CfnStackWaits.updateStack(deployer, stack, project(role), "UPDATE_ROLLBACK_COMPLETE");
+        assertReason("UPDATE_FAILED", "codebuild:UpdateProjectVisibility");
     }
 
     private static RequestSpecification gen3() {

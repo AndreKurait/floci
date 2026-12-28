@@ -476,8 +476,10 @@ KEYS = reference("transfer", SshPublicKeys=("transfer:ImportSshPublicKey", "tran
 # "create an ActiveMQ user", "update the information for an ActiveMQ user", "delete an ActiveMQ user".
 MQ_USERS = reference("mq", Users=("mq:CreateUser", "mq:UpdateUser", "mq:DeleteUser"))
 ROTATED_AT_ONCE = {"RotateImmediately": "RotateImmediatelyOnUpdate"}
-# "change the public visibility of a project and its builds". A create without it is private.
-VISIBILITY = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",)) | {
+# "change the public visibility of a project and its builds". A create without it is private. No other request takes the
+# role that reads the logs and artifacts of a public one.
+VISIBILITY = reference("codebuild", **dict.fromkeys(
+    ("ResourceAccessRole", "Visibility"), ("codebuild:UpdateProjectVisibility",))) | {
     # "Specifies the visibility of the project's builds", in the template and in the request.
     "reads": {"projectVisibility": "Visibility"}}
 # "Specifies the type of build this webhook will trigger", "configuration information about the scope for a webhook", in
@@ -485,11 +487,25 @@ VISIBILITY = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibili
 WEBHOOK = {"buildType": "Triggers/BuildType"} | {
     f"scopeConfiguration.{name.lower()}": f"Triggers/ScopeConfiguration/{name}" for name in ("Domain", "Name", "Scope")}
 # "create webhook", "update the webhook", "delete webhook". Triggers that turn Webhook off count as giving one.
-PROJECT = reference("codebuild", Visibility=("codebuild:UpdateProjectVisibility",), Triggers=(
+PROJECT = reference("codebuild", **VISIBILITY["own"], Triggers=(
     "codebuild:CreateWebhook", "codebuild:UpdateWebhook", "codebuild:DeleteWebhook")) | {
         "reads": VISIBILITY["reads"] | WEBHOOK,
         # "Updates the webhook associated with an AWS CodeBuild build project.", which has none before its first.
         "with": {"codebuild:UpdateWebhook": ("Triggers/Webhook",)}}
+# "update an environment for an App", "set environment variables for an environment of an App", "delete environment
+# variables for an environment of an App". Of each of its two environments CreateApp takes the role, the network and the
+# backend: the model's DefaultEnvironmentConfiguration has no other members but the type.
+TAKEN_WITH_APP = ("Backend", "EnvironmentRoleArn", "EnvironmentRolePermissionMode", "NetworkConfig")
+GIVEN_AFTER = ("GradualRolloutConfig", "SourceConfig", "WafLogConfigs", "Web")
+APP_ENVIRONMENTS = ("PreviewEnvironment", "ProductionEnvironment")
+
+
+def in_environments(settings: tuple[str, ...], *variables: str) -> dict[str, tuple[str, ...]]:
+    """What writes each part of an app's two environments."""
+    parts = dict.fromkeys(settings, ("amplifygen3:UpdateEnvironment",)) | {"EnvironmentVariables": variables}
+    return {f"{held}/{part}": actions for held in APP_ENVIRONMENTS for part, actions in parts.items()}
+
+
 # "associate an additional Amazon VPC with a private hosted zone", "disassociate an Amazon Virtual Private Cloud from
 # a Route 53 private hosted zone", "create a configuration for DNS query logging", "delete [one]", "update the comment
 # for a specified hosted zone", "update the tier for a specified hosted zone". CreateHostedZone takes the first VPC.
@@ -787,6 +803,10 @@ REMOVED = {
 # where it has no value to give, as MonitorInstances only turns the monitoring on. A handler that leaves the property as
 # it is would need no action for that, so what Floci leaves is not here.
 VALUED = {
+    # UpdateApp gives the app a backend, whatever is in it.
+    "AWS::AmplifyGen3::App": {"Backend": None} | {
+        f"{held}/EnvironmentVariables": "EnvironmentVariables" for held in APP_ENVIRONMENTS},
+    "AWS::AmplifyGen3::Environment": {"EnvironmentVariables": "EnvironmentVariables"},
     "AWS::APS::Scraper": {"ScraperLoggingConfiguration": "loggingDestination"},
     "AWS::APS::Workspace": {"AlertManagerDefinition": "data", "LoggingConfiguration": "logGroupArn",
                             "QueryLoggingConfiguration": "destinations"},
@@ -1173,6 +1193,20 @@ PAGES = {
     ("AWS::Transfer::User", CREATE): KEYS,
     ("AWS::Transfer::User", UPDATE): KEYS,
     ("AWS::AmazonMQ::Broker", UPDATE): MQ_USERS,
+    ("AWS::AmplifyGen3::App", CREATE): reference(
+        "amplifygen3", **in_environments(GIVEN_AFTER, "amplifygen3:PutEnvironmentVariables")),
+    # "delete the backend from an App".
+    ("AWS::AmplifyGen3::App", UPDATE): reference("amplifygen3", {
+        "Backend": ("amplifygen3:UpdateApp", "amplifygen3:DeleteBackendFromApp")}, **in_environments(
+            TAKEN_WITH_APP + GIVEN_AFTER, "amplifygen3:PutEnvironmentVariables",
+            "amplifygen3:DeleteEnvironmentVariables")) | {
+            # The attributes that name the two.
+            "elsewhere": {f"{held}/{part}": {"AppName": "AppName", "EnvironmentName": f"{held}.EnvironmentName"}
+                          for held in APP_ENVIRONMENTS
+                          for part in (*TAKEN_WITH_APP, *GIVEN_AFTER, "EnvironmentVariables")}},
+    # CreateEnvironment has a member for each of the others.
+    ("AWS::AmplifyGen3::Environment", CREATE): reference(
+        "amplifygen3", by("amplifygen3:UpdateEnvironment", "WafLogConfigs")),
     ("AWS::CodeBuild::Project", CREATE): VISIBILITY | {
         "own": VISIBILITY["own"] | {"Triggers/Webhook": ("codebuild:CreateWebhook",)},
         "reads": VISIBILITY["reads"] | WEBHOOK,
