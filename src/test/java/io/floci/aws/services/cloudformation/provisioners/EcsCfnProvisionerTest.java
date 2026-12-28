@@ -1197,6 +1197,7 @@ class EcsCfnProvisionerTest {
                     r.getAttributes().get(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR));
             ((ObjectNode) snapshot.get("service")).set("tags", mapper.valueToTree(before));
             ((ObjectNode) snapshot.get("service")).remove("changedTags");
+            snapshot.remove("tagKeys");
             r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
         }
         when(ecs.listTagsForResource(SERVICE_ARN)).thenReturn(Map.of("team", "platform", "owner", "ops"));
@@ -1208,6 +1209,8 @@ class EcsCfnProvisionerTest {
         order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "core", "env", "dev"));
         order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
         verify(ecs, never()).untagResource(any(), any());
+        assertEquals(notedAll ? "[\"team\"]" : "[\"team\",\"env\"]",
+                r.getAttributes().get(EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR));
     }
 
     /** A service whose last deployment wrote the tags {@code team} and {@code env}. */

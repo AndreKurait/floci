@@ -211,8 +211,17 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         restoreService(MAPPER.convertValue(snapshot.get("service"), PriorService.class));
-        resource.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+        endServiceUndo(resource);
         return true;
+    }
+
+    /** The stack has the tags of its former template again, and an earlier build did not note which. */
+    private static void endServiceUndo(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+        if (snapshot != null && snapshot.has("tagKeys")) {
+            Ec2Tags.restoreRecord(resource, SERVICE_TAG_KEYS_ATTR, snapshot);
+        }
+        resource.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
     }
 
     private void restoreService(PriorService prior) {
@@ -577,6 +586,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             if (prior != null) {
                 ObjectNode snapshot = MAPPER.createObjectNode();
                 snapshot.set("service", MAPPER.valueToTree(undo));
+                snapshot.put("tagKeys", r.getAttributes().get(SERVICE_TAG_KEYS_ATTR));
                 r.getAttributes().put(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
             }
             try {
@@ -588,7 +598,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             } catch (RuntimeException refused) {
                 restoreInPlace(r, ctx, refused, () -> {
                     restoreServiceTags(undo);
-                    r.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+                    endServiceUndo(r);
                 });
                 throw refused;
             }
@@ -639,7 +649,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             } catch (RuntimeException failure) {
                 restoreInPlace(r, ctx, failure, () -> {
                     restoreService(before);
-                    r.getAttributes().remove(CfnRollback.ECS_UPDATE_SNAPSHOT_ATTR);
+                    endServiceUndo(r);
                 });
                 throw failure;
             }
